@@ -986,42 +986,42 @@ fn devices_groups(note: &HubNote) -> Vec<Group> {
             });
         }
         rows.extend([
-                Row {
-                    key: Key::JoinCode,
-                    title: "Invite code",
-                    subtitle: "Get the code from a device already paired with this Hub",
-                    control: Control::Field("ABCD-EFGH-JKLM"),
+            Row {
+                key: Key::JoinCode,
+                title: "Invite code",
+                subtitle: "Get the code from a device already paired with this Hub",
+                control: Control::Field("ABCD-EFGH-JKLM"),
+            },
+            Row {
+                key: Key::JoinAddress,
+                title: "Self-hosted Hub address",
+                subtitle: "Host or host:port. Blank: search this network",
+                control: Control::Field("hub.example.net:47801"),
+            },
+            Row {
+                key: Key::Join,
+                title: if note.busy { "Joining\u{2026}" } else { "Join" },
+                subtitle: kept(
+                    note.joining
+                        .as_deref()
+                        .unwrap_or("Looks for the hub on this network"),
+                ),
+                control: if note.busy {
+                    Control::Note
+                } else {
+                    Control::Button("Join")
                 },
-                Row {
-                    key: Key::JoinAddress,
-                    title: "Self-hosted Hub address",
-                    subtitle: "Use a host, host:port, or HTTPS address. Leave blank for local discovery.",
-                    control: Control::Field("hub.example.net:47801"),
+            },
+            Row {
+                key: Key::ContinueLocal,
+                title: "Continue without a Hub",
+                subtitle: "Local tools remain available. Hub synchronization is off.",
+                control: if note.busy {
+                    Control::Note
+                } else {
+                    Control::Button("Continue")
                 },
-                Row {
-                    key: Key::Join,
-                    title: if note.busy { "Joining\u{2026}" } else { "Join" },
-                    subtitle: kept(
-                        note.joining
-                            .as_deref()
-                            .unwrap_or("Looks for the hub on this network"),
-                    ),
-                    control: if note.busy {
-                        Control::Note
-                    } else {
-                        Control::Button("Join")
-                    },
-                },
-                Row {
-                    key: Key::ContinueLocal,
-                    title: "Continue without a Hub",
-                    subtitle: "Local tools remain available. Hub synchronization is off.",
-                    control: if note.busy {
-                        Control::Note
-                    } else {
-                        Control::Button("Continue")
-                    },
-                },
+            },
         ]);
         return vec![Group {
             title: "Connect to your Hub",

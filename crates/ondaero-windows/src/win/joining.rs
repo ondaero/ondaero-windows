@@ -42,7 +42,7 @@ pub enum Problem {
 impl Problem {
     pub fn words(&self) -> &'static str {
         match self {
-            Self::BadAddress => "Enter a TLS hub host, host:port or HTTPS origin",
+            Self::BadAddress => "Enter the hub\u{2019}s host or host:port",
             Self::AlreadyPaired => {
                 "This computer already has a hub configuration; it was not changed"
             }
@@ -98,13 +98,17 @@ struct Endpoint {
     port: u16,
 }
 
+/// The hub typed on the Devices page: host, host:port, [IPv6]:port. The device line is TLS with the hub's own
+/// pinned certificate on its own port, never a web server's, so `https://host` is taken as that host on the hub's
+/// port (47801) too, not 443: a reverse proxy in front of the hub can't carry it.
 fn explicit_endpoint(text: &str) -> Option<Endpoint> {
     let input = text.trim();
-    let (origin, default_port) = match input.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (rest, 443),
+    let (origin, https) = match input.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (rest, true),
         Some(_) => return None,
-        None => (input, line::PORT),
+        None => (input, false),
     };
+    let default_port = line::PORT;
     let origin = origin.strip_suffix('/').unwrap_or(origin);
     if origin.is_empty()
         || origin.contains(['/', '?', '#', '@', '%'])
@@ -130,7 +134,7 @@ fn explicit_endpoint(text: &str) -> Option<Endpoint> {
             port_of(tail.strip_prefix(':')?)?
         };
         (ip, port)
-    } else if origin.parse::<std::net::Ipv6Addr>().is_ok() && default_port == line::PORT {
+    } else if origin.parse::<std::net::Ipv6Addr>().is_ok() && !https {
         (origin, default_port)
     } else {
         let (host, port) = if let Some((host, tail)) = origin.rsplit_once(':') {
@@ -481,8 +485,10 @@ mod endpoint_tests {
         );
         assert_eq!(
             explicit_endpoint("https://my-hub.example/").unwrap().port,
-            443
+            line::PORT
         );
+        assert!(explicit_endpoint("https://2001:db8::1").is_none());
+        assert_eq!(explicit_endpoint("2001:db8::1").unwrap().port, line::PORT);
         let custom = explicit_endpoint("https://[2001:db8::1]:8443/").unwrap();
         assert_eq!((custom.host.as_str(), custom.port), ("2001:db8::1", 8443));
         assert_eq!(explicit_endpoint("localhost:14780").unwrap().port, 14780);
