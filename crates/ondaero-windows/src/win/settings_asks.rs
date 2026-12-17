@@ -51,6 +51,7 @@ pub(super) fn press(key: Key) {
                 .map(|device| device.id);
             off_hub(me.unwrap_or_default(), true);
         }
+        Key::ForgetHub if !panel::hub_note().busy => forget_stale_hub(),
         Key::BugReport => {
             // Copied already: the button leads to where it is pasted.
             if panel::notes().report_copied {
@@ -160,6 +161,28 @@ fn off_hub(id: String, leaving: bool) {
             }
             super::sync::refresh();
         });
+}
+
+/// The hub configuration no pinned hub loads from (the first version's, a token left alone, a `hub.json` that can't
+/// be read) deleted, so this computer can join again. A pinned hub that loads is left as it is: that one is left
+/// with "Leave this hub".
+fn forget_stale_hub() {
+    let Some(dir) = super::sync::dir() else {
+        return;
+    };
+    if crate::line::Hub::load(&dir)
+        .filter(crate::line::Hub::pinned)
+        .is_some()
+    {
+        return;
+    }
+    super::secret::forget(&dir);
+    crate::line::Hub::forget(&dir);
+    panel::note_hub(|note| {
+        note.stale = false;
+        note.joining = None;
+    });
+    super::sync::refresh();
 }
 
 thread_local! {

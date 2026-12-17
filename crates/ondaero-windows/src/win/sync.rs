@@ -541,8 +541,13 @@ impl App {
             })
             .collect();
         let online = self.sync.online();
+        let stale = hub.is_none()
+            && DIR
+                .get()
+                .is_some_and(|dir| super::joining::installed_pairing_exists(dir));
         let changed = crate::panel::note_hub(|note| {
             note.hub = hub.as_ref().map(|hub| hub.name.clone());
+            note.stale = stale;
             note.role = hub.as_ref().map(|hub| hub.role.clone()).unwrap_or_default();
             note.online = online;
             if note.hub.is_some() {

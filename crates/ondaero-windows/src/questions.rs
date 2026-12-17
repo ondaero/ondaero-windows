@@ -45,6 +45,11 @@ pub fn question(key: Key) -> Option<Question> {
             "This computer stops syncing with your other devices",
             "Leave",
         ),
+        Key::ForgetHub => (
+            "Forget the old hub configuration?",
+            "Its address and token here are deleted",
+            "Forget",
+        ),
         _ => return None,
     };
     Some(Question {

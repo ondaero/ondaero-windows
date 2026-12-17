@@ -190,7 +190,7 @@ pub enum Key {
     IgnoredApp(usize),
     /// The Devices page (`devices_groups`): the invite code typed, the hub's address typed (only if it is not
     /// found), joining, the hub as it stands, a new code and its QR code, a device of the hub by its place in the
-    /// list, and leaving the hub.
+    /// list, and leaving the hub; or, with a hub configuration that no pinned hub loads from, forgetting it.
     JoinCode,
     JoinAddress,
     ContinueLocal,
@@ -202,6 +202,7 @@ pub enum Key {
     InviteQr,
     HubDevice(usize),
     LeaveHub,
+    ForgetHub,
     AddIgnoredApp,
     /// Answering Claude Code, and Codex, from the island (`agent-alerts-claude`, `agent-alerts-codex`).
     AgentClaude,
@@ -873,6 +874,9 @@ pub struct HubDevice {
 pub struct HubNote {
     /// The hub's name, once this computer is with one (`hub.json`, pinned).
     pub hub: Option<String>,
+    /// No pinned hub loads, yet a hub configuration is here (the first version's `hub.txt`, a token left alone, a
+    /// `hub.json` that can't be read): joining refuses until it is forgotten.
+    pub stale: bool,
     /// "owner" or "member".
     pub role: String,
     pub online: bool,
@@ -920,6 +924,28 @@ fn smtp_setup_status_is_owner_only_and_noninteractive() {
     assert!(row(&hub).unwrap().subtitle.contains("Connect to the hub"));
 }
 
+#[cfg(test)]
+#[test]
+fn an_unusable_hub_configuration_can_be_forgotten_and_a_pinned_one_cannot() {
+    let keys = |hub: &HubNote| -> Vec<Key> {
+        devices_groups(hub)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .map(|row| row.key)
+            .collect()
+    };
+    let mut note = HubNote::default();
+    assert!(!keys(&note).contains(&Key::ForgetHub));
+    note.stale = true;
+    let rows = keys(&note);
+    assert_eq!(rows.first(), Some(&Key::ForgetHub));
+    assert!(rows.contains(&Key::Join));
+    assert!(crate::questions::question(Key::ForgetHub).is_some());
+    note.hub = Some("Pinned".into());
+    let rows = keys(&note);
+    assert!(!rows.contains(&Key::ForgetHub) && rows.contains(&Key::LeaveHub));
+}
+
 static HUB_NOTE: std::sync::Mutex<Option<HubNote>> = std::sync::Mutex::new(None);
 
 /// Notes what the Devices page shows; whether anything changed.
@@ -946,9 +972,20 @@ pub fn hub_note() -> HubNote {
 /// The Devices page: joining a hub, or the hub this computer is with, a code for a new device, and the devices.
 fn devices_groups(note: &HubNote) -> Vec<Group> {
     let Some(hub) = &note.hub else {
-        return vec![Group {
-            title: "Connect to your Hub",
-            rows: vec![
+        let mut rows = Vec::new();
+        if note.stale {
+            rows.push(Row {
+                key: Key::ForgetHub,
+                title: "Forget the old hub configuration",
+                subtitle: "Needed before joining a hub again",
+                control: if note.busy {
+                    Control::Note
+                } else {
+                    Control::Button("Forget\u{2026}")
+                },
+            });
+        }
+        rows.extend([
                 Row {
                     key: Key::JoinCode,
                     title: "Invite code",
@@ -985,7 +1022,10 @@ fn devices_groups(note: &HubNote) -> Vec<Group> {
                         Control::Button("Continue")
                     },
                 },
-            ],
+        ]);
+        return vec![Group {
+            title: "Connect to your Hub",
+            rows,
         }];
     };
     let owner = note.role == "owner";
@@ -2087,7 +2127,8 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::InviteCode
         | Key::InviteQr
         | Key::HubDevice(_)
-        | Key::LeaveHub => Value::On(false),
+        | Key::LeaveHub
+        | Key::ForgetHub => Value::On(false),
         Key::JoinCode => Value::Text(hub_note().code),
         Key::JoinAddress => Value::Text(hub_note().address),
         Key::AlertPower => Value::On(settings.alert_power),

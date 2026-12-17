@@ -380,7 +380,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::Join | Key::Invite => symbolic("isle-plus-symbolic"),
         Key::InviteQr => symbolic("isle-smartphone-symbolic"),
         Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
-        Key::LeaveHub => symbolic("isle-trash"),
+        Key::LeaveHub | Key::ForgetHub => symbolic("isle-trash"),
         Key::VoiceAssistant | Key::VoiceProvider | Key::VoiceModel => {
             symbolic("isle-sparkle-symbolic")
         }

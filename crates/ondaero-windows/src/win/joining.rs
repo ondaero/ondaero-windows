@@ -160,7 +160,8 @@ fn explicit_endpoint(text: &str) -> Option<Endpoint> {
     })
 }
 
-fn installed_pairing_exists(dir: &Path) -> bool {
+/// Whether any hub configuration is here, usable or not: joining never replaces one.
+pub fn installed_pairing_exists(dir: &Path) -> bool {
     dir.join("hub.json").exists() || dir.join("hub.txt").exists() || secret::present(dir)
 }
 
@@ -228,6 +229,10 @@ fn join_at(
         return Err(Problem::NotReached);
     }
     let pin = Pin::new(Some(&fingerprint));
+    // Looked at again before the hub is asked: refused only after a yes, the hub would keep a device nobody uses.
+    if installed_pairing_exists(dir) {
+        return Err(Problem::AlreadyPaired);
+    }
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
     let body = json!({
         "proof": line::proof(code, &fingerprint),
@@ -304,15 +309,32 @@ fn join_at(
                 if verified != 200 {
                     return Err(Problem::NotReached);
                 }
+                // Not kept here after all (a configuration came meanwhile, or the files can't be written): this
+                // device takes itself off the hub again, so none is left there unused.
+                let withdraw = |problem: Problem| {
+                    if let Some(me) = said["device"]["id"].as_str() {
+                        let _ = line::request(
+                            host,
+                            port,
+                            &pin,
+                            "DELETE",
+                            &format!("/v1/devices/{me}"),
+                            Some(token),
+                            None,
+                            Duration::from_secs(5),
+                        );
+                    }
+                    Err(problem)
+                };
                 if installed_pairing_exists(dir) {
-                    return Err(Problem::AlreadyPaired);
+                    return withdraw(Problem::AlreadyPaired);
                 }
                 if !secret::keep_new(dir, token) {
-                    return Err(Problem::NotReached);
+                    return withdraw(Problem::NotReached);
                 }
                 if hub.save_new(dir).is_err() {
                     secret::forget_new(dir);
-                    return Err(Problem::NotReached);
+                    return withdraw(Problem::NotReached);
                 }
                 return Ok(hub);
             }
