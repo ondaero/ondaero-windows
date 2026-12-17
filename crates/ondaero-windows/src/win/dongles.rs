@@ -73,6 +73,30 @@ const REMOTE_STALE: Duration = Duration::from_secs(10 * 60);
 /// Other computers' batteries, as the hub told them: id, name shown, level, charging, when.
 static REMOTES: Mutex<Vec<(String, String, u8, bool, Instant)>> = Mutex::new(Vec::new());
 
+/// The hub's protocol 2 line is up (sync.rs): the phone's notes, calls and batteries come by it, and the first
+/// version's line (`hub.txt`, `/events`) is left alone, so nothing shows twice.
+static PROTOCOL_2: AtomicBool = AtomicBool::new(false);
+
+/// Where what the hub tells over protocol 2 goes: the phone's battery, whether it is shown, and the window's call.
+type Feed = (Arc<Mutex<Option<Phone>>>, Arc<AtomicBool>, Arc<dyn Fn() + Send + Sync>);
+static FEED: std::sync::OnceLock<Feed> = std::sync::OnceLock::new();
+
+/// The protocol 2 line came up or went down.
+pub fn set_protocol_2(up: bool) {
+    PROTOCOL_2.store(up, Ordering::Relaxed);
+}
+
+pub fn protocol_2() -> bool {
+    PROTOCOL_2.load(Ordering::Relaxed)
+}
+
+/// What the hub told over protocol 2 (a note, a call, a battery), where the first version's line would put it.
+pub fn told(pushed: super::phonecall::Pushed) {
+    if let Some((phone, on, tell)) = FEED.get() {
+        deliver(pushed, phone, on, &**tell);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Phone {
     level: u8,
@@ -136,6 +160,7 @@ impl Dongles {
                 listen_to_hub(&hub_file, &token, &hub_phone, &hub_on, &*hub_tell);
             });
         let tell: Arc<dyn Fn() + Send + Sync> = tell;
+        let _ = FEED.set((phone.clone(), on.clone(), tell.clone()));
         Self {
             on,
             devices,
@@ -150,6 +175,10 @@ impl Dongles {
     /// Asks the hub to have the phone decline the call ringing (`/reject`), off the window's thread. Once the phone
     /// has, the hub tells every Isle the call ended; until then its alert stays.
     pub fn reject_call(&self) {
+        if protocol_2() {
+            super::sync::send(&serde_json::json!({"t": "command", "to": "phones", "name": "reject"}));
+            return;
+        }
         let (file, token) = (self.hub_file.clone(), self.token.clone());
         let _ = thread::Builder::new()
             .name("isle-reject".into())
@@ -643,6 +672,10 @@ fn listen_to_hub(
         .take(30)
         .collect();
     loop {
+        if protocol_2() {
+            thread::sleep(Duration::from_secs(10));
+            continue;
+        }
         let addresses = hub_addresses(file);
         if addresses.is_empty() {
             thread::sleep(Duration::from_secs(30));
@@ -715,6 +748,10 @@ fn hub_session(
     }
     for line in lines {
         let line = line.ok()?;
+        // Protocol 2 came up meanwhile: this line is let go.
+        if protocol_2() {
+            return Some(());
+        }
         if line.starts_with('/')
             && let Ok(pushed) = pushed_of(line.trim(), None)
         {

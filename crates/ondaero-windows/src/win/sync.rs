@@ -574,6 +574,7 @@ impl App {
         };
         match message.get("t").and_then(Value::as_str).unwrap_or_default() {
             "welcome" => {
+                super::dongles::set_protocol_2(true);
                 self.sync.me = message["you"]["id"].as_str().unwrap_or_default().to_owned();
                 self.sync.offset_ms = message["server_ms"]
                     .as_i64()
@@ -605,6 +606,32 @@ impl App {
                 self.sync_tasks();
                 self.playing_changed();
             }
+            // The phone's notification or call, and the hub's own notes (a low battery), over protocol 2.
+            "event"
+                if (message["kind"] == "note" && message["data"]["code"] != "reminder")
+                    || message["kind"] == "call" =>
+            {
+                let data = &message["data"];
+                let field = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
+                let pushed = if message["kind"] == "call" {
+                    super::phonecall::Pushed::Call {
+                        state: field("state"),
+                        app: field("app"),
+                        name: field("name"),
+                        number: field("number"),
+                    }
+                } else {
+                    super::phonecall::Pushed::Note {
+                        app: field("app"),
+                        title: field("title"),
+                        text: field("text"),
+                        key: field("key"),
+                        reply: matches!(data["reply"].as_str(), Some("1" | "true"))
+                            || data["reply"].as_bool() == Some(true),
+                    }
+                };
+                super::dongles::told(pushed);
+            }
             // A task's reminder, from the hub (its clock, so it comes while this computer was asleep too).
             "event" if message["kind"] == "note" && message["data"]["code"] == "reminder" => {
                 let data = &message["data"];
@@ -616,6 +643,7 @@ impl App {
                 self.task_reminder(title, task);
             }
             "offline" => {
+                super::dongles::set_protocol_2(false);
                 self.sync.me.clear();
                 self.sync.media.clear();
                 self.playing_changed();
@@ -701,6 +729,26 @@ impl App {
     }
 
     fn sync_device(&mut self, device: &Value) {
+        // Another device's battery, where the first version's line put it: the phone's, or a computer's.
+        if let (Some(id), Some(level)) = (device["id"].as_str(), device["battery"].as_u64())
+            && id != self.sync.me
+            && device["legacy"].as_bool() != Some(true)
+            && level <= 100
+        {
+            let level = level as u8;
+            let charging = device["charging"].as_bool().unwrap_or(false);
+            let name = device["name"].as_str().unwrap_or(id).to_owned();
+            super::dongles::told(if device["kind"] == "phone" {
+                super::phonecall::Pushed::Battery(level)
+            } else {
+                super::phonecall::Pushed::Device {
+                    id: id.to_owned(),
+                    name,
+                    level,
+                    charging,
+                }
+            });
+        }
         if let (Some(id), Some(name)) = (device["id"].as_str(), device["name"].as_str()) {
             self.sync.names.insert(id.to_owned(), name.to_owned());
             let role = device["role"].as_str().unwrap_or("owner");
