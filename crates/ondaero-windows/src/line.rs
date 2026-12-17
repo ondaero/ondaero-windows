@@ -373,3 +373,25 @@ mod tests {
         assert_eq!(normal(" abcd-efgh jklm "), "ABCDEFGHJKLM");
     }
 }
+
+#[cfg(test)]
+mod live {
+    #[test]
+    #[ignore = "needs a hub: ONDAERO_TEST_HOST"]
+    fn a_real_hub_answers() {
+        let host = std::env::var("ONDAERO_TEST_HOST").unwrap();
+        let pin = super::Pin::new(None);
+        let answer = super::request(
+            &host,
+            super::PORT,
+            &pin,
+            "GET",
+            "/v1/info",
+            None,
+            None,
+            std::time::Duration::from_secs(5),
+        );
+        println!("{answer:?} seen={:?}", pin.seen().map(|s| s.len()));
+        answer.unwrap();
+    }
+}
