@@ -230,6 +230,18 @@ const LINES: &[(&str, &str)] = &[
         "Connect to the hub to check mail status",
         "Подключитесь к хабу, чтобы проверить почту",
     ),
+    (
+        "Waiting for the hub to queue the invitation…",
+        "Ждём подтверждения хаба…",
+    ),
+    (
+        "Checking the invitation code…",
+        "Проверяем код приглашения…",
+    ),
+    (
+        "Too many invitations. Try again later.",
+        "Слишком много приглашений. Попробуйте позже.",
+    ),
     ("New workspace", "Новое пространство"),
     (
         "Workspace name, then Enter",

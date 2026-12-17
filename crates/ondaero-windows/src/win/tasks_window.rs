@@ -380,6 +380,28 @@ fn invite_email_form_rejects_names_ids_and_malformed_addresses() {
     }
 }
 
+fn mail_pending_label(op: &str) -> Option<&'static str> {
+    match op {
+        "invite_email" => Some("Waiting for the hub to queue the invitation…"),
+        "invite_email_claim" => Some("Checking the invitation code…"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn email_invite_pending_labels_distinguish_queueing_from_claiming() {
+    assert_eq!(
+        mail_pending_label("invite_email"),
+        Some("Waiting for the hub to queue the invitation…")
+    );
+    assert_eq!(
+        mail_pending_label("invite_email_claim"),
+        Some("Checking the invitation code…")
+    );
+    assert_eq!(mail_pending_label("invites_list"), None);
+}
+
 impl TasksWindow {
     /// Tasks in Ondaero's window `hwnd`, drawn in a visual of its own under `root` (the window's, which Settings
     /// shares).
@@ -977,20 +999,33 @@ impl TasksWindow {
                 );
             }
         } else if self.board.online {
-            item(
-                &mut y,
-                "isle-plus-symbolic",
-                if self.creating_workspace.is_some() {
-                    "Creating workspace…"
-                } else {
-                    "New workspace"
-                },
-                Hit::NewWorkspace,
-                false,
-                0,
-                None,
-            );
+            if self.creating_workspace.is_some() {
+                if !mini {
+                    y += p.wrapped(
+                        "Creating workspace…",
+                        &p.f.small,
+                        20.0 * s,
+                        y,
+                        w - 30.0 * s,
+                        ui.secondary,
+                    );
+                }
+            } else {
+                item(
+                    &mut y,
+                    "isle-plus-symbolic",
+                    "New workspace",
+                    Hit::NewWorkspace,
+                    false,
+                    0,
+                    None,
+                );
+            }
         }
+        let pending_mail = self
+            .team_request
+            .as_ref()
+            .and_then(|(_, op)| mail_pending_label(op));
         if self.board.online {
             item(
                 &mut y,
@@ -1001,7 +1036,28 @@ impl TasksWindow {
                 0,
                 None,
             );
-            if self.board.email_invites {
+            if let Some(status) = pending_mail {
+                if !mini {
+                    y += p.wrapped(status, &p.f.small, 20.0 * s, y, w - 30.0 * s, ui.secondary);
+                }
+            } else if !self.board.email_invites
+                && !mini
+                && self
+                    .board
+                    .shared_spaces()
+                    .iter()
+                    .any(|space| space.role == "owner")
+            {
+                y += p.wrapped(
+                    "Email invites are not available on this hub",
+                    &p.f.small,
+                    20.0 * s,
+                    y,
+                    w - 30.0 * s,
+                    ui.secondary,
+                );
+            }
+            if self.board.email_invites && pending_mail.is_none() {
                 if self.edit == Some(Edit::ClaimEmailInvite) && !mini {
                     let r = [8.0 * s, y, w - 16.0 * s, NAV * s];
                     p.field(r, &self.text, "Email invitation code, then Enter", true);
@@ -1100,6 +1156,8 @@ impl TasksWindow {
                 }
                 if space.role == "owner"
                     && self.board.online
+                    && self.board.email_invites
+                    && pending_mail.is_none()
                     && let Some(anchor) = self
                         .board
                         .lists
@@ -1107,18 +1165,7 @@ impl TasksWindow {
                         .find(|l| l.space == space.id && l.kind == Kind::Board)
                 {
                     let edit = Edit::InviteEmail(anchor.id);
-                    if !self.board.email_invites {
-                        if !mini {
-                            y += p.wrapped(
-                                "Email invites are not available on this hub",
-                                &p.f.small,
-                                20.0 * s,
-                                y,
-                                w - 30.0 * s,
-                                ui.secondary,
-                            );
-                        }
-                    } else if self.edit == Some(edit) && !mini {
+                    if self.edit == Some(edit) && !mini {
                         let r = [8.0 * s, y, w - 16.0 * s, NAV * s];
                         p.field(r, &self.text, "Email address, then Enter", true);
                         y += (NAV + 2.0) * s;
@@ -3915,6 +3962,9 @@ impl TasksWindow {
                 match (op, message["error"].as_str()) {
                     ("invite_email", Some("mail_unavailable")) => {
                         Some("Email invites are not available on this hub")
+                    }
+                    ("invite_email", Some("mail_rate_limit")) => {
+                        Some("Too many invitations. Try again later.")
                     }
                     ("invite_email", Some("mail_failed")) => {
                         Some("The email invitation could not be queued.")
