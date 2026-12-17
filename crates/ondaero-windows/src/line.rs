@@ -285,16 +285,13 @@ impl Hub {
         })
     }
 
-    /// Kept in `hub.json`; the first version's `hub.txt` goes once there is a pin.
+    /// Kept in `hub.json`. The first version's `hub.txt` stays: the phone's notifications and calls still come by
+    /// its line (win/dongles.rs) until they move to protocol 2.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         std::fs::write(
             dir.join("hub.json"),
             serde_json::to_string_pretty(self).map_err(other)?,
-        )?;
-        if self.pinned() {
-            let _ = std::fs::remove_file(dir.join("hub.txt"));
-        }
-        Ok(())
+        )
     }
 
     /// Out of this computer: it joins again with a new code.
@@ -355,7 +352,7 @@ mod tests {
             ..hub
         };
         pinned.save(&dir).unwrap();
-        assert!(!dir.join("hub.txt").exists());
+        assert!(dir.join("hub.txt").exists());
         assert_eq!(Hub::load(&dir).unwrap(), pinned);
         let _ = std::fs::remove_dir_all(&dir);
     }
