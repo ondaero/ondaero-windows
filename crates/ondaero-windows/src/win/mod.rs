@@ -3403,14 +3403,12 @@ fn tasks_prefs(settings: &Settings) -> crate::planner::Prefs {
             WindowTheme::Light => Theme::Light,
             WindowTheme::Dark => Theme::Dark,
         },
-        week_start: u32::from(tasks.week_starts_monday),
+        week_start: calendar::first_weekday(),
         start_view: match tasks.opens {
             TasksOpens::MyDay => View::MyDay,
             TasksOpens::Next7 => View::Next7,
             TasksOpens::All => View::All,
         },
-        reminder_minute: u32::from(tasks.morning_hour.clamp(8, 10)) * 60,
-        suggestions: tasks.suggestions,
         show_done: tasks.show_completed,
     }
 }

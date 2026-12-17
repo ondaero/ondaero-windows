@@ -327,13 +327,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::UseSelection | Key::Language => symbolic("isle-text"),
         Key::WindowTheme => symbolic("isle-sun-symbolic"),
         Key::TasksOpens => symbolic("isle-tasks"),
-        Key::TasksWeekStart => symbolic("isle-calendar"),
-        Key::TasksMorning => symbolic("isle-clock-symbolic"),
-        Key::TasksSuggestions => symbolic("isle-sparkle-symbolic"),
         Key::TasksCompleted => symbolic("isle-check-symbolic"),
-        Key::TasksNote(0) => symbolic("isle-calendar"),
-        Key::TasksNote(1) => symbolic("isle-bell"),
-        Key::TasksNote(_) => symbolic("isle-keyboard-symbolic"),
         Key::ClockFormat
         | Key::ClockSeconds
         | Key::ShowAmPm

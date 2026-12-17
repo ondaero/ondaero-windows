@@ -523,10 +523,6 @@ const LINES: &[(&str, &str)] = &[
         "Просроченные, на сегодня и ближайшие. Нажмите +, чтобы добавить в «Мой день»; само ничего не добавляется.",
     ),
     ("Nothing to suggest right now.", "Сейчас предложить нечего."),
-    (
-        "Suggestions are off in Settings.",
-        "Предложения выключены в настройках.",
-    ),
     ("This evening", "Сегодня вечером"),
     ("Tomorrow morning", "Завтра утром"),
     ("Pick date and time\u{2026}", "Выбрать дату и время\u{2026}"),
@@ -596,9 +592,6 @@ const LINES: &[(&str, &str)] = &[
     ("Theme", "Тема"),
     ("As Windows", "Как в Windows"),
     ("Light", "Светлая"),
-    ("Week starts on", "Неделя начинается с"),
-    ("Sunday", "Воскресенья"),
-    ("Monday", "Понедельника"),
     ("General", "Общие"),
     ("Window", "Окно"),
     (
@@ -610,37 +603,10 @@ const LINES: &[(&str, &str)] = &[
         "The view Tasks shows first",
         "Что «Задачи» показывают при открытии",
     ),
-    (
-        "In Calendar and Next 7 days",
-        "В «Календаре» и «Следующих 7 днях»",
-    ),
-    (
-        "The hour \u{201c}Tomorrow morning\u{201d} and a reminder without a time use",
-        "Час для «Завтра утром» и для напоминаний без времени",
-    ),
-    ("My day suggestions", "Предложения в «Моём дне»"),
-    (
-        "Tasks due soon, offered for today",
-        "Задачи с близким сроком предлагаются на сегодня",
-    ),
     ("Show completed tasks", "Показывать выполненные"),
     (
         "Off: done tasks leave the lists",
         "Если выключено, выполненные задачи исчезают из списков",
-    ),
-    ("Good to know", "Полезно знать"),
-    (
-        "Tasks with a due date show in Tasks\u{2019} Calendar; accounts are on the Calendar page",
-        "Задачи со сроком видны в календаре задач; учётные записи — на странице «Календарь»",
-    ),
-    (
-        "A preview: they are kept in the Tasks window and don\u{2019}t come as notifications yet",
-        "Пока предпросмотр: хранятся в окне задач и ещё не приходят уведомлениями",
-    ),
-    ("Keys", "Клавиши"),
-    (
-        "1\u{2013}4 views \u{2022} N new task \u{2022} Ctrl+F search \u{2022} Space done \u{2022} Del delete \u{2022} Ctrl+Z undo",
-        "1\u{2013}4 разделы \u{2022} N новая задача \u{2022} Ctrl+F поиск \u{2022} Пробел выполнено \u{2022} Del удалить \u{2022} Ctrl+Z отменить",
     ),
     ("Task deleted", "Задача удалена"),
     ("Tasks deleted:", "Удалено задач:"),

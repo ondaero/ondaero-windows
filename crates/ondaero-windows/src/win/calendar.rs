@@ -1278,10 +1278,15 @@ fn follow_region(window: Window, shared: Arc<Mutex<Shared>>) {
     }
 }
 
+/// The week's first day as Windows' region has it (0 for Sunday): where Tasks' weeks start.
+pub fn first_weekday() -> u32 {
+    rules::week_start(&locale(LOCALE_IFIRSTDAYOFWEEK))
+}
+
 /// The week as Windows' region has it: its first day (0 for Sunday) and its days of rest.
 fn week() -> Week {
     (
-        rules::week_start(&locale(LOCALE_IFIRSTDAYOFWEEK)),
+        first_weekday(),
         rules::weekend(&locale(LOCALE_SISO3166CTRYNAME)),
     )
 }

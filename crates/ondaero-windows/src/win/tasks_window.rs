@@ -2943,12 +2943,14 @@ impl TasksWindow {
         let today = p.now.day;
         let found = self.board.suggestions(today);
         if found.is_empty() {
-            let line = if self.board.prefs.suggestions {
-                "Nothing to suggest right now."
-            } else {
-                "Suggestions are off in Settings."
-            };
-            p.wrapped(line, &p.f.body, x, y + 10.0 * s, inner, ui.secondary);
+            p.wrapped(
+                "Nothing to suggest right now.",
+                &p.f.body,
+                x,
+                y + 10.0 * s,
+                inner,
+                ui.secondary,
+            );
             return;
         }
         for task in found {
@@ -3066,7 +3068,7 @@ impl TasksWindow {
                 if let Some(at) = planner::this_evening(now) {
                     items.push((tr("This evening"), planner::exact(at, lang, twelve), false));
                 }
-                let morning = planner::tomorrow_morning(now, self.board.prefs.reminder_minute);
+                let morning = planner::tomorrow_morning(now, planner::MORNING);
                 items.push((
                     tr("Tomorrow morning"),
                     planner::exact(morning, lang, twelve),
@@ -4785,18 +4787,12 @@ impl TasksWindow {
                 }
                 match i {
                     0 => self.set_remind(evening.unwrap_or(now)),
-                    1 => self.set_remind(planner::tomorrow_morning(
-                        now,
-                        self.board.prefs.reminder_minute,
-                    )),
+                    1 => self.set_remind(planner::tomorrow_morning(now, planner::MORNING)),
                     2 => {
                         let at = task
                             .as_ref()
                             .and_then(|t| t.remind.map(|r| r.at))
-                            .unwrap_or(planner::tomorrow_morning(
-                                now,
-                                self.board.prefs.reminder_minute,
-                            ));
+                            .unwrap_or(planner::tomorrow_morning(now, planner::MORNING));
                         self.picker = Some(Picker {
                             remind: true,
                             day: at.day,
@@ -5396,7 +5392,7 @@ impl TasksWindow {
             }
             Hit::PickMinute(step) => {
                 if let Some(pick) = &mut self.picker {
-                    let m = pick.minute.unwrap_or(self.board.prefs.reminder_minute) as i32 + step;
+                    let m = pick.minute.unwrap_or(planner::MORNING) as i32 + step;
                     pick.minute = Some(m.rem_euclid(24 * 60) as u32);
                 }
             }
@@ -5405,7 +5401,7 @@ impl TasksWindow {
                     pick.minute = if pick.minute.is_some() {
                         None
                     } else {
-                        Some(self.board.prefs.reminder_minute)
+                        Some(planner::MORNING)
                     };
                 }
             }

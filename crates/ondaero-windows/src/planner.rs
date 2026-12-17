@@ -280,12 +280,9 @@ pub enum Theme {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prefs {
     pub theme: Theme,
-    /// 0 Sunday, 1 Monday.
+    /// The week's first day, 0 Sunday (as Windows' region has it).
     pub week_start: u32,
     pub start_view: View,
-    /// When "Pick date and time" and a date-only reminder start, in minutes.
-    pub reminder_minute: u32,
-    pub suggestions: bool,
     pub show_done: bool,
 }
 
@@ -295,8 +292,6 @@ impl Default for Prefs {
             theme: Theme::Auto,
             week_start: 1,
             start_view: View::MyDay,
-            reminder_minute: 9 * 60,
-            suggestions: true,
             show_done: true,
         }
     }
@@ -742,9 +737,6 @@ impl Board {
 
     /// Open tasks that could go into My day: overdue, due today or within two days. Shown, never added on their own.
     pub fn suggestions(&self, today: Day) -> Vec<&Task> {
-        if !self.prefs.suggestions {
-            return Vec::new();
-        }
         let mut tasks: Vec<&Task> = self
             .tasks
             .iter()
@@ -2177,7 +2169,10 @@ pub fn this_evening(now: At) -> Option<At> {
     })
 }
 
-/// "Tomorrow morning": 9:00 AM tomorrow, or the preferred reminder time.
+/// When "Tomorrow morning", "Pick date and time" and a date-only reminder are: 9:00 AM, in minutes.
+pub const MORNING: u32 = 9 * 60;
+
+/// "Tomorrow morning": 9:00 AM tomorrow (`MORNING`).
 pub fn tomorrow_morning(now: At, minute: u32) -> At {
     At {
         day: now.day.add(1),

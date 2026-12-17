@@ -39,23 +39,14 @@ pub enum TasksOpens {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TasksSettings {
-    /// The week's first day: Monday, else Sunday.
-    pub week_starts_monday: bool,
     pub opens: TasksOpens,
-    /// "Tomorrow morning" and a date-only reminder's hour: 8, 9 or 10.
-    pub morning_hour: u8,
-    /// My Day suggests tasks due soon.
-    pub suggestions: bool,
     pub show_completed: bool,
 }
 
 impl Default for TasksSettings {
     fn default() -> Self {
         Self {
-            week_starts_monday: true,
             opens: TasksOpens::MyDay,
-            morning_hour: 9,
-            suggestions: true,
             show_completed: true,
         }
     }
