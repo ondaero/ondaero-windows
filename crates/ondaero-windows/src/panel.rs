@@ -922,7 +922,7 @@ fn smtp_setup_status_is_owner_only_and_noninteractive() {
     let disabled = row(&hub).unwrap();
     assert!(disabled.subtitle.contains("hub server"));
     hub.online = false;
-    assert!(row(&hub).unwrap().subtitle.contains("Connect to the hub"));
+    assert!(row(&hub).is_none());
 }
 
 #[cfg(test)]
@@ -1074,18 +1074,17 @@ fn devices_groups(note: &HubNote, skipped: bool) -> Vec<Group> {
             control: Control::Note,
         }],
     }];
-    if note.mail_admin {
+    // Known only from the hub's own word while connected (`mail_admin` goes with the line).
+    if note.mail_admin && note.online {
         groups.push(Group {
             title: "Self-hosted mail",
             rows: vec![Row {
                 key: Key::HubMailStatus,
                 title: "Email invitations",
-                subtitle: match (note.online, note.email_invites) {
-                    (true, true) => "SMTP is enabled on the hub",
-                    (true, false) => {
-                        "Set up SMTP on the hub server. Never enter SMTP credentials here."
-                    }
-                    (false, _) => "Connect to the hub to check mail status",
+                subtitle: if note.email_invites {
+                    "SMTP is enabled on the hub"
+                } else {
+                    "Set up SMTP on the hub server. Never enter SMTP credentials here."
                 },
                 control: Control::Note,
             }],

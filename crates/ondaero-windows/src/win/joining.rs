@@ -513,14 +513,27 @@ mod endpoint_tests {
 
     #[test]
     fn existing_configuration_is_untouched_before_any_pairing_attempt() {
-        let dir =
-            std::env::temp_dir().join(format!("ondaero-paired-fixture-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
+        /// A directory of this test's own, removed however the test ends.
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "ondaero-paired-fixture-{}-{nanos:x}",
+            std::process::id()
+        )));
+        let dir = &scratch.0;
+        std::fs::create_dir(dir).unwrap();
         let file = dir.join("hub.json");
         let original = b"fixture: previously saved pairing";
         std::fs::write(&file, original).unwrap();
         assert_eq!(
-            join(&dir, "not-used", Some("example.test:8443"), &|_| {}),
+            join(dir, "not-used", Some("example.test:8443"), &|_| {}),
             Err(Problem::AlreadyPaired)
         );
         let new_hub = Hub {
@@ -528,12 +541,10 @@ mod endpoint_tests {
             ..Hub::default()
         };
         assert_eq!(
-            new_hub.save_new(&dir).unwrap_err().kind(),
+            new_hub.save_new(dir).unwrap_err().kind(),
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(&file).unwrap(), original);
-        std::fs::remove_file(file).unwrap();
-        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

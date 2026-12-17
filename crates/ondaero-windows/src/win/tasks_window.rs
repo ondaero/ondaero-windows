@@ -366,28 +366,43 @@ const TEAM_WAIT: Duration = Duration::from_secs(45);
 /// The main window's timer for the wait above.
 pub const TEAM_TIMER: usize = 98;
 
-/// Input guard only; the Hub performs authoritative validation without disclosing account existence.
+/// Input guard only, refusing what the hub refuses (`invite_mail_address` in ondaero-hub, on the trimmed address):
+/// at most 254 bytes, a local part of 1 to 64 of the atom's characters with no dot first, last or twice, and a
+/// domain of dotted labels of letters, digits and inner hyphens. The hub still decides, without saying whether
+/// anyone has the address.
 fn email_looks_valid(address: &str) -> bool {
-    if address.len() > 254
-        || address
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch.is_control())
-    {
+    let Some((local, domain)) = address.split_once('@') else {
         return false;
-    }
-    address.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty()
-            && local.len() <= 64
-            && !domain.contains('@')
-            && domain.contains('.')
-            && domain.split('.').all(|part| !part.is_empty())
-    })
+    };
+    address.len() <= 254
+        && !local.is_empty()
+        && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".!#$%&'*+-/=?^_`{|}~".contains(&c))
+        && domain.contains('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
 }
 
 #[cfg(test)]
 #[test]
 fn invite_email_form_rejects_names_ids_and_malformed_addresses() {
     assert!(email_looks_valid("Teammate+shop@example.test"));
+    assert!(email_looks_valid("first.last@sub.example-mail.test"));
+    let long_local = format!("{}@example.test", "a".repeat(65));
+    let long_label = format!("a@{}.test", "b".repeat(64));
+    let long_address = format!("a@{}.test", vec!["c".repeat(60); 5].join("."));
     for bad in [
         "Teammate",
         "1029384756abcdff",
@@ -395,6 +410,20 @@ fn invite_email_form_rejects_names_ids_and_malformed_addresses() {
         "@example.test",
         "a@.test",
         "a b@example.test",
+        "first..last@example.test",
+        ".first@example.test",
+        "last.@example.test",
+        "a@example..test",
+        "a@-example.test",
+        "a@example-.test",
+        "a@localhost",
+        "a\r\nBcc: x@example.test",
+        "a@example.test\r\n",
+        "a\u{e9}@example.test",
+        "a@ex_ample.test",
+        long_local.as_str(),
+        long_label.as_str(),
+        long_address.as_str(),
     ] {
         assert!(!email_looks_valid(bad), "{bad:?}");
     }
