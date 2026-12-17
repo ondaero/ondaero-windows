@@ -2108,6 +2108,7 @@ mod tests {
         board.hub_welcome(&welcome(), &clock());
         let personal = board.first_list().unwrap();
         let team = board.lists.iter().find(|l| l.hub == "l2").unwrap().id;
+        assert!(board.changes(9, &clock(), &mut fresh_ids()).is_empty());
         let task = board.add("Private plan", personal, 0, None, true).unwrap();
         assert_eq!(
             board.changes(10, &clock(), &mut fresh_ids())[0]["task"]["plan_day"],
