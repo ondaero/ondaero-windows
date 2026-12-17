@@ -274,7 +274,7 @@ fn program_of(pid: u32, system: bool) -> Option<(String, String)> {
 
 fn program(pid: u32, system: bool) -> Option<Program> {
     if system {
-        return Some(("system".to_owned(), "Системные звуки".to_owned(), None));
+        return Some(("system".to_owned(), "System sounds".to_owned(), None));
     }
     thread_local! {
         static NAMES: std::cell::RefCell<std::collections::HashMap<u32, Option<Program>>> =

@@ -2426,8 +2426,15 @@ impl App {
         if next == self.settings {
             return;
         }
-        if next.language != self.settings.language {
+        // A new language: every line drawn again in it at once (the island, both halves of the window, the tray's
+        // menu as it next opens), laid out anew for its words' lengths, without a restart.
+        let language = next.language != self.settings.language;
+        if language {
             ru::choose(next.language);
+            self.island.texts.trim();
+            if let Some(window) = &self.settings_window {
+                window.forget_texts();
+            }
         }
         // What the island takes when it is placed (`Island::place`): its look and shape, and what the closed island
         // shows (the day, the clock, the song's title), the notch's depth, and the top kept for it.
@@ -2448,7 +2455,7 @@ impl App {
                 (s.hidden_pages.clone(), s.home_cards.clone()),
             )
         };
-        let reshaped = placed(&next) != placed(&self.settings);
+        let reshaped = placed(&next) != placed(&self.settings) || language;
         let bot = (
             &next.bot_shape,
             &next.bot_color,
@@ -2495,6 +2502,9 @@ impl App {
         self.call_adopted();
         self.follow_ticks();
         self.draw_settings();
+        if language {
+            self.draw_tasks();
+        }
         self.agents_adopted(&before);
     }
 

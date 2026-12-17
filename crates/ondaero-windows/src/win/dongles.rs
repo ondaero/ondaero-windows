@@ -248,7 +248,7 @@ impl Dongles {
         {
             devices.push(Device {
                 id: "phone-network".into(),
-                name: "Телефон".into(),
+                name: "Phone".into(),
                 icon: device_icon("phone"),
                 battery: Some(phone.level),
             });

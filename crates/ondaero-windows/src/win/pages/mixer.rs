@@ -134,7 +134,7 @@ impl MixerPage {
         // The output, apart, at the top.
         let output = Rect::new(area.x, top, area.w, row);
         let name = if self.output.is_empty() {
-            "Звук"
+            "Sound"
         } else {
             &self.output
         };

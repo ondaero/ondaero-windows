@@ -1543,7 +1543,7 @@ impl TasksWindow {
                 (_, 0) => tr("Nothing left for today"),
                 (Lang::En, 1) => "1 task left for today".to_owned(),
                 (Lang::En, n) => format!("{n} tasks left for today"),
-                (Lang::Ru, n) => format!("Осталось на сегодня: {n}"),
+                (Lang::Ru, n) => format!("{} {n}", tr("Left for today:")),
             };
             p.text(
                 &words,

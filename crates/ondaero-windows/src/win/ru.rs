@@ -15,29 +15,41 @@ const LANG_RUSSIAN: u16 = 0x19;
 /// The language chosen in Settings: 0 as Windows, 1 English, 2 Russian.
 static CHOSEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Settings' Language, from now on.
+/// Settings' Language, from now on (whoever draws next draws in it).
 pub fn choose(language: crate::settings::Language) {
-    let chosen = match language {
+    CHOSEN.store(code(language), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A language as `CHOSEN` keeps it.
+fn code(language: crate::settings::Language) -> u8 {
+    match language {
         crate::settings::Language::System => 0,
         crate::settings::Language::English => 1,
         crate::settings::Language::Russian => 2,
-    };
-    CHOSEN.store(chosen, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
+/// Whether Ondaero's words are in Russian now: as chosen in Settings, else as Windows' display language.
 pub fn on() -> bool {
-    match CHOSEN.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => return false,
-        2 => return true,
-        _ => {}
-    }
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        if let Ok(forced) = std::env::var("ISLE_LANG") {
-            return forced.eq_ignore_ascii_case("ru");
-        }
-        unsafe { GetUserDefaultUILanguage() & 0x3ff == LANG_RUSSIAN }
+    russian(CHOSEN.load(std::sync::atomic::Ordering::Relaxed), || {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            if let Ok(forced) = std::env::var("ISLE_LANG") {
+                return forced.eq_ignore_ascii_case("ru");
+            }
+            unsafe { GetUserDefaultUILanguage() & 0x3ff == LANG_RUSSIAN }
+        })
     })
+}
+
+/// Russian or not for the language chosen (`code`): English and Russian as chosen; System as `system` says
+/// (Windows' display language), asked only then.
+fn russian(chosen: u8, system: impl FnOnce() -> bool) -> bool {
+    match chosen {
+        1 => false,
+        2 => true,
+        _ => system(),
+    }
 }
 
 fn lines() -> &'static HashMap<&'static str, &'static str> {
@@ -104,6 +116,7 @@ const STARTS: &[(&str, &str)] = &[
     ("Updated ", "Обновлено "),
     ("As of ", "На "),
     ("Version ", "Версия "),
+    ("Update to Isle ", "Обновить Isle до "),
     ("Install ", "Установить "),
     ("Find ", "Найти "),
     ("Searching the web for ", "Ищу в интернете: "),
@@ -730,7 +743,6 @@ const LINES: &[(&str, &str)] = &[
     ),
     // Pages and tabs.
     ("Home", "Главная"),
-    ("Music", "Музыка"),
     ("Lyrics", "Текст песни"),
     ("Assistant", "Ассистент"),
     ("AI Assistant", "ИИ-ассистент"),
@@ -778,7 +790,6 @@ const LINES: &[(&str, &str)] = &[
     ("Deny", "Запретить"),
     ("Denied", "Запрещено"),
     ("Cancel", "Отмена"),
-    ("Clear", "Очистить"),
     ("Clear all", "Очистить всё"),
     ("Clear history", "Очистить историю"),
     ("Copy", "Копировать"),
@@ -1108,7 +1119,6 @@ const LINES: &[(&str, &str)] = &[
     ("A list of things to do", "Список дел"),
     ("No events", "Нет событий"),
     ("New event", "Новое событие"),
-    ("All day", "Весь день"),
     ("Nothing timed today", "Сегодня ничего по времени"),
     ("Starts", "Начало"),
     ("Ends", "Конец"),
@@ -1387,7 +1397,6 @@ const LINES: &[(&str, &str)] = &[
     ("Show AM/PM", "Показывать AM/PM"),
     ("Whether the clock shows seconds", "Показывать ли секунды"),
     ("Time format", "Формат времени"),
-    ("As Windows", "Как в Windows"),
     ("As system", "Как в системе"),
     ("Beside a 12-hour clock", "Рядом с 12-часовыми часами"),
     (
@@ -1475,7 +1484,6 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Windows could not open it", "Windows не смогла это открыть"),
     ("Not Found", "Не найдено"),
-    ("Today", "Сегодня"),
     ("Until midnight", "До полуночи"),
     ("Mobile", "Мобильный"),
     (
@@ -1507,4 +1515,465 @@ const LINES: &[(&str, &str)] = &[
     ("Bluetooth: on", "Bluetooth: вкл"),
     ("Bluetooth: off", "Bluetooth: выкл"),
     ("Bluetooth: none", "Bluetooth: нет"),
+    // The language switch ("System" is the Alerts group's word too).
+    (
+        "System follows Windows\u{2019} display language",
+        "\u{201C}Система\u{201D} \u{2014} язык интерфейса Windows",
+    ),
+    // The tray's menu.
+    ("Settings\u{2026}", "Настройки\u{2026}"),
+    (
+        "Send the clipboard to the phone",
+        "Отправить буфер обмена на телефон",
+    ),
+    // Lines that were written in Russian alone.
+    ("System sounds", "Системные звуки"),
+    ("Sound", "Звук"),
+    ("Reply", "Ответить"),
+    (
+        "No other devices are online now",
+        "Других устройств сейчас нет в сети",
+    ),
+    ("Unknown number", "Неизвестный номер"),
+    ("missed call", "пропущенный звонок"),
+    ("call", "звонок"),
+    ("Answer", "Принять"),
+    ("Silence", "Без звука"),
+    ("Decline", "Отклонить"),
+    ("another device", "другого устройства"),
+    ("Link sent to the phone", "Ссылка отправлена на телефон"),
+    ("Text sent to the phone", "Текст отправлен на телефон"),
+    ("on", "на"),
+    ("on another device", "на другом устройстве"),
+    ("On the clipboard: text from", "В буфере обмена текст от"),
+    ("Left for today:", "Осталось на сегодня:"),
+    // The Devices page and its questions.
+    ("Your hub", "Ваш хаб"),
+    (
+        "Connected \u{2022} you can add and remove devices",
+        "Подключено \u{2022} можно добавлять и удалять устройства",
+    ),
+    (
+        "Connected \u{2022} as a guest device",
+        "Подключено \u{2022} как гостевое устройство",
+    ),
+    (
+        "Not reached right now \u{2022} trying again",
+        "Сейчас недоступен \u{2022} пробую снова",
+    ),
+    ("Add a device", "Добавить устройство"),
+    ("A new code replaces this one", "Новый код заменит этот"),
+    (
+        "Shows a code to scan or type on the new device",
+        "Покажет код, который нужно отсканировать или ввести на новом устройстве",
+    ),
+    ("New code", "Новый код"),
+    ("Show code", "Показать код"),
+    (
+        "Valid 10 minutes, for one device; you confirm it here",
+        "Действует 10 минут для одного устройства; подтверждение — здесь",
+    ),
+    ("Or scan it", "Или отсканируйте его"),
+    (
+        "With the Ondaero app on the phone",
+        "Приложением Ondaero на телефоне",
+    ),
+    ("Remove\u{2026}", "Удалить\u{2026}"),
+    ("Leave this hub", "Покинуть этот хаб"),
+    (
+        "This computer stops syncing; join again with a new code",
+        "Компьютер перестанет синхронизироваться; вернуться можно с новым кодом",
+    ),
+    ("Leave\u{2026}", "Покинуть\u{2026}"),
+    ("Leave", "Покинуть"),
+    ("Leave this hub?", "Покинуть этот хаб?"),
+    (
+        "This computer stops syncing with your other devices",
+        "Компьютер перестанет синхронизироваться с другими вашими устройствами",
+    ),
+    ("Remove this device?", "Удалить это устройство?"),
+    (
+        "It stops syncing at once; to come back it needs a new code",
+        "Синхронизация прекратится сразу; чтобы вернуться, нужен новый код",
+    ),
+    ("Tablet", "Планшет"),
+    ("Device", "Устройство"),
+    ("A device", "Устройство"),
+    ("Invite code", "Код приглашения"),
+    ("Joined", "Подключено"),
+    ("Joining\u{2026}", "Подключаюсь\u{2026}"),
+    ("Looks for the hub on this network", "Ищет хаб в этой сети"),
+    ("Looking for the hub\u{2026}", "Ищу хаб\u{2026}"),
+    (
+        "Type the 12-letter code first",
+        "Сначала введите 12-буквенный код",
+    ),
+    (
+        "No Ondaero Hub answered on this network",
+        "В этой сети не ответил ни один Ondaero Hub",
+    ),
+    (
+        "The hub did not answer at that address",
+        "Хаб не ответил по этому адресу",
+    ),
+    (
+        "That code is wrong or has expired",
+        "Код неверный или устарел",
+    ),
+    (
+        "Too many wrong codes: wait a few minutes",
+        "Слишком много неверных кодов: подождите несколько минут",
+    ),
+    ("The other device said no", "Другое устройство отказало"),
+    ("Nobody answered in time", "Никто не ответил вовремя"),
+    ("Ondaero: a new device", "Ondaero: новое устройство"),
+    // Settings' other lines.
+    (
+        "Read with agy when the Usage page opens, at most every 30 minutes",
+        "Читается через agy при открытии страницы «Расход», не чаще раза в 30 минут",
+    ),
+    ("Automatic (Claude Code)", "Автоматически (Claude Code)"),
+    ("Automatic (Codex)", "Автоматически (Codex)"),
+    ("Automatic (Antigravity)", "Автоматически (Antigravity)"),
+    ("2 hours without a word", "2 часа без сообщений"),
+    ("30 minutes without a word", "30 минут без сообщений"),
+    ("Circle", "Круг"),
+    ("Pebble", "Галька"),
+    ("Squircle", "Сквиркл"),
+    ("Capsule", "Капсула"),
+    ("Cloud", "Облако"),
+    ("Hexagon", "Шестиугольник"),
+    ("Ghost", "Призрак"),
+    ("Cat", "Кот"),
+    ("Bunny", "Кролик"),
+    ("Bull", "Бык"),
+    ("Star", "Звезда"),
+    ("Shield", "Щит"),
+    ("Rocket", "Ракета"),
+    ("Speech bubble", "Облачко реплики"),
+    ("Light bulb", "Лампочка"),
+    ("Brain", "Мозг"),
+    ("Book", "Книга"),
+    ("Mug", "Кружка"),
+    ("Magnifier", "Лупа"),
+    ("Controller", "Геймпад"),
+    ("Witch hat", "Шляпа ведьмы"),
+    ("Paint brush", "Кисть"),
+    ("Sprout", "Росток"),
+    ("Watering can", "Лейка"),
+    (
+        "Natural: each object\u{2019}s own colours",
+        "Естественный: у каждого предмета свои цвета",
+    ),
+    ("Ink", "Чернила"),
+    ("Peach", "Персик"),
+    ("Coral", "Коралл"),
+    ("Amber", "Янтарь"),
+    ("Mint", "Мята"),
+    ("Teal", "Бирюза"),
+    ("Sky", "Небо"),
+    ("Lavender", "Лаванда"),
+    ("Rose", "Роза"),
+    ("Graphite", "Графит"),
+    ("Violet to cyan", "От фиолетового к голубому"),
+    (
+        "In PowerShell: irm https://claude.ai/install.ps1 | iex. Then run claude and sign in",
+        "В PowerShell: irm https://claude.ai/install.ps1 | iex. Затем запустите claude и войдите",
+    ),
+    (
+        "Installed on this PC. Not signed in yet? Run agy in a terminal",
+        "Установлен на этом ПК. Ещё не вошли? Запустите agy в терминале",
+    ),
+    (
+        "Get its installer at antigravity.google, then run agy and sign in with Google",
+        "Скачайте установщик на antigravity.google, затем запустите agy и войдите через Google",
+    ),
+    (
+        "Isle has no AI or account of its own: answers use your plan with that AI, and count toward it",
+        "У Isle нет своего ИИ и аккаунта: ответы идут по вашему тарифу у этого ИИ и учитываются в нём",
+    ),
+    (
+        "What you ask, and what you let it see above, goes to the AI you picked, nowhere else",
+        "Ваши вопросы и то, что вы разрешили выше, уходят только выбранному ИИ",
+    ),
+    ("Antigravity\u{2019}s terms", "Условия Antigravity"),
+    (
+        "Its terms bar third-party tools; Isle runs only the official agy, at your own risk",
+        "Его условия запрещают сторонние программы; Isle запускает только официальный agy, на ваш риск",
+    ),
+    (
+        "The shortcut and the \u{2726} in the open island. Off: Isle never asks an AI",
+        "Сочетание клавиш и \u{2726} в открытом острове. Выкл.: Isle не обращается к ИИ",
+    ),
+    (
+        "Never more than a day; then it is deleted, with the AI\u{2019}s copy",
+        "Не дольше суток; потом удаляется вместе с копией у ИИ",
+    ),
+    (
+        "Deletes it here and the AI\u{2019}s copy of it",
+        "Удаляет здесь и копию у ИИ",
+    ),
+    ("Clear\u{2026}", "Очистить\u{2026}"),
+    (
+        "The AI sees what you select; never from terminals or password managers",
+        "ИИ видит выделенное; никогда — из терминалов и менеджеров паролей",
+    ),
+    (
+        "Let the AI read your recent notifications when you ask about them",
+        "ИИ читает недавние уведомления, когда вы о них спрашиваете",
+    ),
+    (
+        "Its body, and the light it brings to the island",
+        "Его тело и свет, который он приносит на остров",
+    ),
+    (
+        "The light along the island\u{2019}s edge while the assistant is open",
+        "Свет по краю острова, пока открыт ассистент",
+    ),
+    (
+        "Once a day, on GitHub; Isle says when one is out and updates in a click",
+        "Раз в день, на GitHub; Isle сообщит о новой версии и обновится в один клик",
+    ),
+    (
+        "Copied: paste it in a new issue on Ondaero's GitHub",
+        "Скопировано: вставьте в новый issue на GitHub Ondaero",
+    ),
+    ("At the start only", "Только в начале"),
+    ("1 minute", "1 минута"),
+    ("2 minutes", "2 минуты"),
+    ("5 minutes", "5 минут"),
+    ("10 minutes", "10 минут"),
+    ("15 minutes", "15 минут"),
+    ("30 minutes", "30 минут"),
+    ("1 hour", "1 час"),
+    ("60 ms", "60 мс"),
+    ("120 ms", "120 мс"),
+    ("200 ms", "200 мс"),
+    ("300 ms", "300 мс"),
+    ("500 ms", "500 мс"),
+    ("750 ms", "750 мс"),
+    ("1 second", "1 секунда"),
+    ("2 seconds", "2 секунды"),
+    ("3 seconds", "3 секунды"),
+    ("5 seconds", "5 секунд"),
+    ("10 seconds", "10 секунд"),
+    ("30 seconds", "30 секунд"),
+    (
+        "12- or 24-hour, wherever Isle shows the time",
+        "12- или 24-часовой, везде, где Isle показывает время",
+    ),
+    ("24-hour", "24-часовой"),
+    ("12-hour", "12-часовой"),
+    (
+        "Off: a plain dark island; the open island still shows the time",
+        "Выкл.: простой тёмный остров; открытый остров всё равно показывает время",
+    ),
+    (
+        "The day beside the time on the closed island, as \u{201c}Thu 26\u{201d}",
+        "День рядом со временем на закрытом острове, например \u{201c}Чт 26\u{201d}",
+    ),
+    (
+        "While music plays, the song\u{2019}s title and artist take the clock\u{2019}s place",
+        "Пока играет музыка, название и исполнитель занимают место часов",
+    ),
+    (
+        "When its alert shows, and again as it starts",
+        "Когда показано оповещение, и ещё раз при начале",
+    ),
+    (
+        "Windows\u{2019} additional clocks, under the day\u{2019}s events; click them for more",
+        "Дополнительные часы Windows под событиями дня; нажмите, чтобы увидеть больше",
+    ),
+    (
+        "Opens the island on this page; pressed again, closes it",
+        "Открывает остров на этой странице; повторное нажатие закрывает",
+    ),
+    (
+        "Isle\u{2019}s own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
+        "Оповещения Isle ждут во время фокусировки; приложения не могут включить её в Windows",
+    ),
+    (
+        "The call\u{2019}s length, mute and a way back to it",
+        "Длительность звонка, выключение микрофона и возврат к нему",
+    ),
+    (
+        "Look up the playing song\u{2019}s lyrics on LRCLIB",
+        "Искать текст играющей песни на LRCLIB",
+    ),
+    (
+        "When LRCLIB has none; sends the song\u{2019}s title and artist to music.163.com",
+        "Если на LRCLIB нет; отправляет название и исполнителя на music.163.com",
+    ),
+    (
+        "Leave notifications to Windows\u{2019} own banners",
+        "Оставить уведомления баннерам Windows",
+    ),
+    (
+        "Read from Windows\u{2019} own notification list on this PC; nothing leaves it",
+        "Читаются из списка уведомлений Windows на этом ПК; ничего не покидает его",
+    ),
+    (
+        "Shown in the island as well: Windows\u{2019} own can\u{2019}t be hidden by apps",
+        "Показывается и в острове: собственный индикатор Windows приложения скрыть не могут",
+    ),
+    (
+        "When it turns on or off",
+        "Когда включается или выключается",
+    ),
+    (
+        "A device\u{2019}s battery low, at 20, 10 and 5%",
+        "Низкий заряд устройства: 20, 10 и 5%",
+    ),
+    (
+        "The month, the day\u{2019}s events and world clocks",
+        "Месяц, события дня и мировые часы",
+    ),
+    (
+        "Your AI plans\u{2019} limits, and warnings as one nears its end",
+        "Лимиты ваших тарифов ИИ и предупреждения, когда лимит близок",
+    ),
+    (
+        "Put the tabs back in Isle\u{2019}s own order",
+        "Вернуть вкладкам порядок Isle",
+    ),
+    (
+        "Sign in to Claude Code, Codex or Antigravity to see your plan",
+        "Войдите в Claude Code, Codex или Antigravity, чтобы увидеть свой тариф",
+    ),
+    (
+        "The Usage page and its warnings",
+        "Страница «Расход» и её предупреждения",
+    ),
+    (
+        "Not installed now: install Antigravity (agy) and its limits show again",
+        "Сейчас не установлен: установите Antigravity (agy), и лимиты появятся снова",
+    ),
+    (
+        "How the Usage page shows more than one plan",
+        "Как страница «Расход» показывает несколько тарифов",
+    ),
+    ("All, in rows", "Все, строками"),
+    ("All, side by side", "Все, рядом"),
+    (
+        "Its place on the Usage page",
+        "Его место на странице «Расход»",
+    ),
+    (
+        "An alert once a plan has used this much of its limit",
+        "Оповещение, когда тариф израсходовал столько от лимита",
+    ),
+    (
+        "A second alert, nearer the limit",
+        "Второе оповещение, ближе к лимиту",
+    ),
+    (
+        "Every app\u{2019}s time recorded so far goes; this can\u{2019}t be undone",
+        "Всё записанное время приложений удалится; это нельзя отменить",
+    ),
+    (
+        "Deleted here and from the AI\u{2019}s own history on this computer",
+        "Удаляется здесь и из собственной истории ИИ на этом компьютере",
+    ),
+    (
+        "Back to how Ondaero came, the Timer\u{2019}s lengths too; your data stays",
+        "Вернуть Ondaero как было при установке, и длительности таймера тоже; ваши данные останутся",
+    ),
+    (
+        "Type, or Ctrl+V to paste \u{2022} Enter when done",
+        "Введите или вставьте Ctrl+V \u{2022} Enter, чтобы закончить",
+    ),
+    (
+        "Press the new keys \u{2022} Esc cancels \u{2022} Backspace clears",
+        "Нажмите новые клавиши \u{2022} Esc — отмена \u{2022} Backspace — очистить",
+    ),
+    (
+        "Hold Ctrl, Alt or the Windows key with it \u{2022} Esc cancels",
+        "Удерживайте с ней Ctrl, Alt или клавишу Windows \u{2022} Esc — отмена",
+    ),
+    (
+        "Use a letter, a number, Space or F1 to F12 \u{2022} Esc cancels",
+        "Буква, цифра, пробел или F1–F12 \u{2022} Esc — отмена",
+    ),
+    (
+        "Isle uses this one already \u{2022} press another, Esc cancels",
+        "Isle уже использует это сочетание \u{2022} нажмите другое, Esc — отмена",
+    ),
+    (
+        "Another app uses this one \u{2022} press another, Esc cancels",
+        "Это сочетание занято другим приложением \u{2022} нажмите другое, Esc — отмена",
+    ),
+    ("Press keys\u{2026}", "Нажмите клавиши\u{2026}"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Language;
+
+    #[test]
+    fn the_language_is_the_one_chosen_or_windows_own() {
+        let asked = std::cell::Cell::new(0);
+        let asked = &asked;
+        let system = |russian: bool| {
+            move || {
+                asked.set(asked.get() + 1);
+                russian
+            }
+        };
+        assert!(!russian(code(Language::English), system(true)));
+        assert!(russian(code(Language::Russian), system(false)));
+        // Windows' language is asked only for System.
+        assert_eq!(asked.get(), 0);
+        assert!(russian(code(Language::System), system(true)));
+        assert!(!russian(code(Language::System), system(false)));
+        assert_eq!(asked.get(), 2);
+        // System is the default, in a settings file without it too.
+        assert_eq!(Language::default(), Language::System);
+    }
+
+    #[test]
+    fn each_line_has_one_translation_and_english_is_the_base() {
+        // Each table on its own: a date's word may be a whole line too ("Monday" alone, in another case).
+        for table in [LINES, STARTS, DATE_WORDS] {
+            let mut seen = std::collections::HashSet::new();
+            for (english, _) in table {
+                assert!(seen.insert(*english), "\"{english}\" twice");
+            }
+        }
+        for (english, russian) in LINES.iter().chain(STARTS).chain(DATE_WORDS) {
+            assert!(!russian.is_empty(), "\"{english}\" has no Russian");
+            assert!(
+                !english
+                    .chars()
+                    .any(|c| ('\u{400}'..='\u{4ff}').contains(&c)),
+                "\"{english}\" is not English"
+            );
+        }
+    }
+
+    #[test]
+    fn the_settings_language_lines_are_translated() {
+        for words in [
+            "Language",
+            "System",
+            "System follows Windows\u{2019} display language",
+            "Leave this hub",
+            "Leave\u{2026}",
+            "Remove\u{2026}",
+            "Leave this hub?",
+            "Remove this device?",
+            "Your hub",
+            "Add a device",
+            "Settings",
+            "Tasks",
+            "Settings\u{2026}",
+            "Tasks\u{2026}",
+            "Quit Ondaero",
+            "Rename list",
+            "Delete list\u{2026}",
+            "Undo",
+        ] {
+            assert!(lines().contains_key(words), "\"{words}\" has no Russian");
+        }
+    }
+}

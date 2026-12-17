@@ -454,7 +454,7 @@ impl super::App {
     pub(super) fn reply_open(&mut self, key: String, who: String, said: String) {
         use super::pages::reply::Message;
         let who = if who.is_empty() {
-            "Телефон".to_owned()
+            super::ru::tr("Phone").into_owned()
         } else {
             who
         };

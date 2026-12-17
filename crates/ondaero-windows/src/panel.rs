@@ -784,15 +784,15 @@ fn clipboard(settings: &Settings) -> Vec<Group> {
     ]
 }
 
-/// The About page's groups: where updating stands and the switch to look (prefs.js's `updateRows`), the bug
-/// report, and the reset.
-/// The Language row's choices, each in its own words.
+/// The Language row's choices: System (as Windows' display language) first, then each language in its own words.
 const LANGUAGES: [&str; 3] = [
-    "As Windows",
+    "System",
     "English",
     "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}",
 ];
 
+/// The About page's groups: the language, where updating stands and the switch to look (prefs.js's `updateRows`),
+/// the bug report, and the reset.
 fn about(settings: &Settings) -> Vec<Group> {
     let notes = notes();
     let (title, subtitle, button) = crate::updating::update_row(
@@ -807,7 +807,7 @@ fn about(settings: &Settings) -> Vec<Group> {
             rows: vec![Row {
                 key: Key::Language,
                 title: "Language",
-                subtitle: "As Windows' display language, or your choice",
+                subtitle: "System follows Windows\u{2019} display language",
                 control: Control::Choice(&LANGUAGES),
             }],
         },

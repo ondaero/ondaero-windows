@@ -1489,7 +1489,11 @@ fn draw_sending(cx: &Cx, view: Rect, sending: &Sending) {
     );
     disc_button(cx, close, "isle-close-symbolic", 1.0);
     cx.target(close, Action::Shelf(Ask::SendCancel));
-    let title = format!("Отправить «{}»", sending.name);
+    let title = format!(
+        "{} \u{201C}{}\u{201D}",
+        super::super::ru::tr("Send"),
+        sending.name
+    );
     let title = cx.fitted(&title, Style::RowTitle, view.w - cx.px(90.0));
     let pill_h = cx.px(34.0);
     let gap = cx.px(12.0);
@@ -1505,8 +1509,7 @@ fn draw_sending(cx: &Cx, view: Rect, sending: &Sending) {
     }
     let row_y = top + title_h + gap;
     if sending.peers.is_empty() {
-        if let Some(words) = cx.line("Других устройств сейчас нет в сети", Style::RowBody)
-        {
+        if let Some(words) = cx.line("No other devices are online now", Style::RowBody) {
             let _ = words.draw(
                 cx.context,
                 view.x + (view.w - words.width) / 2.0,

@@ -39,7 +39,7 @@ impl Default for ReplyPage {
     fn default() -> Self {
         Self {
             to: None,
-            field: Field::new("Сообщение", 2000),
+            field: Field::new("Message", 2000),
         }
     }
 }

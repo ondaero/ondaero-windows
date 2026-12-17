@@ -126,7 +126,7 @@ impl Kind {
             Kind::Devices => "Devices",
             Kind::Usage => "Usage",
             Kind::Mixer => "Mixer",
-            Kind::Reply => "Ответ",
+            Kind::Reply => "Reply",
         }
     }
 }

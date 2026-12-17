@@ -718,7 +718,7 @@ impl App {
                     .names
                     .get(&sender)
                     .cloned()
-                    .unwrap_or_else(|| "другого устройства".to_owned());
+                    .unwrap_or_else(|| super::ru::tr("another device").into_owned());
                 self.sync_command(&name, &message["args"], &from);
             }
             "join_request" => super::joining::ask(message.clone()),
@@ -1015,9 +1015,9 @@ impl App {
             id: "sent".into(),
             lead: super::alert::Lead::Icon("isle-phone-symbolic"),
             title: if link {
-                "Ссылка отправлена на телефон"
+                "Link sent to the phone"
             } else {
-                "Текст отправлен на телефон"
+                "Text sent to the phone"
             }
             .into(),
             subtitle: words.chars().take(80).collect(),
@@ -1129,15 +1129,15 @@ impl App {
     /// The song another device plays, as the island shows it, while nothing plays here: its artist says where.
     pub(super) fn remote_playing(&self) -> Option<(String, crate::media::Playing)> {
         let (device, remote) = sums::remote_on_show(&self.sync.media, &self.sync.me)?;
-        let place = self
-            .sync
-            .names
-            .get(device)
-            .map_or("другом устройстве", String::as_str);
+        // Where it plays: "on Laptop", or "on another device" for one without a name.
+        let place = match self.sync.names.get(device) {
+            Some(name) => format!("{} {name}", super::ru::tr("on")),
+            None => super::ru::tr("on another device").into_owned(),
+        };
         let artist = if remote.artist.is_empty() {
-            format!("на {place}")
+            place
         } else {
-            format!("{} · на {place}", remote.artist)
+            format!("{} \u{b7} {place}", remote.artist)
         };
         let late = if remote.playing {
             (self.sync.now_ms() - remote.at_ms).max(0) as f64
@@ -1210,7 +1210,10 @@ impl App {
                     key: "phone-file",
                     id: "clip".into(),
                     lead: super::alert::Lead::Icon("isle-phone-symbolic"),
-                    title: format!("Текст от «{from}» — в буфере обмена"),
+                    title: format!(
+                        "{} \u{201C}{from}\u{201D}",
+                        super::ru::tr("On the clipboard: text from")
+                    ),
                     subtitle: words.chars().take(80).collect(),
                     millis: 4000,
                     ..Default::default()

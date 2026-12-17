@@ -146,52 +146,39 @@ pub fn menu(
                     let _ = DestroyMenu(menu);
                 })
             };
-            let item = |menu: HMENU, id: u32, text: PCWSTR, checked: bool| {
+            // Each line in the language chosen now (the menu is made anew each time, so a switch shows at once).
+            let words = |text: &str| windows::core::HSTRING::from(super::ru::tr(text).as_ref());
+            let item = |menu: HMENU, id: u32, text: &str, checked: bool| {
                 let _ = AppendMenuW(
                     menu,
                     MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED },
                     id as usize,
-                    text,
+                    &words(text),
                 );
             };
-            item(menu, 1, w!("Open Ondaero"), false);
-            item(menu, 2, w!("Settings\u{2026}"), false);
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                4,
-                &windows::core::HSTRING::from(super::ru::tr("Tasks\u{2026}").as_ref()),
-            );
+            item(menu, 1, "Open Ondaero", false);
+            item(menu, 2, "Settings\u{2026}", false);
+            item(menu, 4, "Tasks\u{2026}", false);
             if let Some(version) = update {
-                let _ = AppendMenuW(
-                    menu,
-                    MF_STRING,
-                    3,
-                    &windows::core::HSTRING::from(format!("Update to Isle {version}")),
-                );
+                item(menu, 3, &format!("Update to Isle {version}"), false);
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let look = submenu().ok()?;
-            item(look, 10, w!("Black"), settings.look == Look::Black);
-            item(look, 11, w!("Glass"), settings.look == Look::Glass);
-            let _ = AppendMenuW(menu, MF_POPUP, look.0 as usize, w!("Island"));
+            item(look, 10, "Black", settings.look == Look::Black);
+            item(look, 11, "Glass", settings.look == Look::Glass);
+            let _ = AppendMenuW(menu, MF_POPUP, look.0 as usize, &words("Island"));
             let shape = submenu().ok()?;
-            item(shape, 20, w!("Notch"), settings.shape == Shape::Notch);
-            item(shape, 21, w!("Pill"), settings.shape == Shape::Pill);
-            let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, w!("Shape"));
+            item(shape, 20, "Notch", settings.shape == Shape::Notch);
+            item(shape, 21, "Pill", settings.shape == Shape::Pill);
+            let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, &words("Shape"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            item(menu, 40, w!("Open on hover"), settings.open_on_hover);
-            item(
-                menu,
-                41,
-                w!("Hide in full screen"),
-                settings.hide_in_fullscreen,
-            );
-            item(menu, 42, w!("Start with Windows"), starts_with_windows);
+            item(menu, 40, "Open on hover", settings.open_on_hover);
+            item(menu, 41, "Hide in full screen", settings.hide_in_fullscreen);
+            item(menu, 42, "Start with Windows", starts_with_windows);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            item(menu, 50, w!("Отправить буфер обмена на телефон"), false);
+            item(menu, 50, "Send the clipboard to the phone", false);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            item(menu, 99, w!("Quit Ondaero"), false);
+            item(menu, 99, "Quit Ondaero", false);
             let at = at.unwrap_or_else(|| {
                 let mut at = POINT::default();
                 let _ = GetCursorPos(&mut at);

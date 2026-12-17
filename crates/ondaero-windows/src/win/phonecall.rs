@@ -286,7 +286,7 @@ fn app_of(package: &str) -> &'static str {
         "com.microsoft.teams" => "Teams",
         "com.facebook.orca" => "Messenger",
         "com.instagram.android" => "Instagram",
-        _ => "Телефон",
+        _ => "Phone",
     }
 }
 
@@ -370,7 +370,7 @@ impl App {
                         continue;
                     }
                     let app = if app.is_empty() {
-                        "Телефон".to_owned()
+                        super::ru::tr("Phone").into_owned()
                     } else {
                         app
                     };
@@ -393,7 +393,7 @@ impl App {
                     };
                     // A chat's message can be answered from here (Isle Phone types it into the chat's own reply).
                     let action = (reply && !key.is_empty())
-                        .then(|| ("Ответить", Action::PhoneReply(key, title.clone(), said)));
+                        .then(|| ("Reply", Action::PhoneReply(key, title.clone(), said)));
                     self.post(Alert {
                         key: NOTE_KEY,
                         id: format!("pushed-{subtitle}"),
@@ -412,7 +412,7 @@ impl App {
                     number,
                 } => {
                     let app = if app.is_empty() {
-                        "Телефон".to_owned()
+                        super::ru::tr("Phone").into_owned()
                     } else {
                         app
                     };
@@ -422,7 +422,7 @@ impl App {
                         name
                     };
                     let who = if who.is_empty() {
-                        "Неизвестный номер".to_owned()
+                        super::ru::tr("Unknown number").into_owned()
                     } else {
                         who
                     };
@@ -443,7 +443,7 @@ impl App {
                                 id: format!("pushed-missed-{who}"),
                                 lead: Lead::Icon("isle-phone-symbolic"),
                                 title: who,
-                                subtitle: format!("{app}: пропущенный звонок"),
+                                subtitle: format!("{app}: {}", super::ru::tr("missed call")),
                                 tone: Some([1.0, 0.27, 0.23]),
                                 millis: 8000,
                                 ..Default::default()
@@ -460,7 +460,7 @@ impl App {
     fn show_call(&mut self, id: String, app: &str, who: String, text: String) {
         let video = text.to_lowercase().contains("видео") || text.to_lowercase().contains("video");
         let subtitle = if text.is_empty() {
-            format!("{app}: звонок")
+            format!("{app}: {}", super::ru::tr("call"))
         } else {
             format!("{app}: {text}")
         };
@@ -482,10 +482,10 @@ impl App {
                 buttons: vec![
                     super::decision::Button {
                         primary: true,
-                        ..super::decision::Button::new("Принять", Action::PhoneAnswer)
+                        ..super::decision::Button::new("Answer", Action::PhoneAnswer)
                     },
-                    super::decision::Button::new("Без звука", Action::PhoneSilence),
-                    super::decision::Button::new("Отклонить", Action::PhoneReject),
+                    super::decision::Button::new("Silence", Action::PhoneSilence),
+                    super::decision::Button::new("Decline", Action::PhoneReject),
                 ],
                 ..Default::default()
             })),
@@ -539,7 +539,11 @@ impl App {
                         id: call.key,
                         lead: Lead::Icon("isle-phone-symbolic"),
                         title: call.name,
-                        subtitle: format!("{}: пропущенный звонок", call.app),
+                        subtitle: format!(
+                            "{}: {}",
+                            super::ru::tr(call.app),
+                            super::ru::tr("missed call")
+                        ),
                         tone: Some([1.0, 0.27, 0.23]),
                         millis: 8000,
                         ..Default::default()
@@ -553,9 +557,9 @@ impl App {
             let video = call.text.to_lowercase().contains("видео")
                 || call.text.to_lowercase().contains("video");
             let subtitle = if call.text.is_empty() {
-                format!("{}: звонок", call.app)
+                format!("{}: {}", super::ru::tr(call.app), super::ru::tr("call"))
             } else {
-                format!("{}: {}", call.app, call.text)
+                format!("{}: {}", super::ru::tr(call.app), call.text)
             };
             self.post(Alert {
                 key: KEY,
@@ -601,7 +605,7 @@ mod tests {
         assert_eq!(calls[0].name, "Иван Петров");
         assert_eq!(calls[0].text, "Входящий видеозвонок");
         assert!(!calls[0].missed);
-        assert_eq!(calls[1].app, "Телефон");
+        assert_eq!(calls[1].app, "Phone");
         assert_eq!(calls[1].name, "Мама");
         assert!(calls[1].missed);
     }

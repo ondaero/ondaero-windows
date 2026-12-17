@@ -540,6 +540,11 @@ impl SettingsWindow {
         f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
     }
 
+    /// The lines laid out so far let go (the language changed: they are made again in the new one).
+    pub fn forget_texts(&self) {
+        self.texts.trim();
+    }
+
     /// The section on show.
     pub fn section(&self) -> Section {
         SECTIONS[self.section.min(SECTIONS.len() - 1)]
