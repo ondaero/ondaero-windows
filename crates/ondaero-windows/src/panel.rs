@@ -193,6 +193,7 @@ pub enum Key {
     /// list, and leaving the hub.
     JoinCode,
     JoinAddress,
+    ContinueLocal,
     Join,
     HubState,
     HubMailStatus,
@@ -946,13 +947,19 @@ pub fn hub_note() -> HubNote {
 fn devices_groups(note: &HubNote) -> Vec<Group> {
     let Some(hub) = &note.hub else {
         return vec![Group {
-            title: "Join your devices",
+            title: "Connect to your Hub",
             rows: vec![
                 Row {
                     key: Key::JoinCode,
                     title: "Invite code",
-                    subtitle: "Shown by a device already with your hub",
+                    subtitle: "Get the code from a device already paired with this Hub",
                     control: Control::Field("ABCD-EFGH-JKLM"),
+                },
+                Row {
+                    key: Key::JoinAddress,
+                    title: "Self-hosted Hub address",
+                    subtitle: "Use a host, host:port, or HTTPS address. Leave blank for local discovery.",
+                    control: Control::Field("hub.example.net:47801"),
                 },
                 Row {
                     key: Key::Join,
@@ -969,10 +976,14 @@ fn devices_groups(note: &HubNote) -> Vec<Group> {
                     },
                 },
                 Row {
-                    key: Key::JoinAddress,
-                    title: "Hub address (advanced)",
-                    subtitle: "Only if the hub is not found by itself",
-                    control: Control::Field("192.168.1.2"),
+                    key: Key::ContinueLocal,
+                    title: "Continue without a Hub",
+                    subtitle: "Local tools remain available. Hub synchronization is off.",
+                    control: if note.busy {
+                        Control::Note
+                    } else {
+                        Control::Button("Continue")
+                    },
                 },
             ],
         }];
@@ -2069,6 +2080,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::Update
         | Key::BugReport
         | Key::Join
+        | Key::ContinueLocal
         | Key::HubState
         | Key::HubMailStatus
         | Key::Invite

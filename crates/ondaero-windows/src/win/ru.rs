@@ -287,6 +287,29 @@ const LINES: &[(&str, &str)] = &[
         "Connection lost. Check Hub chat before sending again.",
         "Связь потеряна. Проверьте историю чата перед повтором.",
     ),
+    ("Connect to your Hub", "Подключиться к своему хабу"),
+    (
+        "Get the code from a device already paired with this Hub",
+        "Возьмите код на устройстве, которое уже подключено к этому хабу",
+    ),
+    ("Self-hosted Hub address", "Адрес своего хаба"),
+    (
+        "Use a host, host:port, or HTTPS address. Leave blank for local discovery.",
+        "Введите имя, имя:порт или адрес HTTPS. Пустое поле запускает поиск в локальной сети.",
+    ),
+    ("Continue without a Hub", "Продолжить без хаба"),
+    (
+        "Local tools remain available. Hub synchronization is off.",
+        "Локальные инструменты доступны. Синхронизация с хабом выключена.",
+    ),
+    (
+        "Enter a TLS hub host, host:port or HTTPS origin",
+        "Введите адрес хаба: имя, имя:порт или URL HTTPS.",
+    ),
+    (
+        "This computer already has a hub configuration; it was not changed",
+        "На этом компьютере уже настроен хаб. Настройки не изменены.",
+    ),
     ("New workspace", "Новое пространство"),
     (
         "Workspace name, then Enter",

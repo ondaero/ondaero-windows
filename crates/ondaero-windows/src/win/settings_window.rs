@@ -375,6 +375,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::BugReport => symbolic("isle-text"),
         Key::JoinCode | Key::InviteCode => symbolic("isle-link"),
         Key::JoinAddress | Key::HubState => symbolic("isle-wifi-symbolic"),
+        Key::ContinueLocal => symbolic("isle-laptop-symbolic"),
         Key::HubMailStatus => symbolic("isle-link"),
         Key::Join | Key::Invite => symbolic("isle-plus-symbolic"),
         Key::InviteQr => symbolic("isle-smartphone-symbolic"),

@@ -24,10 +24,13 @@ pub const DISCOVERY_PORT: u16 = 47802;
 
 /// Join requests already being asked about, so the same one is asked once.
 static ASKING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+static JOINING: Mutex<()> = Mutex::new(());
 
 /// What went wrong joining, in words for the settings page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
+    BadAddress,
+    AlreadyPaired,
     NotFound,
     NotReached,
     WrongCode,
@@ -39,6 +42,10 @@ pub enum Problem {
 impl Problem {
     pub fn words(&self) -> &'static str {
         match self {
+            Self::BadAddress => "Enter a TLS hub host, host:port or HTTPS origin",
+            Self::AlreadyPaired => {
+                "This computer already has a hub configuration; it was not changed"
+            }
             Self::NotFound => "No Ondaero Hub answered on this network",
             Self::NotReached => "The hub did not answer at that address",
             Self::WrongCode => "That code is wrong or has expired",
@@ -85,6 +92,78 @@ pub fn discover(wait: Duration) -> Vec<(String, Value)> {
     found
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Endpoint {
+    host: String,
+    port: u16,
+}
+
+fn explicit_endpoint(text: &str) -> Option<Endpoint> {
+    let input = text.trim();
+    let (origin, default_port) = match input.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (rest, 443),
+        Some(_) => return None,
+        None => (input, line::PORT),
+    };
+    let origin = origin.strip_suffix('/').unwrap_or(origin);
+    if origin.is_empty()
+        || origin.contains(['/', '?', '#', '@', '%'])
+        || origin.as_bytes().contains(&0x5c)
+        || origin
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    let port_of = |value: &str| {
+        if value.is_empty() || !value.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        value.parse::<u16>().ok().filter(|port| *port != 0)
+    };
+    let (host, port) = if let Some(raw) = origin.strip_prefix('[') {
+        let (ip, tail) = raw.split_once(']')?;
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = if tail.is_empty() {
+            default_port
+        } else {
+            port_of(tail.strip_prefix(':')?)?
+        };
+        (ip, port)
+    } else if origin.parse::<std::net::Ipv6Addr>().is_ok() && default_port == line::PORT {
+        (origin, default_port)
+    } else {
+        let (host, port) = if let Some((host, tail)) = origin.rsplit_once(':') {
+            (host, port_of(tail)?)
+        } else {
+            (origin, default_port)
+        };
+        let dns = host.strip_suffix('.').unwrap_or(host);
+        if dns.len() > 253
+            || !dns.split('.').all(|part| {
+                !part.is_empty()
+                    && part.len() <= 63
+                    && !part.starts_with('-')
+                    && !part.ends_with('-')
+                    && part
+                        .bytes()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+            })
+        {
+            return None;
+        }
+        (host, port)
+    };
+    Some(Endpoint {
+        host: host.to_ascii_lowercase(),
+        port,
+    })
+}
+
+fn installed_pairing_exists(dir: &Path) -> bool {
+    dir.join("hub.json").exists() || dir.join("hub.txt").exists() || secret::present(dir)
+}
+
 /// This computer joins the hub at `host` (or the first found on the network) with an invite `code`; `check` is told
 /// the number to compare with the device that answers. Kept in `hub.json` and the protected token once let in.
 pub fn join(
@@ -93,19 +172,29 @@ pub fn join(
     host: Option<&str>,
     check: &dyn Fn(&str),
 ) -> Result<Hub, Problem> {
-    let hosts: Vec<String> = match host.and_then(line::host_of) {
-        Some(host) => vec![host],
+    let _serial = JOINING.lock().map_err(|_| Problem::NotReached)?;
+    if installed_pairing_exists(dir) {
+        return Err(Problem::AlreadyPaired);
+    }
+    let targets: Vec<Endpoint> = match host {
+        Some(host) => vec![explicit_endpoint(host).ok_or(Problem::BadAddress)?],
         None => {
             let found = discover(Duration::from_secs(2));
             if found.is_empty() {
                 return Err(Problem::NotFound);
             }
-            found.into_iter().map(|(host, _)| host).collect()
+            found
+                .into_iter()
+                .map(|(host, _)| Endpoint {
+                    host,
+                    port: line::PORT,
+                })
+                .collect()
         }
     };
     let mut last = Problem::NotReached;
-    for host in hosts {
-        match join_at(dir, code, &host, line::PORT, check) {
+    for Endpoint { host, port } in targets {
+        match join_at(dir, code, &host, port, check) {
             Ok(hub) => return Ok(hub),
             Err(Problem::NotReached) => {}
             Err(problem) => last = problem,
@@ -200,7 +289,29 @@ fn join_at(
                         .unwrap_or("member")
                         .to_owned(),
                 };
-                if !secret::keep(dir, token) || hub.save(dir).is_err() {
+                // Check the issued token on the same pinned TLS endpoint before making any local change.
+                let (verified, _) = line::request(
+                    host,
+                    port,
+                    &pin,
+                    "GET",
+                    "/v1/devices",
+                    Some(token),
+                    None,
+                    Duration::from_secs(5),
+                )
+                .map_err(|_| Problem::NotReached)?;
+                if verified != 200 {
+                    return Err(Problem::NotReached);
+                }
+                if installed_pairing_exists(dir) {
+                    return Err(Problem::AlreadyPaired);
+                }
+                if !secret::keep_new(dir, token) {
+                    return Err(Problem::NotReached);
+                }
+                if hub.save_new(dir).is_err() {
+                    secret::forget_new(dir);
                     return Err(Problem::NotReached);
                 }
                 return Ok(hub);
@@ -335,3 +446,74 @@ pub fn ask(request: Value) {
 /// Another owner answered (`join_done`). The question already open stays until closed; its answer then finds the
 /// request gone, which the hub refuses harmlessly.
 pub fn answered(_id: &str) {}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_hub_endpoint_preserves_port_and_rejects_ambiguous_urls() {
+        assert_eq!(
+            explicit_endpoint("my-hub.example").unwrap().port,
+            line::PORT
+        );
+        assert_eq!(
+            explicit_endpoint("https://my-hub.example/").unwrap().port,
+            443
+        );
+        let custom = explicit_endpoint("https://[2001:db8::1]:8443/").unwrap();
+        assert_eq!((custom.host.as_str(), custom.port), ("2001:db8::1", 8443));
+        assert_eq!(explicit_endpoint("localhost:14780").unwrap().port, 14780);
+        for invalid in [
+            "",
+            "http://example.test",
+            "https://user@example.test",
+            "hub.test:0",
+            "hub.test:65536",
+            "hub.test/path",
+            "hub.test?x",
+            "https://[::1]junk",
+            "example .test",
+            "https://server.test#id",
+            "-invalid.test",
+            "bad..example",
+            "hub.test:+3",
+        ] {
+            assert!(explicit_endpoint(invalid).is_none(), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn existing_configuration_is_untouched_before_any_pairing_attempt() {
+        let dir =
+            std::env::temp_dir().join(format!("ondaero-paired-fixture-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("hub.json");
+        let original = b"fixture: previously saved pairing";
+        std::fs::write(&file, original).unwrap();
+        assert_eq!(
+            join(&dir, "not-used", Some("example.test:8443"), &|_| {}),
+            Err(Problem::AlreadyPaired)
+        );
+        let new_hub = Hub {
+            hosts: vec!["candidate.test".into()],
+            ..Hub::default()
+        };
+        assert_eq!(
+            new_hub.save_new(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_explicit_address_never_falls_back_to_lan() {
+        let dir = std::env::temp_dir().join(format!("ondaero-no-pairing-{}", std::process::id()));
+        assert_eq!(
+            join(&dir, "not-used", Some("https://bad.test/path"), &|_| {}),
+            Err(Problem::BadAddress)
+        );
+    }
+}

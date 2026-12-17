@@ -85,6 +85,30 @@ pub fn keep(dir: &Path, token: &str) -> bool {
     protect(token.as_bytes()).is_some_and(|sealed| std::fs::write(dir.join(FILE), sealed).is_ok())
 }
 
+/// Test for existing credentials without decrypting or migrating them.
+pub fn present(dir: &Path) -> bool {
+    dir.join(FILE).exists() || dir.join(PLAIN).exists()
+}
+
+/// A fresh pairing never overwrites an existing protected token.
+pub fn keep_new(dir: &Path, token: &str) -> bool {
+    use std::io::Write;
+    let Some(sealed) = protect(token.as_bytes()) else { return false; };
+    let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(FILE)) else {
+        return false;
+    };
+    if file.write_all(&sealed).and_then(|_| file.sync_all()).is_err() {
+        drop(file);
+        forget_new(dir);
+        return false;
+    }
+    true
+}
+
+pub fn forget_new(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(FILE));
+}
+
 pub fn forget(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(FILE));
     let _ = std::fs::remove_file(dir.join(PLAIN));

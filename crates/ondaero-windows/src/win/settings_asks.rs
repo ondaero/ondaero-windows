@@ -34,6 +34,9 @@ pub(super) fn press(key: Key) {
             with_app(App::settings_update);
         }
         Key::Join => join(),
+        Key::ContinueLocal if !panel::hub_note().busy => {
+            with_app(App::close_main);
+        }
         Key::Invite => invite(),
         Key::HubDevice(place) => {
             if let Some(device) = panel::hub_note().devices.get(place).cloned() {
