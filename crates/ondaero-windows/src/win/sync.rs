@@ -177,6 +177,11 @@ fn tell_island(message: Value) {
     }
 }
 
+/// A message for the app from a thread of its own, taken as if from the hub.
+pub(super) fn tell(message: Value) {
+    tell_island(message);
+}
+
 /// To the server, once the line is up (kept until then).
 pub(super) fn send(message: &Value) {
     if let Ok(outbox) = OUTBOX.lock()
@@ -485,7 +490,7 @@ fn session(
 }
 
 /// A file to or from the hub, at the first of its hosts that answers.
-fn with_hub<T>(
+pub(super) fn with_hub<T>(
     dir: &Path,
     work: impl Fn(&str, u16, &std::sync::Arc<Pin>, &str) -> Option<T>,
 ) -> Option<T> {
@@ -565,6 +570,8 @@ impl App {
     }
 
     fn sync_one_message(&mut self, message: &Value) {
+        // The Tasks window's planner hears all of it first (spaces, lists, tasks, comments).
+        self.tasks_heard(message);
         let text = |key: &str| {
             message
                 .get(key)

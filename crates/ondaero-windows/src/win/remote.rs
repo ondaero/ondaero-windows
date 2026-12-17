@@ -133,21 +133,42 @@ pub fn download(
     name: &str,
     progress: &dyn Fn(u64, u64),
 ) -> Option<PathBuf> {
-    if id.is_empty()
-        || !id
+    let folder = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Downloads");
+    fetch(host, port, pin, token, "files", id, &folder, name, progress)
+}
+
+/// Whether `id` is one the hub gives (nothing that could leave its path).
+fn plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+}
+
+/// `/v1/<kind>/<id>` fetched from the hub into `folder` as `name` (a free name made from it); where it went.
+#[allow(clippy::too_many_arguments)] // suppress-ok: the line's four parts, what to fetch, and where it goes
+pub fn fetch(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    kind: &str,
+    id: &str,
+    folder: &Path,
+    name: &str,
+    progress: &dyn Fn(u64, u64),
+) -> Option<PathBuf> {
+    if !plain_id(id) {
         return None;
     }
-    let folder = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Downloads");
+    let _ = std::fs::create_dir_all(folder);
     let mut stream = line::open(host, port, pin, Duration::from_secs(5)).ok()?;
     stream
         .sock
         .set_read_timeout(Some(Duration::from_secs(60)))
         .ok()?;
     let request = format!(
-        "GET /v1/files/{id} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
+        "GET /v1/{kind}/{id} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
         line::authority(host, port)
     );
     stream.write_all(request.as_bytes()).ok()?;
@@ -169,7 +190,7 @@ pub fn download(
             .eq_ignore_ascii_case("content-length")
             .then(|| value.trim().parse().ok())?
     });
-    let path = free_path(&folder, &safe_name(name));
+    let path = free_path(folder, &safe_name(name));
     let mut file = std::fs::File::create(&path).ok()?;
     // Up to its length, or with none up to the end (the hub's TLS may end without its goodbye); how far, as it goes.
     let size = length.unwrap_or(0);
@@ -208,6 +229,41 @@ pub fn download(
     Some(path)
 }
 
+/// A file fetched for the person: opened if it is a document, picture or sound; anything else (a program, a
+/// script) only shown in its folder, never run.
+pub fn reveal(path: &Path) {
+    const OPENED: [&str; 22] = [
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "pdf", "txt", "md", "csv", "doc",
+        "docx", "xls", "xlsx", "ppt", "pptx", "odt", "mp3", "m4a", "wav", "mp4",
+    ];
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    unsafe {
+        if OPENED.contains(&extension.as_str()) {
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(path.as_os_str()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        } else {
+            let select = format!("/select,\"{}\"", path.display());
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                w!("explorer.exe"),
+                &HSTRING::from(select),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+
 /// The Zone.Identifier stream Windows reads to warn before running what came from elsewhere (zone 3, the internet's).
 fn mark_of_the_web(path: &Path) {
     let mut stream = path.as_os_str().to_owned();
@@ -224,54 +280,159 @@ pub fn upload(
     path: &Path,
     progress: &dyn Fn(u64, u64),
 ) -> Option<(String, String, u64)> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let size = file.metadata().ok()?.len();
+    let body = put(host, port, pin, token, "/v1/files", path, progress).ok()?;
     let name = path.file_name()?.to_string_lossy().into_owned();
+    Some((
+        body["id"].as_str()?.to_owned(),
+        body["name"].as_str().unwrap_or(&name).to_owned(),
+        body["size"].as_u64().unwrap_or(0),
+    ))
+}
+
+/// A file put on a task (`POST /v1/tasks/<task>/attachments`): the attachment, or the hub's status if it said no
+/// (0 if it was not reached).
+pub fn attach(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    task: &str,
+    path: &Path,
+) -> Result<serde_json::Value, u16> {
+    if !plain_id(task) {
+        return Err(0);
+    }
+    put(
+        host,
+        port,
+        pin,
+        token,
+        &format!("/v1/tasks/{task}/attachments"),
+        path,
+        &|_, _| {},
+    )
+}
+
+/// A task's file taken off it (`DELETE /v1/attachments/<id>`): whether the hub did.
+pub fn detach(host: &str, port: u16, pin: &Arc<Pin>, token: &str, id: &str) -> Option<bool> {
+    if !plain_id(id) {
+        return Some(false);
+    }
     let mut stream = line::open(host, port, pin, Duration::from_secs(5)).ok()?;
     stream
         .sock
-        .set_read_timeout(Some(Duration::from_secs(120)))
-        .ok()?;
-    stream
-        .sock
-        .set_write_timeout(Some(Duration::from_secs(120)))
+        .set_read_timeout(Some(Duration::from_secs(30)))
         .ok()?;
     let request = format!(
-        "POST /v1/files?name={} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
-         Content-Type: application/octet-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n",
-        query_escaped(&name),
+        "DELETE /v1/attachments/{id} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Length: 0\r\nConnection: close\r\n\r\n",
         line::authority(host, port)
     );
     stream.write_all(request.as_bytes()).ok()?;
-    let mut chunk = vec![0u8; 64 * 1024];
-    let mut sent = 0u64;
-    progress(0, size);
-    loop {
-        let read = file.read(&mut chunk).ok()?;
-        if read == 0 {
-            break;
-        }
-        stream.write_all(&chunk[..read]).ok()?;
-        sent += read as u64;
-        progress(sent, size);
-    }
-    stream.flush().ok()?;
     let mut answer = Vec::new();
     match stream.read_to_end(&mut answer) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof && !answer.is_empty() => {}
         Err(_) => return None,
     }
-    let answer = String::from_utf8_lossy(&answer);
-    if !answer.starts_with("HTTP/1.1 200") && !answer.starts_with("HTTP/1.0 200") {
-        return None;
+    Some(answer.starts_with(b"HTTP/1.1 2") || answer.starts_with(b"HTTP/1.0 2"))
+}
+
+/// `path` put on the hub at `at` (with this computer's token): the hub's answer, or its status if it said no (0: not
+/// reached).
+fn put(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    at: &str,
+    path: &Path,
+    progress: &dyn Fn(u64, u64),
+) -> Result<serde_json::Value, u16> {
+    let reached = |_| 0u16;
+    let mut file = std::fs::File::open(path).map_err(reached)?;
+    let size = file.metadata().map_err(reached)?.len();
+    let name = path.file_name().ok_or(0u16)?.to_string_lossy().into_owned();
+    let mime = mime_of(&name);
+    let mut stream = line::open(host, port, pin, Duration::from_secs(5)).map_err(|_| 0u16)?;
+    stream
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(120)))
+        .map_err(reached)?;
+    stream
+        .sock
+        .set_write_timeout(Some(Duration::from_secs(120)))
+        .map_err(reached)?;
+    let request = format!(
+        "POST {at}?name={} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Type: {mime}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n",
+        query_escaped(&name),
+        line::authority(host, port)
+    );
+    stream.write_all(request.as_bytes()).map_err(reached)?;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut sent = 0u64;
+    progress(0, size);
+    loop {
+        let read = file.read(&mut chunk).map_err(reached)?;
+        if read == 0 {
+            break;
+        }
+        if stream.write_all(&chunk[..read]).is_err() {
+            // The hub may say no (too big) and close before all of it went: its answer is still read.
+            break;
+        }
+        sent += read as u64;
+        progress(sent, size);
     }
-    let body: serde_json::Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1)?).ok()?;
-    Some((
-        body["id"].as_str()?.to_owned(),
-        body["name"].as_str().unwrap_or(&name).to_owned(),
-        size,
-    ))
+    let _ = stream.flush();
+    let mut answer = Vec::new();
+    match stream.read_to_end(&mut answer) {
+        Ok(_) => {}
+        Err(_) if !answer.is_empty() => {}
+        Err(_) => return Err(0),
+    }
+    let answer = String::from_utf8_lossy(&answer);
+    let status: u16 = answer
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(0);
+    if !(200..300).contains(&status) {
+        return Err(status);
+    }
+    answer
+        .split("\r\n\r\n")
+        .nth(1)
+        .and_then(|body| serde_json::from_str(body).ok())
+        .ok_or(status)
+}
+
+/// A file's type by its name, as the hub keeps and gives it back.
+pub fn mime_of(name: &str) -> &'static str {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "heic" => "image/heic",
+        "pdf" => "application/pdf",
+        "txt" | "md" => "text/plain",
+        "csv" => "text/csv",
+        "zip" => "application/zip",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "mp4" => "video/mp4",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => "application/octet-stream",
+    }
 }
 
 /// `text` safe in a URL's query: letters, digits and `-_.~` as they are, every other byte as %XX.

@@ -1444,3 +1444,16 @@ fn universal(at: Wall) -> Option<i64> {
     }
     Some((i64::from(file.dwHighDateTime) << 32) | i64::from(file.dwLowDateTime))
 }
+
+/// 100 ns ticks from 1601 to 1970 (FILETIME's count against Unix time's).
+const UNIX_TICKS: i64 = 116_444_736_000_000_000;
+
+/// A moment (ms since 1970, UTC) on the wall clock here.
+pub(crate) fn wall_at_ms(ms: i64) -> Option<Wall> {
+    wall_of_universal(&here(), ms.checked_mul(10_000)?.checked_add(UNIX_TICKS)?)
+}
+
+/// A time on the wall clock here as a moment (ms since 1970, UTC).
+pub(crate) fn ms_at_wall(at: Wall) -> Option<i64> {
+    Some((universal(at)? - UNIX_TICKS) / 10_000)
+}

@@ -65,6 +65,8 @@ mod package;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod panel;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod planner;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod privacy;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod push;

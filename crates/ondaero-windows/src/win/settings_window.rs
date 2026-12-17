@@ -110,29 +110,29 @@ const ABOUT_LINE: f64 = 32.0;
 
 /// The colours of Windows 11's Settings in its dark or light mode, or high contrast's.
 #[derive(Clone, Copy)]
-struct Palette {
+pub(super) struct Palette {
     /// The window's own colour, where Mica can't be behind it (high contrast, Windows before 11 22H2).
-    background: D2D1_COLOR_F,
-    text: D2D1_COLOR_F,
-    secondary: D2D1_COLOR_F,
-    card: D2D1_COLOR_F,
+    pub(super) background: D2D1_COLOR_F,
+    pub(super) text: D2D1_COLOR_F,
+    pub(super) secondary: D2D1_COLOR_F,
+    pub(super) card: D2D1_COLOR_F,
     /// A row under the pointer, lit inside its card; the hairline between a card's rows.
-    card_hover: D2D1_COLOR_F,
-    separator: D2D1_COLOR_F,
-    stroke: D2D1_COLOR_F,
-    nav_on: D2D1_COLOR_F,
-    nav_hover: D2D1_COLOR_F,
-    control: D2D1_COLOR_F,
-    accent: D2D1_COLOR_F,
-    on_accent: D2D1_COLOR_F,
+    pub(super) card_hover: D2D1_COLOR_F,
+    pub(super) separator: D2D1_COLOR_F,
+    pub(super) stroke: D2D1_COLOR_F,
+    pub(super) nav_on: D2D1_COLOR_F,
+    pub(super) nav_hover: D2D1_COLOR_F,
+    pub(super) control: D2D1_COLOR_F,
+    pub(super) accent: D2D1_COLOR_F,
+    pub(super) on_accent: D2D1_COLOR_F,
     /// The focus ring's outer and inner lines (Windows 11's: the text's colour, then the window's).
-    focus: D2D1_COLOR_F,
-    focus_inner: D2D1_COLOR_F,
+    pub(super) focus: D2D1_COLOR_F,
+    pub(super) focus_inner: D2D1_COLOR_F,
 }
 
 impl Palette {
     /// A greyed row's (one that can't be changed now, as GTK's insensitive rows): its words and its control faded.
-    fn greyed(self) -> Palette {
+    pub(super) fn greyed(self) -> Palette {
         let faded = |c: D2D1_COLOR_F| D2D1_COLOR_F { a: c.a * 0.4, ..c };
         Palette {
             text: faded(self.text),
@@ -144,7 +144,7 @@ impl Palette {
     }
 }
 
-fn palette(dark: bool, accent: D2D1_COLOR_F) -> Palette {
+pub(super) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Palette {
     if high_contrast() {
         // The user's high-contrast colours, as every window takes them.
         let system = |index: SYS_COLOR_INDEX| {
@@ -1955,7 +1955,13 @@ fn draw_answers(
 }
 
 /// Windows 11's focus ring round `rect`: its outer line in the text's colour, its inner in the window's.
-fn ring(context: &ID2D1DeviceContext5, rect: [f64; 4], radius: f64, ui: &Palette, s: f64) {
+pub(super) fn ring(
+    context: &ID2D1DeviceContext5,
+    rect: [f64; 4],
+    radius: f64,
+    ui: &Palette,
+    s: f64,
+) {
     let [x, y, w, h] = rect;
     let _ = paint::outline_pill(
         context,
@@ -2778,7 +2784,7 @@ pub fn high_contrast() -> bool {
 }
 
 /// Windows' accent colour, lighter in dark mode as Windows' own controls take it.
-fn accent() -> D2D1_COLOR_F {
+pub(super) fn accent() -> D2D1_COLOR_F {
     let pick = if dark_mode() {
         UIColorType::AccentLight2
     } else {

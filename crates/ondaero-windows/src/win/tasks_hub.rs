@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Tasks window and the hub: what the hub says about spaces, lists, tasks and comments taken into the planner
+//! (the window's while it is open, the app's while it is closed), and what changed here told back. Files go over
+//! HTTP on threads of their own, as the shelf's do.
+
+use std::path::PathBuf;
+use std::thread;
+
+use serde_json::{Value, json};
+
+use super::App;
+use super::sync::{send, with_hub};
+use crate::calendar;
+use crate::planner::{Ask, At, Board, Clock};
+
+/// The local message a file thread sends back when the hub said no to it.
+pub const FILE_REFUSED: &str = "tasks_file_refused";
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+fn at_of(ms: i64) -> Option<At> {
+    let wall = super::calendar::wall_at_ms(ms)?;
+    let (day, hour, minute, ..) = calendar::civil(wall);
+    Some(At::new(day, hour, minute))
+}
+
+fn ms_of(at: At) -> Option<i64> {
+    super::calendar::ms_at_wall(calendar::wall(at.day, at.minute / 60, at.minute % 60, 0, 0))
+}
+
+fn today() -> calendar::Day {
+    calendar::civil(super::calendar::now_wall()).0
+}
+
+/// A new id for the hub: a UUID's form, from the system's random source.
+fn new_id() -> String {
+    let mut bytes = [0u8; 16];
+    let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+impl App {
+    /// The planner: the open window's, else the app's own.
+    fn planner_mut(&mut self) -> &mut Board {
+        if let Some(window) = &mut self.tasks_window {
+            return window.board_mut();
+        }
+        self.planner.get_or_insert_with(Board::empty)
+    }
+
+    /// A message from the hub, taken in if it is about tasks; drawn again if the window is open.
+    pub(super) fn tasks_heard(&mut self, message: &Value) {
+        let clock = Clock {
+            at_of: &at_of,
+            ms_of: &ms_of,
+            today: today(),
+        };
+        let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
+        let op = text("op");
+        let board = self.planner_mut();
+        match text("t").as_str() {
+            "welcome" => board.hub_welcome(message, &clock),
+            "offline" => board.hub_gone(),
+            "list" if op == "put" => board.hub_list(&message["list"]),
+            "task" if op == "delete" => board.hub_task_gone(&text("id")),
+            "task" => board.hub_task(&message["task"], &clock),
+            "space" if op == "put" => board.hub_space(&message["space"]),
+            "member" if op == "delete" => {
+                board.hub_member_gone(&text("space_id"), &text("person_id"))
+            }
+            "member" => board.hub_member(&message["member"]),
+            "comment" if op == "delete" => board.hub_comment_gone(&text("task_id"), &text("id")),
+            "comment" => board.hub_comment(&message["comment"]),
+            "comments" => board.hub_comments(&text("task_id"), &message["items"]),
+            FILE_REFUSED => {
+                let words = match message["status"].as_u64() {
+                    Some(413) => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
+                    Some(403) => "Only those who may change this task put files on it.",
+                    Some(0) | None => "The hub could not be reached. Try again when it is back.",
+                    _ => "The hub did not take the file.",
+                };
+                let name = text("name");
+                board.note(
+                    format!("{} \u{201C}{name}\u{201D}", super::ru::tr(words)),
+                    None,
+                );
+            }
+            "event" if message["kind"] == "note" && message["data"]["code"] == "assigned" => {
+                let args = &message["data"]["args"];
+                let task = board.task_by_hub(args["task_id"].as_str().unwrap_or_default());
+                let by = args["by"].as_str().unwrap_or_default();
+                let title = args["title"].as_str().unwrap_or_default();
+                board.note(
+                    format!(
+                        "{} \u{201C}{title}\u{201D} ({by})",
+                        super::ru::tr("Assigned to you:")
+                    ),
+                    task,
+                );
+            }
+            _ => return,
+        }
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// What the planner has for the hub, sent; what it asks of files, done on threads.
+    pub(super) fn tasks_tell(&mut self) {
+        let clock = Clock {
+            at_of: &at_of,
+            ms_of: &ms_of,
+            today: today(),
+        };
+        let board = self.planner_mut();
+        let mut messages = board.changes(now_ms(), &clock, &mut new_id);
+        messages.append(&mut board.outbox);
+        let asks = std::mem::take(&mut board.asks);
+        for message in &messages {
+            send(message);
+        }
+        for ask in asks {
+            files(ask);
+        }
+    }
+}
+
+/// A file put on a task, opened or taken off, on a thread of its own.
+fn files(ask: Ask) {
+    let Some(dir) = super::sync::dir() else {
+        return;
+    };
+    let _ = thread::Builder::new()
+        .name("ondaero-task-file".into())
+        .spawn(move || match ask {
+            Ask::Upload { task, path } => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let answer = with_hub(&dir, |host, port, pin, token| {
+                    match super::remote::attach(host, port, pin, token, &task, &path) {
+                        Err(0) => None,
+                        other => Some(other),
+                    }
+                });
+                // The hub tells every device of the task's space (this one too) once the file is on it.
+                match answer {
+                    Some(Ok(_)) => {}
+                    Some(Err(status)) => super::sync::tell(
+                        json!({"t": FILE_REFUSED, "status": status, "name": name}),
+                    ),
+                    None => {
+                        super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": name}))
+                    }
+                }
+            }
+            Ask::Open { id, name } => {
+                let folder = std::env::temp_dir().join("Ondaero").join("Tasks");
+                let path: Option<PathBuf> = with_hub(&dir, |host, port, pin, token| {
+                    super::remote::fetch(
+                        host,
+                        port,
+                        pin,
+                        token,
+                        "attachments",
+                        &id,
+                        &folder,
+                        &name,
+                        &|_, _| {},
+                    )
+                });
+                match path {
+                    Some(path) => super::remote::reveal(&path),
+                    None => {
+                        super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": name}))
+                    }
+                }
+            }
+            Ask::Remove { id } => {
+                let done = with_hub(&dir, |host, port, pin, token| {
+                    super::remote::detach(host, port, pin, token, &id)
+                });
+                if done != Some(true) {
+                    super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": ""}));
+                }
+            }
+        });
+}

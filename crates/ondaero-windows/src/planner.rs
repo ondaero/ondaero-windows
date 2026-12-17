@@ -1,0 +1,2045 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Tasks window's planner: the hub's spaces, lists and tasks (a due date and a separate reminder, My day, pins,
+//! tags, subtasks, assignees, files and comments), search and the window's own feed. What the hub says is taken in
+//! as it comes (`hub_*`); what is changed here goes out as the hub's own messages (`changes`), compared with what
+//! the hub last had, so no edit has to remember to tell it.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+use crate::calendar::Day;
+
+/// A moment on the wall clock: a day and the minutes into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct At {
+    pub day: Day,
+    pub minute: u32,
+}
+
+impl At {
+    pub fn new(day: Day, hour: u32, minute: u32) -> Self {
+        Self {
+            day,
+            minute: (hour * 60 + minute).min(24 * 60 - 1),
+        }
+    }
+}
+
+/// When a task is due: a day, and a time if it has one (else all day).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Due {
+    pub day: Day,
+    pub minute: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Repeat {
+    #[default]
+    Never,
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+pub const REPEATS: [Repeat; 5] = [
+    Repeat::Never,
+    Repeat::Daily,
+    Repeat::Weekly,
+    Repeat::Monthly,
+    Repeat::Yearly,
+];
+
+impl Repeat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Repeat::Never => "Does not repeat",
+            Repeat::Daily => "Every day",
+            Repeat::Weekly => "Every week",
+            Repeat::Monthly => "Every month",
+            Repeat::Yearly => "Every year",
+        }
+    }
+}
+
+/// A reminder: its own moment, apart from the due date, and how it repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remind {
+    pub at: At,
+    pub repeat: Repeat,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subtask {
+    /// Its id on the hub (made here for a new one).
+    pub id: String,
+    pub title: String,
+    pub done: bool,
+}
+
+/// A file on a task, kept by the hub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    pub by: String,
+}
+
+/// A comment on a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    pub id: String,
+    pub text: String,
+    /// Its writer's person id, and name.
+    pub by: String,
+    pub by_name: String,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+/// A space this person is in, and their role there (`owner`, `editor` or `viewer`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+}
+
+/// Someone in a space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Member {
+    pub space: String,
+    pub person: String,
+    pub name: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: u32,
+    pub title: String,
+    pub list: u32,
+    /// Its column, on a board.
+    pub column: usize,
+    pub note: String,
+    pub subtasks: Vec<Subtask>,
+    pub tags: Vec<String>,
+    pub due: Option<Due>,
+    pub remind: Option<Remind>,
+    pub my_day: bool,
+    pub done: bool,
+    /// Its id on the hub (empty: new here, not yet told).
+    pub hub: String,
+    /// The day it was planned for (My day is that day being today).
+    pub plan_day: Option<Day>,
+    pub pinned: bool,
+    /// Person ids.
+    pub assignees: Vec<String>,
+    pub attachments: Vec<Attachment>,
+    pub done_at_ms: Option<i64>,
+}
+
+impl Task {
+    fn new(id: u32, title: &str, list: u32) -> Self {
+        Self {
+            id,
+            title: title.to_owned(),
+            list,
+            column: 0,
+            note: String::new(),
+            subtasks: Vec::new(),
+            tags: Vec::new(),
+            due: None,
+            remind: None,
+            my_day: false,
+            done: false,
+            hub: String::new(),
+            plan_day: None,
+            pinned: false,
+            assignees: Vec::new(),
+            attachments: Vec::new(),
+            done_at_ms: None,
+        }
+    }
+}
+
+/// What a list is: one of My lists, a board of a space, or a heading in the space that only groups boards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Personal,
+    Board,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct List {
+    pub id: u32,
+    pub name: String,
+    /// One of the island's icons, by its file's name.
+    pub icon: &'static str,
+    pub kind: Kind,
+    /// How deep in the space's tree (0 at the top).
+    pub depth: u8,
+    /// A board's columns.
+    pub columns: Vec<String>,
+    /// Its id on the hub, and its space's.
+    pub hub: String,
+    pub space: String,
+}
+
+/// What the middle of the window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    MyDay,
+    Next7,
+    All,
+    Calendar,
+    List(u32),
+    /// A view made with "Create view": tasks by due date.
+    Custom(u32),
+}
+
+/// How a board is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoardLook {
+    #[default]
+    Columns,
+    Rows,
+    Calendar,
+}
+
+/// A board's filter: none, or one tag, or one kind of date.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    Everything,
+    Tag(String),
+    Overdue,
+    NoDate,
+    Open,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+/// The window's own preferences (kept while it is open).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prefs {
+    pub theme: Theme,
+    /// 0 Sunday, 1 Monday.
+    pub week_start: u32,
+    pub start_view: View,
+    /// When "Pick date and time" and a date-only reminder start, in minutes.
+    pub reminder_minute: u32,
+    pub suggestions: bool,
+    pub show_done: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Auto,
+            week_start: 1,
+            start_view: View::MyDay,
+            reminder_minute: 9 * 60,
+            suggestions: true,
+            show_done: true,
+        }
+    }
+}
+
+/// One line of the window's feed: what was done here, never a claim that anything was delivered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    pub task: Option<u32>,
+    pub seen: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Board {
+    pub lists: Vec<List>,
+    pub tasks: Vec<Task>,
+    pub views: Vec<(u32, String)>,
+    pub feed: Vec<Note>,
+    pub prefs: Prefs,
+    next: u32,
+    /// This person, as the hub knows them: their id and name.
+    pub me: (String, String),
+    pub spaces: Vec<Space>,
+    pub members: Vec<Member>,
+    /// Comments by task, as the hub last sent them (asked for when a task opens).
+    pub comments: HashMap<u32, Vec<Comment>>,
+    /// Whether the hub has spoken (its tasks are here).
+    pub online: bool,
+    /// The tasks and lists as the hub last had them, by id here: what `changes` compares with.
+    told_tasks: HashMap<u32, Value>,
+    told_lists: HashMap<u32, Value>,
+    /// The day `my_day` was last read for.
+    today: Option<Day>,
+    /// Messages for the hub made here beyond `changes` (comments, asking for them).
+    pub outbox: Vec<Value>,
+    /// What the app is to do for the window (files).
+    pub asks: Vec<Ask>,
+}
+
+/// A demo board's space (tests only).
+#[cfg(test)]
+pub const SPACE: &str = "Team";
+
+#[cfg(test)]
+pub const PERSONAL: u32 = 1;
+#[cfg(test)]
+pub const WORK: u32 = 2;
+#[cfg(test)]
+pub const SHOPPING: u32 = 3;
+
+impl Board {
+    /// Made-up tasks around `today`, for the tests.
+    #[cfg(test)]
+    pub fn demo(today: Day) -> Self {
+        let personal = |id, name: &str, icon| List {
+            id,
+            name: name.to_owned(),
+            icon,
+            kind: Kind::Personal,
+            depth: 0,
+            columns: Vec::new(),
+            hub: format!("l{id}"),
+            space: "mine".to_owned(),
+        };
+        let board = |id, name: &str, icon, depth, columns: &[&str]| List {
+            id,
+            name: name.to_owned(),
+            icon,
+            kind: Kind::Board,
+            depth,
+            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            hub: format!("l{id}"),
+            space: "team".to_owned(),
+        };
+        let flow = ["To do", "In progress", "Done"];
+        let lists = vec![
+            personal(PERSONAL, "Personal errands", "isle-home"),
+            personal(WORK, "Work projects", "isle-laptop-symbolic"),
+            personal(SHOPPING, "Shopping list", "isle-shelf"),
+            board(
+                10,
+                "Weekend trips",
+                "isle-globe",
+                0,
+                &["Ideas", "Booked", "Packed"],
+            ),
+            board(11, "Mountain cabin", "isle-sun-symbolic", 1, &flow),
+            board(12, "Music & gear", "isle-music", 0, &flow),
+            board(
+                13,
+                "Home cooking: recipes to try before the holidays and the long weekend",
+                "isle-home-fill",
+                0,
+                &flow,
+            ),
+            board(14, "Side ideas", "isle-sparkle-symbolic", 0, &flow),
+        ];
+        let mut b = Self {
+            lists,
+            next: 100,
+            ..Self::empty()
+        };
+        b.spaces = vec![
+            Space {
+                id: "mine".to_owned(),
+                name: "Personal".to_owned(),
+                role: "owner".to_owned(),
+            },
+            Space {
+                id: "team".to_owned(),
+                name: SPACE.to_owned(),
+                role: "owner".to_owned(),
+            },
+        ];
+        let d = |n: i64| today.add(n);
+        let mut add = |title: &str, list, column, due: Option<Due>, my_day, tags: &[&str]| {
+            let id = b.next;
+            b.next += 1;
+            b.tasks.push(Task {
+                column,
+                tags: tags.iter().map(|t| (*t).to_owned()).collect(),
+                due,
+                my_day,
+                ..Task::new(id, title, list)
+            });
+            id
+        };
+        let at = |day, h: u32| {
+            Some(Due {
+                day,
+                minute: Some(h * 60),
+            })
+        };
+        let all_day = |day| Some(Due { day, minute: None });
+        let water = add("Water the plants", PERSONAL, 0, all_day(d(0)), true, &[]);
+        add(
+            "Pick up the dry cleaning",
+            PERSONAL,
+            0,
+            at(d(0), 17),
+            false,
+            &[],
+        );
+        add(
+            "Call the dentist about the check-up",
+            PERSONAL,
+            0,
+            all_day(d(-1)),
+            false,
+            &["Priority"],
+        );
+        add(
+            "Renew the library card",
+            PERSONAL,
+            0,
+            all_day(d(4)),
+            false,
+            &[],
+        );
+        let deck = add(
+            "Draft the quarterly review deck",
+            WORK,
+            0,
+            at(d(0), 11),
+            true,
+            &["Priority"],
+        );
+        add(
+            "Reply to the supplier's quote",
+            WORK,
+            0,
+            at(d(1), 10),
+            false,
+            &[],
+        );
+        add(
+            "Plan the team offsite agenda",
+            WORK,
+            0,
+            all_day(d(2)),
+            false,
+            &["Team"],
+        );
+        add("Tidy the shared drive", WORK, 0, None, false, &[]);
+        add("Oat milk", SHOPPING, 0, None, false, &[]);
+        add("Lemons", SHOPPING, 0, None, false, &[]);
+        add("Coffee beans", SHOPPING, 0, all_day(d(1)), false, &[]);
+        add(
+            "Compare train and bus prices",
+            10,
+            0,
+            None,
+            false,
+            &["Travel"],
+        );
+        add(
+            "Book the cabin for two nights",
+            11,
+            1,
+            all_day(d(3)),
+            false,
+            &["Travel"],
+        );
+        add(
+            "Pack the warm sleeping bag",
+            11,
+            0,
+            all_day(d(5)),
+            false,
+            &[],
+        );
+        add("Check the weather in the hills", 11, 2, None, false, &[]);
+        add(
+            "Restring the guitar",
+            12,
+            0,
+            at(d(1), 19),
+            false,
+            &["Music"],
+        );
+        add("Sell the old headphones", 12, 1, None, false, &[]);
+        add("Try the lentil soup", 13, 0, all_day(d(6)), false, &[]);
+        if let Some(task) = b.tasks.iter_mut().find(|t| t.id == deck) {
+            task.note = "Numbers from the dashboard, three slides at most.".to_owned();
+            task.subtasks = vec![
+                Subtask {
+                    id: "s1".to_owned(),
+                    title: "Collect the numbers".to_owned(),
+                    done: true,
+                },
+                Subtask {
+                    id: "s2".to_owned(),
+                    title: "Write the summary slide".to_owned(),
+                    done: false,
+                },
+            ];
+        }
+        if let Some(task) = b.tasks.iter_mut().find(|t| t.id == water) {
+            task.remind = Some(Remind {
+                at: At::new(d(0), 18, 0),
+                repeat: Repeat::Weekly,
+            });
+        }
+        b.feed.push(Note {
+            text: "Welcome to Tasks. These tasks are made up; changes stay in this window."
+                .to_owned(),
+            task: None,
+            seen: false,
+        });
+        b
+    }
+
+    pub fn list(&self, id: u32) -> Option<&List> {
+        self.lists.iter().find(|l| l.id == id)
+    }
+
+    pub fn task(&self, id: u32) -> Option<&Task> {
+        self.tasks.iter().find(|t| t.id == id)
+    }
+
+    pub fn task_mut(&mut self, id: u32) -> Option<&mut Task> {
+        self.tasks.iter_mut().find(|t| t.id == id)
+    }
+
+    /// The tasks of a list or view, open ones first (by due date), done ones last.
+    pub fn tasks_in(&self, view: View, today: Day) -> Vec<&Task> {
+        let shown = |t: &&Task| self.prefs.show_done || !t.done;
+        let mut tasks: Vec<&Task> = match view {
+            View::MyDay => self
+                .tasks
+                .iter()
+                .filter(|t| t.my_day || (t.pinned && !t.done))
+                .collect(),
+            View::All | View::Custom(_) => self.tasks.iter().collect(),
+            View::List(id) => self.tasks.iter().filter(|t| t.list == id).collect(),
+            View::Next7 => self
+                .tasks
+                .iter()
+                .filter(|t| t.due.is_some_and(|d| d.day <= today.add(6)))
+                .collect(),
+            View::Calendar => self.tasks.iter().filter(|t| t.due.is_some()).collect(),
+        };
+        tasks.retain(shown);
+        tasks.sort_by_key(|t| (t.done, !t.pinned, t.due.is_none(), t.due, t.id));
+        tasks
+    }
+
+    /// The tasks due on `day` (in Next 7 days, today's block takes the overdue too).
+    pub fn due_on(&self, day: Day, today: Day) -> Vec<&Task> {
+        let mut tasks: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| (self.prefs.show_done || !t.done) && t.due.is_some())
+            .filter(|t| {
+                let due = t.due.map(|d| d.day).unwrap_or(day);
+                due == day || (day == today && due < today && !t.done)
+            })
+            .collect();
+        tasks.sort_by_key(|t| (t.done, t.due, t.id));
+        tasks
+    }
+
+    /// All tasks grouped as "Today" (with the overdue), "Tomorrow", "Upcoming", "No date".
+    pub fn groups(&self, tasks: &[&Task], today: Day) -> [Vec<u32>; 4] {
+        let mut groups: [Vec<u32>; 4] = Default::default();
+        for t in tasks {
+            let index = match t.due.map(|d| d.day) {
+                Some(day) if day <= today => 0,
+                Some(day) if day == today.add(1) => 1,
+                Some(_) => 2,
+                None => 3,
+            };
+            groups[index].push(t.id);
+        }
+        groups
+    }
+
+    /// Open tasks that could go into My day: overdue, due today or within two days. Shown, never added on their own.
+    pub fn suggestions(&self, today: Day) -> Vec<&Task> {
+        if !self.prefs.suggestions {
+            return Vec::new();
+        }
+        let mut tasks: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| !t.my_day && !t.done)
+            .filter(|t| t.due.is_some_and(|d| d.day <= today.add(2)))
+            .collect();
+        tasks.sort_by_key(|t| (t.due, t.id));
+        tasks
+    }
+
+    /// A new task in `list` (a board's first column, or `column`); none without a title.
+    pub fn add(
+        &mut self,
+        title: &str,
+        list: u32,
+        column: usize,
+        due: Option<Due>,
+        my_day: bool,
+    ) -> Option<u32> {
+        let title = title.trim();
+        if title.is_empty() || self.list(list).is_none() {
+            return None;
+        }
+        if !self.writable(list) {
+            return None;
+        }
+        let id = self.next;
+        self.next += 1;
+        self.tasks.push(Task {
+            column,
+            due,
+            my_day,
+            ..Task::new(id, title, list)
+        });
+        Some(id)
+    }
+
+    pub fn add_list(&mut self, name: &str) -> Option<u32> {
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        // In this person's own space.
+        let space = self.own_space()?;
+        let id = self.next;
+        self.next += 1;
+        // After the last of My lists, before the space's boards.
+        let at = self
+            .lists
+            .iter()
+            .position(|l| l.kind == Kind::Board)
+            .unwrap_or(self.lists.len());
+        self.lists.insert(
+            at,
+            List {
+                id,
+                name: name.to_owned(),
+                icon: "isle-tasks",
+                kind: Kind::Personal,
+                depth: 0,
+                columns: Vec::new(),
+                hub: String::new(),
+                space,
+            },
+        );
+        Some(id)
+    }
+
+    pub fn add_view(&mut self, name: &str) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.views.push((id, name.to_owned()));
+        id
+    }
+
+    pub fn add_column(&mut self, list: u32, name: &str) -> bool {
+        let name = name.trim();
+        match self.lists.iter_mut().find(|l| l.id == list) {
+            Some(l) if l.kind == Kind::Board && !name.is_empty() => {
+                l.columns.push(name.to_owned());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A card one column left or right, within its board.
+    pub fn shift(&mut self, id: u32, right: bool) -> bool {
+        let Some(columns) = self
+            .task(id)
+            .and_then(|t| self.list(t.list))
+            .map(|l| l.columns.len())
+        else {
+            return false;
+        };
+        let Some(task) = self.task_mut(id) else {
+            return false;
+        };
+        let to = if right {
+            task.column + 1
+        } else {
+            task.column.wrapping_sub(1)
+        };
+        if to >= columns {
+            return false;
+        }
+        task.column = to;
+        true
+    }
+
+    /// Moves a task to another list: a board's first column, its date and reminder kept.
+    pub fn move_to(&mut self, id: u32, list: u32) -> bool {
+        if self.list(list).is_none() {
+            return false;
+        }
+        match self.task_mut(id) {
+            Some(task) => {
+                task.list = list;
+                task.column = 0;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn delete(&mut self, id: u32) -> Option<Task> {
+        let at = self.tasks.iter().position(|t| t.id == id)?;
+        Some(self.tasks.remove(at))
+    }
+
+    /// Done tasks of a view taken away; how many.
+    pub fn clear_done(&mut self, ids: &[u32]) -> usize {
+        let before = self.tasks.len();
+        self.tasks.retain(|t| !(t.done && ids.contains(&t.id)));
+        before - self.tasks.len()
+    }
+
+    /// Tasks whose title, note, subtasks or tags have `query` in them (any case), open ones first.
+    pub fn search(&self, query: &str) -> Vec<&Task> {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let has = |text: &str| text.to_lowercase().contains(&query);
+        let mut found: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                has(&t.title)
+                    || has(&t.note)
+                    || t.subtasks.iter().any(|s| has(&s.title))
+                    || t.tags.iter().any(|tag| has(tag))
+            })
+            .collect();
+        found.sort_by_key(|t| (t.done, t.due.is_none(), t.due, t.id));
+        found
+    }
+
+    /// Every tag in use, in order of first use.
+    pub fn tags(&self) -> Vec<String> {
+        let mut tags: Vec<String> = Vec::new();
+        for tag in self.tasks.iter().flat_map(|t| &t.tags) {
+            if !tags.contains(tag) {
+                tags.push(tag.clone());
+            }
+        }
+        tags
+    }
+
+    pub fn note(&mut self, text: String, task: Option<u32>) {
+        self.feed.insert(
+            0,
+            Note {
+                text,
+                task,
+                seen: false,
+            },
+        );
+        self.feed.truncate(30);
+    }
+
+    pub fn unseen(&self) -> usize {
+        self.feed.iter().filter(|n| !n.seen).count()
+    }
+}
+
+/// The hub's moments (ms UTC) and the wall clock here, both ways; and today.
+pub struct Clock<'a> {
+    pub at_of: &'a dyn Fn(i64) -> Option<At>,
+    pub ms_of: &'a dyn Fn(At) -> Option<i64>,
+    pub today: Day,
+}
+
+/// Something only the app can do for the window: over HTTP, or with a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ask {
+    /// A file put on a task (by its hub id).
+    Upload {
+        task: String,
+        path: std::path::PathBuf,
+    },
+    /// A file of a task fetched and opened.
+    Open { id: String, name: String },
+    /// A file taken off its task.
+    Remove { id: String },
+}
+
+const WRITERS: [&str; 2] = ["owner", "editor"];
+
+fn text(value: &Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn minute_of(text: &str) -> Option<u32> {
+    let (hour, minute) = text.split_once(':')?;
+    let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+fn repeat_of(text: &str) -> Repeat {
+    match text {
+        "daily" => Repeat::Daily,
+        "weekly" => Repeat::Weekly,
+        "monthly" => Repeat::Monthly,
+        "yearly" => Repeat::Yearly,
+        _ => Repeat::Never,
+    }
+}
+
+fn repeat_word(repeat: Repeat) -> Value {
+    match repeat {
+        Repeat::Never => Value::Null,
+        Repeat::Daily => json!("daily"),
+        Repeat::Weekly => json!("weekly"),
+        Repeat::Monthly => json!("monthly"),
+        Repeat::Yearly => json!("yearly"),
+    }
+}
+
+fn comment_of(value: &Value) -> Option<Comment> {
+    Some(Comment {
+        id: value.get("id")?.as_str()?.to_owned(),
+        text: text(value, "text"),
+        by: text(value, "by"),
+        by_name: text(value, "by_name"),
+        created_ms: value["created_ms"].as_i64().unwrap_or(0),
+        updated_ms: value["updated_ms"].as_i64().unwrap_or(0),
+    })
+}
+
+impl Board {
+    /// Nothing yet: the hub fills it.
+    pub fn empty() -> Self {
+        Self {
+            lists: Vec::new(),
+            tasks: Vec::new(),
+            views: Vec::new(),
+            feed: Vec::new(),
+            prefs: Prefs::default(),
+            next: 1,
+            me: (String::new(), String::new()),
+            spaces: Vec::new(),
+            members: Vec::new(),
+            comments: HashMap::new(),
+            online: false,
+            told_tasks: HashMap::new(),
+            told_lists: HashMap::new(),
+            today: None,
+            outbox: Vec::new(),
+            asks: Vec::new(),
+        }
+    }
+
+    /// This person's role in a space ("" if not in it).
+    pub fn role(&self, space: &str) -> &str {
+        self.spaces
+            .iter()
+            .find(|s| s.id == space)
+            .map_or("", |s| s.role.as_str())
+    }
+
+    /// Whether this person may put tasks in `list` and change them.
+    pub fn writable(&self, list: u32) -> bool {
+        self.list(list)
+            .is_some_and(|l| WRITERS.contains(&self.role(&l.space)))
+    }
+
+    pub fn task_writable(&self, id: u32) -> bool {
+        self.task(id).is_some_and(|t| self.writable(t.list))
+    }
+
+    /// This person's own space: where a new list goes.
+    pub fn own_space(&self) -> Option<String> {
+        self.lists
+            .iter()
+            .find(|l| l.kind == Kind::Personal && self.role(&l.space) == "owner")
+            .map(|l| l.space.clone())
+            .or_else(|| {
+                self.spaces
+                    .iter()
+                    .find(|s| s.role == "owner")
+                    .map(|s| s.id.clone())
+            })
+    }
+
+    /// Where a new task goes when no list is open: the first of My lists this person may write to.
+    pub fn first_list(&self) -> Option<u32> {
+        self.lists
+            .iter()
+            .filter(|l| self.writable(l.id))
+            .min_by_key(|l| l.kind == Kind::Board)
+            .map(|l| l.id)
+    }
+
+    pub fn space_name(&self, space: &str) -> String {
+        self.spaces
+            .iter()
+            .find(|s| s.id == space)
+            .map(|s| s.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// The shared spaces (not this person's own), in the hub's order.
+    pub fn shared_spaces(&self) -> Vec<&Space> {
+        let own = self.own_space();
+        self.spaces
+            .iter()
+            .filter(|s| Some(&s.id) != own.as_ref())
+            .collect()
+    }
+
+    pub fn person_name(&self, person: &str) -> String {
+        if person == self.me.0 {
+            return self.me.1.clone();
+        }
+        self.members
+            .iter()
+            .find(|m| m.person == person)
+            .map(|m| m.name.clone())
+            .unwrap_or_default()
+    }
+
+    /// Who a task in `list` can be given to: the people of its space who may change it.
+    pub fn assignable(&self, list: u32) -> Vec<&Member> {
+        let Some(space) = self.list(list).map(|l| l.space.clone()) else {
+            return Vec::new();
+        };
+        self.members
+            .iter()
+            .filter(|m| m.space == space && WRITERS.contains(&m.role.as_str()))
+            .collect()
+    }
+
+    /// The people of a list's space.
+    pub fn people_of(&self, list: u32) -> Vec<&Member> {
+        let Some(space) = self.list(list).map(|l| l.space.clone()) else {
+            return Vec::new();
+        };
+        self.members.iter().filter(|m| m.space == space).collect()
+    }
+
+    pub fn task_by_hub(&self, hub: &str) -> Option<u32> {
+        self.tasks.iter().find(|t| t.hub == hub).map(|t| t.id)
+    }
+
+    fn list_by_hub(&self, hub: &str) -> Option<u32> {
+        self.lists.iter().find(|l| l.hub == hub).map(|l| l.id)
+    }
+
+    fn fresh(&mut self) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        id
+    }
+
+    // What the hub says
+
+    /// All of it, as one connects: the person, their spaces and people, lists and tasks.
+    pub fn hub_welcome(&mut self, message: &Value, clock: &Clock) {
+        self.online = true;
+        self.me = (
+            text(&message["me"], "person_id"),
+            text(&message["me"], "name"),
+        );
+        self.spaces = message["spaces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|s| Space {
+                id: text(s, "id"),
+                name: text(s, "name"),
+                role: text(s, "role"),
+            })
+            .collect();
+        self.members.clear();
+        for member in message["members"].as_array().into_iter().flatten() {
+            self.hub_member(member);
+        }
+        let lists: Vec<&Value> = message["lists"].as_array().into_iter().flatten().collect();
+        let keep: Vec<String> = lists.iter().map(|l| text(l, "id")).collect();
+        self.lists
+            .retain(|l| l.hub.is_empty() || keep.contains(&l.hub));
+        for list in &lists {
+            self.hub_list(list);
+        }
+        let known: Vec<u32> = self.lists.iter().map(|l| l.id).collect();
+        let tasks: Vec<&Value> = message["tasks"].as_array().into_iter().flatten().collect();
+        let keep: Vec<String> = tasks.iter().map(|t| text(t, "id")).collect();
+        self.tasks
+            .retain(|t| (t.hub.is_empty() || keep.contains(&t.hub)) && known.contains(&t.list));
+        self.told_tasks.retain(|id, told| {
+            keep.contains(&text(told, "id")) || !self.tasks.iter().any(|t| t.id == *id)
+        });
+        for task in &tasks {
+            let hub = text(task, "id");
+            // A change made here while the line was down is kept, to be told (the newer wins at the hub).
+            let pending = match self.task_by_hub(&hub) {
+                Some(id) => {
+                    self.told_tasks
+                        .get(&id)
+                        .zip(self.task(id))
+                        .is_some_and(|(told, local)| {
+                            let list = self.list(local.list).map_or("", |l| l.hub.as_str());
+                            *told != task_wire(local, list, clock)
+                        })
+                }
+                None => self.told_tasks.values().any(|told| text(told, "id") == hub),
+            };
+            if !pending {
+                self.hub_task(task, clock);
+            }
+        }
+    }
+
+    /// A list made or changed.
+    pub fn hub_list(&mut self, value: &Value) {
+        let hub = text(value, "id");
+        if hub.is_empty() || value.get("gone").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        let space = text(value, "space_id");
+        let own = value["default"].as_bool() == Some(true) && self.role(&space) == "owner";
+        let id = match self.list_by_hub(&hub) {
+            Some(id) => id,
+            None => {
+                let id = self.fresh();
+                let mine = own
+                    || self
+                        .lists
+                        .iter()
+                        .any(|l| l.space == space && l.kind == Kind::Personal);
+                let list = List {
+                    id,
+                    name: String::new(),
+                    icon: if mine { "isle-tasks" } else { "isle-people" },
+                    kind: if mine { Kind::Personal } else { Kind::Board },
+                    depth: 0,
+                    columns: Vec::new(),
+                    hub: hub.clone(),
+                    space: space.clone(),
+                };
+                // In its space's place, by the hub's order.
+                let at = self
+                    .lists
+                    .iter()
+                    .rposition(|l| l.space == space)
+                    .map_or(self.lists.len(), |i| i + 1);
+                self.lists.insert(at, list);
+                id
+            }
+        };
+        if own {
+            // Its whole space is this person's own: its lists are My lists.
+            for list in self.lists.iter_mut().filter(|l| l.space == space) {
+                list.kind = Kind::Personal;
+                list.icon = "isle-tasks";
+            }
+        }
+        if let Some(list) = self.lists.iter_mut().find(|l| l.id == id) {
+            list.name = text(value, "name");
+            list.space = space;
+        }
+        if let Some(list) = self.list(id) {
+            let told = list_wire(list);
+            self.told_lists.insert(id, told);
+        }
+    }
+
+    /// A task made or changed.
+    pub fn hub_task(&mut self, value: &Value, clock: &Clock) {
+        let hub = text(value, "id");
+        let Some(list) = self.list_by_hub(&text(value, "list_id")) else {
+            // A list this person doesn't see (or not yet): not theirs to show.
+            if let Some(id) = self.task_by_hub(&hub) {
+                self.tasks.retain(|t| t.id != id);
+                self.told_tasks.remove(&id);
+            }
+            return;
+        };
+        if hub.is_empty() {
+            return;
+        }
+        let id = match self.task_by_hub(&hub) {
+            Some(id) => id,
+            None => {
+                let id = self.fresh();
+                self.tasks.push(Task::new(id, "", list));
+                id
+            }
+        };
+        let today = clock.today;
+        let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        if task.list != list {
+            task.column = 0;
+        }
+        task.hub = hub;
+        task.list = list;
+        task.title = text(value, "title");
+        task.note = text(value, "note");
+        task.done = value["done"].as_bool() == Some(true);
+        task.done_at_ms = value["done_at_ms"].as_i64();
+        task.due = Day::parse(&text(value, "due_date")).map(|day| Due {
+            day,
+            minute: minute_of(&text(value, "due_time")),
+        });
+        task.plan_day = Day::parse(&text(value, "plan_day"));
+        task.my_day = task.plan_day == Some(today);
+        task.remind = value["remind_at_ms"]
+            .as_i64()
+            .and_then(|ms| (clock.at_of)(ms))
+            .map(|at| Remind {
+                at,
+                repeat: repeat_of(&text(value, "remind_repeat")),
+            });
+        task.pinned = value["pinned"].as_bool() == Some(true);
+        task.tags = value["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mut subtasks: Vec<(i64, Subtask)> = value["subtasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(i, s)| {
+                (
+                    s["position"].as_i64().unwrap_or(i as i64),
+                    Subtask {
+                        id: text(s, "id"),
+                        title: text(s, "title"),
+                        done: s["done"].as_bool() == Some(true),
+                    },
+                )
+            })
+            .collect();
+        subtasks.sort_by_key(|(position, _)| *position);
+        task.subtasks = subtasks.into_iter().map(|(_, s)| s).collect();
+        task.assignees = value["assignee_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        task.attachments = value["attachments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| Attachment {
+                id: text(a, "id"),
+                name: text(a, "name"),
+                size: a["size"].as_u64().unwrap_or(0),
+                mime: text(a, "mime"),
+                by: text(a, "by"),
+            })
+            .collect();
+        let told = task_wire(task, &text(value, "list_id"), clock);
+        self.told_tasks.insert(id, told);
+    }
+
+    /// A task deleted (on any device).
+    pub fn hub_task_gone(&mut self, hub: &str) {
+        if let Some(id) = self.task_by_hub(hub) {
+            self.tasks.retain(|t| t.id != id);
+            self.told_tasks.remove(&id);
+            self.comments.remove(&id);
+        }
+    }
+
+    /// This person was put in a space.
+    pub fn hub_space(&mut self, value: &Value) {
+        let space = Space {
+            id: text(value, "id"),
+            name: text(value, "name"),
+            role: text(value, "role"),
+        };
+        match self.spaces.iter_mut().find(|s| s.id == space.id) {
+            Some(known) => *known = space,
+            None => self.spaces.push(space),
+        }
+    }
+
+    /// Someone put in a space, or given another role.
+    pub fn hub_member(&mut self, value: &Value) {
+        let member = Member {
+            space: text(value, "space_id"),
+            person: text(value, "person_id"),
+            name: text(value, "name"),
+            role: text(value, "role"),
+        };
+        if member.person == self.me.0
+            && let Some(space) = self.spaces.iter_mut().find(|s| s.id == member.space)
+        {
+            space.role = member.role.clone();
+        }
+        match self
+            .members
+            .iter_mut()
+            .find(|m| m.space == member.space && m.person == member.person)
+        {
+            Some(known) => *known = member,
+            None => self.members.push(member),
+        }
+    }
+
+    /// Someone left a space; if it is this person, the space and all in it are gone here.
+    pub fn hub_member_gone(&mut self, space: &str, person: &str) {
+        self.members
+            .retain(|m| !(m.space == space && m.person == person));
+        if person != self.me.0 {
+            return;
+        }
+        self.spaces.retain(|s| s.id != space);
+        self.members.retain(|m| m.space != space);
+        let lists: Vec<u32> = self
+            .lists
+            .iter()
+            .filter(|l| l.space == space)
+            .map(|l| l.id)
+            .collect();
+        self.lists.retain(|l| !lists.contains(&l.id));
+        for id in &lists {
+            self.told_lists.remove(id);
+        }
+        let tasks: Vec<u32> = self
+            .tasks
+            .iter()
+            .filter(|t| lists.contains(&t.list))
+            .map(|t| t.id)
+            .collect();
+        self.tasks.retain(|t| !tasks.contains(&t.id));
+        for id in &tasks {
+            self.told_tasks.remove(id);
+            self.comments.remove(id);
+        }
+    }
+
+    /// A comment made or changed.
+    pub fn hub_comment(&mut self, value: &Value) {
+        let (Some(task), Some(comment)) =
+            (self.task_by_hub(&text(value, "task_id")), comment_of(value))
+        else {
+            return;
+        };
+        let comments = self.comments.entry(task).or_default();
+        match comments.iter_mut().find(|c| c.id == comment.id) {
+            Some(known) => *known = comment,
+            None => comments.push(comment),
+        }
+        comments.sort_by_key(|c| (c.created_ms, c.id.clone()));
+    }
+
+    pub fn hub_comment_gone(&mut self, task: &str, id: &str) {
+        if let Some(task) = self.task_by_hub(task)
+            && let Some(comments) = self.comments.get_mut(&task)
+        {
+            comments.retain(|c| c.id != id);
+        }
+    }
+
+    /// The answer to `comments`: all of a task's.
+    pub fn hub_comments(&mut self, task: &str, items: &Value) {
+        if let Some(task) = self.task_by_hub(task) {
+            let mut comments: Vec<Comment> = items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(comment_of)
+                .collect();
+            comments.sort_by_key(|c| (c.created_ms, c.id.clone()));
+            self.comments.insert(task, comments);
+        }
+    }
+
+    /// The hub's line went down: what is here stays, but nothing is changed until it is back.
+    pub fn hub_gone(&mut self) {
+        self.online = false;
+    }
+
+    // What changed here
+
+    /// What the hub has yet to hear, as its messages; `told` brought up to date. Changes the person may not make
+    /// (a list or task in a space they only view) are undone.
+    pub fn changes(
+        &mut self,
+        now_ms: i64,
+        clock: &Clock,
+        new_id: &mut dyn FnMut() -> String,
+    ) -> Vec<Value> {
+        let mut out = Vec::new();
+        if !self.online {
+            return out;
+        }
+        // My day is the day's: as the day turns, a task planned for the day before is no longer in it.
+        if self.today != Some(clock.today) {
+            self.today = Some(clock.today);
+            for task in &mut self.tasks {
+                task.my_day = task.plan_day == Some(clock.today);
+            }
+        }
+        let lists: Vec<u32> = self.lists.iter().map(|l| l.id).collect();
+        for id in lists {
+            let writable = self
+                .list(id)
+                .is_some_and(|l| self.role(&l.space) == "owner" || self.role(&l.space) == "editor");
+            let Some(list) = self.lists.iter_mut().find(|l| l.id == id) else {
+                continue;
+            };
+            if list.hub.is_empty() {
+                list.hub = new_id();
+            }
+            let wire = list_wire(list);
+            if self.told_lists.get(&id) == Some(&wire) {
+                continue;
+            }
+            match self.told_lists.get(&id) {
+                Some(told) if !writable => list.name = text(told, "name"),
+                _ => {
+                    let mut put = wire.clone();
+                    put["updated_ms"] = json!(now_ms);
+                    out.push(json!({"t": "list", "op": "put", "list": put}));
+                    self.told_lists.insert(id, wire);
+                }
+            }
+        }
+        let tasks: Vec<u32> = self.tasks.iter().map(|t| t.id).collect();
+        let mut undo = Vec::new();
+        for id in tasks {
+            let writable = self.task_writable(id);
+            let list_hub = self
+                .task(id)
+                .and_then(|t| self.list(t.list))
+                .map(|l| l.hub.clone())
+                .unwrap_or_default();
+            let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
+                continue;
+            };
+            if task.hub.is_empty() {
+                task.hub = new_id();
+            }
+            for sub in task.subtasks.iter_mut().filter(|s| s.id.is_empty()) {
+                sub.id = new_id();
+            }
+            if task.my_day {
+                task.plan_day = Some(clock.today);
+            } else if task.plan_day == Some(clock.today) {
+                task.plan_day = None;
+            }
+            let wire = task_wire(task, &list_hub, clock);
+            let told = self.told_tasks.get(&id);
+            if told == Some(&wire) {
+                continue;
+            }
+            if !writable {
+                if let Some(told) = told {
+                    undo.push(told.clone());
+                } else {
+                    // Made here in a list this person may not write to: not theirs to keep.
+                    task.hub.clear();
+                }
+                continue;
+            }
+            let mut put = wire.clone();
+            if told.is_none_or(|t| t["done"] != wire["done"]) {
+                task.done_at_ms = task.done.then_some(now_ms);
+            }
+            put["done_at_ms"] = json!(task.done_at_ms);
+            put["updated_ms"] = json!(now_ms);
+            out.push(json!({"t": "task", "op": "put", "task": put}));
+            self.told_tasks.insert(id, wire);
+        }
+        self.tasks.retain(|t| !t.hub.is_empty());
+        for told in undo {
+            self.hub_task(&told, clock);
+        }
+        let gone: Vec<u32> = self
+            .told_tasks
+            .keys()
+            .filter(|id| !self.tasks.iter().any(|t| t.id == **id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(told) = self.told_tasks.remove(&id) {
+                out.push(json!({"t": "task", "op": "delete", "id": told["id"]}));
+            }
+            self.comments.remove(&id);
+        }
+        out
+    }
+
+    /// A comment from this person on a task; its message for the hub (none if it may not be made).
+    pub fn comment(&mut self, task: u32, words: &str, now_ms: i64, id: String) -> Option<Value> {
+        let words = words.trim();
+        if words.is_empty() || !self.online || !self.task_writable(task) {
+            return None;
+        }
+        let hub = self.task(task)?.hub.clone();
+        let comment = Comment {
+            id: id.clone(),
+            text: words.chars().take(10_000).collect(),
+            by: self.me.0.clone(),
+            by_name: self.me.1.clone(),
+            created_ms: now_ms,
+            updated_ms: now_ms,
+        };
+        let message = json!({"t": "comment", "op": "put", "comment": {
+            "id": id, "task_id": hub, "text": comment.text, "created_ms": now_ms, "updated_ms": now_ms}});
+        self.comments.entry(task).or_default().push(comment);
+        Some(message)
+    }
+
+    /// This person's own comment taken away; its message for the hub.
+    pub fn uncomment(&mut self, task: u32, id: &str) -> Option<Value> {
+        let me = self.me.0.clone();
+        let comments = self.comments.get_mut(&task)?;
+        let at = comments.iter().position(|c| c.id == id && c.by == me)?;
+        comments.remove(at);
+        Some(json!({"t": "comment", "op": "delete", "id": id}))
+    }
+}
+
+fn list_wire(list: &List) -> Value {
+    json!({"id": list.hub, "space_id": list.space, "name": list.name})
+}
+
+/// A task as the hub's put has it (all but who and when).
+fn task_wire(task: &Task, list: &str, clock: &Clock) -> Value {
+    json!({
+        "id": task.hub,
+        "list_id": list,
+        "title": task.title,
+        "done": task.done,
+        "note": task.note,
+        "due_date": task.due.map(|d| d.day.key()),
+        "due_time": task.due.and_then(|d| d.minute).map(|m| format!("{:02}:{:02}", m / 60, m % 60)),
+        "plan_day": task.plan_day.map(Day::key),
+        "remind_at_ms": task.remind.and_then(|r| (clock.ms_of)(r.at)),
+        "remind_repeat": task.remind.map_or(Value::Null, |r| repeat_word(r.repeat)),
+        "pinned": task.pinned,
+        "tags": task.tags,
+        "subtasks": task.subtasks.iter().enumerate()
+            .map(|(i, s)| json!({"id": s.id, "title": s.title, "done": s.done, "position": i}))
+            .collect::<Vec<_>>(),
+        "assignee_ids": task.assignees,
+    })
+}
+
+/// Whether `filter` lets `task` through, today being `today`.
+pub fn passes(filter: &Filter, task: &Task, today: Day) -> bool {
+    match filter {
+        Filter::Everything => true,
+        Filter::Tag(tag) => task.tags.contains(tag),
+        Filter::Overdue => !task.done && task.due.is_some_and(|d| d.day < today),
+        Filter::NoDate => task.due.is_none(),
+        Filter::Open => !task.done,
+    }
+}
+
+/// "This evening": 7:00 PM today; later in the evening, the next half hour (none past 11:30 PM).
+pub fn this_evening(now: At) -> Option<At> {
+    let evening = 19 * 60;
+    if now.minute < evening - 30 {
+        return Some(At {
+            day: now.day,
+            minute: evening,
+        });
+    }
+    let next = (now.minute / 30 + 1) * 30 + 30;
+    (next <= 23 * 60 + 30).then_some(At {
+        day: now.day,
+        minute: next,
+    })
+}
+
+/// "Tomorrow morning": 9:00 AM tomorrow, or the preferred reminder time.
+pub fn tomorrow_morning(now: At, minute: u32) -> At {
+    At {
+        day: now.day.add(1),
+        minute,
+    }
+}
+
+/// The next weekday `weekday` (0 Sunday) after `day`.
+pub fn next_weekday(day: Day, weekday: u32) -> Day {
+    let ahead = (i64::from(weekday) - i64::from(day.weekday())).rem_euclid(7);
+    day.add(if ahead == 0 { 7 } else { ahead })
+}
+
+/// The first day of the week `day` is in, the week starting on `week_start` (0 Sunday).
+pub fn week_of(day: Day, week_start: u32) -> Day {
+    let back = (i64::from(day.weekday()) - i64::from(week_start)).rem_euclid(7);
+    day.add(-back)
+}
+
+/// Words in the window's language: English, or Russian where Windows or Settings say so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    Ru,
+}
+
+const WEEKDAYS_EN: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAYS_RU: [&str; 7] = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+const WEEKDAYS_LONG_EN: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const WEEKDAYS_LONG_RU: [&str; 7] = [
+    "воскресенье",
+    "понедельник",
+    "вторник",
+    "среда",
+    "четверг",
+    "пятница",
+    "суббота",
+];
+const MONTHS_EN: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const MONTHS_LONG_EN: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+/// Russian months as a date has them ("17 декабря") and as a title has them ("Декабрь").
+const MONTHS_RU: [&str; 12] = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+];
+const MONTHS_TITLE_RU: [&str; 12] = [
+    "Январь",
+    "Февраль",
+    "Март",
+    "Апрель",
+    "Май",
+    "Июнь",
+    "Июль",
+    "Август",
+    "Сентябрь",
+    "Октябрь",
+    "Ноябрь",
+    "Декабрь",
+];
+
+pub fn weekday_short(day: Day, lang: Lang) -> &'static str {
+    let i = day.weekday() as usize;
+    match lang {
+        Lang::En => WEEKDAYS_EN[i],
+        Lang::Ru => WEEKDAYS_RU[i],
+    }
+}
+
+/// "Thursday, December 17" / "четверг, 17 декабря".
+pub fn long_date(day: Day, lang: Lang) -> String {
+    let (w, m) = (day.weekday() as usize, day.month as usize - 1);
+    match lang {
+        Lang::En => format!("{}, {} {}", WEEKDAYS_LONG_EN[w], MONTHS_LONG_EN[m], day.day),
+        Lang::Ru => format!("{}, {} {}", WEEKDAYS_LONG_RU[w], day.day, MONTHS_RU[m]),
+    }
+}
+
+/// "December 2026" / "Декабрь 2026".
+pub fn month_title(day: Day, lang: Lang) -> String {
+    let m = day.month as usize - 1;
+    match lang {
+        Lang::En => format!("{} {}", MONTHS_LONG_EN[m], day.year),
+        Lang::Ru => format!("{} {}", MONTHS_TITLE_RU[m], day.year),
+    }
+}
+
+/// A day near today in words: "Today", "Tomorrow", "Yesterday", else "Fri, Dec 18" (and the year if another).
+pub fn day_words(day: Day, today: Day, lang: Lang) -> String {
+    let near = match (day.number() - today.number(), lang) {
+        (0, Lang::En) => Some("Today"),
+        (1, Lang::En) => Some("Tomorrow"),
+        (-1, Lang::En) => Some("Yesterday"),
+        (0, Lang::Ru) => Some("Сегодня"),
+        (1, Lang::Ru) => Some("Завтра"),
+        (-1, Lang::Ru) => Some("Вчера"),
+        _ => None,
+    };
+    if let Some(near) = near {
+        return near.to_owned();
+    }
+    let m = day.month as usize - 1;
+    let mut words = match lang {
+        Lang::En => format!("{}, {} {}", weekday_short(day, lang), MONTHS_EN[m], day.day),
+        Lang::Ru => format!("{}, {} {}", weekday_short(day, lang), day.day, MONTHS_RU[m]),
+    };
+    if day.year != today.year {
+        words.push_str(&format!(" {}", day.year));
+    }
+    words
+}
+
+/// "9:00 AM" or "09:00".
+pub fn time_words(minute: u32, twelve: bool) -> String {
+    let (h, m) = (minute / 60, minute % 60);
+    if twelve {
+        let half = if h < 12 { "AM" } else { "PM" };
+        format!("{}:{m:02} {half}", (h + 11) % 12 + 1)
+    } else {
+        format!("{h:02}:{m:02}")
+    }
+}
+
+/// A moment in full, for the reminder: "Fri, Dec 18, 2026 at 9:00 AM" / "пт, 18 декабря 2026 в 09:00".
+pub fn exact(at: At, lang: Lang, twelve: bool) -> String {
+    let m = at.day.month as usize - 1;
+    let time = time_words(at.minute, twelve);
+    match lang {
+        Lang::En => format!(
+            "{}, {} {}, {} at {time}",
+            weekday_short(at.day, lang),
+            MONTHS_EN[m],
+            at.day.day,
+            at.day.year
+        ),
+        Lang::Ru => format!(
+            "{}, {} {} {} в {time}",
+            weekday_short(at.day, lang),
+            at.day.day,
+            MONTHS_RU[m],
+            at.day.year
+        ),
+    }
+}
+
+/// A moment near today, short: "Today, 7:00 PM" / "Завтра, 09:00".
+pub fn at_words(at: At, today: Day, lang: Lang, twelve: bool) -> String {
+    format!(
+        "{}, {}",
+        day_words(at.day, today, lang),
+        time_words(at.minute, twelve)
+    )
+}
+
+pub fn due_words(due: Due, today: Day, lang: Lang, twelve: bool) -> String {
+    match due.minute {
+        Some(minute) => at_words(
+            At {
+                day: due.day,
+                minute,
+            },
+            today,
+            lang,
+            twelve,
+        ),
+        None => day_words(due.day, today, lang),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn today() -> Day {
+        // A Thursday.
+        Day::new(2026, 12, 17).unwrap()
+    }
+
+    #[test]
+    fn a_task_needs_a_title_and_nothing_else() {
+        let mut board = Board::demo(today());
+        assert_eq!(board.add("   ", WORK, 0, None, false), None);
+        let id = board
+            .add("  Send the minutes ", WORK, 0, None, false)
+            .unwrap();
+        let task = board.task(id).unwrap();
+        assert_eq!(task.title, "Send the minutes");
+        assert_eq!((task.due, task.remind, task.my_day), (None, None, false));
+    }
+
+    #[test]
+    fn due_and_reminder_are_kept_apart() {
+        let mut board = Board::demo(today());
+        let id = board.add("Book a table", WORK, 0, None, false).unwrap();
+        let task = board.task_mut(id).unwrap();
+        task.due = Some(Due {
+            day: today().add(2),
+            minute: None,
+        });
+        task.remind = Some(Remind {
+            at: At::new(today(), 19, 0),
+            repeat: Repeat::Never,
+        });
+        let task = board.task(id).unwrap();
+        assert_eq!(task.due.unwrap().day, today().add(2));
+        assert_eq!(task.remind.unwrap().at.day, today());
+        // Turning the reminder off keeps the due date.
+        board.task_mut(id).unwrap().remind = None;
+        assert!(board.task(id).unwrap().due.is_some());
+    }
+
+    #[test]
+    fn suggestions_are_offered_never_added() {
+        let board = Board::demo(today());
+        let in_my_day = board.tasks_in(View::MyDay, today()).len();
+        let suggested = board.suggestions(today());
+        assert!(!suggested.is_empty());
+        assert!(suggested.iter().all(|t| !t.my_day && !t.done));
+        assert_eq!(board.tasks_in(View::MyDay, today()).len(), in_my_day);
+    }
+
+    #[test]
+    fn evening_and_morning_presets() {
+        let morning = At::new(today(), 10, 0);
+        assert_eq!(this_evening(morning), Some(At::new(today(), 19, 0)));
+        assert_eq!(
+            this_evening(At::new(today(), 20, 10)),
+            Some(At::new(today(), 21, 0))
+        );
+        assert_eq!(this_evening(At::new(today(), 23, 20)), None);
+        assert_eq!(
+            tomorrow_morning(morning, 9 * 60),
+            At::new(today().add(1), 9, 0)
+        );
+    }
+
+    #[test]
+    fn next_seven_days_take_the_overdue_into_today() {
+        let board = Board::demo(today());
+        let today_block = board.due_on(today(), today());
+        assert!(today_block.iter().any(|t| t.due.unwrap().day < today()));
+        assert!(
+            board
+                .due_on(today().add(1), today())
+                .iter()
+                .all(|t| t.due.unwrap().day == today().add(1))
+        );
+    }
+
+    #[test]
+    fn cards_move_between_columns_within_the_board() {
+        let mut board = Board::demo(today());
+        let id = board.add("Buy a map", 11, 0, None, false).unwrap();
+        assert!(!board.shift(id, false));
+        assert!(board.shift(id, true));
+        assert!(board.shift(id, true));
+        assert!(!board.shift(id, true));
+        assert_eq!(board.task(id).unwrap().column, 2);
+        assert!(board.move_to(id, WORK));
+        assert_eq!(
+            (board.task(id).unwrap().list, board.task(id).unwrap().column),
+            (WORK, 0)
+        );
+    }
+
+    #[test]
+    fn search_reads_titles_notes_subtasks_and_tags() {
+        let board = Board::demo(today());
+        assert!(!board.search("DECK").is_empty());
+        assert!(!board.search("summary slide").is_empty());
+        assert!(!board.search("travel").is_empty());
+        assert!(board.search("  ").is_empty());
+        assert!(board.search("nothing like this").is_empty());
+    }
+
+    #[test]
+    fn dates_in_words() {
+        let t = today();
+        assert_eq!(day_words(t, t, Lang::En), "Today");
+        assert_eq!(day_words(t.add(1), t, Lang::Ru), "Завтра");
+        assert_eq!(day_words(t.add(2), t, Lang::En), "Sat, Dec 19");
+        assert_eq!(day_words(t.add(2), t, Lang::Ru), "сб, 19 декабря");
+        assert_eq!(day_words(t.add(20), t, Lang::En), "Wed, Jan 6 2027");
+        assert_eq!(time_words(19 * 60, true), "7:00 PM");
+        assert_eq!(time_words(0, true), "12:00 AM");
+        assert_eq!(time_words(9 * 60 + 5, false), "09:05");
+        assert_eq!(
+            exact(At::new(t.add(1), 9, 0), Lang::En, true),
+            "Fri, Dec 18, 2026 at 9:00 AM"
+        );
+        assert_eq!(
+            exact(At::new(t.add(1), 9, 0), Lang::Ru, false),
+            "пт, 18 декабря 2026 в 09:00"
+        );
+        assert_eq!(long_date(t, Lang::En), "Thursday, December 17");
+        assert_eq!(long_date(t, Lang::Ru), "четверг, 17 декабря");
+    }
+
+    #[test]
+    fn weeks_start_where_asked() {
+        let t = today();
+        assert_eq!(week_of(t, 1), Day::new(2026, 12, 14).unwrap());
+        assert_eq!(week_of(t, 0), Day::new(2026, 12, 13).unwrap());
+        assert_eq!(next_weekday(t, 1), Day::new(2026, 12, 21).unwrap());
+    }
+
+    #[test]
+    fn a_new_list_goes_after_my_lists_and_starts_empty() {
+        let mut board = Board::demo(today());
+        assert_eq!(board.add_list(" "), None);
+        let id = board.add_list("Gifts").unwrap();
+        let at = board.lists.iter().position(|l| l.id == id).unwrap();
+        assert_eq!(board.lists[at - 1].id, SHOPPING);
+        assert!(board.tasks_in(View::List(id), today()).is_empty());
+    }
+
+    // The hub
+
+    fn clock() -> Clock<'static> {
+        // The wall clock here is UTC in the tests: a moment's minutes, as they are.
+        Clock {
+            at_of: &|ms| {
+                let (day, hour, minute, ..) = crate::calendar::civil(ms);
+                Some(At::new(day, hour, minute))
+            },
+            ms_of: &|at| {
+                Some(crate::calendar::wall(
+                    at.day,
+                    at.minute / 60,
+                    at.minute % 60,
+                    0,
+                    0,
+                ))
+            },
+            today: today(),
+        }
+    }
+
+    fn welcome() -> Value {
+        json!({
+            "t": "welcome",
+            "me": {"person_id": "p1", "name": "Den"},
+            "spaces": [{"id": "s1", "name": "Personal", "role": "owner"},
+                       {"id": "s2", "name": "Office", "role": "editor"},
+                       {"id": "s3", "name": "Family", "role": "viewer"}],
+            "members": [{"space_id": "s1", "person_id": "p1", "name": "Den", "role": "owner"},
+                        {"space_id": "s2", "person_id": "p1", "name": "Den", "role": "editor"},
+                        {"space_id": "s2", "person_id": "p2", "name": "Anna", "role": "owner"},
+                        {"space_id": "s3", "person_id": "p2", "name": "Anna", "role": "owner"},
+                        {"space_id": "s3", "person_id": "p1", "name": "Den", "role": "viewer"}],
+            "lists": [{"id": "l1", "space_id": "s1", "name": "Tasks", "default": true},
+                      {"id": "l2", "space_id": "s2", "name": "Office", "default": false},
+                      {"id": "l3", "space_id": "s3", "name": "Groceries", "default": false}],
+            "tasks": [
+                {"id": "t1", "title": "Report", "done": false, "list_id": "l2", "note": "Q4",
+                 "due_date": today().key(), "due_time": "10:30", "plan_day": today().key(),
+                 "remind_at_ms": crate::calendar::wall(today().add(1), 9, 0, 0, 0), "remind_repeat": "weekly",
+                 "pinned": true, "tags": ["work"], "assignee_ids": ["p2"],
+                 "subtasks": [{"id": "b", "title": "Second", "done": false, "position": 1},
+                              {"id": "a", "title": "First", "done": true, "position": 0}],
+                 "attachments": [{"id": "f1", "name": "plan.pdf", "size": 2048, "mime": "application/pdf", "by": "p2"}],
+                 "updated_ms": 5, "version": 3},
+                {"id": "t2", "title": "Milk", "done": false, "list_id": "l3", "updated_ms": 5}
+            ]
+        })
+    }
+
+    fn fresh_ids() -> impl FnMut() -> String {
+        let mut n = 0;
+        move || {
+            n += 1;
+            format!("new{n}")
+        }
+    }
+
+    #[test]
+    fn the_hub_s_tasks_come_in_whole() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        assert_eq!(board.me, ("p1".to_owned(), "Den".to_owned()));
+        let tasks = board.lists.iter().find(|l| l.hub == "l1").unwrap();
+        assert_eq!(tasks.kind, Kind::Personal);
+        let office = board.lists.iter().find(|l| l.hub == "l2").unwrap();
+        assert_eq!(office.kind, Kind::Board);
+        assert_eq!(board.shared_spaces().len(), 2);
+        let t = board.task(board.task_by_hub("t1").unwrap()).unwrap();
+        assert_eq!(
+            t.due,
+            Some(Due {
+                day: today(),
+                minute: Some(10 * 60 + 30)
+            })
+        );
+        assert!(t.my_day && t.pinned);
+        assert_eq!(
+            t.remind,
+            Some(Remind {
+                at: At::new(today().add(1), 9, 0),
+                repeat: Repeat::Weekly
+            })
+        );
+        assert_eq!(
+            t.subtasks
+                .iter()
+                .map(|s| s.title.as_str())
+                .collect::<Vec<_>>(),
+            ["First", "Second"]
+        );
+        assert_eq!(t.attachments[0].name, "plan.pdf");
+        assert_eq!(board.person_name("p2"), "Anna");
+        assert_eq!(board.assignable(office.id).len(), 2);
+        // Nothing to tell: all of it is the hub's.
+        assert!(board.changes(10, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn what_changes_here_goes_to_the_hub_once() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        let task = board.task_mut(id).unwrap();
+        task.title = "Report, final".to_owned();
+        task.done = true;
+        task.subtasks.push(Subtask {
+            id: String::new(),
+            title: "Third".to_owned(),
+            done: false,
+        });
+        let out = board.changes(99, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        let put = &out[0]["task"];
+        assert_eq!(
+            (out[0]["t"].as_str(), out[0]["op"].as_str()),
+            (Some("task"), Some("put"))
+        );
+        assert_eq!(put["title"], "Report, final");
+        assert_eq!(put["list_id"], "l2");
+        assert_eq!(
+            (put["done_at_ms"].as_i64(), put["updated_ms"].as_i64()),
+            (Some(99), Some(99))
+        );
+        assert_eq!(put["due_time"], "10:30");
+        assert_eq!(
+            put["subtasks"][2],
+            json!({"id": "new1", "title": "Third", "done": false, "position": 2})
+        );
+        // Told once; the hub's echo changes nothing.
+        assert!(board.changes(100, &clock(), &mut fresh_ids()).is_empty());
+        let mut echo = put.clone();
+        echo["version"] = json!(4);
+        board.hub_task(&echo, &clock());
+        assert!(board.changes(101, &clock(), &mut fresh_ids()).is_empty());
+        // A new task gets an id of its own; a deleted one is told.
+        let list = board.first_list().unwrap();
+        assert_eq!(board.list(list).unwrap().hub, "l1");
+        let new = board.add("Call Anna", list, 0, None, true).unwrap();
+        board.delete(id);
+        let out = board.changes(102, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["task"]["id"], "new1");
+        assert_eq!(out[0]["task"]["plan_day"], today().key());
+        assert_eq!(out[1], json!({"t": "task", "op": "delete", "id": "t1"}));
+        assert_eq!(board.task(new).unwrap().hub, "new1");
+    }
+
+    #[test]
+    fn a_viewer_s_changes_are_undone() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let milk = board.task_by_hub("t2").unwrap();
+        assert!(!board.task_writable(milk));
+        board.task_mut(milk).unwrap().title = "Oat milk".to_owned();
+        let groceries = board.lists.iter().find(|l| l.hub == "l3").unwrap().id;
+        assert_eq!(board.add("Bread", groceries, 0, None, false), None);
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+        assert_eq!(board.task(milk).unwrap().title, "Milk");
+    }
+
+    #[test]
+    fn leaving_a_space_takes_its_lists_and_tasks() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        board.hub_member_gone("s3", "p2");
+        assert!(board.task_by_hub("t2").is_some());
+        board.hub_member_gone("s3", "p1");
+        assert!(board.task_by_hub("t2").is_none());
+        assert!(board.lists.iter().all(|l| l.hub != "l3"));
+        assert_eq!(board.shared_spaces().len(), 1);
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn comments_come_and_go() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        board.hub_comments(
+            "t1",
+            &json!([{"id": "c1", "task_id": "t1", "text": "Ready?", "by": "p2",
+            "by_name": "Anna", "created_ms": 1, "updated_ms": 1}]),
+        );
+        let sent = board.comment(id, "  Almost  ", 7, "c2".to_owned()).unwrap();
+        assert_eq!(sent["comment"]["text"], "Almost");
+        assert_eq!(sent["comment"]["task_id"], "t1");
+        assert_eq!(board.comments[&id].len(), 2);
+        // Only one's own is taken away.
+        assert_eq!(board.uncomment(id, "c1"), None);
+        assert_eq!(
+            board.uncomment(id, "c2"),
+            Some(json!({"t": "comment", "op": "delete", "id": "c2"}))
+        );
+        board.hub_comment_gone("t1", "c1");
+        assert!(board.comments[&id].is_empty());
+        // Not on a task this person only views.
+        let milk = board.task_by_hub("t2").unwrap();
+        assert_eq!(board.comment(milk, "Hi", 8, "c3".to_owned()), None);
+    }
+
+    #[test]
+    fn changes_made_while_away_survive_the_welcome() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        board.hub_gone();
+        let id = board.task_by_hub("t1").unwrap();
+        board.task_mut(id).unwrap().note = "Written offline".to_owned();
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+        board.hub_welcome(&welcome(), &clock());
+        assert_eq!(board.task(id).unwrap().note, "Written offline");
+        let out = board.changes(6, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["task"]["note"], "Written offline");
+    }
+}

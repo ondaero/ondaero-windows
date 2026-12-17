@@ -53,6 +53,8 @@ mod shelf;
 mod shortcuts;
 mod space;
 mod sync;
+mod tasks_hub;
+mod tasks_window;
 mod text;
 mod theme;
 mod toasts;
@@ -115,6 +117,7 @@ use self::island::{Island, now_ms};
 use self::pages::Action;
 use self::pages::timer::Ask;
 use self::settings_window::{Asked, SettingsWindow};
+use self::tasks_window::TasksWindow;
 use self::tray::{Choice, TRAY_MESSAGE, Tray};
 use crate::clock::{Hours, Moment};
 use crate::layout::State;
@@ -266,6 +269,10 @@ struct App {
     told_update: Option<String>,
     /// Settings' window, while it is open.
     settings_window: Option<SettingsWindow>,
+    /// The Tasks window, while open.
+    tasks_window: Option<TasksWindow>,
+    /// The hub's tasks as the Tasks window shows them, kept here while it is closed (the window has them while open).
+    planner: Option<crate::planner::Board>,
     /// Sent to every window when Explorer starts again, its taskbar new and empty.
     taskbar_created: u32,
     /// Whether the pointer is being watched for leaving (it must be asked for again each time it comes back).
@@ -353,7 +360,12 @@ pub fn run() {
                 GetWindowThreadProcessId(first, Some(&raw mut process));
                 // This start was the user's: the first may come to the front.
                 let _ = AllowSetForegroundWindow(process);
-                let _ = PostMessageW(Some(first), AGAIN_MESSAGE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(
+                    Some(first),
+                    AGAIN_MESSAGE,
+                    WPARAM(usize::from(tasks_asked())),
+                    LPARAM(0),
+                );
             }
             return;
         }
@@ -385,6 +397,9 @@ pub fn run() {
         };
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with_app(|app| app.tick_clock());
+        if tasks_asked() {
+            with_app(App::open_tasks);
+        }
         run_loop();
         // Quit (the tray's Quit, or the window gone): what is unsaved written, then all let go (the icon, the hot
         // keys, the hooks, the app bar: each by its own Drop).
@@ -554,6 +569,8 @@ unsafe fn start() -> windows::core::Result<App> {
         updates,
         told_update: None,
         settings_window: None,
+        tasks_window: None,
+        planner: Some(crate::planner::Board::empty()),
         shortcuts_paused: false,
         session_locked: false,
         keys_open: false,
@@ -1548,7 +1565,11 @@ impl App {
                 done
             }
             AGAIN_MESSAGE => {
-                self.open_settings();
+                if wparam.0 == 1 {
+                    self.open_tasks();
+                } else {
+                    self.open_settings();
+                }
                 done
             }
             REDRAW_MESSAGE => {
@@ -2402,6 +2423,7 @@ impl App {
         match choice {
             Choice::Open => self.open(),
             Choice::Settings => self.open_settings(),
+            Choice::Tasks => self.open_tasks(),
             Choice::Update => self.update(),
             Choice::Look(look) => self.settings.look = look,
             Choice::Shape(shape) => self.settings.shape = shape,
@@ -2594,6 +2616,9 @@ impl App {
     /// Isle ending (quit, signing out, its setup): the settings written, and where Settings' window is kept.
     fn finish(&mut self) {
         self.flush();
+        if let Some(window) = &self.tasks_window {
+            window.remember(&self.tasks_window_path());
+        }
         if let Some(window) = &self.settings_window {
             window.remember(&self.settings_window_path());
         }
@@ -2619,6 +2644,10 @@ impl App {
         self.island.forget_device(&self.graphics);
         self.replace();
         self.draw_settings();
+        if let Some(window) = &self.tasks_window {
+            window.forget();
+        }
+        self.draw_tasks();
     }
 
     fn draw_settings(&mut self) {
@@ -2926,4 +2955,267 @@ fn twelve_hour(settings: &Settings) -> bool {
 /// %APPDATA%\Isle\settings.json.
 fn settings_path() -> PathBuf {
     paths::roaming().join("settings.json")
+}
+
+/// Whether this start asked for the Tasks window (`ondaero.exe --tasks`).
+fn tasks_asked() -> bool {
+    std::env::args().skip(1).any(|arg| arg == "--tasks")
+}
+
+/// The Tasks window: an ordinary one, as Settings' is, with its own class.
+unsafe fn tasks_window_handle() -> windows::core::Result<HWND> {
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class = w!("OndaeroTasks");
+        let icon_name = PCWSTR(std::ptr::without_provenance(1));
+        let small = LoadImageW(
+            Some(instance.into()),
+            icon_name,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR | LR_SHARED,
+        )
+        .map(|handle| HICON(handle.0))
+        .unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(tasks_proc),
+            hInstance: instance.into(),
+            hIcon: LoadIconW(Some(instance.into()), icon_name).unwrap_or_default(),
+            hIconSm: small,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+        let (x, y, width, height) = tasks_window::first_place();
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            class,
+            &HSTRING::from(ru::tr("Ondaero Tasks").as_ref()),
+            WS_OVERLAPPEDWINDOW,
+            x,
+            y,
+            width,
+            height,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+    }
+}
+
+unsafe extern "system" fn tasks_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let handled = with_app(|app| {
+        if app.tasks_window.as_ref().is_some_and(|w| w.hwnd == hwnd) {
+            app.tasks_message(message, wparam, lparam)
+        } else {
+            None
+        }
+    })
+    .flatten();
+    match handled {
+        Some(result) => result,
+        None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+impl App {
+    /// Opens the Tasks window where it was last, or brings it to the front.
+    fn open_tasks(&mut self) {
+        unsafe {
+            if let Some(window) = &self.tasks_window {
+                if windows::Win32::UI::WindowsAndMessaging::IsIconic(window.hwnd).as_bool() {
+                    let _ = ShowWindow(
+                        window.hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+                    );
+                }
+                let _ = SetForegroundWindow(window.hwnd);
+                return;
+            }
+            let Ok(hwnd) = tasks_window_handle() else {
+                return;
+            };
+            let board = self
+                .planner
+                .take()
+                .unwrap_or_else(crate::planner::Board::empty);
+            let spare = board.clone();
+            match TasksWindow::new(hwnd, &self.graphics, board) {
+                Ok(window) => self.tasks_window = Some(window),
+                Err(_) => {
+                    self.planner = Some(spare);
+                    let _ = DestroyWindow(hwnd);
+                    return;
+                }
+            }
+            settings_window::show(hwnd, &self.tasks_window_path());
+            if let Some(window) = &mut self.tasks_window {
+                let _ = window.resize(&self.graphics);
+            }
+            self.draw_tasks();
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    fn tasks_window_path(&self) -> PathBuf {
+        self.settings_path.with_file_name("tasks-window")
+    }
+
+    fn close_tasks(&mut self) {
+        if let Some(mut window) = self.tasks_window.take() {
+            self.planner = Some(window.take_board());
+            window.remember(&self.tasks_window_path());
+            unsafe {
+                let _ = DestroyWindow(window.hwnd);
+            }
+        }
+    }
+
+    fn draw_tasks(&mut self) {
+        let twelve = twelve_hour(&self.settings);
+        if let Some(window) = &self.tasks_window {
+            let _ = window.draw(&self.graphics, twelve);
+        }
+    }
+
+    /// A message to the Tasks window; its answer, if it was the window's to take.
+    fn tasks_message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            IDC_IBEAM, SetCursor, WM_MOUSEHWHEEL, WM_RBUTTONDOWN,
+        };
+        let window = self.tasks_window.as_mut()?;
+        let done = Some(LRESULT(0));
+        let redraw = match message {
+            WM_SIZE => {
+                let _ = window.resize(&self.graphics);
+                true
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = point(lparam);
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: window.hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut track);
+                }
+                window.pointer(x, y, wparam.0 & 1 != 0)
+            }
+            0x02A3 => window.leave(),
+            WM_LBUTTONDOWN => {
+                unsafe {
+                    SetCapture(window.hwnd);
+                }
+                let (x, y) = point(lparam);
+                window.press(x, y);
+                true
+            }
+            WM_LBUTTONUP => {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                let (x, y) = point(lparam);
+                window.release(x, y);
+                true
+            }
+            WM_RBUTTONDOWN => return done,
+            WM_RBUTTONUP => {
+                let (x, y) = point(lparam);
+                window.context(x, y)
+            }
+            WM_CHAR => {
+                if window.swallow() {
+                    return done;
+                }
+                if !window.typing() {
+                    return done;
+                }
+                if let Some(c) = char::from_u32(wparam.0 as u32) {
+                    window.typed(c);
+                }
+                true
+            }
+            WM_KEYDOWN => {
+                let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                let control = unsafe { GetKeyState(0x11) } < 0;
+                if !window.key(wparam.0 as u16, shift, control) {
+                    return None;
+                }
+                true
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
+                window.wheel(delta, message == WM_MOUSEHWHEEL)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
+                if lparam.0 & 0xFFFF == 1 && window.wants_text_cursor() =>
+            {
+                unsafe {
+                    let _ = SetCursor(LoadCursorW(None, IDC_IBEAM).ok());
+                }
+                return Some(LRESULT(1));
+            }
+            WM_DPICHANGED => {
+                let suggested = unsafe { &*(lparam.0 as *const RECT) };
+                unsafe {
+                    let _ = SetWindowPos(
+                        window.hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                let _ = window.resize(&self.graphics);
+                true
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                window.theme();
+                self.draw_tasks();
+                return None;
+            }
+            WM_GETMINMAXINFO => {
+                let scale = f64::from(
+                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd) }.max(96),
+                ) / 96.0;
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize = POINT {
+                    x: (tasks_window::LEAST.0 * scale) as i32,
+                    y: (tasks_window::LEAST.1 * scale) as i32,
+                };
+                return done;
+            }
+            WM_CLOSE => {
+                self.close_tasks();
+                return done;
+            }
+            WM_DESTROY => {
+                if let Some(mut window) = self.tasks_window.take() {
+                    self.planner = Some(window.take_board());
+                }
+                return done;
+            }
+            _ => return None,
+        };
+        // What was changed told to the hub (and files fetched or put), then drawn.
+        self.tasks_tell();
+        if redraw {
+            self.draw_tasks();
+        }
+        done
+    }
 }

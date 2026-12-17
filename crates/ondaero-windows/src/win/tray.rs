@@ -30,6 +30,8 @@ const ICON_ID: u32 = 1;
 pub enum Choice {
     Open,
     Settings,
+    /// The Tasks window.
+    Tasks,
     /// Update to the newer version found.
     Update,
     Look(Look),
@@ -45,6 +47,7 @@ pub enum Choice {
 const CHOICES: &[(u32, Choice)] = &[
     (1, Choice::Open),
     (2, Choice::Settings),
+    (4, Choice::Tasks),
     (3, Choice::Update),
     (10, Choice::Look(Look::Black)),
     (11, Choice::Look(Look::Glass)),
@@ -153,6 +156,12 @@ pub fn menu(
             };
             item(menu, 1, w!("Open Ondaero"), false);
             item(menu, 2, w!("Settings\u{2026}"), false);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                4,
+                &windows::core::HSTRING::from(super::ru::tr("Tasks\u{2026}").as_ref()),
+            );
             if let Some(version) = update {
                 let _ = AppendMenuW(
                     menu,
