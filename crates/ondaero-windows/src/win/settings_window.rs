@@ -4,8 +4,9 @@
 use std::cell::RefCell;
 use std::path::Path;
 
-use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionDrawingSurface, CompositionStretch, SpriteVisual};
+use windows::UI::Composition::{
+    CompositionDrawingSurface, CompositionStretch, ContainerVisual, SpriteVisual,
+};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
@@ -20,7 +21,6 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromPoint, MonitorFromRect, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
@@ -49,6 +49,8 @@ use crate::settings::{Look, Settings, Shape};
 /// between them; the page's room (from the list, its right, its top, and its widest); a group's rows in one card.
 const NAV_WIDTH: f64 = 208.0;
 const NAV_ITEM: f64 = 34.0;
+/// Tasks' item above the sections, and the line under it.
+const TASKS_ROOM: f64 = NAV_ITEM + 13.0;
 const NAV_GAP: f64 = 2.0;
 const PAGE_LEFT: f64 = 20.0;
 const PAGE_RIGHT: f64 = 24.0;
@@ -214,6 +216,8 @@ pub(super) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Palette {
 /// What the pointer or the keyboard is on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spot {
+    /// Ondaero's Tasks, above the sections: the same window shows them instead.
+    Tasks,
     Section(usize),
     Row(Key),
     /// A picker's tile: its row, and which choice it is.
@@ -231,6 +235,8 @@ enum Spot {
 #[allow(clippy::large_enum_variant)]
 pub enum Asked {
     Nothing,
+    /// The window shows Tasks instead.
+    Tasks,
     /// The settings as they are to be (saved and shown at once).
     Settings(Settings),
     StartWithWindows(bool),
@@ -250,7 +256,6 @@ pub enum Asked {
 
 pub struct SettingsWindow {
     pub hwnd: HWND,
-    _target: DesktopWindowTarget,
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
     section: usize,
@@ -477,7 +482,9 @@ fn tile_rects(tiles: Tiles, count: usize, left: f64, right: f64, y: f64, s: f64)
 }
 
 impl SettingsWindow {
-    pub fn new(hwnd: HWND, graphics: &Graphics) -> Result<Self> {
+    /// Settings in Ondaero's window `hwnd`, drawn in a visual of its own under `root` (the window's, which Tasks
+    /// shares).
+    pub fn new(hwnd: HWND, graphics: &Graphics, root: &ContainerVisual) -> Result<Self> {
         unsafe {
             // The page drawn over the whole window, Windows' backdrop behind it.
             let _ = DwmExtendFrameIntoClientArea(
@@ -490,8 +497,6 @@ impl SettingsWindow {
                 },
             );
         }
-        let interop: ICompositorDesktopInterop = graphics.compositor.cast()?;
-        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
         let surface = graphics.surface(1, 1)?;
         let visual = graphics.compositor.CreateSpriteVisual()?;
         let brush = graphics
@@ -499,10 +504,9 @@ impl SettingsWindow {
             .CreateSurfaceBrushWithSurface(&surface)?;
         brush.SetStretch(CompositionStretch::None)?;
         visual.SetBrush(&brush)?;
-        target.SetRoot(&visual)?;
+        root.Children()?.InsertAtTop(&visual)?;
         let mut window = Self {
             hwnd,
-            _target: target,
             visual,
             surface,
             section: 0,
@@ -565,6 +569,11 @@ impl SettingsWindow {
     }
 
     /// Its surface as big as its window's inside.
+    /// Shown in the window, or kept behind Tasks.
+    pub fn set_shown(&self, shown: bool) {
+        let _ = self.visual.SetIsVisible(shown);
+    }
+
     pub fn resize(&mut self, graphics: &Graphics) -> Result<()> {
         let mut rect = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut rect)? };
@@ -597,12 +606,13 @@ impl SettingsWindow {
             .map(|(i, _)| {
                 (
                     8.0 * s,
-                    (PAGE_TOP + TITLE_ROOM + i as f64 * (NAV_ITEM + NAV_GAP)) * s,
+                    (PAGE_TOP + TITLE_ROOM + TASKS_ROOM + i as f64 * (NAV_ITEM + NAV_GAP)) * s,
                 )
             })
             .collect();
         let section = SECTIONS[self.section.min(SECTIONS.len() - 1)];
         let mut y = (PAGE_TOP + TITLE_ROOM) * s - self.scroll;
+        let tasks = (8.0 * s, (PAGE_TOP + TITLE_ROOM) * s);
         let mut groups = Vec::new();
         for group in panel::groups(section, settings) {
             let heading = y;
@@ -636,6 +646,7 @@ impl SettingsWindow {
         Layout {
             left,
             right,
+            tasks,
             sections,
             groups,
             about,
@@ -749,6 +760,30 @@ impl SettingsWindow {
                     let _ =
                         version.draw(context, 22.0 * s, PAGE_TOP * s + name.height, ui.secondary);
                 }
+            }
+            // Tasks, Ondaero's other half in this window, above the sections and a line under it.
+            {
+                let (x, y) = layout.tasks;
+                let (w, h) = ((NAV_WIDTH - 16.0) * s, NAV_ITEM * s);
+                if hover == Some(Spot::Tasks) {
+                    let _ = paint::pill(context, x, y, w, h, 4.0 * s, ui.nav_hover);
+                }
+                let glyph = 20.0 * s;
+                let (gx, gy) = (x + 12.0 * s, y + (h - glyph) / 2.0);
+                if high_contrast() {
+                    let ink = [f64::from(ui.text.r), f64::from(ui.text.g), f64::from(ui.text.b)];
+                    icons.draw_colored(context, "isle-tasks", gx, gy, glyph, 1.0, ink);
+                } else {
+                    icons.draw(context, "isle-nav-tasks", gx, gy, glyph, 1.0);
+                }
+                if let Ok(label) = Text::new(graphics, "Tasks", &nav_font, 0.0) {
+                    let _ = label.draw(context, x + 44.0 * s, y + (h - label.height) / 2.0, ui.text);
+                }
+                if focus == Some(Spot::Tasks) {
+                    ring(context, [x, y, w, h], 4.0 * s, &ui, s);
+                }
+                let line = y + h + 6.0 * s;
+                let _ = paint::pill(context, x + 8.0 * s, line, w - 16.0 * s, s, 0.0, ui.separator);
             }
             // The sections, the chosen one lit with the accent's mark beside it.
             for (i, (&(x, y), section)) in layout.sections.iter().zip(SECTIONS).enumerate() {
@@ -1163,6 +1198,7 @@ impl SettingsWindow {
                 self.asking = asked;
                 Asked::Nothing
             }
+            Spot::Tasks => Asked::Tasks,
             Spot::Section(i) => {
                 if i != self.section {
                     self.section = i;
@@ -1654,6 +1690,10 @@ impl SettingsWindow {
     fn spot(&self, x: f64, y: f64, settings: &Settings) -> Option<Spot> {
         let s = self.scale();
         let layout = self.layout(settings);
+        let (tx, ty) = layout.tasks;
+        if x >= tx && x <= tx + (NAV_WIDTH - 16.0) * s && y >= ty && y <= ty + NAV_ITEM * s {
+            return Some(Spot::Tasks);
+        }
         for (i, &(sx, sy)) in layout.sections.iter().enumerate() {
             if x >= sx && x <= sx + (NAV_WIDTH - 16.0) * s && y >= sy && y <= sy + NAV_ITEM * s {
                 return Some(Spot::Section(i));
@@ -1898,6 +1938,8 @@ type GroupAt = (&'static str, f64, Vec<(panel::Row, f64)>);
 struct Layout {
     left: f64,
     right: f64,
+    /// Tasks' item, above the sections.
+    tasks: (f64, f64),
     sections: Vec<(f64, f64)>,
     groups: Vec<GroupAt>,
     /// The About page's lines: where each goes, its words, and its link.

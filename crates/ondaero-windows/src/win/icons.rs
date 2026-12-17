@@ -44,6 +44,10 @@ static UNMASKED: &[(&str, &str)] = &[
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 48 48"><defs><linearGradient id="l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7FB6FF"/><stop offset="1" stop-color="#2F6FE0"/></linearGradient><linearGradient id="m" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6FE3A8"/><stop offset="1" stop-color="#1F9E62"/></linearGradient></defs><rect x="4" y="9" width="30" height="21" rx="3" fill="url(#l)"/><rect x="7.5" y="12.5" width="23" height="14" rx="1.5" fill="#EAF2FF"/><path d="M1 33H37L35 37H3Z" fill="#9AA6B4"/><rect x="30" y="17" width="16" height="27" rx="3.5" fill="url(#m)" stroke="#FFFFFF" stroke-width="2"/><rect x="34.5" y="39" width="7" height="2" rx="1" fill="#FFFFFF"/></svg>"##,
     ),
     (
+        "isle-nav-tasks",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 48 48"><defs><linearGradient id="t" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7FD0FF"/><stop offset="1" stop-color="#2468D6"/></linearGradient></defs><rect x="5" y="5" width="38" height="38" rx="9" fill="url(#t)"/><path d="M14.5 24.5L21 31L34 17.5" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>"##,
+    ),
+    (
         "isle-nav-about",
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 48 48"><defs><linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8FD3FF"/><stop offset="1" stop-color="#2468D6"/></linearGradient></defs><circle cx="24" cy="24" r="19" fill="url(#b)"/><circle cx="24" cy="15" r="3" fill="#FFFFFF"/><rect x="21.5" y="20.5" width="5" height="15" rx="2.5" fill="#FFFFFF"/></svg>"##,
     ),

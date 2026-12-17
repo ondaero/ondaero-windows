@@ -10,8 +10,9 @@
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 
-use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionDrawingSurface, CompositionStretch, SpriteVisual};
+use windows::UI::Composition::{
+    CompositionDrawingSurface, CompositionStretch, ContainerVisual, SpriteVisual,
+};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1DeviceContext5};
@@ -19,7 +20,6 @@ use windows::Win32::Graphics::Dwm::{
     DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
-use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -27,7 +27,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-use windows::core::{Interface, Result};
+use windows::core::Result;
 use windows_numerics::Vector2;
 
 use super::graphics::Graphics;
@@ -74,6 +74,8 @@ enum Hit {
     Search,
     Bell,
     Gear,
+    /// Ondaero's Settings, at the foot of the menu: the same window shows them instead.
+    AppSettings,
     Quick,
     QuickDay(i64),
     QuickColumn(usize),
@@ -217,7 +219,8 @@ enum Side {
 
 pub struct TasksWindow {
     pub hwnd: HWND,
-    _target: DesktopWindowTarget,
+    /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
+    pub wants_settings: bool,
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
     size: (u32, u32),
@@ -331,7 +334,9 @@ fn tr(words: &str) -> String {
 }
 
 impl TasksWindow {
-    pub fn new(hwnd: HWND, graphics: &Graphics, board: Board) -> Result<Self> {
+    /// Tasks in Ondaero's window `hwnd`, drawn in a visual of its own under `root` (the window's, which Settings
+    /// shares).
+    pub fn new(hwnd: HWND, graphics: &Graphics, board: Board, root: &ContainerVisual) -> Result<Self> {
         unsafe {
             let _ = DwmExtendFrameIntoClientArea(
                 hwnd,
@@ -343,8 +348,6 @@ impl TasksWindow {
                 },
             );
         }
-        let interop: ICompositorDesktopInterop = graphics.compositor.cast()?;
-        let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
         let surface = graphics.surface(1, 1)?;
         let visual = graphics.compositor.CreateSpriteVisual()?;
         let brush = graphics
@@ -352,13 +355,13 @@ impl TasksWindow {
             .CreateSurfaceBrushWithSurface(&surface)?;
         brush.SetStretch(CompositionStretch::None)?;
         visual.SetBrush(&brush)?;
-        target.SetRoot(&visual)?;
+        root.Children()?.InsertAtTop(&visual)?;
         let today = now().day;
         let view = board.prefs.start_view;
         let week = planner::week_of(today, board.prefs.week_start);
         let mut window = Self {
             hwnd,
-            _target: target,
+            wants_settings: false,
             visual,
             surface,
             size: (1, 1),
@@ -444,6 +447,11 @@ impl TasksWindow {
             .is_ok()
                 && !contrast;
         }
+    }
+
+    /// Shown in the window, or kept behind Settings.
+    pub fn set_shown(&self, shown: bool) {
+        let _ = self.visual.SetIsVisible(shown);
     }
 
     pub fn resize(&mut self, graphics: &Graphics) -> Result<()> {
@@ -710,7 +718,9 @@ impl TasksWindow {
             }
         }
         let mut y = top + 44.0 * s - self.menu_scroll;
-        p.clip([0.0, top + 40.0 * s, w, h - top - 40.0 * s]);
+        // Settings stay at the menu's foot; the rest scrolls above them.
+        let foot = (NAV + 17.0) * s;
+        p.clip([0.0, top + 40.0 * s, w, h - top - 40.0 * s - foot]);
         let item = |y: &mut f64,
                     icon: &'static str,
                     name: &str,
@@ -920,7 +930,18 @@ impl TasksWindow {
             y += used;
         }
         p.unclip();
-        let room = h - top - 44.0 * s;
+        p.fill([16.0 * s, h - foot, w - 32.0 * s, s], 0.0, ui.separator);
+        let mut foot_y = h - foot + 8.0 * s;
+        item(
+            &mut foot_y,
+            "isle-settings",
+            "Settings",
+            Hit::AppSettings,
+            false,
+            0,
+            None,
+        );
+        let room = h - top - 44.0 * s - foot;
         self.most_menu
             .set((y + self.menu_scroll - top - 44.0 * s - room + 20.0 * s).max(0.0));
     }
@@ -4114,6 +4135,7 @@ impl TasksWindow {
                 self.over = Some(Over::Feed);
                 self.focus = Some(Hit::FeedClear);
             }
+            Hit::AppSettings => self.wants_settings = true,
             Hit::Gear => {
                 self.over = Some(Over::Settings);
                 self.focus = Some(Hit::Close);

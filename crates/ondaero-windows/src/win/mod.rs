@@ -271,6 +271,8 @@ struct App {
     settings_window: Option<SettingsWindow>,
     /// The Tasks window, while open.
     tasks_window: Option<TasksWindow>,
+    /// Ondaero's window, which Tasks and Settings share.
+    shell: Option<Shell>,
     /// The hub's tasks as the Tasks window shows them, kept here while it is closed (the window has them while open).
     planner: Option<crate::planner::Board>,
     /// Sent to every window when Explorer starts again, its taskbar new and empty.
@@ -570,6 +572,7 @@ unsafe fn start() -> windows::core::Result<App> {
         told_update: None,
         settings_window: None,
         tasks_window: None,
+        shell: None,
         planner: Some(crate::planner::Board::empty()),
         shortcuts_paused: false,
         session_locked: false,
@@ -659,66 +662,33 @@ unsafe fn window() -> windows::core::Result<HWND> {
     }
 }
 
-/// Settings' window: an ordinary one, with Windows' title bar and Mica, Isle's icon, in the taskbar and Alt+Tab while
-/// open; made hidden, in the middle of the display the pointer is on.
-unsafe fn settings_window_handle() -> windows::core::Result<HWND> {
-    unsafe {
-        let instance = GetModuleHandleW(None)?;
-        let class = w!("OndaeroSettings");
-        // isle.exe's own icon (resource 1, build.rs): big for Alt+Tab and the taskbar, small for the title bar.
-        // MAKEINTRESOURCE(1): a number where a name goes, never read as a pointer.
-        let icon_name = PCWSTR(std::ptr::without_provenance(1));
-        let small = LoadImageW(
-            Some(instance.into()),
-            icon_name,
-            IMAGE_ICON,
-            GetSystemMetrics(SM_CXSMICON),
-            GetSystemMetrics(SM_CYSMICON),
-            LR_DEFAULTCOLOR | LR_SHARED,
-        )
-        .map(|handle| HICON(handle.0))
-        .unwrap_or_default();
-        let wc = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(settings_proc),
-            hInstance: instance.into(),
-            hIcon: LoadIconW(Some(instance.into()), icon_name).unwrap_or_default(),
-            hIconSm: small,
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            lpszClassName: class,
-            ..Default::default()
-        };
-        // Registered once; again it says it is, which is fine.
-        RegisterClassExW(&wc);
-        let (x, y, width, height) = settings_window::first_place();
-        CreateWindowExW(
-            WS_EX_NOREDIRECTIONBITMAP,
-            class,
-            w!("Ondaero Settings"),
-            WS_OVERLAPPEDWINDOW,
-            x,
-            y,
-            width,
-            height,
-            None,
-            None,
-            Some(instance.into()),
-            None,
-        )
-    }
+/// Which half Ondaero's window shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Tasks,
+    Settings,
 }
 
-unsafe extern "system" fn settings_proc(
+/// Ondaero's one window: Tasks and Settings draw under its root, each in a visual of its own, one shown at a time.
+/// Each switches to the other from its menu (Settings at the foot of Tasks', Tasks above Settings' sections).
+struct Shell {
+    hwnd: HWND,
+    _target: windows::UI::Composition::Desktop::DesktopWindowTarget,
+    root: windows::UI::Composition::ContainerVisual,
+    mode: Mode,
+}
+
+/// Ondaero's window: Tasks and Settings in one, one of them shown at a time (`Shell`).
+unsafe extern "system" fn main_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
     let handled = with_app(|app| {
-        // While Settings' window is still being made, it isn't the app's yet.
-        let answer = if app.settings_window.as_ref().is_some_and(|w| w.hwnd == hwnd) {
-            app.settings_message(message, wparam, lparam)
+        // While the window is still being made, it isn't the app's yet.
+        let answer = if app.shell.as_ref().is_some_and(|shell| shell.hwnd == hwnd) {
+            app.main_message(message, wparam, lparam)
         } else {
             (None, None)
         };
@@ -2434,9 +2404,9 @@ impl App {
             Choice::StartWithWindows => tray::set_starts_with_windows(!tray::starts_with_windows()),
             Choice::SendToPhone => self.send_clipboard_to_phone(),
             Choice::Quit => {
-                // Settings closed as itself (where it was kept), what is unsaved written; then the island's
-                // window goes, and with it the loop (`run` lets the rest go).
-                self.close_settings();
+                // Ondaero's window closed as itself (where it was kept), what is unsaved written; then the
+                // island's window goes, and with it the loop (`run` lets the rest go).
+                self.close_main();
                 self.flush();
                 unsafe {
                     let _ = DestroyWindow(self.island.hwnd);
@@ -2536,55 +2506,225 @@ impl App {
         }
     }
 
-    /// Opens Settings (where it was last), or brings it to the front as it is (maximized stays so; minimized comes
-    /// back).
+    /// Ondaero's window showing Settings: opened where it was last, or brought to the front as it is (maximized
+    /// stays so; minimized comes back).
     fn open_settings(&mut self) {
+        self.open_main(Mode::Settings);
+    }
+
+    /// Ondaero's window showing `mode`, made if it isn't there.
+    fn open_main(&mut self, mode: Mode) {
+        let made = self.shell.is_none();
+        if made && self.make_shell().is_none() {
+            return;
+        }
+        if !self.show_mode(mode) {
+            if made {
+                self.close_main();
+            }
+            return;
+        }
+        let Some(hwnd) = self.shell.as_ref().map(|shell| shell.hwnd) else {
+            return;
+        };
         unsafe {
-            if let Some(window) = &self.settings_window {
-                if windows::Win32::UI::WindowsAndMessaging::IsIconic(window.hwnd).as_bool() {
-                    let _ = ShowWindow(
-                        window.hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
-                    );
-                }
-                let _ = SetForegroundWindow(window.hwnd);
-                return;
+            if made {
+                settings_window::show(hwnd, &self.main_window_path());
+                // Its size as shown (Windows' WM_SIZE came while Ondaero was busy making it).
+                self.resize_views();
+            } else if windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
             }
-            let Ok(hwnd) = settings_window_handle() else {
-                return;
-            };
-            // Its Assistant page shows the AIs as they are now.
-            crate::ai::lookup::stale();
-            match SettingsWindow::new(hwnd, &self.graphics) {
-                Ok(window) => self.settings_window = Some(window),
-                Err(_) => {
-                    let _ = DestroyWindow(hwnd);
-                    return;
-                }
-            }
-            settings_window::show(hwnd, &self.settings_window_path());
-            // Its size as shown (Windows' WM_SIZE came while Isle was busy making it).
-            if let Some(window) = &mut self.settings_window {
-                let _ = window.resize(&self.graphics);
-            }
-            self.draw_settings();
             let _ = SetForegroundWindow(hwnd);
         }
+        self.draw_settings();
+        self.draw_tasks();
     }
 
-    /// Where Settings' window is kept between openings.
-    fn settings_window_path(&self) -> PathBuf {
-        self.settings_path.with_file_name("settings-window")
-    }
-
-    /// Settings' window closed: where it was kept, then gone.
-    fn close_settings(&mut self) {
-        if let Some(window) = self.settings_window.take() {
-            window.remember(&self.settings_window_path());
-            unsafe {
-                let _ = DestroyWindow(window.hwnd);
+    /// The window itself, hidden, with the composition root both halves draw under.
+    fn make_shell(&mut self) -> Option<HWND> {
+        use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+        use windows::core::Interface;
+        let hwnd = unsafe { main_window_handle() }.ok()?;
+        let made = (|| -> windows::core::Result<Shell> {
+            let interop: ICompositorDesktopInterop = self.graphics.compositor.cast()?;
+            let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
+            let root = self.graphics.compositor.CreateContainerVisual()?;
+            target.SetRoot(&root)?;
+            Ok(Shell {
+                hwnd,
+                _target: target,
+                root,
+                mode: Mode::Tasks,
+            })
+        })();
+        match made {
+            Ok(shell) => {
+                self.shell = Some(shell);
+                Some(hwnd)
+            }
+            Err(_) => {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                None
             }
         }
+    }
+
+    /// The window shows `mode`, made the first time it is asked for; whether it could be.
+    fn show_mode(&mut self, mode: Mode) -> bool {
+        let Some((hwnd, root)) = self.shell.as_ref().map(|s| (s.hwnd, s.root.clone())) else {
+            return false;
+        };
+        match mode {
+            Mode::Settings if self.settings_window.is_none() => {
+                // Its Assistant page shows the AIs as they are now.
+                crate::ai::lookup::stale();
+                match SettingsWindow::new(hwnd, &self.graphics, &root) {
+                    Ok(window) => self.settings_window = Some(window),
+                    Err(_) => return false,
+                }
+            }
+            Mode::Tasks if self.tasks_window.is_none() => {
+                let board = self
+                    .planner
+                    .take()
+                    .unwrap_or_else(crate::planner::Board::empty);
+                let spare = board.clone();
+                match TasksWindow::new(hwnd, &self.graphics, board, &root) {
+                    Ok(window) => self.tasks_window = Some(window),
+                    Err(_) => {
+                        self.planner = Some(spare);
+                        return false;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(shell) = &mut self.shell {
+            shell.mode = mode;
+        }
+        if let Some(window) = &self.settings_window {
+            window.set_shown(mode == Mode::Settings);
+        }
+        if let Some(window) = &self.tasks_window {
+            window.set_shown(mode == Mode::Tasks);
+        }
+        self.resize_views();
+        match mode {
+            Mode::Settings => self.draw_settings(),
+            Mode::Tasks => {
+                self.tasks_tell();
+                self.draw_tasks();
+            }
+        }
+        true
+    }
+
+    /// Both halves at the window's size (the hidden one too, so it shows at once when switched to).
+    fn resize_views(&mut self) {
+        if let Some(window) = &mut self.settings_window {
+            let _ = window.resize(&self.graphics);
+        }
+        if let Some(window) = &mut self.tasks_window {
+            let _ = window.resize(&self.graphics);
+        }
+    }
+
+    /// Where Ondaero's window is kept between openings.
+    fn main_window_path(&self) -> PathBuf {
+        self.settings_path.with_file_name("ondaero-window")
+    }
+
+    /// Ondaero's window closed: where it was kept, the tasks given back to the island, then gone.
+    fn close_main(&mut self) {
+        let Some(shell) = self.shell.take() else {
+            return;
+        };
+        if let Some(window) = &self.settings_window {
+            window.remember(&self.main_window_path());
+        } else if let Some(window) = &self.tasks_window {
+            window.remember(&self.main_window_path());
+        }
+        if let Some(mut window) = self.tasks_window.take() {
+            self.planner = Some(window.take_board());
+        }
+        self.settings_window = None;
+        unsafe {
+            let _ = DestroyWindow(shell.hwnd);
+        }
+    }
+
+    /// A message to Ondaero's window: the window's own (its size, closing) here, the rest to the half shown.
+    fn main_message(
+        &mut self,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> (Option<LRESULT>, Option<Asked>) {
+        let Some(mode) = self.shell.as_ref().map(|shell| shell.mode) else {
+            return (None, None);
+        };
+        let done = Some(LRESULT(0));
+        match message {
+            WM_SIZE => {
+                self.resize_views();
+                self.draw_settings();
+                self.draw_tasks();
+                return (done, None);
+            }
+            WM_GETMINMAXINFO => {
+                let hwnd = self.shell.as_ref().map_or_else(HWND::default, |shell| shell.hwnd);
+                let scale = f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
+                    / 96.0;
+                let least = (
+                    settings_window::LEAST.0.max(tasks_window::LEAST.0),
+                    settings_window::LEAST.1.max(tasks_window::LEAST.1),
+                );
+                let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+                info.ptMinTrackSize = POINT {
+                    x: (least.0 * scale) as i32,
+                    y: (least.1 * scale) as i32,
+                };
+                return (done, None);
+            }
+            WM_CLOSE => {
+                // Gone at once (its WM_DESTROY comes while Ondaero is busy here, so it isn't waited for).
+                self.close_main();
+                return (done, None);
+            }
+            WM_DESTROY => {
+                if let Some(mut window) = self.tasks_window.take() {
+                    self.planner = Some(window.take_board());
+                }
+                self.settings_window = None;
+                self.shell = None;
+                return (done, None);
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
+                // Light or dark, the accent, contrast: both halves follow, the hidden one too.
+                let _ = self.settings_message(message, wparam, lparam);
+                let _ = self.tasks_message(message, wparam, lparam);
+                return (None, None);
+            }
+            _ => {}
+        }
+        let answer = match mode {
+            Mode::Settings => self.settings_message(message, wparam, lparam),
+            Mode::Tasks => (self.tasks_message(message, wparam, lparam), None),
+        };
+        if message == WM_DPICHANGED {
+            // The half shown placed the window at the new scale; the other follows.
+            self.resize_views();
+        }
+        // Settings asked for from Tasks' menu.
+        if let Some(window) = &mut self.tasks_window
+            && std::mem::take(&mut window.wants_settings)
+        {
+            self.show_mode(Mode::Settings);
+        }
+        answer
     }
 
     /// The settings written a moment from now: many changes close together (a slider dragged) write once.
@@ -2616,11 +2756,10 @@ impl App {
     /// Isle ending (quit, signing out, its setup): the settings written, and where Settings' window is kept.
     fn finish(&mut self) {
         self.flush();
-        if let Some(window) = &self.tasks_window {
-            window.remember(&self.tasks_window_path());
-        }
         if let Some(window) = &self.settings_window {
-            window.remember(&self.settings_window_path());
+            window.remember(&self.main_window_path());
+        } else if let Some(window) = &self.tasks_window {
+            window.remember(&self.main_window_path());
         }
     }
 
@@ -2821,7 +2960,7 @@ impl App {
             }
             WM_CLOSE => {
                 // Gone at once (its WM_DESTROY comes while Isle is busy here, so it isn't waited for).
-                self.close_settings();
+                self.close_main();
                 (done, None)
             }
             WM_DESTROY => {
@@ -2869,6 +3008,9 @@ impl App {
                 self.draw_settings();
             }
             Asked::Nothing => self.draw_settings(),
+            Asked::Tasks => {
+                self.show_mode(Mode::Tasks);
+            }
             later => return Some(later),
         }
         None
@@ -2962,11 +3104,12 @@ fn tasks_asked() -> bool {
     std::env::args().skip(1).any(|arg| arg == "--tasks")
 }
 
-/// The Tasks window: an ordinary one, as Settings' is, with its own class.
-unsafe fn tasks_window_handle() -> windows::core::Result<HWND> {
+/// Ondaero's window, for Tasks and Settings: an ordinary one, with Windows' title bar and Mica, Ondaero's icon, in the
+/// taskbar and Alt+Tab while open; made hidden.
+unsafe fn main_window_handle() -> windows::core::Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        let class = w!("OndaeroTasks");
+        let class = w!("OndaeroMain");
         let icon_name = PCWSTR(std::ptr::without_provenance(1));
         let small = LoadImageW(
             Some(instance.into()),
@@ -2981,7 +3124,7 @@ unsafe fn tasks_window_handle() -> windows::core::Result<HWND> {
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(tasks_proc),
+            lpfnWndProc: Some(main_proc),
             hInstance: instance.into(),
             hIcon: LoadIconW(Some(instance.into()), icon_name).unwrap_or_default(),
             hIconSm: small,
@@ -2994,7 +3137,7 @@ unsafe fn tasks_window_handle() -> windows::core::Result<HWND> {
         CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
             class,
-            &HSTRING::from(ru::tr("Ondaero Tasks").as_ref()),
+            w!("Ondaero"),
             WS_OVERLAPPEDWINDOW,
             x,
             y,
@@ -3008,66 +3151,13 @@ unsafe fn tasks_window_handle() -> windows::core::Result<HWND> {
     }
 }
 
-unsafe extern "system" fn tasks_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let handled = with_app(|app| {
-        if app.tasks_window.as_ref().is_some_and(|w| w.hwnd == hwnd) {
-            app.tasks_message(message, wparam, lparam)
-        } else {
-            None
-        }
-    })
-    .flatten();
-    match handled {
-        Some(result) => result,
-        None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-    }
-}
-
 impl App {
-    /// Opens the Tasks window where it was last, or brings it to the front.
+    /// Ondaero's window showing Tasks: opened where it was last, or brought to the front.
     fn open_tasks(&mut self) {
-        unsafe {
-            if let Some(window) = &self.tasks_window {
-                if windows::Win32::UI::WindowsAndMessaging::IsIconic(window.hwnd).as_bool() {
-                    let _ = ShowWindow(
-                        window.hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
-                    );
-                }
-                let _ = SetForegroundWindow(window.hwnd);
-                return;
-            }
-            let Ok(hwnd) = tasks_window_handle() else {
-                return;
-            };
-            let board = self
-                .planner
-                .take()
-                .unwrap_or_else(crate::planner::Board::empty);
-            let spare = board.clone();
-            match TasksWindow::new(hwnd, &self.graphics, board) {
-                Ok(window) => self.tasks_window = Some(window),
-                Err(_) => {
-                    self.planner = Some(spare);
-                    let _ = DestroyWindow(hwnd);
-                    return;
-                }
-            }
-            settings_window::show(hwnd, &self.tasks_window_path());
-            if let Some(window) = &mut self.tasks_window {
-                let _ = window.resize(&self.graphics);
-            }
-            self.draw_tasks();
-            let _ = SetForegroundWindow(hwnd);
-        }
+        self.open_main(Mode::Tasks);
     }
 
-    /// The Tasks window opened from the island; with `hub`, that task open in it (in its list).
+    /// Ondaero's window showing Tasks, opened from the island; with `hub`, that task open in it (in its list).
     pub(super) fn open_task_window(&mut self, hub: Option<&str>) {
         self.open_tasks();
         if let (Some(hub), Some(window)) = (hub, &mut self.tasks_window) {
@@ -3075,20 +3165,6 @@ impl App {
         }
         self.tasks_tell();
         self.draw_tasks();
-    }
-
-    fn tasks_window_path(&self) -> PathBuf {
-        self.settings_path.with_file_name("tasks-window")
-    }
-
-    fn close_tasks(&mut self) {
-        if let Some(mut window) = self.tasks_window.take() {
-            self.planner = Some(window.take_board());
-            window.remember(&self.tasks_window_path());
-            unsafe {
-                let _ = DestroyWindow(window.hwnd);
-            }
-        }
     }
 
     fn draw_tasks(&mut self) {
@@ -3210,7 +3286,7 @@ impl App {
                 return done;
             }
             WM_CLOSE => {
-                self.close_tasks();
+                self.close_main();
                 return done;
             }
             WM_DESTROY => {
