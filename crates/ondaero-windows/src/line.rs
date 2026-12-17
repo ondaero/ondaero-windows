@@ -285,8 +285,8 @@ impl Hub {
         })
     }
 
-    /// Kept in `hub.json`. The first version's `hub.txt` stays: the phone's notifications and calls still come by
-    /// its line (win/dongles.rs) until they move to protocol 2.
+    /// Kept in `hub.json`. The first version's `hub.txt` stays, for a hub that still has its line: the phone's news
+    /// comes by it (win/dongles.rs) only while protocol 2 is down.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         std::fs::write(
             dir.join("hub.json"),
