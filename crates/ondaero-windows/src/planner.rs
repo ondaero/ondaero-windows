@@ -945,7 +945,10 @@ impl Board {
 
     /// Moves a task to another list: a board's first column, its date and reminder kept.
     pub fn move_to(&mut self, id: u32, list: u32) -> bool {
-        if self.list(list).is_none() {
+        // Never between this computer's own lists and a hub's: those move all at once, when asked (`move_local`).
+        let local = self.local_lists();
+        let from = self.task(id).map(|t| local.contains(&t.list));
+        if self.list(list).is_none() || from != Some(local.contains(&list)) {
             return false;
         }
         match self.task_mut(id) {
@@ -1003,7 +1006,7 @@ impl Board {
     /// Whether `list` can be deleted here: the hub deletes lists, it isn't the default one, and this person may
     /// change it.
     pub fn list_deletable(&self, list: u32) -> bool {
-        self.team.is_some_and(|team| team.list_delete)
+        (self.team.is_some_and(|team| team.list_delete) || self.local_lists().contains(&list))
             && self
                 .list(list)
                 .is_some_and(|l| !l.default && self.writable(l.id))
@@ -1226,9 +1229,11 @@ impl Board {
 
     /// This person's own space: where a new list goes.
     pub fn own_space(&self) -> Option<String> {
+        // A hub's own space before this computer's.
         self.lists
             .iter()
-            .find(|l| l.kind == Kind::Personal && self.role(&l.space) == "owner")
+            .filter(|l| l.kind == Kind::Personal && self.role(&l.space) == "owner")
+            .min_by_key(|l| l.space == LOCAL_SPACE)
             .map(|l| l.space.clone())
             .or_else(|| {
                 self.spaces
@@ -1243,7 +1248,7 @@ impl Board {
         self.lists
             .iter()
             .filter(|l| self.writable(l.id))
-            .min_by_key(|l| l.kind == Kind::Board)
+            .min_by_key(|l| (l.space == LOCAL_SPACE, l.kind == Kind::Board))
             .map(|l| l.id)
     }
 
@@ -1329,6 +1334,9 @@ impl Board {
                 role: text(s, "role"),
             })
             .collect();
+        if self.lists.iter().any(|l| l.space == LOCAL_SPACE) {
+            self.spaces.push(local_space());
+        }
         self.members.clear();
         for member in message["members"].as_array().into_iter().flatten() {
             self.hub_member(member);
@@ -1929,7 +1937,14 @@ impl Board {
                 };
             }
         }
-        let lists: Vec<u32> = self.lists.iter().map(|l| l.id).collect();
+        // This computer's own lists and tasks never go to the hub (they move there only when asked: `move_local`).
+        let local = self.local_lists();
+        let lists: Vec<u32> = self
+            .lists
+            .iter()
+            .filter(|l| !local.contains(&l.id))
+            .map(|l| l.id)
+            .collect();
         let columns = self.board_columns();
         for id in lists {
             let writable = self
@@ -1966,7 +1981,12 @@ impl Board {
                 self.set_columns(id, back);
             }
         }
-        let tasks: Vec<u32> = self.tasks.iter().map(|t| t.id).collect();
+        let tasks: Vec<u32> = self
+            .tasks
+            .iter()
+            .filter(|t| !local.contains(&t.list))
+            .map(|t| t.id)
+            .collect();
         let mut undo = Vec::new();
         let mut private_writes = Vec::new();
         for id in tasks {
@@ -2043,7 +2063,8 @@ impl Board {
             out.push(json!({"t": "task", "op": "put", "task": put}));
             self.told_tasks.insert(id, wire);
         }
-        self.tasks.retain(|t| !t.hub.is_empty());
+        self.tasks
+            .retain(|t| !t.hub.is_empty() || local.contains(&t.list));
         for told in undo {
             self.hub_task(&told, clock);
         }
@@ -2100,6 +2121,241 @@ impl Board {
         let at = comments.iter().position(|c| c.id == id && c.by == me)?;
         comments.remove(at);
         Some(json!({"t": "comment", "op": "delete", "id": id}))
+    }
+}
+
+/// The space of this computer's own lists (onboarding-spec.md, C9): tasks without a hub, never told to one.
+pub const LOCAL_SPACE: &str = "this-computer";
+
+fn local_space() -> Space {
+    Space {
+        id: LOCAL_SPACE.into(),
+        name: "This computer".into(),
+        role: "owner".into(),
+    }
+}
+
+/// The name this computer's default list takes once a hub is joined and its tasks were kept here.
+pub const KEPT_LIST: &str = "On this device";
+
+impl Board {
+    /// This computer's own lists.
+    pub fn local_lists(&self) -> Vec<u32> {
+        self.lists
+            .iter()
+            .filter(|l| l.space == LOCAL_SPACE)
+            .map(|l| l.id)
+            .collect()
+    }
+
+    /// How many tasks are this computer's own.
+    pub fn local_count(&self) -> usize {
+        let local = self.local_lists();
+        self.tasks
+            .iter()
+            .filter(|t| local.contains(&t.list))
+            .count()
+    }
+
+    /// Whether every list here is this computer's own (no hub's yet).
+    pub fn only_local(&self) -> bool {
+        !self.lists.is_empty() && self.lists.iter().all(|l| l.space == LOCAL_SPACE)
+    }
+
+    /// This computer's own lists and tasks taken in from its file, once. With `fresh` (no hub) and nothing kept, an
+    /// empty "Tasks" list, so there is somewhere to write.
+    pub fn take_local(
+        &mut self,
+        file: Option<&crate::local_tasks::LocalFile>,
+        fresh: bool,
+        today: Day,
+    ) {
+        use crate::local_tasks::LocalList;
+        if !self.local_lists().is_empty() {
+            return;
+        }
+        let mut lists: Vec<LocalList> = file.map(|f| f.lists.clone()).unwrap_or_default();
+        // Beside a hub, only lists that still hold tasks: empty ones would sit next to the hub's own.
+        if !fresh && lists.iter().all(|list| list.tasks.is_empty()) {
+            return;
+        }
+        if lists.is_empty() {
+            if !fresh {
+                return;
+            }
+            lists.push(LocalList {
+                name: "Tasks".into(),
+                tasks: Vec::new(),
+            });
+        }
+        for (place, saved) in lists.into_iter().enumerate() {
+            let list = self.fresh();
+            // Before the hub's lists: the first of My lists.
+            self.lists.insert(
+                place,
+                List {
+                    id: list,
+                    name: saved.name,
+                    icon: "isle-tasks",
+                    kind: Kind::Personal,
+                    depth: 0,
+                    columns: Vec::new(),
+                    hub: String::new(),
+                    space: LOCAL_SPACE.into(),
+                    default: place == 0,
+                },
+            );
+            for kept in saved.tasks {
+                let id = self.fresh();
+                let plan_day = kept.plan_day.as_deref().and_then(Day::parse);
+                self.tasks.push(Task {
+                    note: kept.note,
+                    done: kept.done,
+                    done_at_ms: kept.done_at_ms,
+                    due: kept
+                        .due_date
+                        .as_deref()
+                        .and_then(Day::parse)
+                        .map(|day| Due {
+                            day,
+                            minute: kept.due_time.as_deref().and_then(minute_of),
+                        }),
+                    plan_day,
+                    my_day: plan_day == Some(today),
+                    pinned: kept.pinned,
+                    tags: kept.tags,
+                    subtasks: kept
+                        .subtasks
+                        .into_iter()
+                        .map(|s| Subtask {
+                            id: String::new(),
+                            title: s.title,
+                            done: s.done,
+                        })
+                        .collect(),
+                    ..Task::new(id, &kept.title, list)
+                });
+            }
+        }
+        if !self.spaces.iter().any(|s| s.id == LOCAL_SPACE) {
+            self.spaces.push(local_space());
+        }
+    }
+
+    /// This computer's own lists and tasks as its file keeps them (My day as the day planned, `today` for one
+    /// planned now); none once there are none.
+    pub fn local_file(&self, today: Day) -> Option<crate::local_tasks::LocalFile> {
+        use crate::local_tasks::{LocalFile, LocalList, LocalSubtask, LocalTask};
+        let lists: Vec<LocalList> = self
+            .lists
+            .iter()
+            .filter(|l| l.space == LOCAL_SPACE)
+            .map(|list| LocalList {
+                name: list.name.clone(),
+                tasks: self
+                    .tasks
+                    .iter()
+                    .filter(|t| t.list == list.id)
+                    .map(|t| LocalTask {
+                        title: t.title.clone(),
+                        note: t.note.clone(),
+                        done: t.done,
+                        done_at_ms: t.done_at_ms,
+                        due_date: t.due.map(|d| d.day.key()),
+                        due_time: t
+                            .due
+                            .and_then(|d| d.minute)
+                            .map(|m| format!("{:02}:{:02}", m / 60, m % 60)),
+                        plan_day: if t.my_day {
+                            Some(today.key())
+                        } else {
+                            t.plan_day.filter(|day| *day != today).map(Day::key)
+                        },
+                        pinned: t.pinned,
+                        tags: t.tags.clone(),
+                        subtasks: t
+                            .subtasks
+                            .iter()
+                            .map(|s| LocalSubtask {
+                                title: s.title.clone(),
+                                done: s.done,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        (!lists.is_empty()).then_some(LocalFile { version: 1, lists })
+    }
+
+    /// The hub's list this computer's tasks move to: the person's default list, else the first of their own.
+    fn move_target(&self) -> Option<u32> {
+        let hub = |l: &&List| l.space != LOCAL_SPACE && !l.hub.is_empty() && self.writable(l.id);
+        self.lists
+            .iter()
+            .filter(hub)
+            .find(|l| l.default)
+            .or_else(|| {
+                self.lists
+                    .iter()
+                    .filter(hub)
+                    .find(|l| l.kind == Kind::Personal)
+            })
+            .map(|l| l.id)
+    }
+
+    /// This computer's tasks moved to the hub's default list as new tasks there (titles, notes, due dates, done,
+    /// subtasks, tags; the next `changes` tells the hub), and its own lists gone. How many moved; none while the
+    /// hub's lists aren't here yet.
+    pub fn move_local(&mut self) -> Option<usize> {
+        if !self.online {
+            return None;
+        }
+        let target = self.move_target()?;
+        let local = self.local_lists();
+        let mut moved = 0;
+        for task in self.tasks.iter_mut().filter(|t| local.contains(&t.list)) {
+            task.list = target;
+            task.column = 0;
+            task.hub.clear();
+            for sub in &mut task.subtasks {
+                sub.id.clear();
+            }
+            moved += 1;
+        }
+        self.lists.retain(|l| l.space != LOCAL_SPACE);
+        self.spaces.retain(|s| s.id != LOCAL_SPACE);
+        Some(moved)
+    }
+
+    /// Joined with nothing of this computer's own to keep: its empty lists go, so only the hub's show.
+    pub fn drop_empty_local(&mut self) {
+        if self.local_count() == 0 {
+            self.lists.retain(|l| l.space != LOCAL_SPACE);
+            self.spaces.retain(|s| s.id != LOCAL_SPACE);
+        }
+    }
+
+    /// Kept on this computer beside a hub: its default list named so, apart from the hub's own "Tasks".
+    pub fn keep_local(&mut self) {
+        if let Some(list) = self
+            .lists
+            .iter_mut()
+            .find(|l| l.space == LOCAL_SPACE && l.default)
+        {
+            list.name = KEPT_LIST.into();
+        }
+    }
+
+    /// The hub left: what was its goes, this computer's own stays (with an empty list if there was none).
+    pub fn hub_left(&mut self, today: Day) {
+        let local = self.local_file(today);
+        *self = Self {
+            prefs: self.prefs.clone(),
+            next: self.next,
+            ..Self::empty()
+        };
+        self.take_local(local.as_ref(), true, today);
     }
 }
 
@@ -3287,5 +3543,125 @@ mod tests {
         let welcome = columns_welcome();
         assert!(TeamCapabilities::of(&welcome).unwrap().board_columns);
         assert!(!TeamCapabilities::of(&team_welcome()).unwrap().board_columns);
+    }
+
+    // This computer's own tasks (onboarding-spec.md, C9)
+
+    fn local_board() -> Board {
+        let mut board = Board::empty();
+        board.take_local(None, true, today());
+        board
+    }
+
+    #[test]
+    fn without_a_hub_tasks_work_on_this_computer() {
+        let mut board = local_board();
+        assert!(board.only_local());
+        let list = board.first_list().unwrap();
+        assert_eq!(board.list(list).unwrap().name, "Tasks");
+        assert_eq!(board.space_name(LOCAL_SPACE), "This computer");
+        let milk = board
+            .add(
+                "Milk",
+                list,
+                0,
+                Some(Due {
+                    day: today().add(1),
+                    minute: Some(9 * 60 + 30),
+                }),
+                true,
+            )
+            .unwrap();
+        let task = board.task_mut(milk).unwrap();
+        task.note = "2 l".into();
+        task.tags = vec!["shop".into()];
+        task.subtasks.push(Subtask {
+            id: String::new(),
+            title: "Bag".into(),
+            done: true,
+        });
+        let gifts = board.add_list("Gifts").unwrap();
+        assert_eq!(board.list(gifts).unwrap().space, LOCAL_SPACE);
+        board.add("Book", gifts, 0, None, false).unwrap();
+        // Nothing for a hub, and nothing lost by asking.
+        assert!(board.changes(1, &clock(), &mut fresh_ids()).is_empty());
+        assert_eq!(board.local_count(), 2);
+        // Kept and read back as it was.
+        let file = board.local_file(today()).unwrap();
+        assert_eq!(file.tasks(), 2);
+        assert_eq!(file.lists[0].tasks[0].due_time.as_deref(), Some("09:30"));
+        assert_eq!(file.lists[0].tasks[0].plan_day, Some(today().key()));
+        let mut again = Board::empty();
+        again.take_local(Some(&file), true, today());
+        assert_eq!(again.local_file(today()), Some(file.clone()));
+        let milk = again.search("milk")[0];
+        assert!(milk.my_day && milk.subtasks[0].done);
+        // Read once: a second time adds nothing.
+        again.take_local(Some(&file), true, today());
+        assert_eq!(again.local_count(), 2);
+        // A local list deletes without a hub.
+        let gifts = again.lists[1].id;
+        assert!(again.list_deletable(gifts));
+        assert!(!again.list_deletable(again.lists[0].id));
+    }
+
+    #[test]
+    fn joined_the_local_tasks_stay_apart_until_moved() {
+        let mut board = local_board();
+        let list = board.first_list().unwrap();
+        let id = board.add("Milk", list, 0, None, false).unwrap();
+        board.task_mut(id).unwrap().note = "2 l".into();
+        board.task_mut(id).unwrap().tags = vec!["shop".into()];
+        board.task_mut(id).unwrap().subtasks.push(Subtask {
+            id: String::new(),
+            title: "Bag".into(),
+            done: false,
+        });
+        board.hub_welcome(&welcome(), &clock());
+        // Kept beside the hub's, never told, and new tasks go to the hub's list.
+        assert_eq!(board.local_count(), 1);
+        assert_eq!(board.role(LOCAL_SPACE), "owner");
+        assert!(!board.only_local());
+        assert!(board.changes(1, &clock(), &mut fresh_ids()).is_empty());
+        let hub_list = board.first_list().unwrap();
+        assert_ne!(hub_list, list);
+        assert_eq!(board.list(hub_list).unwrap().hub, "l1");
+        assert_ne!(board.own_space().as_deref(), Some(LOCAL_SPACE));
+        // Not moved across one at a time.
+        assert!(!board.move_to(id, hub_list));
+        board.keep_local();
+        assert_eq!(board.list(list).unwrap().name, KEPT_LIST);
+        // Moved: new tasks in the default list, the local list gone.
+        assert_eq!(board.move_local(), Some(1));
+        assert!(board.local_lists().is_empty());
+        assert_eq!(board.local_file(today()), None);
+        let out = board.changes(2, &clock(), &mut fresh_ids());
+        let put: Vec<&Value> = out.iter().filter(|m| m["t"] == "task").collect();
+        assert_eq!(put.len(), 1);
+        let task = &put[0]["task"];
+        assert_eq!(task["list_id"], "l1");
+        assert_eq!(task["title"], "Milk");
+        assert_eq!(task["note"], "2 l");
+        assert_eq!(task["tags"], json!(["shop"]));
+        assert_eq!(task["subtasks"][0]["title"], "Bag");
+        assert!(!task["id"].as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn moving_waits_for_the_hub_and_leaving_keeps_only_this_computer_s() {
+        let mut board = local_board();
+        let list = board.first_list().unwrap();
+        board.add("Milk", list, 0, None, false).unwrap();
+        assert_eq!(board.move_local(), None);
+        board.hub_welcome(&welcome(), &clock());
+        board.hub_gone();
+        assert_eq!(board.move_local(), None);
+        board.hub_welcome(&welcome(), &clock());
+        let hub_tasks = board.tasks.len() - 1;
+        assert!(hub_tasks > 0);
+        board.hub_left(today());
+        assert!(board.only_local());
+        assert_eq!(board.tasks.len(), 1);
+        assert!(!board.online);
     }
 }

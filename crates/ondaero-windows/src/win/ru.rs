@@ -70,6 +70,11 @@ pub fn tr(text: &str) -> Cow<'_, str> {
     if let Some(found) = lines().get(text) {
         return Cow::Borrowed(found);
     }
+    for (english, russian) in PATTERNS {
+        if let Some(found) = fill(text, english, russian) {
+            return Cow::Owned(found);
+        }
+    }
     for (start, russian) in STARTS {
         if let Some(rest) = text.strip_prefix(start)
             && !rest.is_empty()
@@ -105,6 +110,74 @@ pub fn tr(text: &str) -> Cow<'_, str> {
         Cow::Borrowed(text)
     }
 }
+
+/// `text` as `english` with its `{}` filled in, given as `russian` with the same filled in the same order (a name, a
+/// number); none if `text` isn't of that form. A filled-in part is never empty.
+fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
+    let parts: Vec<&str> = english.split("{}").collect();
+    let mut rest = text.strip_prefix(parts[0])?;
+    let mut values = Vec::new();
+    for (i, part) in parts.iter().enumerate().skip(1) {
+        let value = if i == parts.len() - 1 {
+            let value = rest.strip_suffix(part)?;
+            rest = "";
+            value
+        } else {
+            let at = rest.find(part)?;
+            let value = &rest[..at];
+            rest = &rest[at + part.len()..];
+            value
+        };
+        if value.is_empty() {
+            return None;
+        }
+        values.push(value);
+    }
+    let mut out = String::new();
+    let mut values = values.into_iter();
+    for (i, part) in russian.split("{}").enumerate() {
+        if i > 0 {
+            out.push_str(values.next()?);
+        }
+        out.push_str(part);
+    }
+    Some(out)
+}
+
+/// Lines with a name or number in them: `{}` stands for each, in the same order in both.
+const PATTERNS: &[(&str, &str)] = &[
+    ("Certificate {}", "Сертификат {}"),
+    ("{} \u{2022} Certificate {}", "{} \u{2022} Сертификат {}"),
+    (
+        "{} \u{2022} New hub \u{2014} needs setup",
+        "{} \u{2022} Новый хаб \u{2014} нужна настройка",
+    ),
+    ("Set up {}", "Настройка хаба {}"),
+    ("Sign in to {}", "Вход в хаб {}"),
+    ("Connected to {}.", "Подключено к хабу {}."),
+    (
+        "Move {} tasks from this device to the hub?",
+        "Перенести задачи с этого устройства в хаб ({})?",
+    ),
+    (
+        "{} wants to join. It shows {}.",
+        "{} хочет подключиться. На нём показано {}.",
+    ),
+    ("A new device \u{2022} {}", "Новое устройство \u{2022} {}"),
+    ("Signed in to {} as {}", "Вход в хаб {} выполнен: {}"),
+    (
+        "Confirm on your other device: it shows {}",
+        "Подтвердите на другом устройстве: там показано {}",
+    ),
+    (
+        "{} signed in on {} with a code by e-mail",
+        "{} вошёл на устройстве {} с кодом по e-mail",
+    ),
+    (
+        "{} signed in on {} with an invite",
+        "{} вошёл на устройстве {} по приглашению",
+    ),
+];
 
 const STARTS: &[(&str, &str)] = &[
     ("Sending to ", "Отправляю на "),
@@ -1906,6 +1979,397 @@ const LINES: &[(&str, &str)] = &[
         "Это сочетание занято другим приложением \u{2022} нажмите другое, Esc — отмена",
     ),
     ("Press keys\u{2026}", "Нажмите клавиши\u{2026}"),
+    // Tasks on this computer, without a hub.
+    (
+        "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Devices.",
+        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите хаб в Настройки \u{2192} Устройства.",
+    ),
+    ("This computer", "Этот компьютер"),
+    ("On this device", "На этом устройстве"),
+    // Onboarding, profile, approvals and person invites (onboarding-spec.md: the words table first).
+    ("Set up a new hub", "Настроить новый хаб"),
+    ("Join a hub", "Подключиться к хабу"),
+    ("Use on this device only", "Только на этом устройстве"),
+    ("Setup code", "Код настройки"),
+    ("Code from another device", "Код с другого устройства"),
+    ("Code by e-mail", "Код по e-mail"),
+    ("Your name", "Ваше имя"),
+    ("E-mail (optional)", "E-mail (необязательно)"),
+    ("Hub name", "Имя хаба"),
+    (
+        "Workspace (optional)",
+        "Рабочее пространство (необязательно)",
+    ),
+    ("Profile", "Профиль"),
+    ("Mine", "Моё"),
+    ("Someone new\u{2026}", "Новый человек\u{2026}"),
+    ("Connect to a hub", "Подключиться к хабу"),
+    (
+        "Your tasks stay on this computer until you do",
+        "До этого задачи хранятся на этом компьютере",
+    ),
+    ("Connect\u{2026}", "Подключить\u{2026}"),
+    ("Advanced", "Дополнительно"),
+    ("Welcome to Ondaero", "Добро пожаловать в Ondaero"),
+    (
+        "Your tasks and notes on every device.",
+        "Ваши задачи и заметки — на всех устройствах.",
+    ),
+    (
+        "Everything stays here. You can connect a hub later.",
+        "Всё останется здесь. Хаб можно подключить позже.",
+    ),
+    ("Choose", "Выбрать"),
+    (
+        "Sign in to a hub you or your family already use.",
+        "Войдите в хаб, которым уже пользуетесь вы или ваша семья.",
+    ),
+    (
+        "Run Ondaero Hub on a home server, a Raspberry Pi or a NAS.",
+        "Запустите Ondaero Hub на домашнем сервере, Raspberry Pi или NAS.",
+    ),
+    ("1. Get Ondaero Hub", "1. Скачайте Ondaero Hub"),
+    (
+        "Its guide has the compose file for Docker",
+        "В инструкции есть compose-файл для Docker",
+    ),
+    ("Open guide", "Открыть инструкцию"),
+    ("2. Start it", "2. Запустите его"),
+    ("Copy command", "Скопировать команду"),
+    ("3. Note the setup code", "3. Найдите код настройки"),
+    (
+        "Shown in the hub\u{2019}s log: docker compose logs hub",
+        "Он есть в журнале хаба: docker compose logs hub",
+    ),
+    ("Is it running?", "Хаб запущен?"),
+    (
+        "Then find it on this network",
+        "Тогда найдите его в этой сети",
+    ),
+    ("Next", "Далее"),
+    (
+        "Looking for hubs on this network\u{2026}",
+        "Ищу хабы в этой сети\u{2026}",
+    ),
+    ("No hub found on this network", "В этой сети хаб не найден"),
+    (
+        "Check that it is running, or enter its address",
+        "Проверьте, что он запущен, или введите его адрес",
+    ),
+    ("Search again", "Искать снова"),
+    (
+        "Hubs on this network answer by themselves",
+        "Хабы в этой сети отвечают сами",
+    ),
+    ("Find your hub", "Найдите свой хаб"),
+    ("Or enter it yourself", "Или введите его сами"),
+    ("Enter address", "Введите адрес"),
+    (
+        "host, host:port or https://host",
+        "хост, хост:порт или https://хост",
+    ),
+    ("Use this address", "Использовать этот адрес"),
+    (
+        "The port is 47801 unless you give another",
+        "Порт 47801, если не указан другой",
+    ),
+    ("Or paste a link", "Или вставьте ссылку"),
+    (
+        "An ondaero://join link from another device",
+        "Ссылка ondaero://join с другого устройства",
+    ),
+    ("Use this link", "Использовать ссылку"),
+    (
+        "Its code signs this computer in",
+        "Её код подключит этот компьютер",
+    ),
+    ("How others see you", "Так вас увидят другие"),
+    (
+        "For a code when you sign in on a new device",
+        "Для кода, когда вы входите на новом устройстве",
+    ),
+    ("Set up", "Настроить"),
+    (
+        "This computer becomes the hub\u{2019}s first device",
+        "Этот компьютер станет первым устройством хаба",
+    ),
+    (
+        "On a device already connected, open Devices \u{2192} Add a device.",
+        "На уже подключённом устройстве откройте Устройства \u{2192} Добавить устройство.",
+    ),
+    (
+        "A code goes to the e-mail you gave this hub",
+        "Код придёт на e-mail, указанный на этом хабе",
+    ),
+    ("I was invited", "Меня пригласили"),
+    (
+        "A code from an invite e-mail or from another person",
+        "Код из письма-приглашения или от другого человека",
+    ),
+    (
+        "12 letters and digits, or paste the link",
+        "12 букв и цифр, или вставьте ссылку",
+    ),
+    (
+        "Then confirm on the other device",
+        "Затем подтвердите на другом устройстве",
+    ),
+    (
+        "An invite lets you in at once",
+        "Приглашение впускает сразу",
+    ),
+    ("E-mail", "E-mail"),
+    ("Send me a code", "Прислать мне код"),
+    ("It comes in a minute or two", "Он придёт через минуту-две"),
+    ("Send code", "Отправить код"),
+    (
+        "If this e-mail belongs to someone on this hub, a code is on its way",
+        "Если этот e-mail есть на хабе, код уже в пути",
+    ),
+    ("Code from the e-mail", "Код из письма"),
+    ("8 letters and digits", "8 букв и цифр"),
+    ("The code holds 15 minutes", "Код действует 15 минут"),
+    // The Welcome screens (welcome.rs).
+    // Welcome v2: three ways to start (welcome-v2-spec.md). The "Self-host" badge stays as it is.
+    ("Only on this device", "Только на этом устройстве"),
+    (
+        "Everything stays here. You can connect later.",
+        "Всё останется здесь. Подключиться можно позже.",
+    ),
+    ("Ondaero account", "Аккаунт Ondaero"),
+    (
+        "Sign in with e-mail. Sync without your own server.",
+        "Вход по e-mail. Синхронизация без своего сервера.",
+    ),
+    ("Soon", "Скоро"),
+    ("Your own server", "Свой сервер"),
+    (
+        "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
+        "Self-host: Ondaero Hub дома, на Raspberry Pi или NAS.",
+    ),
+    (
+        "Ondaero\u{2019}s cloud is being prepared. Until then, use Ondaero on this device or connect your own server \u{2014} your tasks can move to the account later.",
+        "Облако Ondaero ещё готовится. А пока пользуйтесь Ondaero на этом устройстве или подключите свой сервер \u{2014} задачи можно будет перенести в аккаунт позже.",
+    ),
+    ("Use on this device", "Использовать на этом устройстве"),
+    (
+        "Ondaero Hub runs on your own computer, Raspberry Pi or NAS. Your data never leaves it.",
+        "Ondaero Hub работает на вашем компьютере, Raspberry Pi или NAS. Данные не покидают его.",
+    ),
+    ("Connect to my server", "Подключиться к своему серверу"),
+    (
+        "The hub is already running at home or at work.",
+        "Хаб уже работает дома или на работе.",
+    ),
+    ("Install a new server", "Установить новый сервер"),
+    (
+        "Step-by-step guide: Docker, Raspberry Pi or NAS.",
+        "Пошаговая инструкция: Docker, Raspberry Pi или NAS.",
+    ),
+    (
+        "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices",
+        "Мешает старая настройка хаба. Удалите её в Настройки \u{2192} Устройства",
+    ),
+    ("Get Ondaero Hub", "Скачайте Ondaero Hub"),
+    ("Start it", "Запустите его"),
+    ("Note the setup code", "Найдите код настройки"),
+    (
+        "No hub found on this network. Check that it is running, or enter its address.",
+        "В этой сети хаб не найден. Проверьте, что он запущен, или введите его адрес.",
+    ),
+    (
+        "New hub \u{2014} needs setup",
+        "Новый хаб \u{2014} нужна настройка",
+    ),
+    ("Waiting for approval", "Ждём подтверждения"),
+    ("Waiting for approval\u{2026}", "Ждём подтверждения\u{2026}"),
+    (
+        "On your other device, check that it shows this number, then allow it.",
+        "На другом устройстве проверьте, что там это же число, и разрешите вход.",
+    ),
+    (
+        "Moved, they go to your Tasks list on the hub. Kept, they stay in an \u{201C}On this device\u{201D} list.",
+        "Перенесённые попадут в ваш список «Задачи» на хабе, оставленные \u{2014} в список «На этом устройстве».",
+    ),
+    ("Open Tasks", "Открыть задачи"),
+    (
+        "Your tasks and devices sync through it now",
+        "Теперь задачи и устройства синхронизируются через него",
+    ),
+    (
+        "Move 1 task from this device to the hub?",
+        "Перенести 1 задачу с этого устройства в хаб?",
+    ),
+    (
+        "They go to your Tasks list on the hub",
+        "Они попадут в ваш список «Задачи» на хабе",
+    ),
+    ("Move", "Перенести"),
+    ("Keep on this device", "Оставить на этом устройстве"),
+    (
+        "They stay in an \u{201C}On this device\u{201D} list",
+        "Они останутся в списке «На этом устройстве»",
+    ),
+    ("Keep", "Оставить"),
+    ("All set", "Всё готово"),
+    (
+        "See your devices and profile",
+        "Смотрите свои устройства и профиль",
+    ),
+    ("Back", "Назад"),
+    (
+        "Allow it only if the number on it is the same",
+        "Разрешайте, только если число на нём совпадает",
+    ),
+    ("Whose device is it?", "Чьё это устройство?"),
+    (
+        "It sees only that person\u{2019}s tasks and lists",
+        "Оно увидит только задачи и списки этого человека",
+    ),
+    ("Their name", "Имя"),
+    (
+        "A new person, with tasks of their own",
+        "Новый человек со своими задачами",
+    ),
+    ("unknown system", "неизвестная система"),
+    ("Just now", "Только что"),
+    ("Save profile", "Сохранить профиль"),
+    ("Sign out of this hub", "Выйти из этого хаба"),
+    (
+        "Your tasks stay on the hub; this computer stops syncing them",
+        "Задачи останутся на хабе; этот компьютер перестанет их синхронизировать",
+    ),
+    ("Sign out\u{2026}", "Выйти\u{2026}"),
+    ("Sign out of this hub?", "Выйти из этого хаба?"),
+    (
+        "Your tasks stay on the hub. This computer stops syncing and keeps only its own",
+        "Задачи останутся на хабе. Этот компьютер перестанет синхронизироваться и сохранит только свои",
+    ),
+    ("Sign out", "Выйти"),
+    ("Invite a person", "Пригласить человека"),
+    (
+        "Their code \u{2022} valid 7 days, for one person",
+        "Код приглашения \u{2022} 7 дней, для одного человека",
+    ),
+    ("Or they scan it", "Или пусть отсканируют"),
+    (
+        "With the Ondaero app on their phone",
+        "Приложением Ondaero на их телефоне",
+    ),
+    ("Link", "Ссылка"),
+    ("Invite someone else", "Пригласить ещё кого-то"),
+    ("New invite", "Новое приглашение"),
+    (
+        "They get tasks of their own and sign in with a code",
+        "У человека будут свои задачи, а войдёт он по коду",
+    ),
+    ("Invite\u{2026}", "Пригласить\u{2026}"),
+    (
+        "The hub sends them the code, if it sends mail",
+        "Хаб пришлёт код письмом, если почта настроена",
+    ),
+    ("They can edit its tasks", "Сможет изменять его задачи"),
+    ("Create invite", "Создать приглашение"),
+    (
+        "Valid 7 days, for one person",
+        "7 дней, для одного человека",
+    ),
+    (
+        "The hub did not answer. Check the address and try again",
+        "Хаб не ответил. Проверьте адрес и попробуйте снова",
+    ),
+    (
+        "That code is wrong or has expired. Get a new one",
+        "Код неверный или истёк. Получите новый",
+    ),
+    (
+        "Nobody answered in time. Try again with a new code",
+        "Никто не ответил вовремя. Попробуйте с новым кодом",
+    ),
+    (
+        "This hub is already set up \u{2014} sign in instead",
+        "Этот хаб уже настроен \u{2014} войдите в него",
+    ),
+    (
+        "This hub can\u{2019}t send codes by e-mail. Use a code from another device",
+        "Этот хаб не отправляет коды по e-mail. Возьмите код с другого устройства",
+    ),
+    (
+        "Someone on this hub already has this e-mail",
+        "Этот e-mail уже есть у кого-то на хабе",
+    ),
+    (
+        "Check your name, e-mail and the hub name",
+        "Проверьте имя, e-mail и имя хаба",
+    ),
+    (
+        "Copied: paste it on the server",
+        "Скопировано: вставьте на сервере",
+    ),
+    (
+        "That is not an ondaero://join link. Copy it again",
+        "Это не ссылка ondaero://join. Скопируйте её снова",
+    ),
+    (
+        "Type the 8 letters and digits from the e-mail",
+        "Введите 8 букв и цифр из письма",
+    ),
+    ("Link copied", "Ссылка скопирована"),
+    ("Looking at that address\u{2026}", "Проверяю адрес\u{2026}"),
+    (
+        "Type the 12 letters and digits of the code",
+        "Введите 12 букв и цифр кода",
+    ),
+    ("Choose a hub first", "Сначала выберите хаб"),
+    ("Signing in\u{2026}", "Вхожу\u{2026}"),
+    (
+        "Type the 12 letters and digits of the setup code",
+        "Введите 12 букв и цифр кода настройки",
+    ),
+    (
+        "Type your name, up to 40 letters",
+        "Введите имя, до 40 букв",
+    ),
+    (
+        "Check the e-mail, or leave it empty",
+        "Проверьте e-mail или оставьте поле пустым",
+    ),
+    ("The hub name is up to 40 letters", "Имя хаба — до 40 букв"),
+    ("Setting up\u{2026}", "Настраиваю\u{2026}"),
+    ("Check the e-mail", "Проверьте e-mail"),
+    ("Saving\u{2026}", "Сохраняю\u{2026}"),
+    (
+        "Type their name, up to 40 letters",
+        "Введите имя человека, до 40 букв",
+    ),
+    ("Creating\u{2026}", "Создаю\u{2026}"),
+    ("Type their name first", "Сначала введите имя"),
+    ("Saved", "Сохранено"),
+    ("Check the name and e-mail", "Проверьте имя и e-mail"),
+    (
+        "The hub could not save it. Try again",
+        "Хаб не смог сохранить. Попробуйте снова",
+    ),
+    (
+        "That person is not on the hub any more",
+        "Этого человека больше нет на хабе",
+    ),
+    (
+        "Only the hub\u{2019}s owners can let devices in",
+        "Впускать устройства могут только владельцы хаба",
+    ),
+    (
+        "The hub did not answer. Try again",
+        "Хаб не ответил. Попробуйте снова",
+    ),
+    (
+        "Only the hub\u{2019}s owners invite people",
+        "Приглашать людей могут только владельцы хаба",
+    ),
+    (
+        "The hub did not make the invite. Try again",
+        "Хаб не создал приглашение. Попробуйте снова",
+    ),
 ];
 
 #[cfg(test)]
@@ -1937,13 +2401,13 @@ mod tests {
     #[test]
     fn each_line_has_one_translation_and_english_is_the_base() {
         // Each table on its own: a date's word may be a whole line too ("Monday" alone, in another case).
-        for table in [LINES, STARTS, DATE_WORDS] {
+        for table in [LINES, STARTS, DATE_WORDS, PATTERNS] {
             let mut seen = std::collections::HashSet::new();
             for (english, _) in table {
                 assert!(seen.insert(*english), "\"{english}\" twice");
             }
         }
-        for (english, russian) in LINES.iter().chain(STARTS).chain(DATE_WORDS) {
+        for (english, russian) in LINES.iter().chain(STARTS).chain(DATE_WORDS).chain(PATTERNS) {
             assert!(!russian.is_empty(), "\"{english}\" has no Russian");
             assert!(
                 !english
@@ -1951,6 +2415,116 @@ mod tests {
                     .any(|c| ('\u{400}'..='\u{4ff}').contains(&c)),
                 "\"{english}\" is not English"
             );
+        }
+    }
+
+    #[test]
+    fn lines_with_names_in_them_keep_the_names() {
+        for (english, russian) in PATTERNS {
+            assert_eq!(
+                english.matches("{}").count(),
+                russian.matches("{}").count(),
+                "{english}"
+            );
+            assert!(!lines().contains_key(english));
+        }
+        assert_eq!(
+            fill(
+                "Signed in to Home as Anna",
+                "Signed in to {} as {}",
+                "{} / {}"
+            )
+            .as_deref(),
+            Some("Home / Anna")
+        );
+        assert_eq!(
+            fill("Connected to Home.", "Connected to {}.", "К {}.").as_deref(),
+            Some("К Home.")
+        );
+        assert_eq!(fill("Connected to .", "Connected to {}.", "К {}."), None);
+        assert_eq!(fill("Something else", "Set up {}", "{}"), None);
+    }
+
+    #[test]
+    fn the_onboarding_words_are_translated() {
+        for words in [
+            "Set up a new hub",
+            "Join a hub",
+            "Use on this device only",
+            "Setup code",
+            "Code from another device",
+            "Code by e-mail",
+            "Your name",
+            "E-mail (optional)",
+            "Hub name",
+            "Profile",
+            "Allow",
+            "Deny",
+            "Welcome to Ondaero",
+            "Sign out of this hub?",
+            // The Welcome screens.
+            "Your tasks and notes on every device.",
+            "Get Ondaero Hub",
+            "Start it",
+            "Note the setup code",
+            "Continue",
+            "New hub \u{2014} needs setup",
+            "Waiting for approval",
+            "Open Tasks",
+            // Welcome v2.
+            "Only on this device",
+            "Everything stays here. You can connect later.",
+            "Ondaero account",
+            "Sign in with e-mail. Sync without your own server.",
+            "Soon",
+            "Your own server",
+            "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
+            "Use on this device",
+            "Connect to my server",
+            "The hub is already running at home or at work.",
+            "Install a new server",
+            "Step-by-step guide: Docker, Raspberry Pi or NAS.",
+        ] {
+            assert!(lines().contains_key(words), "\"{words}\" has no Russian");
+        }
+    }
+    #[test]
+    fn welcome_v2_s_screens_are_all_in_russian() {
+        use crate::onboarding::Step;
+        use crate::welcome::{Part, Screen, screen};
+        for step in [Step::Welcome, Step::Cloud, Step::SelfHost] {
+            let mut note = crate::panel::HubNote::default();
+            note.flow.open();
+            note.flow.go(step);
+            let Screen {
+                header,
+                parts,
+                primary,
+                secondary,
+                ..
+            } = screen(&note).unwrap();
+            let mut said: Vec<String> = header.into_iter().collect();
+            for part in parts {
+                match part {
+                    Part::Title(words) | Part::Subtitle(words) | Part::Note(words) => {
+                        said.push(words);
+                    }
+                    Part::Card(card) => {
+                        said.extend([card.title, card.line]);
+                        // "Self-host" is the same in both.
+                        said.extend(card.badge.filter(|badge| badge != "Self-host"));
+                    }
+                    _ => {}
+                }
+            }
+            said.extend(primary.map(|(_, words)| words));
+            said.extend(secondary.map(|(_, words)| words));
+            for words in said.iter().filter(|words| !words.is_empty()) {
+                assert!(
+                    lines().contains_key(words.as_str()),
+                    "\"{words}\" has no Russian"
+                );
+            }
         }
     }
 

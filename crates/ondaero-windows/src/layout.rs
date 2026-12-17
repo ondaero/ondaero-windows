@@ -425,9 +425,41 @@ pub fn inside(rect: [i32; 4], area: [i32; 4]) -> [i32; 4] {
     [left, top, left + width, top + height]
 }
 
+/// A window `want` big (width, height) as it first opens: in the middle of `area` (a display's work area: left, top,
+/// right, bottom), cut to fit inside it with `margin` pixels kept round it, never past any of its edges.
+pub fn centred(area: [i32; 4], want: (i32, i32), margin: i32) -> [i32; 4] {
+    let room = (area[2] - area[0], area[3] - area[1]);
+    let width = want.0.min(room.0 - 2 * margin).max(1).min(room.0.max(1));
+    let height = want.1.min(room.1 - 2 * margin).max(1).min(room.1.max(1));
+    let left = area[0] + (room.0 - width) / 2;
+    let top = area[1] + (room.1 - height) / 2;
+    [left, top, left + width, top + height]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_first_opens_in_the_middle_of_the_work_area_and_whole_inside_it() {
+        // 2560×1440 at 175%: a work area above a 84 px taskbar; Tasks' 1180×760 at that scale is 2065×1330.
+        let work = [0, 0, 2560, 1356];
+        let [left, top, right, bottom] = centred(work, (2065, 1330), 32);
+        assert_eq!((right - left, bottom - top), (2065, 1356 - 64));
+        assert_eq!(left, (2560 - 2065) / 2);
+        assert_eq!(top, 32);
+        assert!(bottom <= 1356 - 32);
+        // One that fits sits in the middle both ways.
+        assert_eq!(centred(work, (1000, 600), 32), [780, 378, 1780, 978]);
+        // A display left of and above the main one, a taskbar at its top.
+        let other = [-1920, -1040, 0, 0];
+        let [l, t, r, b] = centred(other, (2400, 1400), 16);
+        assert!(l >= -1920 && t >= -1040 && r <= 0 && b <= 0);
+        assert_eq!((l + r) / 2, -960);
+        // A work area smaller than the margins: still inside it.
+        let tiny = centred([0, 0, 40, 30], (800, 600), 32);
+        assert!(tiny[0] >= 0 && tiny[1] >= 0 && tiny[2] <= 40 && tiny[3] <= 30);
+    }
 
     #[test]
     fn esc_closes_the_open_island_however_it_was_opened_but_not_a_field_being_typed_in() {

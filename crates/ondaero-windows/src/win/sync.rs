@@ -545,7 +545,25 @@ impl App {
             && DIR
                 .get()
                 .is_some_and(|dir| super::joining::installed_pairing_exists(dir));
+        // This computer's own tasks, and the workspaces this person owns (not their own): a person can be invited to
+        // one.
+        let (local_tasks, spaces) = self.planner_now().map_or((0, Vec::new()), |board| {
+            let own = board.own_space();
+            let spaces = board
+                .spaces
+                .iter()
+                .filter(|space| {
+                    space.role == "owner"
+                        && Some(&space.id) != own.as_ref()
+                        && space.id != crate::planner::LOCAL_SPACE
+                })
+                .map(|space| (space.id.clone(), space.name.clone()))
+                .collect();
+            (board.local_count(), spaces)
+        });
         let changed = crate::panel::note_hub(|note| {
+            note.local_tasks = local_tasks;
+            note.spaces = spaces;
             note.hub = hub.as_ref().map(|hub| hub.name.clone());
             note.stale = stale;
             note.role = hub.as_ref().map(|hub| hub.role.clone()).unwrap_or_default();
@@ -555,6 +573,13 @@ impl App {
             } else {
                 note.devices.clear();
                 note.invite = None;
+                note.approvals.clear();
+                note.notice = None;
+                note.person_invite = None;
+                note.person_form = false;
+                note.profile = false;
+                note.person_invites = false;
+                note.me_name.clear();
             }
             if note
                 .invite
@@ -577,6 +602,10 @@ impl App {
     fn sync_one_message(&mut self, message: &Value) {
         // The Tasks window's planner hears all of it first (spaces, lists, tasks, comments).
         self.tasks_heard(message);
+        // Onboarding, the profile, approvals and person invites (win/onboarding.rs).
+        if self.onboarding_heard(message) {
+            return;
+        }
         let text = |key: &str| {
             message
                 .get(key)
@@ -721,18 +750,12 @@ impl App {
                     .unwrap_or_else(|| super::ru::tr("another device").into_owned());
                 self.sync_command(&name, &message["args"], &from);
             }
-            "join_request" => super::joining::ask(message.clone()),
-            "join_done" => {
-                super::joining::answered(&text("join_id"));
-                // The code shown was used up.
-                crate::panel::note_hub(|note| note.invite = None);
-            }
             "removed" => {
                 self.sync.me.clear();
                 self.sync.media.clear();
                 self.playing_changed();
             }
-            "devices" => {}
+            "devices" => self.draw_settings(),
             "settings" => self.sync_settings(&message["data"]),
             // A file from the shelf, put on the server by its thread (or not).
             "transfer" => self.transfer_update(message),

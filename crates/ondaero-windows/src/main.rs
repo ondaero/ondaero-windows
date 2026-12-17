@@ -49,6 +49,8 @@ mod layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod line;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod local_tasks;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod look;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod lyrics;
@@ -58,6 +60,8 @@ mod media;
 mod motion;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod notifications;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod onboarding;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod osd;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -104,6 +108,8 @@ mod updating;
 mod usage;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod voice;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod welcome;
 
 #[cfg(windows)]
 mod win;

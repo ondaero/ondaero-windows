@@ -1,29 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Devices joining the hub (docs/protocol.md in ondaero-hub): this computer joins with an invite code (found on the
-//! network, or at an address typed), shows a code another device can join with, and, as an owner, says yes or no
-//! to a device that asks, after comparing the number both show.
+//! Devices joining the hub (docs/protocol.md in ondaero-hub): this computer joins with a code (from another
+//! device, an invite or an e-mail), or sets up a new hub with its setup code (onboarding-spec.md, H2); a code is
+//! shown for another device to join with; and an owner's answer to a device that asks goes back to the hub.
 
-use std::collections::BTreeSet;
 use std::net::UdpSocket;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
-};
-use windows::core::HSTRING;
 
 use super::secret;
 use crate::line::{self, Hub, Pin};
+use crate::onboarding::FoundHub;
 
 /// UDP port the hub answers "ONDAERO?" on.
 pub const DISCOVERY_PORT: u16 = 47802;
 
-/// Join requests already being asked about, so the same one is asked once.
-static ASKING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static JOINING: Mutex<()> = Mutex::new(());
 
 /// What went wrong joining, in words for the settings page.
@@ -31,27 +25,39 @@ static JOINING: Mutex<()> = Mutex::new(());
 pub enum Problem {
     BadAddress,
     AlreadyPaired,
-    NotFound,
     NotReached,
     WrongCode,
     TooManyTries,
     Denied,
     Expired,
+    /// The hub has devices already: it is signed in to, not set up.
+    AlreadySetUp,
+    /// The hub sends no codes by e-mail (an older one, or no mail set up).
+    NoEmail,
+    /// Setting up: the e-mail is someone else's, or a field the hub refused.
+    EmailTaken,
+    BadField,
 }
 
 impl Problem {
+    /// Short, and saying what to do next (onboarding-spec.md, C10).
     pub fn words(&self) -> &'static str {
         match self {
             Self::BadAddress => "Enter the hub\u{2019}s host or host:port",
             Self::AlreadyPaired => {
                 "This computer already has a hub configuration; it was not changed"
             }
-            Self::NotFound => "No Ondaero Hub answered on this network",
-            Self::NotReached => "The hub did not answer at that address",
-            Self::WrongCode => "That code is wrong or has expired",
+            Self::NotReached => "The hub did not answer. Check the address and try again",
+            Self::WrongCode => "That code is wrong or has expired. Get a new one",
             Self::TooManyTries => "Too many wrong codes: wait a few minutes",
             Self::Denied => "The other device said no",
-            Self::Expired => "Nobody answered in time",
+            Self::Expired => "Nobody answered in time. Try again with a new code",
+            Self::AlreadySetUp => "This hub is already set up \u{2014} sign in instead",
+            Self::NoEmail => {
+                "This hub can\u{2019}t send codes by e-mail. Use a code from another device"
+            }
+            Self::EmailTaken => "Someone on this hub already has this e-mail",
+            Self::BadField => "Check your name, e-mail and the hub name",
         }
     }
 }
@@ -93,15 +99,15 @@ pub fn discover(wait: Duration) -> Vec<(String, Value)> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Endpoint {
-    host: String,
-    port: u16,
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
 }
 
 /// The hub typed on the Devices page: host, host:port, [IPv6]:port. The device line is TLS with the hub's own
 /// pinned certificate on its own port, never a web server's, so `https://host` is taken as that host on the hub's
 /// port (47801) too, not 443: a reverse proxy in front of the hub can't carry it.
-fn explicit_endpoint(text: &str) -> Option<Endpoint> {
+pub fn explicit_endpoint(text: &str) -> Option<Endpoint> {
     let input = text.trim();
     let (origin, https) = match input.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (rest, true),
@@ -169,38 +175,46 @@ pub fn installed_pairing_exists(dir: &Path) -> bool {
     dir.join("hub.json").exists() || dir.join("hub.txt").exists() || secret::present(dir)
 }
 
-/// This computer joins the hub at `host` (or the first found on the network) with an invite `code`; `check` is told
-/// the number to compare with the device that answers. Kept in `hub.json` and the protected token once let in.
-pub fn join(
+/// The hub at an address typed, as it says of itself (`/v1/info`), the certificate it showed noted.
+pub fn look_at(endpoint: &Endpoint) -> Result<FoundHub, Problem> {
+    let pin = Pin::new(None);
+    let (status, info) = line::request(
+        &endpoint.host,
+        endpoint.port,
+        &pin,
+        "GET",
+        "/v1/info",
+        None,
+        None,
+        Duration::from_secs(5),
+    )
+    .map_err(|_| Problem::NotReached)?;
+    let seen = pin.seen().ok_or(Problem::NotReached)?;
+    if status != 200 || info["fingerprint"].as_str() != Some(seen.as_str()) {
+        return Err(Problem::NotReached);
+    }
+    let mut hub = FoundHub::of(&endpoint.host, &info).ok_or(Problem::NotReached)?;
+    // Reached at this port, whatever it says of itself.
+    hub.port = endpoint.port;
+    Ok(hub)
+}
+
+/// This computer joins `hub` (found, typed or from a link) with `code`, at the first of its addresses that answers.
+pub fn join_found(
     dir: &Path,
+    hub: &FoundHub,
     code: &str,
-    host: Option<&str>,
     check: &dyn Fn(&str),
 ) -> Result<Hub, Problem> {
     let _serial = JOINING.lock().map_err(|_| Problem::NotReached)?;
     if installed_pairing_exists(dir) {
         return Err(Problem::AlreadyPaired);
     }
-    let targets: Vec<Endpoint> = match host {
-        Some(host) => vec![explicit_endpoint(host).ok_or(Problem::BadAddress)?],
-        None => {
-            let found = discover(Duration::from_secs(2));
-            if found.is_empty() {
-                return Err(Problem::NotFound);
-            }
-            found
-                .into_iter()
-                .map(|(host, _)| Endpoint {
-                    host,
-                    port: line::PORT,
-                })
-                .collect()
-        }
-    };
+    let expected = Some(hub.fingerprint.as_str()).filter(|fp| !fp.is_empty());
     let mut last = Problem::NotReached;
-    for Endpoint { host, port } in targets {
-        match join_at(dir, code, &host, port, check) {
-            Ok(hub) => return Ok(hub),
+    for host in &hub.hosts {
+        match join_at(dir, code, host, hub.port, expected, check) {
+            Ok(joined) => return Ok(joined),
             Err(Problem::NotReached) => {}
             Err(problem) => last = problem,
         }
@@ -208,15 +222,9 @@ pub fn join(
     Err(last)
 }
 
-fn join_at(
-    dir: &Path,
-    code: &str,
-    host: &str,
-    port: u16,
-    check: &dyn Fn(&str),
-) -> Result<Hub, Problem> {
-    // The certificate seen first: the proof binds the code to it, so a hub in between learns nothing usable.
-    let pin = Pin::new(None);
+/// The certificate `host` shows, checked against `/v1/info` (and against `expected`, from a link, if given).
+fn certificate(host: &str, port: u16, expected: Option<&str>) -> Result<String, Problem> {
+    let pin = Pin::new(expected);
     let (status, info) = line::request(
         host,
         port,
@@ -232,19 +240,37 @@ fn join_at(
     if status != 200 || info["fingerprint"].as_str() != Some(fingerprint.as_str()) {
         return Err(Problem::NotReached);
     }
+    Ok(fingerprint)
+}
+
+/// What this computer says of itself to a hub it joins.
+fn this_device() -> Value {
+    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
+    json!({
+        "name": name,
+        "kind": "windows",
+        "platform": "Windows",
+        "app_version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn join_at(
+    dir: &Path,
+    code: &str,
+    host: &str,
+    port: u16,
+    expected: Option<&str>,
+    check: &dyn Fn(&str),
+) -> Result<Hub, Problem> {
+    // The certificate seen first: the proof binds the code to it, so a hub in between learns nothing usable.
+    let fingerprint = certificate(host, port, expected)?;
     let pin = Pin::new(Some(&fingerprint));
     // Looked at again before the hub is asked: refused only after a yes, the hub would keep a device nobody uses.
     if installed_pairing_exists(dir) {
         return Err(Problem::AlreadyPaired);
     }
-    let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
-    let body = json!({
-        "proof": line::proof(code, &fingerprint),
-        "name": name,
-        "kind": "windows",
-        "platform": "Windows",
-        "app_version": env!("CARGO_PKG_VERSION"),
-    });
+    let mut body = this_device();
+    body["proof"] = json!(line::proof(code, &fingerprint));
     let (status, asked) = line::request(
         host,
         port,
@@ -285,62 +311,15 @@ fn join_at(
         match answer {
             Ok((200, said)) if said["status"] == "approved" => {
                 let token = said["token"].as_str().ok_or(Problem::NotReached)?;
-                let hub = Hub {
-                    hosts: vec![host.to_owned()],
-                    port,
-                    fingerprint,
-                    name: said["server"]["name"]
-                        .as_str()
-                        .unwrap_or("Ondaero Hub")
-                        .to_owned(),
-                    role: said["device"]["role"]
-                        .as_str()
-                        .unwrap_or("member")
-                        .to_owned(),
-                };
-                // Check the issued token on the same pinned TLS endpoint before making any local change.
-                let (verified, _) = line::request(
-                    host,
-                    port,
-                    &pin,
-                    "GET",
-                    "/v1/devices",
-                    Some(token),
-                    None,
-                    Duration::from_secs(5),
-                )
-                .map_err(|_| Problem::NotReached)?;
-                if verified != 200 {
-                    return Err(Problem::NotReached);
-                }
-                // Not kept here after all (a configuration came meanwhile, or the files can't be written): this
-                // device takes itself off the hub again, so none is left there unused.
-                let withdraw = |problem: Problem| {
-                    if let Some(me) = said["device"]["id"].as_str() {
-                        let _ = line::request(
-                            host,
-                            port,
-                            &pin,
-                            "DELETE",
-                            &format!("/v1/devices/{me}"),
-                            Some(token),
-                            None,
-                            Duration::from_secs(5),
-                        );
-                    }
-                    Err(problem)
-                };
-                if installed_pairing_exists(dir) {
-                    return withdraw(Problem::AlreadyPaired);
-                }
-                if !secret::keep_new(dir, token) {
-                    return withdraw(Problem::NotReached);
-                }
-                if hub.save_new(dir).is_err() {
-                    secret::forget_new(dir);
-                    return withdraw(Problem::NotReached);
-                }
-                return Ok(hub);
+                return keep(
+                    dir,
+                    (host, port, &pin),
+                    &fingerprint,
+                    token,
+                    said["server"]["name"].as_str(),
+                    said["device"]["role"].as_str(),
+                    said["device"]["id"].as_str(),
+                );
             }
             Ok((200, said)) if said["status"] == "denied" => return Err(Problem::Denied),
             Ok((200, _)) => {}
@@ -351,6 +330,176 @@ fn join_at(
             return Err(Problem::Expired);
         }
     }
+}
+
+/// A token the hub gave (joined or set up) checked on the same pinned line, then kept: `hub.json` and the protected
+/// token. If it can't be kept here, this device takes itself off the hub again, so none is left there unused.
+fn keep(
+    dir: &Path,
+    (host, port, pin): (&str, u16, &Arc<Pin>),
+    fingerprint: &str,
+    token: &str,
+    name: Option<&str>,
+    role: Option<&str>,
+    device: Option<&str>,
+) -> Result<Hub, Problem> {
+    let hub = Hub {
+        hosts: vec![host.to_owned()],
+        port,
+        fingerprint: fingerprint.to_owned(),
+        name: name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Ondaero Hub")
+            .to_owned(),
+        role: role.unwrap_or("member").to_owned(),
+    };
+    let (verified, _) = line::request(
+        host,
+        port,
+        pin,
+        "GET",
+        "/v1/devices",
+        Some(token),
+        None,
+        Duration::from_secs(5),
+    )
+    .map_err(|_| Problem::NotReached)?;
+    if verified != 200 {
+        return Err(Problem::NotReached);
+    }
+    let withdraw = |problem: Problem| {
+        if let Some(me) = device {
+            let _ = line::request(
+                host,
+                port,
+                pin,
+                "DELETE",
+                &format!("/v1/devices/{me}"),
+                Some(token),
+                None,
+                Duration::from_secs(5),
+            );
+        }
+        Err(problem)
+    };
+    if installed_pairing_exists(dir) {
+        return withdraw(Problem::AlreadyPaired);
+    }
+    if !secret::keep_new(dir, token) {
+        return withdraw(Problem::NotReached);
+    }
+    if hub.save_new(dir).is_err() {
+        secret::forget_new(dir);
+        return withdraw(Problem::NotReached);
+    }
+    Ok(hub)
+}
+
+/// What a new hub is set up with (`POST /v1/setup`): the setup code, the owner's name and e-mail, the hub's name.
+pub struct Setup<'a> {
+    pub code: &'a str,
+    pub owner: &'a str,
+    pub email: &'a str,
+    pub hub_name: &'a str,
+}
+
+/// A new hub set up from here (onboarding-spec.md, H2/C3): this computer becomes its first, owner device. A hub
+/// without `/v1/setup` (older) is joined with the same code, its first, which it lets in at once.
+pub fn setup(dir: &Path, hub: &FoundHub, asked: &Setup) -> Result<Hub, Problem> {
+    let _serial = JOINING.lock().map_err(|_| Problem::NotReached)?;
+    if installed_pairing_exists(dir) {
+        return Err(Problem::AlreadyPaired);
+    }
+    let expected = Some(hub.fingerprint.as_str()).filter(|fp| !fp.is_empty());
+    let mut last = Problem::NotReached;
+    for host in &hub.hosts {
+        match setup_at(dir, host, hub.port, expected, asked) {
+            Ok(done) => return Ok(done),
+            Err(Problem::NotReached) => {}
+            Err(problem) => last = problem,
+        }
+    }
+    Err(last)
+}
+
+fn setup_at(
+    dir: &Path,
+    host: &str,
+    port: u16,
+    expected: Option<&str>,
+    asked: &Setup,
+) -> Result<Hub, Problem> {
+    let fingerprint = certificate(host, port, expected)?;
+    let pin = Pin::new(Some(&fingerprint));
+    let mut body = this_device();
+    body["proof"] = json!(line::proof(asked.code, &fingerprint));
+    body["owner_name"] = json!(asked.owner.trim());
+    if !asked.email.trim().is_empty() {
+        body["owner_email"] = json!(asked.email.trim().to_lowercase());
+    }
+    if !asked.hub_name.trim().is_empty() {
+        body["hub_name"] = json!(asked.hub_name.trim());
+    }
+    let (status, said) = line::request(
+        host,
+        port,
+        &pin,
+        "POST",
+        "/v1/setup",
+        None,
+        Some(&body),
+        Duration::from_secs(10),
+    )
+    .map_err(|_| Problem::NotReached)?;
+    match status {
+        200 | 201 => {
+            let token = said["token"].as_str().ok_or(Problem::NotReached)?;
+            keep(
+                dir,
+                (host, port, &pin),
+                &fingerprint,
+                token,
+                said["name"].as_str().or(said["server"]["name"].as_str()),
+                said["role"].as_str().or(Some("owner")),
+                said["device_id"].as_str().or(said["device"]["id"].as_str()),
+            )
+        }
+        // An older hub: the first code joins it, and is let in at once.
+        404 | 405 => join_at(dir, asked.code, host, port, Some(&fingerprint), &|_| {}),
+        403 => Err(Problem::WrongCode),
+        409 if said["error"] == "email_taken" => Err(Problem::EmailTaken),
+        409 => Err(Problem::AlreadySetUp),
+        400 => Err(Problem::BadField),
+        429 => Err(Problem::TooManyTries),
+        _ => Err(Problem::NotReached),
+    }
+}
+
+/// A sign-in code asked for by e-mail (`POST /v1/email-code`): the hub answers alike whether or not the e-mail is
+/// someone's.
+pub fn email_code(hub: &FoundHub, email: &str) -> Result<(), Problem> {
+    let expected = Some(hub.fingerprint.as_str()).filter(|fp| !fp.is_empty());
+    let mut last = Problem::NotReached;
+    for host in &hub.hosts {
+        let pin = Pin::new(expected);
+        let body = json!({"email": email.trim().to_lowercase()});
+        match line::request(
+            host,
+            hub.port,
+            &pin,
+            "POST",
+            "/v1/email-code",
+            None,
+            Some(&body),
+            Duration::from_secs(10),
+        ) {
+            Ok((200..=299, _)) => return Ok(()),
+            Ok((404 | 405, _)) => last = Problem::NoEmail,
+            Ok((429, _)) => last = Problem::TooManyTries,
+            _ => {}
+        }
+    }
+    Err(last)
 }
 
 /// A fresh invite code (only an owner gets one) and how many seconds it holds; with the link a phone scans.
@@ -379,23 +528,12 @@ pub fn invite(dir: &Path, role: &str) -> Option<(String, String, u64)> {
             "ondaero://join?v=2&c={}&fp={}&a={}&p={}&n={}",
             line::normal(&code),
             hub.fingerprint,
-            escaped(host),
+            crate::onboarding::escaped(host),
             hub.port,
-            escaped(&hub.name)
+            crate::onboarding::escaped(&hub.name)
         );
         Some((code, link, said["expires_in"].as_u64().unwrap_or(600)))
     })
-}
-
-fn escaped(text: &str) -> String {
-    text.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                char::from(b).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 /// The device `id` taken off the hub (this computer's own id: it leaves); whether the hub said so.
@@ -421,57 +559,42 @@ pub fn remove(dir: &Path, id: &str) -> bool {
     })
 }
 
-/// A device asks to join (`join_request`): this owner is asked, on its own thread so the island goes on, and the
-/// answer goes to the hub.
-pub fn ask(request: Value) {
-    let Some(dir) = super::sync::dir() else {
-        return;
-    };
-    let id = request["join_id"].as_str().unwrap_or_default().to_owned();
-    if id.is_empty()
-        || !ASKING
-            .lock()
-            .is_ok_and(|mut asking| asking.insert(id.clone()))
-    {
-        return;
+/// An owner's answer to a device asking to join (`POST /v1/joins/{id}`): allowed or not, and with a yes whose it is
+/// (a person's id, a new person's name, or neither: this person's). The hub's status; none if it wasn't reached.
+pub fn answer(
+    dir: &Path,
+    id: &str,
+    allow: bool,
+    person: Option<&str>,
+    new_person: Option<&str>,
+) -> Option<u16> {
+    let hub = Hub::load(dir).filter(Hub::pinned)?;
+    let token = secret::token(dir);
+    let pin = hub.pin();
+    let mut body = json!({"allow": allow});
+    if allow {
+        if let Some(person) = person {
+            body["person_id"] = json!(person);
+        } else if let Some(name) = new_person {
+            body["new_person"] = json!(name);
+        }
     }
-    let _ = std::thread::Builder::new().name("ondaero-join".into()).spawn(move || {
-        let name = request["name"].as_str().unwrap_or("A device");
-        let platform = request["platform"].as_str().filter(|text| !text.is_empty()).unwrap_or("unknown system");
-        let check = request["check"].as_str().unwrap_or_default();
-        let words = format!(
-            "\u{201C}{name}\u{201D} ({platform}) asks to join your devices.\n\nIt shows the number {check}. Allow it \
-             only if the number on it is the same.\n\nIt will see your shared timer, to-do list and music, and send \
-             you files."
-        );
-        let answer = unsafe {
-            MessageBoxW(
-                None,
-                &HSTRING::from(words),
-                &HSTRING::from("Ondaero: a new device"),
-                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND,
-            )
-        };
-        let allow = answer == IDYES;
-        if let Some(hub) = Hub::load(&dir).filter(Hub::pinned) {
-            let token = secret::token(&dir);
-            let pin: Arc<Pin> = hub.pin();
-            let body = json!({"allow": allow});
-            let path = format!("/v1/joins/{id}");
-            let _ = hub.hosts.iter().find(|host| {
-                line::request(host, hub.port, &pin, "POST", &path, Some(&token), Some(&body), Duration::from_secs(10))
-                    .is_ok_and(|(status, _)| status == 200 || status == 404 || status == 409)
-            });
-        }
-        if let Ok(mut asking) = ASKING.lock() {
-            asking.remove(&id);
-        }
-    });
+    let path = format!("/v1/joins/{id}");
+    hub.hosts.iter().find_map(|host| {
+        line::request(
+            host,
+            hub.port,
+            &pin,
+            "POST",
+            &path,
+            Some(&token),
+            Some(&body),
+            Duration::from_secs(10),
+        )
+        .ok()
+        .map(|(status, _)| status)
+    })
 }
-
-/// Another owner answered (`join_done`). The question already open stays until closed; its answer then finds the
-/// request gone, which the hub refuses harmlessly.
-pub fn answered(_id: &str) {}
 
 #[cfg(test)]
 mod endpoint_tests {
@@ -532,8 +655,27 @@ mod endpoint_tests {
         let file = dir.join("hub.json");
         let original = b"fixture: previously saved pairing";
         std::fs::write(&file, original).unwrap();
+        let found = FoundHub {
+            hosts: vec!["example.test".into()],
+            port: 8443,
+            ..FoundHub::default()
+        };
         assert_eq!(
-            join(dir, "not-used", Some("example.test:8443"), &|_| {}),
+            join_found(dir, &found, "not-used", &|_| {}),
+            Err(Problem::AlreadyPaired)
+        );
+        assert_eq!(
+            setup(
+                dir,
+                &found,
+                &Setup {
+                    code: "not-used",
+                    owner: "A",
+                    email: "",
+                    hub_name: "",
+                }
+            )
+            .map(|_| ()),
             Err(Problem::AlreadyPaired)
         );
         let new_hub = Hub {
@@ -545,14 +687,5 @@ mod endpoint_tests {
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(&file).unwrap(), original);
-    }
-
-    #[test]
-    fn invalid_explicit_address_never_falls_back_to_lan() {
-        let dir = std::env::temp_dir().join(format!("ondaero-no-pairing-{}", std::process::id()));
-        assert_eq!(
-            join(&dir, "not-used", Some("https://bad.test/path"), &|_| {}),
-            Err(Problem::BadAddress)
-        );
     }
 }

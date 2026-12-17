@@ -43,6 +43,7 @@ use super::nav::{self, PAGE_LEFT, PAGE_TOP};
 use super::pages::{Action, Cx, Rect};
 use super::paint::{self, Text, color};
 use super::text::Texts;
+use crate::onboarding::{Act, Entry};
 use crate::panel::{self, Control, Key, SECTIONS, Section, Tiles, Value};
 use crate::settings::{Look, Settings, Shape};
 
@@ -98,8 +99,7 @@ const ANSWERS_ROOM: f64 = 240.0;
 const SLIDER_WIDTH: f64 = 180.0;
 /// The glass slider moves this much a key press.
 const SLIDER_STEP: u8 = 5;
-/// The window as it first opens, and no smaller (pixels at 96 DPI).
-pub const SIZE: (f64, f64) = (860.0, 620.0);
+/// Ondaero's window no smaller than this while Settings shows (pixels at 96 DPI; it first opens as big as Tasks).
 pub const LEAST: (f64, f64) = (600.0, 440.0);
 /// The About page's lines, each this tall.
 const ABOUT_LINE: f64 = 32.0;
@@ -374,13 +374,38 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::AboutAi(_) => symbolic("isle-info-symbolic"),
         Key::Update => symbolic("isle-update-symbolic"),
         Key::BugReport => symbolic("isle-text"),
-        Key::JoinCode | Key::InviteCode => symbolic("isle-link"),
-        Key::JoinAddress | Key::HubState => symbolic("isle-wifi-symbolic"),
-        Key::ContinueLocal => symbolic("isle-laptop-symbolic"),
+        Key::InviteCode => symbolic("isle-link"),
+        Key::HubState => symbolic("isle-wifi-symbolic"),
         Key::ConnectHub => symbolic("isle-wifi-symbolic"),
         Key::HubMailStatus => symbolic("isle-link"),
-        Key::Join | Key::Invite => symbolic("isle-plus-symbolic"),
-        Key::InviteQr => symbolic("isle-smartphone-symbolic"),
+        Key::Invite => symbolic("isle-plus-symbolic"),
+        Key::InviteQr | Key::PersonQr => symbolic("isle-smartphone-symbolic"),
+        Key::Do(act) => symbolic(match act {
+            Act::Local | Act::Keep => "isle-laptop-symbolic",
+            Act::NewHub | Act::Guide | Act::SelfHost => "isle-home",
+            Act::Cloud => "isle-globe",
+            Act::CopyCommand | Act::CopyLink => "isle-clipboard",
+            Act::Search | Act::Hub(_) | Act::UseAddress | Act::Join => "isle-wifi-symbolic",
+            Act::Move | Act::Finish | Act::Allow | Act::Next => "isle-check-symbolic",
+            Act::Deny => "isle-trash",
+            Act::InvitePerson | Act::CreateInvite => "isle-plus-symbolic",
+            Act::WithEmail | Act::SendEmail | Act::SaveProfile => "isle-text",
+            Act::UseLink
+            | Act::SetUp
+            | Act::WithDevice
+            | Act::Invited
+            | Act::SignIn
+            | Act::SignInEmail
+            | Act::Back
+            | Act::Cancel
+            | Act::Advanced => "isle-link",
+        }),
+        Key::Entry(Entry::Address) => symbolic("isle-wifi-symbolic"),
+        Key::Entry(Entry::Link | Entry::Code | Entry::SetupCode | Entry::EmailCode) => {
+            symbolic("isle-link")
+        }
+        Key::Entry(_) | Key::ApproveWho | Key::InviteSpace => symbolic("isle-text"),
+        Key::Say(_) => symbolic("isle-info-symbolic"),
         Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
         Key::LeaveHub | Key::ForgetHub => symbolic("isle-trash"),
         Key::VoiceAssistant | Key::VoiceProvider | Key::VoiceModel => {
@@ -489,18 +514,7 @@ impl SettingsWindow {
     /// Settings in Ondaero's window `hwnd`, drawn in a visual of its own under `root` (the window's, which Tasks
     /// shares).
     pub fn new(hwnd: HWND, graphics: &Graphics, root: &ContainerVisual) -> Result<Self> {
-        unsafe {
-            // The page drawn over the whole window, Windows' backdrop behind it.
-            let _ = DwmExtendFrameIntoClientArea(
-                hwnd,
-                &MARGINS {
-                    cxLeftWidth: -1,
-                    cxRightWidth: -1,
-                    cyTopHeight: -1,
-                    cyBottomHeight: -1,
-                },
-            );
-        }
+        extend_frame(hwnd);
         let surface = graphics.surface(1, 1)?;
         let visual = graphics.compositor.CreateSpriteVisual()?;
         let brush = graphics
@@ -557,25 +571,7 @@ impl SettingsWindow {
     /// Its title bar and backdrop as Windows has them now: dark or light, Mica or (high contrast, or a Windows
     /// without Mica for apps) its own colour.
     pub fn theme(&mut self) {
-        let contrast = high_contrast();
-        let dark = i32::from(nav::dark() && !contrast);
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&raw const dark).cast(),
-                4,
-            );
-            let mica = DWMSBT_MAINWINDOW;
-            self.mica = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                (&raw const mica).cast(),
-                4,
-            )
-            .is_ok()
-                && !contrast;
-        }
+        self.mica = backdrop(self.hwnd);
     }
 
     /// Its surface as big as its window's inside.
@@ -1339,7 +1335,7 @@ impl SettingsWindow {
         starts_with_windows: bool,
     ) -> Option<Asked> {
         if let Some(key) = self.recording
-            && matches!(key, Key::JoinCode | Key::JoinAddress)
+            && matches!(key, Key::Entry(_))
         {
             return Some(self.type_key(key, virtual_key));
         }
@@ -1570,25 +1566,31 @@ impl SettingsWindow {
         }
     }
 
-    /// A key pressed while a field is typed in: Backspace takes the last letter, Enter ends it (in the code's field,
-    /// joins), Esc ends it, Ctrl+V pastes; letters come as WM_CHAR (`typed`), in the keyboard's own layout.
+    /// A key pressed while a field is typed in: Backspace takes the last letter, Enter ends it (and presses the
+    /// button its step goes on with), Esc and Tab end it, Ctrl+V pastes; letters come as WM_CHAR (`typed`), in the
+    /// keyboard's own layout.
     fn type_key(&mut self, key: Key, virtual_key: u16) -> Asked {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_BACK, VK_CONTROL};
+        let Key::Entry(entry) = key else {
+            return Asked::Nothing;
+        };
         match virtual_key {
             k if k == VK_BACK.0 => {
                 panel::note_hub(|note| {
-                    let text = if key == Key::JoinCode {
-                        &mut note.code
-                    } else {
-                        &mut note.address
-                    };
+                    let text = note.texts.entry(entry).or_default();
                     text.pop();
+                    // A code's dash goes with the letter before it.
+                    if text.ends_with('-') {
+                        text.pop();
+                    }
                 });
                 Asked::Nothing
             }
             k if k == VK_RETURN.0 => {
                 self.recording = None;
-                Asked::Press(Key::Join)
+                entry
+                    .submit()
+                    .map_or(Asked::Nothing, |act| Asked::Press(Key::Do(act)))
             }
             k if k == VK_ESCAPE.0 || k == VK_TAB.0 => {
                 self.recording = None;
@@ -1596,9 +1598,7 @@ impl SettingsWindow {
             }
             0x56 if unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 => {
                 let pasted = super::selection::clipboard_text();
-                for c in pasted.chars() {
-                    self.typed(c);
-                }
+                super::onboarding::paste(entry, &pasted);
                 Asked::Nothing
             }
             _ => Asked::Nothing,
@@ -1607,39 +1607,15 @@ impl SettingsWindow {
 
     /// Whether letters typed now go into a field (WM_CHAR is then taken).
     pub fn typing(&self) -> bool {
-        matches!(self.recording, Some(Key::JoinCode | Key::JoinAddress))
+        matches!(self.recording, Some(Key::Entry(_)))
     }
 
-    /// A letter typed into the field being typed in: the code takes letters and digits (and its dashes are its
-    /// own), the address what a host name or address has.
+    /// A letter typed into the field being typed in, if it takes it (`Entry::type_char`).
     pub fn typed(&mut self, c: char) {
-        let Some(key) = self.recording else {
+        let Some(Key::Entry(entry)) = self.recording else {
             return;
         };
-        panel::note_hub(|note| match key {
-            Key::JoinCode if c.is_ascii_alphanumeric() && note.code.len() < 16 => {
-                note.code.push(c.to_ascii_uppercase());
-                // Shown in groups of four, as the hub shows it.
-                let plain: String = note
-                    .code
-                    .chars()
-                    .filter(char::is_ascii_alphanumeric)
-                    .collect();
-                note.code = plain
-                    .as_bytes()
-                    .chunks(4)
-                    .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-                    .collect::<Vec<_>>()
-                    .join("-");
-            }
-            Key::JoinAddress
-                if (c.is_ascii_alphanumeric() || ".:-[]".contains(c))
-                    && note.address.len() < 80 =>
-            {
-                note.address.push(c);
-            }
-            _ => {}
-        });
+        panel::note_hub(|note| entry.type_char(note.texts.entry(entry).or_default(), c));
     }
 
     /// A key pressed while a shortcut is being set (`recording`): with Ctrl, Alt or the Windows key it is the
@@ -1809,37 +1785,10 @@ impl SettingsWindow {
             .flat_map(|(_, _, rows)| rows)
             .any(|(row, _)| row.key == key && matches!(row.control, Control::Slider(..)))
     }
-
-    /// Where it is and how big, kept at `path` for the next time it opens (as Windows keeps it: its size when not
-    /// maximized, and whether it was).
-    pub fn remember(&self, path: &Path) {
-        let mut place = WINDOWPLACEMENT {
-            length: size_of::<WINDOWPLACEMENT>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetWindowPlacement(self.hwnd, &mut place) }.is_err() {
-            return;
-        }
-        let r = place.rcNormalPosition;
-        let maximized = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
-        let text = format!(
-            "{} {} {} {} {}\n",
-            r.left,
-            r.top,
-            r.right,
-            r.bottom,
-            u8::from(maximized)
-        );
-        let temporary = path.with_extension("new");
-        if std::fs::write(&temporary, text).is_ok() {
-            let _ = std::fs::rename(&temporary, path);
-        }
-    }
 }
 
-/// Where Settings first opens, before what was kept (`show`) puts it back: the middle of the display the pointer is
-/// on, at that display's scale, within its work area. Screen pixels: left, top, width, height.
-pub fn first_place() -> (i32, i32, i32, i32) {
+/// The work area (left, top, right, bottom, in screen pixels) of the display the pointer is on, and its scale.
+fn pointer_work_area() -> ([i32; 4], f64) {
     let mut at = POINT::default();
     let _ = unsafe { GetCursorPos(&mut at) };
     let monitor = unsafe { MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST) };
@@ -1850,17 +1799,79 @@ pub fn first_place() -> (i32, i32, i32, i32) {
     let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
     let (mut dpi, mut unused) = (96u32, 96u32);
     let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut unused) };
-    let scale = f64::from(dpi.max(96)) / 96.0;
     let work = info.rcWork;
-    let room = (work.right - work.left, work.bottom - work.top);
-    let width = ((SIZE.0 * scale) as i32).min(room.0 - 32).max(1);
-    let height = ((SIZE.1 * scale) as i32).min(room.1 - 32).max(1);
     (
-        work.left + (room.0 - width) / 2,
-        work.top + (room.1 - height) / 2,
-        width,
-        height,
+        [work.left, work.top, work.right, work.bottom],
+        f64::from(dpi.max(96)) / 96.0,
     )
+}
+
+/// A window `size` big (pixels at 96 DPI) as it first opens: in the middle of the work area of the display the
+/// pointer is on, at its scale, whole inside it. Screen pixels: left, top, width, height.
+pub fn first_place_of(size: (f64, f64)) -> (i32, i32, i32, i32) {
+    let (work, scale) = pointer_work_area();
+    let want = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+    let [left, top, right, bottom] =
+        crate::layout::centred(work, want, (16.0 * scale).round() as i32);
+    (left, top, right - left, bottom - top)
+}
+
+/// Ondaero's window, unless maximized, moved (and cut where larger) so what shows of it is whole within the work
+/// area of the display it is mostly on: a place kept from another display, scale or taskbar never leaves part of it
+/// past the screen's edge. Its frame's own unseen edges (Windows 11's resize borders) may hang past.
+pub fn fit_on_screen(hwnd: HWND) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::MonitorFromWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
+    unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let mut window = RECT::default();
+        if GetWindowRect(hwnd, &mut window).is_err() {
+            return;
+        }
+        let mut seen = window;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut seen).cast(),
+            size_of::<RECT>() as u32,
+        )
+        .is_err()
+        {
+            seen = window;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let work = info.rcWork;
+        let seen_now = [seen.left, seen.top, seen.right, seen.bottom];
+        let fitted =
+            crate::layout::inside(seen_now, [work.left, work.top, work.right, work.bottom]);
+        if fitted == seen_now {
+            return;
+        }
+        // The unseen edges round what shows kept as they are.
+        let (left, top) = (seen.left - window.left, seen.top - window.top);
+        let (right, bottom) = (window.right - seen.right, window.bottom - seen.bottom);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            fitted[0] - left,
+            fitted[1] - top,
+            fitted[2] - fitted[0] + left + right,
+            fitted[3] - fitted[1] + top + bottom,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 }
 
 /// Shows Settings' window where it was last (Windows moves it onto a display if that one is gone), maximized if it
@@ -1925,11 +1936,39 @@ pub fn show(hwnd: HWND, path: &Path) {
             ..Default::default()
         };
         if unsafe { SetWindowPlacement(hwnd, &place) }.is_ok() {
+            fit_on_screen(hwnd);
             return;
         }
     }
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_SHOWNORMAL);
+    }
+    fit_on_screen(hwnd);
+}
+
+/// Where Ondaero's window is kept (`show` puts it back there): its place as it is when not maximized, and whether it
+/// is maximized, written whole or not at all.
+pub fn remember(hwnd: HWND, path: &Path) {
+    let mut place = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetWindowPlacement(hwnd, &mut place) }.is_err() {
+        return;
+    }
+    let r = place.rcNormalPosition;
+    let maximized = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+    let text = format!(
+        "{} {} {} {} {}\n",
+        r.left,
+        r.top,
+        r.right,
+        r.bottom,
+        u8::from(maximized)
+    );
+    let temporary = path.with_extension("new");
+    if std::fs::write(&temporary, text).is_ok() {
+        let _ = std::fs::rename(&temporary, path);
     }
 }
 
@@ -2756,10 +2795,14 @@ fn draw_row(
             }
         }
         (Control::Qr(modules), _) => {
-            let rows = panel::hub_note()
-                .invite
-                .map(|(_, rows, _)| rows)
-                .unwrap_or_default();
+            let note = panel::hub_note();
+            let rows = if row.key == Key::PersonQr {
+                note.person_invite
+                    .map(|invite| invite.qr)
+                    .unwrap_or_default()
+            } else {
+                note.invite.map(|(_, rows, _)| rows).unwrap_or_default()
+            };
             let side = qr_side(*modules) * s;
             let (x, top) = (edge - side, middle - side / 2.0);
             let white = D2D1_COLOR_F {
@@ -2816,6 +2859,39 @@ const ABOUT: [(&str, Option<&str>); 4] = [
         Some("https://github.com/ondaero/ondaero-windows/issues"),
     ),
 ];
+
+/// The page drawn over the whole of Ondaero's window, Windows' backdrop behind it.
+pub(super) fn extend_frame(hwnd: HWND) {
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(
+            hwnd,
+            &MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            },
+        );
+    }
+}
+
+/// The window's title bar and backdrop as Windows has them now: dark or light, Mica or (high contrast, or a Windows
+/// without Mica for apps) its own colour; whether Mica is behind it.
+pub(super) fn backdrop(hwnd: HWND) -> bool {
+    let contrast = high_contrast();
+    let dark = i32::from(nav::dark() && !contrast);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            4,
+        );
+        let mica = DWMSBT_MAINWINDOW;
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const mica).cast(), 4).is_ok()
+            && !contrast
+    }
+}
 
 /// Whether apps are in dark mode (Settings → Personalisation → Colours).
 pub fn dark_mode() -> bool {
