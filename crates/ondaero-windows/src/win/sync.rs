@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use super::App;
 use super::secret;
 use crate::line::{self, Hub, Line, Pin};
-use crate::sync::{self as sums, Known, Remote};
+use crate::sync::{self as sums, Remote};
 
 /// Something came from the server.
 pub const MESSAGE: u32 = WM_APP + 81;
@@ -48,8 +48,6 @@ pub struct Service {
     pub names: BTreeMap<String, String>,
     /// What plays on each device, by its id.
     pub media: BTreeMap<String, Remote>,
-    /// The tasks as the server has them.
-    known: Known,
     /// The timer as last told or heard.
     timer_key: String,
     /// The song last told, so it is told once.
@@ -607,6 +605,16 @@ impl App {
                 self.sync_tasks();
                 self.playing_changed();
             }
+            // A task's reminder, from the hub (its clock, so it comes while this computer was asleep too).
+            "event" if message["kind"] == "note" && message["data"]["code"] == "reminder" => {
+                let data = &message["data"];
+                let title = data["args"]["title"]
+                    .as_str()
+                    .or(data["text"].as_str())
+                    .unwrap_or_default();
+                let task = data["args"]["task_id"].as_str().unwrap_or_default();
+                self.task_reminder(title, task);
+            }
             "offline" => {
                 self.sync.me.clear();
                 self.sync.media.clear();
@@ -634,9 +642,10 @@ impl App {
             "task" => {
                 if text("op") == "delete" {
                     let list = &mut self.reminders.todo.value;
-                    if sums::drop_task(list, &text("id"), &mut self.sync.known) {
+                    if sums::drop_task(list, &text("id"), &mut self.reminders.shared.value) {
                         self.sync_tasks_saved();
                     }
+                    let _ = self.reminders.shared.save();
                 } else if let Some(task) = sums::task_of(&message["task"]) {
                     self.sync_tasks_came(&[task], false);
                 }
@@ -996,10 +1005,11 @@ impl App {
             &mut self.reminders.todo.value,
             tasks,
             whole,
-            &mut self.sync.known,
+            &mut self.reminders.shared.value,
         ) {
             self.sync_tasks_saved();
         }
+        let _ = self.reminders.shared.save();
     }
 
     fn sync_tasks_saved(&mut self) {
@@ -1017,7 +1027,7 @@ impl App {
         let before = self.reminders.todo.value.items().len();
         let messages = sums::task_changes(
             &mut self.reminders.todo.value,
-            &mut self.sync.known,
+            &mut self.reminders.shared.value,
             now,
             || sums::new_id(random()),
         );
@@ -1025,6 +1035,7 @@ impl App {
             // The ids given, kept.
             debug_assert_eq!(before, self.reminders.todo.value.items().len());
             self.reminders.save_todo_now();
+            let _ = self.reminders.shared.save();
         }
         for message in &messages {
             send(message);

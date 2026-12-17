@@ -144,13 +144,16 @@ pub fn timer_key(config: &PomodoroConfig, state: &TimerState) -> String {
     )
 }
 
-/// A task as the server sends it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A task as the server sends it: what this computer's list holds of it, and the server's whole word, so that
+/// a change made here carries the fields this computer has no place for (a due date, notes, My day…).
+#[derive(Debug, Clone, PartialEq)]
 pub struct SharedTask {
     pub id: String,
     pub title: String,
     pub done: bool,
     pub done_at_ms: Option<i64>,
+    pub updated_ms: i64,
+    pub raw: Value,
 }
 
 pub fn task_of(task: &Value) -> Option<SharedTask> {
@@ -163,14 +166,41 @@ pub fn task_of(task: &Value) -> Option<SharedTask> {
             .to_owned(),
         done: task.get("done").and_then(Value::as_bool).unwrap_or(false),
         done_at_ms: task.get("done_at_ms").and_then(Value::as_i64),
+        updated_ms: task.get("updated_ms").and_then(Value::as_i64).unwrap_or(0),
+        raw: task.clone(),
     })
 }
 
-/// The tasks as the other devices last heard them: each one's title and whether done, by its shared id.
-pub type Known = BTreeMap<String, (String, bool)>;
+/// A task as the server last had it, by this computer's knowledge.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct KnownTask {
+    pub title: String,
+    pub done: bool,
+    #[serde(default)]
+    pub updated_ms: i64,
+    /// The server's task as it came (or as last put from here).
+    #[serde(default)]
+    pub raw: Value,
+}
+
+/// The tasks as the server last had them, by shared id: kept in a file, so that a change made here while the
+/// line was down is still told once it is back, and not taken for the server's.
+pub type Known = BTreeMap<String, KnownTask>;
+
+fn known_of(task: &SharedTask) -> KnownTask {
+    KnownTask {
+        title: task.title.clone(),
+        done: task.done,
+        updated_ms: task.updated_ms,
+        raw: task.raw.clone(),
+    }
+}
 
 /// The server's tasks taken into `list`; with `whole` (all of them, as one connects) those shared before and gone
 /// there deleted here too. Whether the list changed. `known` is what the server now has.
+///
+/// With `whole`, a task the server has not changed since this computer last heard of it does not overwrite a
+/// change made here meanwhile (ticked, renamed or deleted while away): that change is still to be told.
 pub fn take_tasks(
     list: &mut TodoList,
     tasks: &[SharedTask],
@@ -179,8 +209,23 @@ pub fn take_tasks(
 ) -> bool {
     let before = format!("{:?}", list.items());
     for task in tasks {
+        if whole
+            && let Some(was) = known.get(&task.id)
+            && task.updated_ms <= was.updated_ms
+        {
+            let here = list
+                .local_id(&task.id)
+                .and_then(|id| list.items().iter().find(|item| item.id == id));
+            let changed_here = match here {
+                None => true,
+                Some(item) => item.title != was.title || item.done != was.done,
+            };
+            if changed_here {
+                continue;
+            }
+        }
         list.take_shared(&task.id, &task.title, task.done, task.done_at_ms);
-        known.insert(task.id.clone(), (task.title.clone(), task.done));
+        known.insert(task.id.clone(), known_of(task));
     }
     if whole {
         let there: Vec<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
@@ -209,6 +254,9 @@ pub fn drop_task(list: &mut TodoList, shared_id: &str, known: &mut Known) -> boo
 
 /// What the other devices have yet to hear of `list`: its new tasks shared (`new_id` names each), the changed ones
 /// put, the deleted ones deleted; `known` brought up to date. Times are the server's (`now`).
+///
+/// A changed task is put as the server last had it, with only its title and whether done changed: the fields
+/// this computer does not show go back as they were, not cleared.
 pub fn task_changes(
     list: &mut TodoList,
     known: &mut Known,
@@ -228,27 +276,46 @@ pub fn task_changes(
             }
         };
         here.push(id.clone());
-        let now_known = (item.title.clone(), item.done);
-        if known.get(&id) == Some(&now_known) {
+        let was = known.get(&id).cloned();
+        if was
+            .as_ref()
+            .is_some_and(|was| was.title == item.title && was.done == item.done)
+        {
             continue;
         }
-        known.insert(id.clone(), now_known);
-        out.push(json!({
-            "t": "task", "op": "put",
-            "task": {
-                "id": id, "title": item.title, "done": item.done, "done_at_ms": item.done_at_ms,
-                "created_ms": now, "updated_ms": now,
+        let updated = was
+            .as_ref()
+            .map_or(now, |was| now.max(was.updated_ms + 1));
+        let mut task = match was.as_ref().map(|was| &was.raw) {
+            Some(Value::Object(raw)) => raw.clone(),
+            _ => serde_json::Map::new(),
+        };
+        task.insert("id".into(), json!(id));
+        task.insert("title".into(), json!(item.title));
+        task.insert("done".into(), json!(item.done));
+        task.insert("done_at_ms".into(), json!(item.done_at_ms));
+        task.entry("created_ms").or_insert(json!(now));
+        task.insert("updated_ms".into(), json!(updated));
+        let task = Value::Object(task);
+        known.insert(
+            id.clone(),
+            KnownTask {
+                title: item.title.clone(),
+                done: item.done,
+                updated_ms: updated,
+                raw: task.clone(),
             },
-        }));
+        );
+        out.push(json!({"t": "task", "op": "put", "task": task}));
     }
-    let gone: Vec<String> = known
-        .keys()
-        .filter(|id| !here.contains(id))
-        .cloned()
+    let gone: Vec<(String, i64)> = known
+        .iter()
+        .filter(|(id, _)| !here.contains(id))
+        .map(|(id, was)| (id.clone(), now.max(was.updated_ms + 1)))
         .collect();
-    for id in gone {
+    for (id, updated) in gone {
         known.remove(&id);
-        out.push(json!({"t": "task", "op": "delete", "id": id, "updated_ms": now}));
+        out.push(json!({"t": "task", "op": "delete", "id": id, "updated_ms": updated}));
     }
     out
 }
@@ -378,12 +445,7 @@ mod tests {
         // Nothing new: nothing said.
         assert!(task_changes(&mut list, &mut known, 11, || unreachable!()).is_empty());
         // Another device's task comes, and Milk is deleted there while away.
-        let theirs = SharedTask {
-            id: "x".into(),
-            title: "Bread".into(),
-            done: false,
-            done_at_ms: None,
-        };
+        let theirs = shared("x", "Bread", false, 5);
         assert!(take_tasks(&mut list, &[theirs], true, &mut known));
         assert_eq!(list.items().len(), 1);
         assert!(task_changes(&mut list, &mut known, 12, || unreachable!()).is_empty());
@@ -396,6 +458,79 @@ mod tests {
         let out = task_changes(&mut list, &mut known, 14, || unreachable!());
         assert_eq!(out[0]["op"], "delete");
         assert_eq!(out[0]["id"], "x");
+    }
+
+    fn shared(id: &str, title: &str, done: bool, updated_ms: i64) -> SharedTask {
+        task_of(&json!({
+            "id": id, "title": title, "done": done, "created_ms": 1, "updated_ms": updated_ms,
+            "due_ms": 99_000, "note": "from the phone",
+        }))
+        .unwrap()
+    }
+
+    /// The list as it is after the line came up with `tasks` (shared here before).
+    fn welcomed(tasks: &[SharedTask]) -> (TodoList, Known) {
+        let mut list = TodoList::default();
+        let mut known = Known::new();
+        take_tasks(&mut list, tasks, true, &mut known);
+        (list, known)
+    }
+
+    #[test]
+    fn a_change_here_keeps_the_fields_this_computer_does_not_show() {
+        let (mut list, mut known) = welcomed(&[shared("x", "Report", false, 5)]);
+        let id = list.items()[0].id;
+        list.set_done(id, true, 50);
+        let out = task_changes(&mut list, &mut known, 40, || unreachable!());
+        let task = &out[0]["task"];
+        assert_eq!(task["done"], true);
+        assert_eq!(task["due_ms"], 99_000);
+        assert_eq!(task["note"], "from the phone");
+        assert_eq!(task["created_ms"], 1);
+        assert_eq!(task["updated_ms"], 40);
+    }
+
+    #[test]
+    fn ticked_off_while_away_is_told_when_back() {
+        let (mut list, mut known) = welcomed(&[shared("x", "Report", false, 5)]);
+        let id = list.items()[0].id;
+        // The line is down: ticked here, nothing told.
+        list.set_done(id, true, 50);
+        // Back: the server's task is as it was, so this computer's tick stands and is told.
+        take_tasks(&mut list, &[shared("x", "Report", false, 5)], true, &mut known);
+        assert!(list.items()[0].done);
+        let out = task_changes(&mut list, &mut known, 60, || unreachable!());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["task"]["done"], true);
+    }
+
+    #[test]
+    fn deleted_while_away_stays_deleted() {
+        let (mut list, mut known) = welcomed(&[shared("x", "Report", false, 5)]);
+        list.remove(list.items()[0].id);
+        take_tasks(&mut list, &[shared("x", "Report", false, 5)], true, &mut known);
+        assert!(list.items().is_empty());
+        let out = task_changes(&mut list, &mut known, 60, || unreachable!());
+        assert_eq!(out[0]["op"], "delete");
+        assert_eq!(out[0]["id"], "x");
+    }
+
+    #[test]
+    fn a_newer_change_there_wins() {
+        let (mut list, mut known) = welcomed(&[shared("x", "Report", false, 5)]);
+        let id = list.items()[0].id;
+        list.rename(id, "Report (here)");
+        take_tasks(&mut list, &[shared("x", "Report (phone)", false, 9)], true, &mut known);
+        assert_eq!(list.items()[0].title, "Report (phone)");
+        assert!(task_changes(&mut list, &mut known, 60, || unreachable!()).is_empty());
+    }
+
+    #[test]
+    fn what_is_known_survives_a_restart() {
+        let (_, known) = welcomed(&[shared("x", "Report", false, 5)]);
+        let text = serde_json::to_string(&known).unwrap();
+        let back: Known = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, known);
     }
 
     #[test]

@@ -67,6 +67,8 @@ const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 pub struct Service {
     /// The Reminders page's list (todo.json), and the timed reminders (reminders.json), beside Settings.
     pub(super) todo: Kept<TodoList>,
+    /// The tasks as the server last had them (todo-shared.json): what of the list is still to tell, across restarts.
+    pub(super) shared: Kept<crate::sync::Known>,
     timed: Kept<Reminders>,
     /// Due reminders handed to the island as alerts and not yet seen on it.
     posted: Vec<u64>,
@@ -127,12 +129,14 @@ impl Service {
             let _ = todo.save();
         }
         let timed = Kept::load(dir.join("reminders.json"));
+        let shared = Kept::load(dir.join("todo-shared.json"));
         // Shown once the island is up: the list on its page, and any reminder due while Isle was off.
         unsafe {
             let _ = PostMessageW(Some(hwnd), MESSAGE, WPARAM(0), LPARAM(0));
         }
         Self {
             todo,
+            shared,
             timed,
             posted: Vec::new(),
             today,
@@ -463,6 +467,29 @@ impl App {
                 self.reminders.posted.push(id);
             }
         }
+    }
+
+    /// A shared task's reminder from the hub, shown as the island shows its own: a bell, the task's title.
+    pub(super) fn task_reminder(&mut self, title: &str, task_id: &str) {
+        let title: String = title.trim().chars().take(crate::reminders::MAX_TEXT).collect();
+        if title.is_empty() {
+            return;
+        }
+        self.post(Alert {
+            key: "task-reminder",
+            id: task_id.to_owned(),
+            lead: Lead::Icon("isle-bell"),
+            motion: Some(crate::motion::IconMotion::Ring),
+            title,
+            title_lines: 2,
+            subtitle: "Reminder".to_owned(),
+            tone: None,
+            action: None,
+            millis: REMINDER_MS,
+            page: None,
+            trail: super::osd::Trail::None,
+            ..Default::default()
+        });
     }
 
     /// The timed reminder whose alert is on show, if one is.
