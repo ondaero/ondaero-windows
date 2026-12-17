@@ -73,9 +73,9 @@ enum Hit {
     NewList,
     NewTeamList(u32),
     NewWorkspace,
-    InviteMember(u32),
+    InviteEmail(u32),
+    ClaimEmailInvite,
     RefreshInvites,
-    CopyPersonId,
     AcceptInvite(usize),
     Search,
     Bell,
@@ -161,7 +161,8 @@ enum Edit {
     NewList,
     NewTeamList(u32),
     NewWorkspace,
-    InviteMember(u32),
+    InviteEmail(u32),
+    ClaimEmailInvite,
     Subtask,
     Tag,
     Search,
@@ -343,6 +344,40 @@ fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
 
 fn tr(words: &str) -> String {
     super::ru::tr(words).into_owned()
+}
+
+/// Input guard only; the Hub performs authoritative validation without disclosing account existence.
+fn email_looks_valid(address: &str) -> bool {
+    if address.len() > 254
+        || address
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return false;
+    }
+    address.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty()
+            && local.len() <= 64
+            && !domain.contains('@')
+            && domain.contains('.')
+            && domain.split('.').all(|part| !part.is_empty())
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn invite_email_form_rejects_names_ids_and_malformed_addresses() {
+    assert!(email_looks_valid("Teammate+shop@example.test"));
+    for bad in [
+        "Teammate",
+        "1029384756abcdff",
+        "name@@example.test",
+        "@example.test",
+        "a@.test",
+        "a b@example.test",
+    ] {
+        assert!(!email_looks_valid(bad), "{bad:?}");
+    }
 }
 
 impl TasksWindow {
@@ -966,16 +1001,32 @@ impl TasksWindow {
                 0,
                 None,
             );
-            if !self.board.me.0.is_empty() {
-                item(
-                    &mut y,
-                    "isle-link",
-                    "Copy my person ID",
-                    Hit::CopyPersonId,
-                    false,
-                    0,
-                    None,
-                );
+            if self.board.email_invites {
+                if self.edit == Some(Edit::ClaimEmailInvite) && !mini {
+                    let r = [8.0 * s, y, w - 16.0 * s, NAV * s];
+                    p.field(r, &self.text, "Email invitation code, then Enter", true);
+                    y += (NAV + 2.0) * s;
+                    if let Some((Edit::ClaimEmailInvite, words)) = self.error {
+                        y += p.wrapped(
+                            words,
+                            &p.f.small,
+                            20.0 * s,
+                            y,
+                            w - 30.0 * s,
+                            ui.accent_error(),
+                        );
+                    }
+                } else {
+                    item(
+                        &mut y,
+                        "isle-link",
+                        "Accept email invitation",
+                        Hit::ClaimEmailInvite,
+                        false,
+                        0,
+                        None,
+                    );
+                }
             }
             for (index, (_, label)) in self.team_invites.iter().enumerate() {
                 item(
@@ -1055,10 +1106,21 @@ impl TasksWindow {
                         .iter()
                         .find(|l| l.space == space.id && l.kind == Kind::Board)
                 {
-                    let edit = Edit::InviteMember(anchor.id);
-                    if self.edit == Some(edit) && !mini {
+                    let edit = Edit::InviteEmail(anchor.id);
+                    if !self.board.email_invites {
+                        if !mini {
+                            y += p.wrapped(
+                                "Email invites are not available on this hub",
+                                &p.f.small,
+                                20.0 * s,
+                                y,
+                                w - 30.0 * s,
+                                ui.secondary,
+                            );
+                        }
+                    } else if self.edit == Some(edit) && !mini {
                         let r = [8.0 * s, y, w - 16.0 * s, NAV * s];
-                        p.field(r, &self.text, "Person ID, then Enter", true);
+                        p.field(r, &self.text, "Email address, then Enter", true);
                         y += (NAV + 2.0) * s;
                         if let Some((failed, words)) = self.error
                             && failed == edit
@@ -1076,8 +1138,8 @@ impl TasksWindow {
                         item(
                             &mut y,
                             "isle-plus-symbolic",
-                            "Invite as editor",
-                            Hit::InviteMember(anchor.id),
+                            "Invite by email",
+                            Hit::InviteEmail(anchor.id),
                             false,
                             0,
                             None,
@@ -3850,7 +3912,18 @@ impl TasksWindow {
             let op = *op;
             self.team_request = None;
             let note = if message["ok"] != true {
-                Some("The hub did not accept this workspace action.")
+                match (op, message["error"].as_str()) {
+                    ("invite_email", Some("mail_unavailable")) => {
+                        Some("Email invites are not available on this hub")
+                    }
+                    ("invite_email", Some("mail_failed")) => {
+                        Some("The email invitation could not be queued.")
+                    }
+                    ("invite_email_claim", _) => {
+                        Some("This invitation code could not be accepted.")
+                    }
+                    _ => Some("The hub did not accept this workspace action."),
+                }
             } else {
                 match op {
                     "invites_list" => {
@@ -3875,7 +3948,18 @@ impl TasksWindow {
                             None
                         }
                     }
-                    "invite_create" => Some("Workspace invitation created."),
+                    "invite_email" if message["result"]["status"] == "queued" => {
+                        Some("Email invitation queued for delivery.")
+                    }
+                    "invite_email" => Some("The hub did not confirm the email invitation."),
+                    "invite_email_claim"
+                        if message["result"]["space_id"]
+                            .as_str()
+                            .is_some_and(|id| !id.is_empty()) =>
+                    {
+                        Some("Email invitation accepted.")
+                    }
+                    "invite_email_claim" => Some("The hub did not confirm the email invitation."),
                     "invite_accept" => {
                         self.team_invites.clear();
                         self.request_team("invites_list", serde_json::json!({}));
@@ -3989,16 +4073,34 @@ impl TasksWindow {
                     self.text.clear();
                 }
             }
-            Edit::InviteMember(anchor) => {
-                let person = self.text.trim().to_owned();
+            Edit::ClaimEmailInvite => {
+                let code = self.text.trim().to_owned();
+                if code.is_empty()
+                    || code.len() > 400
+                    || code.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+                {
+                    self.error = Some((edit, "Enter the code from your email"));
+                } else if self.board.email_invites
+                    && self.request_team("invite_email_claim", serde_json::json!({"code":code}))
+                {
+                    self.edit = None;
+                    self.text.clear();
+                } else {
+                    self.error = Some((edit, "Email invites are not available on this hub"));
+                }
+            }
+            Edit::InviteEmail(anchor) => {
+                let address = self.text.trim().to_owned();
                 let space = self.board.list(anchor).map(|l| l.space.clone());
-                if person.is_empty() || person == self.board.me.0 {
-                    self.error = Some((edit, "Enter your teammate's person ID"));
+                if !self.board.email_invites {
+                    self.error = Some((edit, "Email invites are not available on this hub"));
+                } else if !email_looks_valid(&address) {
+                    self.error = Some((edit, "Enter your teammate's email address"));
                 } else if let Some(space) = space
                     && self.board.role(&space) == "owner"
                     && self.request_team(
-                        "invite_create",
-                        serde_json::json!({"space_id":space,"person_id":person,"role":"editor"}),
+                        "invite_email",
+                        serde_json::json!({"space_id":space,"email":address,"role":"editor"}),
                     )
                 {
                     self.edit = None;
@@ -4434,21 +4536,26 @@ impl TasksWindow {
             }
             Hit::ListsHead => self.lists_open = !self.lists_open,
             Hit::SpaceHead => self.space_open = !self.space_open,
-            Hit::InviteMember(anchor) => {
-                if self.board.online && self.team_request.is_none() {
+            Hit::ClaimEmailInvite => {
+                if self.board.online && self.board.email_invites && self.team_request.is_none() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
                     }
                     if self.narrow() {
                         self.menu_over = true;
                     }
-                    self.start_edit(Edit::InviteMember(anchor), String::new());
+                    self.start_edit(Edit::ClaimEmailInvite, String::new());
                 }
             }
-            Hit::CopyPersonId => {
-                if !self.board.me.0.is_empty() {
-                    super::field::set_clipboard(self.hwnd, &self.board.me.0);
-                    self.toast = Some((tr("Person ID copied"), None));
+            Hit::InviteEmail(anchor) => {
+                if self.board.online && self.board.email_invites && self.team_request.is_none() {
+                    if self.collapsed && !self.narrow() {
+                        self.collapsed = false;
+                    }
+                    if self.narrow() {
+                        self.menu_over = true;
+                    }
+                    self.start_edit(Edit::InviteEmail(anchor), String::new());
                 }
             }
             Hit::RefreshInvites => {
@@ -4872,7 +4979,8 @@ impl TasksWindow {
                     Edit::NewList => Hit::NewList,
                     Edit::NewTeamList(anchor) => Hit::NewTeamList(anchor),
                     Edit::NewWorkspace => Hit::NewWorkspace,
-                    Edit::InviteMember(anchor) => Hit::InviteMember(anchor),
+                    Edit::InviteEmail(anchor) => Hit::InviteEmail(anchor),
+                    Edit::ClaimEmailInvite => Hit::ClaimEmailInvite,
                     Edit::Subtask => Hit::SubAdd,
                     Edit::Tag => Hit::TagAdd,
                     Edit::QuickDay(n) => Hit::QuickDay(n),

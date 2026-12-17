@@ -179,6 +179,57 @@ const LINES: &[(&str, &str)] = &[
         "Private My day is not available for this workspace yet",
         "Личный план на день пока недоступен для этого пространства",
     ),
+    ("Invite by email", "Пригласить по email"),
+    ("Email address, then Enter", "Email, затем Enter"),
+    (
+        "Email invites are not available on this hub",
+        "Этот хаб пока не поддерживает приглашения по email",
+    ),
+    (
+        "Enter your teammate's email address",
+        "Введите email коллеги",
+    ),
+    (
+        "The hub accepted the email invitation request.",
+        "Хаб принял запрос на приглашение по email.",
+    ),
+    (
+        "Email invitation code, then Enter",
+        "Код из письма, затем Enter",
+    ),
+    ("Accept email invitation", "Принять приглашение из письма"),
+    ("Enter the code from your email", "Введите код из письма"),
+    (
+        "Email invitation queued for delivery.",
+        "Приглашение поставлено в очередь на отправку.",
+    ),
+    (
+        "Email invitation accepted.",
+        "Приглашение из письма принято.",
+    ),
+    (
+        "The hub did not confirm the email invitation.",
+        "Хаб не подтвердил приглашение по email.",
+    ),
+    (
+        "The email invitation could not be queued.",
+        "Не удалось поставить письмо в очередь.",
+    ),
+    (
+        "This invitation code could not be accepted.",
+        "Не удалось принять приглашение по этому коду.",
+    ),
+    ("Self-hosted mail", "Почта своего хаба"),
+    ("Email invitations", "Приглашения по email"),
+    ("SMTP is enabled on the hub", "SMTP настроен на хабе"),
+    (
+        "Set up SMTP on the hub server. Never enter SMTP credentials here.",
+        "Настройте SMTP на сервере хаба. Не вводите пароль SMTP здесь.",
+    ),
+    (
+        "Connect to the hub to check mail status",
+        "Подключитесь к хабу, чтобы проверить почту",
+    ),
     ("New workspace", "Новое пространство"),
     (
         "Workspace name, then Enter",

@@ -79,6 +79,13 @@ impl App {
         {
             window.team_result(message);
         }
+        if matches!(message["t"].as_str(), Some("welcome" | "offline")) {
+            let ready =
+                message["t"] == "welcome" && message["team_capabilities"]["invite_email"] == true;
+            if crate::panel::note_hub(|note| note.email_invites = ready) {
+                self.draw_settings();
+            }
+        }
         let board = self.planner_mut();
         match text("t").as_str() {
             "welcome" => {

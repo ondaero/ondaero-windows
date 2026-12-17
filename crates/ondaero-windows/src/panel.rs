@@ -195,6 +195,7 @@ pub enum Key {
     JoinAddress,
     Join,
     HubState,
+    HubMailStatus,
     Invite,
     InviteCode,
     InviteQr,
@@ -874,6 +875,7 @@ pub struct HubNote {
     /// "owner" or "member".
     pub role: String,
     pub online: bool,
+    pub email_invites: bool,
     /// Typed on the page.
     pub code: String,
     pub address: String,
@@ -883,6 +885,34 @@ pub struct HubNote {
     /// A code for a new device: shown, its link's QR code (rows of 0 and 1), and until when (seconds since 1970).
     pub invite: Option<(String, Vec<String>, u64)>,
     pub devices: Vec<HubDevice>,
+}
+
+#[cfg(test)]
+#[test]
+fn smtp_setup_status_is_owner_only_and_noninteractive() {
+    let mut hub = HubNote {
+        hub: Some("Fixture".into()),
+        role: "member".into(),
+        online: true,
+        email_invites: true,
+        ..HubNote::default()
+    };
+    let row = |hub: &HubNote| {
+        devices_groups(hub)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find(|row| row.key == Key::HubMailStatus)
+    };
+    assert!(row(&hub).is_none());
+    hub.role = "owner".into();
+    let enabled = row(&hub).unwrap();
+    assert_eq!(enabled.subtitle, "SMTP is enabled on the hub");
+    assert!(matches!(enabled.control, Control::Note));
+    hub.email_invites = false;
+    let disabled = row(&hub).unwrap();
+    assert!(disabled.subtitle.contains("hub server"));
+    hub.online = false;
+    assert!(row(&hub).unwrap().subtitle.contains("Connect to the hub"));
 }
 
 static HUB_NOTE: std::sync::Mutex<Option<HubNote>> = std::sync::Mutex::new(None);
@@ -957,6 +987,23 @@ fn devices_groups(note: &HubNote) -> Vec<Group> {
             control: Control::Note,
         }],
     }];
+    if owner {
+        groups.push(Group {
+            title: "Self-hosted mail",
+            rows: vec![Row {
+                key: Key::HubMailStatus,
+                title: "Email invitations",
+                subtitle: match (note.online, note.email_invites) {
+                    (true, true) => "SMTP is enabled on the hub",
+                    (true, false) => {
+                        "Set up SMTP on the hub server. Never enter SMTP credentials here."
+                    }
+                    (false, _) => "Connect to the hub to check mail status",
+                },
+                control: Control::Note,
+            }],
+        });
+    }
     if owner {
         let mut rows = vec![Row {
             key: Key::Invite,
@@ -2019,6 +2066,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::BugReport
         | Key::Join
         | Key::HubState
+        | Key::HubMailStatus
         | Key::Invite
         | Key::InviteCode
         | Key::InviteQr

@@ -280,6 +280,8 @@ pub struct Board {
     pub comments: HashMap<u32, Vec<Comment>>,
     /// Whether the hub has spoken (its tasks are here).
     pub online: bool,
+    /// The authenticated Hub explicitly announced a configured mail invitation path.
+    pub email_invites: bool,
     /// The tasks and lists as the hub last had them, by id here: what `changes` compares with.
     told_tasks: HashMap<u32, Value>,
     told_lists: HashMap<u32, Value>,
@@ -859,6 +861,7 @@ impl Board {
             members: Vec::new(),
             comments: HashMap::new(),
             online: false,
+            email_invites: false,
             told_tasks: HashMap::new(),
             told_lists: HashMap::new(),
             today: None,
@@ -978,6 +981,7 @@ impl Board {
     /// All of it, as one connects: the person, their spaces and people, lists and tasks.
     pub fn hub_welcome(&mut self, message: &Value, clock: &Clock) {
         self.online = true;
+        self.email_invites = message["team_capabilities"]["invite_email"] == true;
         self.me = (
             text(&message["me"], "person_id"),
             text(&message["me"], "name"),
@@ -1401,6 +1405,7 @@ impl Board {
         self.private_plan_query = None;
         self.private_plan_pending.clear();
         self.online = false;
+        self.email_invites = false;
     }
 
     // What changed here
@@ -2119,6 +2124,21 @@ mod tests {
         assert_eq!(moved.len(), 1);
         assert_eq!(moved[0]["task"]["list_id"], "l2");
         assert_eq!(moved[0]["task"]["plan_day"], Value::Null);
+    }
+
+    #[test]
+    fn mail_invitations_require_an_explicit_connected_hub_capability() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        assert!(!board.email_invites);
+        let mut ready = welcome();
+        ready["team_capabilities"] = json!({"invite_email":true});
+        board.hub_welcome(&ready, &clock());
+        assert!(board.email_invites);
+        board.hub_gone();
+        assert!(!board.email_invites);
+        board.hub_welcome(&welcome(), &clock());
+        assert!(!board.email_invites);
     }
 
     #[test]
