@@ -90,6 +90,8 @@ enum Hit {
     AddColumn,
     /// A board's column, where a card can be dropped.
     Column(usize),
+    /// A column's ⋯ on its header, under the pointer: its menu.
+    ColumnMenu(usize),
     Check(u32),
     Row(u32),
     RowMenu(u32),
@@ -163,6 +165,8 @@ enum Edit {
     QuickDay(i64),
     QuickColumn(usize),
     Column,
+    /// A column's new name, typed where its name was.
+    RenameColumn(usize),
     Title,
     Note,
     NewList,
@@ -190,6 +194,8 @@ enum PopKind {
     Row(u32),
     /// A list's own menu (a right click on it in the menu).
     ListMenu(u32),
+    /// A board's column's menu (its header's ⋯, or a right click on it).
+    ColumnMenu(usize),
     Filter,
     Assign,
 }
@@ -226,6 +232,10 @@ enum Dialog {
     CreateView,
     /// A new task on a day (and at a time) from the calendar: its title asked for.
     NewTask(Due),
+    /// A board's column that has tasks: they go to the first other column.
+    DeleteColumn(u32, usize),
+    /// A board with no columns yet: its first column's name asked for.
+    NewColumn(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1458,6 +1468,12 @@ impl TasksWindow {
                     self.filter != Filter::Everything,
                 );
                 tool("Clear completed", "", Hit::ClearDone, false);
+                // A board with no columns is a plain list, until it is given one.
+                if let View::List(id) = self.view
+                    && self.board.columns_editable(id)
+                {
+                    tool("Add column", "isle-plus-symbolic", Hit::AddColumn, false);
+                }
             }
         }
         top += TOOLS * s + 4.0 * s;
@@ -1898,7 +1914,8 @@ impl TasksWindow {
         let mut cx = x - self.scroll;
         let card_h = 64.0 * s;
         let mut most: f64 = 0.0;
-        for (i, name) in list.columns.iter().enumerate() {
+        let editable = self.board.columns_editable(id);
+        for (i, column) in list.columns.iter().enumerate() {
             let mut cards: Vec<&planner::Task> = self
                 .board
                 .tasks_in(View::List(id), today)
@@ -1922,21 +1939,52 @@ impl TasksWindow {
                 if dropping { ui.accent } else { ui.stroke },
             );
             p.hit([cx, top, COLUMN * s, bottom - top], Hit::Column(i));
-            p.text(
-                name,
-                &p.f.head,
-                cx + 14.0 * s,
-                top + 14.0 * s,
-                ui.text,
-                COLUMN * s - 60.0 * s,
-            );
-            p.text_right(
-                &cards.len().to_string(),
-                &p.f.small,
-                cx + COLUMN * s - 14.0 * s,
-                [cx, top + 14.0 * s, COLUMN * s, 18.0 * s],
-                ui.secondary,
-            );
+            // Its header: the name (a field while it is renamed), and the count; its ⋯ under the pointer.
+            let menu = Hit::ColumnMenu(i);
+            if self.edit == Some(Edit::RenameColumn(i)) {
+                p.field(
+                    [cx + 8.0 * s, top + 6.0 * s, COLUMN * s - 16.0 * s, 32.0 * s],
+                    &self.text,
+                    "Column name, then Enter",
+                    true,
+                );
+            } else {
+                p.text(
+                    &column.name,
+                    &p.f.head,
+                    cx + 14.0 * s,
+                    top + 14.0 * s,
+                    ui.text,
+                    COLUMN * s - 60.0 * s,
+                );
+                let m = [
+                    cx + COLUMN * s - 40.0 * s,
+                    top + 9.0 * s,
+                    28.0 * s,
+                    26.0 * s,
+                ];
+                let shown =
+                    editable && (p.lit(Hit::Column(i)) || p.lit(menu) || p.focus == Some(menu));
+                if shown {
+                    p.fill(m, 4.0 * s, if p.lit(menu) { ui.nav_on } else { ui.control });
+                    p.text_center("\u{22EF}", &p.f.body, m, ui.text);
+                    p.hit(m, menu);
+                } else {
+                    p.text_right(
+                        &cards.len().to_string(),
+                        &p.f.small,
+                        cx + COLUMN * s - 14.0 * s,
+                        [cx, top + 14.0 * s, COLUMN * s, 18.0 * s],
+                        ui.secondary,
+                    );
+                    if editable {
+                        p.hit_hidden(m, menu);
+                    }
+                }
+                if editable {
+                    p.ring_if(menu, m, 4.0 * s);
+                }
+            }
             let mut y = top + 44.0 * s;
             for task in cards {
                 let r = [cx + 8.0 * s, y, COLUMN * s - 16.0 * s, card_h];
@@ -3125,6 +3173,18 @@ impl TasksWindow {
                 items.push((tr("Delete"), "Del".to_owned(), false));
                 items
             }
+            PopKind::ColumnMenu(column) => {
+                let mut items = Vec::new();
+                if let Some(list) = self.board_shown()
+                    && self.board.columns_editable(list)
+                {
+                    items.push((tr("Rename column"), String::new(), false));
+                    if self.board.column_deletable(list, *column) {
+                        items.push((tr("Delete column\u{2026}"), String::new(), false));
+                    }
+                }
+                items
+            }
             PopKind::ListMenu(id) => self
                 .list_actions(*id)
                 .into_iter()
@@ -3190,7 +3250,7 @@ impl TasksWindow {
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter"),
             PopKind::Assign => Some("Assigned to"),
-            PopKind::Row(_) | PopKind::ListMenu(_) => None,
+            PopKind::Row(_) | PopKind::ListMenu(_) | PopKind::ColumnMenu(_) => None,
         };
         let width = items
             .iter()
@@ -3440,6 +3500,33 @@ impl TasksWindow {
                     "Delete",
                 )
             }
+            Dialog::DeleteColumn(list, column) => {
+                let name = self
+                    .board
+                    .list(list)
+                    .and_then(|l| l.columns.get(column))
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                let heir = self
+                    .board
+                    .column_heir(list, column)
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                let moved = match self.board.tasks_in_column(list, column) {
+                    1 => tr("Its 1 task moves to"),
+                    n => tr("Its {n} tasks move to").replace("{n}", &n.to_string()),
+                };
+                (
+                    tr("Delete this column?"),
+                    format!("\u{201C}{name}\u{201D} \u{2014} {moved} \u{201C}{heir}\u{201D}."),
+                    "Delete",
+                )
+            }
+            Dialog::NewColumn(_) => (
+                tr("Add column"),
+                tr("This board's tasks go to its first column."),
+                "Add",
+            ),
             Dialog::CreateView => (
                 tr("Create a view"),
                 tr("A view gathers tasks from every list. Pick how it is organized."),
@@ -3457,7 +3544,7 @@ impl TasksWindow {
         };
         let height = match dialog {
             Dialog::CreateView => 330.0,
-            Dialog::NewTask(_) => 230.0,
+            Dialog::NewTask(_) | Dialog::NewColumn(_) => 230.0,
             _ => 190.0,
         } * s;
         let r = self.modal(p, 440.0 * s, height, false);
@@ -3531,6 +3618,19 @@ impl TasksWindow {
                     ui.secondary,
                     inner,
                 );
+            }
+            Dialog::NewColumn(_) => {
+                let f = [x, y, inner, 36.0 * s];
+                p.field(
+                    f,
+                    &self.text,
+                    "Column name",
+                    self.edit == Some(Edit::Dialog),
+                );
+                p.hit(f, Hit::DialogField);
+                if let Some((Edit::Dialog, words)) = self.error {
+                    p.text(words, &p.f.small, x, y + 40.0 * s, ui.accent_error(), inner);
+                }
             }
             _ => {}
         }
@@ -3908,7 +4008,8 @@ impl TasksWindow {
                     .board
                     .task(id)
                     .and_then(|t| self.board.list(t.list))
-                    .and_then(|l| l.columns.get(column).cloned())
+                    .and_then(|l| l.columns.get(column))
+                    .map(|c| c.name.clone())
                     .unwrap_or_default();
                 self.toast = Some(format!("{} \u{2192} {}", tr("Moved"), tr(&name)));
             }
@@ -3949,6 +4050,19 @@ impl TasksWindow {
                     PopKind::ListMenu(id),
                     [x, y, 0.0, 0.0],
                     Some(Hit::Nav(View::List(id))),
+                );
+                true
+            }
+            Hit::Column(i) | Hit::ColumnMenu(i)
+                if i != usize::MAX
+                    && self
+                        .board_shown()
+                        .is_some_and(|list| self.board.columns_editable(list)) =>
+            {
+                self.open_pop(
+                    PopKind::ColumnMenu(i),
+                    [x, y, 0.0, 0.0],
+                    Some(Hit::ColumnMenu(i)),
                 );
                 true
             }
@@ -4385,6 +4499,17 @@ impl TasksWindow {
                     self.text.clear();
                 }
             }
+            Edit::RenameColumn(column) => {
+                if let Some(list) = self.board_shown()
+                    && self.board.rename_column(list, column, &self.text)
+                {
+                    self.edit = None;
+                    self.text.clear();
+                    self.focus = Some(Hit::ColumnMenu(column));
+                } else {
+                    self.error = Some((edit, "Type a name first"));
+                }
+            }
             Edit::ClaimEmailInvite => {
                 let code = self.text.trim().to_owned();
                 if code.is_empty()
@@ -4568,6 +4693,15 @@ impl TasksWindow {
                 self.go(View::Custom(id));
                 self.toast = Some(tr("View created"));
             }
+            Dialog::DeleteColumn(list, column) => self.delete_column(list, column),
+            Dialog::NewColumn(list) => {
+                if self.board.add_column(list, &self.text) {
+                    self.close_over(false);
+                    self.focus = Some(Hit::ColumnMenu(0));
+                } else {
+                    self.error = Some((Edit::Dialog, "Type a name first"));
+                }
+            }
             Dialog::NewTask(due) => match self.board.add(
                 &self.text,
                 self.board.first_list().unwrap_or(0),
@@ -4582,6 +4716,23 @@ impl TasksWindow {
                 None => self.error = Some((Edit::Dialog, "Type a title first")),
             },
         }
+    }
+
+    /// A board's column deleted (asked first when it has tasks): its tasks go to the first other column.
+    fn delete_column(&mut self, list: u32, column: usize) {
+        let name = self
+            .board
+            .list(list)
+            .and_then(|l| l.columns.get(column))
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        let deleted = self.board.delete_column(list, column);
+        self.close_over(false);
+        self.focus = Some(Hit::ColumnMenu(0));
+        self.toast = Some(match deleted {
+            Some(_) => format!("{} \u{201C}{name}\u{201D}", tr("Column deleted:")),
+            None => tr("This column can't be deleted"),
+        });
     }
 
     fn set_remind(&mut self, at: At) {
@@ -4738,6 +4889,28 @@ impl TasksWindow {
                 self.scroll = 0.0;
             }
             PopKind::Row(id) => self.quick_action(id, index),
+            PopKind::ColumnMenu(column) => {
+                if let Some(list) = self.board_shown() {
+                    match index {
+                        0 => {
+                            let name = self
+                                .board
+                                .list(list)
+                                .and_then(|l| l.columns.get(column))
+                                .map(|c| c.name.clone())
+                                .unwrap_or_default();
+                            self.start_edit(Edit::RenameColumn(column), name);
+                        }
+                        1 if self.board.tasks_in_column(list, column) > 0 => {
+                            self.dialog = Some(Dialog::DeleteColumn(list, column));
+                            self.over = Some(Over::Dialog);
+                            self.focus = Some(Hit::DialogNo);
+                        }
+                        1 => self.delete_column(list, column),
+                        _ => {}
+                    }
+                }
+            }
             PopKind::ListMenu(id) => match self.list_actions(id).get(index) {
                 Some(ListAction::Rename) => {
                     let name = self
@@ -4973,7 +5146,22 @@ impl TasksWindow {
             Hit::Quick => self.start_edit(Edit::Quick, String::new()),
             Hit::QuickDay(n) => self.start_edit(Edit::QuickDay(n), String::new()),
             Hit::QuickColumn(i) => self.start_edit(Edit::QuickColumn(i), String::new()),
-            Hit::AddColumn => self.start_edit(Edit::Column, String::new()),
+            Hit::AddColumn => match self.view {
+                View::List(_) if self.board_shown().is_some() => {
+                    self.start_edit(Edit::Column, String::new());
+                }
+                View::List(id) if self.board.columns_editable(id) => {
+                    self.dialog = Some(Dialog::NewColumn(id));
+                    self.edit = Some(Edit::Dialog);
+                    self.text.clear();
+                    self.over = Some(Over::Dialog);
+                }
+                _ => {}
+            },
+            Hit::ColumnMenu(i) => {
+                let under = self.rect_of(hit);
+                self.open_pop(PopKind::ColumnMenu(i), under, Some(hit));
+            }
 
             Hit::Column(_) => {}
             Hit::Check(id) => {
@@ -5317,6 +5505,7 @@ impl TasksWindow {
                     Edit::QuickDay(n) => Hit::QuickDay(n),
                     Edit::QuickColumn(i) => Hit::QuickColumn(i),
                     Edit::Column => Hit::AddColumn,
+                    Edit::RenameColumn(i) => Hit::ColumnMenu(i),
                     _ => Hit::Quick,
                 });
             } else if self.menu_over {
@@ -5407,7 +5596,12 @@ impl TasksWindow {
             0x5A if control => self.undo(),
             // The menu key, or Shift+F10: the menu of the row or list with the focus.
             k if k == 0x5D || (k == 0x79 && shift) => match self.focus {
-                Some(hit @ (Hit::Row(_) | Hit::Nav(View::List(_)) | Hit::ListMenu(_))) => {
+                Some(
+                    hit @ (Hit::Row(_)
+                    | Hit::Nav(View::List(_))
+                    | Hit::ListMenu(_)
+                    | Hit::ColumnMenu(_)),
+                ) => {
                     let r = self.rect_of(hit);
                     self.context_on(hit, r[0] + 24.0 * self.scale(), r[1] + r[3]);
                     true

@@ -183,13 +183,57 @@ pub struct List {
     pub kind: Kind,
     /// How deep in the space's tree (0 at the top).
     pub depth: u8,
-    /// A board's columns.
-    pub columns: Vec<String>,
+    /// A board's columns, in their order.
+    pub columns: Vec<Column>,
     /// Its id on the hub, and its space's.
     pub hub: String,
     pub space: String,
     /// The hub's default list (the `Tasks` of a person's own Personal space): never deleted.
     pub default: bool,
+}
+
+/// A board's column: its id on the hub (empty: new here, not yet told) and its name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    pub hub: String,
+    pub name: String,
+}
+
+impl Column {
+    #[cfg(test)]
+    fn new(name: &str) -> Self {
+        Self {
+            hub: String::new(),
+            name: name.to_owned(),
+        }
+    }
+}
+
+/// How many columns a board has at most, and how long a column's name is (as the hub keeps them).
+pub const MOST_COLUMNS: usize = 12;
+pub const COLUMN_NAME: usize = 40;
+
+/// A column's name as the hub keeps it: trimmed and cut; none if nothing is left.
+fn column_name(name: &str) -> Option<String> {
+    let name: String = name.trim().chars().take(COLUMN_NAME).collect();
+    let name = name.trim_end().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The columns of a list as the hub sends them (`columns`); none if it doesn't say.
+fn columns_of(value: &Value) -> Option<Vec<Column>> {
+    let columns = value.get("columns")?.as_array()?;
+    Some(
+        columns
+            .iter()
+            .filter_map(|c| {
+                Some(Column {
+                    hub: text(c, "id"),
+                    name: column_name(&text(c, "name"))?,
+                })
+            })
+            .collect(),
+    )
 }
 
 /// What the middle of the window shows.
@@ -388,6 +432,8 @@ pub struct TeamCapabilities {
     pub assistant_chat: bool,
     /// The hub deletes a whole list (`t:"list"`, `op:"delete"`) and answers with `list_result`.
     pub list_delete: bool,
+    /// The hub keeps boards' columns (a list's `columns`, a task's `column_id`).
+    pub board_columns: bool,
 }
 
 impl TeamCapabilities {
@@ -401,6 +447,7 @@ impl TeamCapabilities {
             invite_email: on("invite_email"),
             assistant_chat: on("assistant_chat"),
             list_delete: on("list_delete"),
+            board_columns: on("board_columns"),
         })
     }
 }
@@ -437,7 +484,7 @@ impl Board {
             icon,
             kind: Kind::Board,
             depth,
-            columns: columns.iter().map(|c| (*c).to_owned()).collect(),
+            columns: columns.iter().map(|c| Column::new(c)).collect(),
             hub: format!("l{id}"),
             space: "team".to_owned(),
             default: false,
@@ -786,15 +833,98 @@ impl Board {
         id
     }
 
+    /// Whether this person may add, rename and delete `list`'s columns: a board's, and they its owner or editor.
+    pub fn columns_editable(&self, list: u32) -> bool {
+        self.list(list).is_some_and(|l| l.kind == Kind::Board) && self.writable(list)
+    }
+
+    /// A column after the board's last; whether it was added.
     pub fn add_column(&mut self, list: u32, name: &str) -> bool {
-        let name = name.trim();
+        let Some(name) = column_name(name) else {
+            return false;
+        };
+        if !self.columns_editable(list) {
+            return false;
+        }
         match self.lists.iter_mut().find(|l| l.id == list) {
-            Some(l) if l.kind == Kind::Board && !name.is_empty() => {
-                l.columns.push(name.to_owned());
+            Some(l) if l.columns.len() < MOST_COLUMNS => {
+                l.columns.push(Column {
+                    hub: String::new(),
+                    name,
+                });
                 true
             }
             _ => false,
         }
+    }
+
+    /// A column given another name; whether it was.
+    pub fn rename_column(&mut self, list: u32, column: usize, name: &str) -> bool {
+        let Some(name) = column_name(name) else {
+            return false;
+        };
+        if !self.columns_editable(list) {
+            return false;
+        }
+        match self
+            .lists
+            .iter_mut()
+            .find(|l| l.id == list)
+            .and_then(|l| l.columns.get_mut(column))
+        {
+            Some(c) => {
+                c.name = name;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `column` of `list` can be deleted here: one of at least two, by the board's owner or editor.
+    pub fn column_deletable(&self, list: u32, column: usize) -> bool {
+        self.columns_editable(list)
+            && self
+                .list(list)
+                .is_some_and(|l| l.columns.len() >= 2 && column < l.columns.len())
+    }
+
+    /// How many tasks are in a board's column.
+    pub fn tasks_in_column(&self, list: u32, column: usize) -> usize {
+        self.tasks
+            .iter()
+            .filter(|t| t.list == list && t.column == column)
+            .count()
+    }
+
+    /// The column a deleted column's tasks go to: the first other one.
+    pub fn column_heir(&self, list: u32, column: usize) -> Option<&Column> {
+        self.list(list)?
+            .columns
+            .iter()
+            .enumerate()
+            .find(|(i, _)| *i != column)
+            .map(|(_, c)| c)
+    }
+
+    /// A column deleted, its tasks moved to the first other column; how many moved (none if it can't be deleted).
+    pub fn delete_column(&mut self, list: u32, column: usize) -> Option<usize> {
+        if !self.column_deletable(list, column) {
+            return None;
+        }
+        if let Some(l) = self.lists.iter_mut().find(|l| l.id == list) {
+            l.columns.remove(column);
+        }
+        let mut moved = 0;
+        for task in self.tasks.iter_mut().filter(|t| t.list == list) {
+            if task.column == column {
+                // The first other column is the first once this one is gone.
+                task.column = 0;
+                moved += 1;
+            } else if task.column > column {
+                task.column -= 1;
+            }
+        }
+        Some(moved)
     }
 
     /// A card one column left or right, within its board.
@@ -1236,7 +1366,7 @@ impl Board {
                         .zip(self.task(id))
                         .is_some_and(|(told, local)| {
                             let list = self.list(local.list).map_or("", |l| l.hub.as_str());
-                            *told != task_wire(local, list, clock)
+                            *told != task_wire(local, list, self.column_wire(local), clock)
                         })
                 }
                 None => self.told_tasks.values().any(|told| text(told, "id") == hub),
@@ -1301,10 +1431,55 @@ impl Board {
             list.space = space;
             list.default = value["default"].as_bool() == Some(true);
         }
+        let columns = self.board_columns();
+        if columns && let Some(said) = columns_of(value) {
+            self.set_columns(id, said);
+        }
         if let Some(list) = self.list(id) {
-            let told = list_wire(list);
+            let told = list_wire(list, columns);
             self.told_lists.insert(id, told);
         }
+    }
+
+    /// Whether the hub keeps boards' columns (`board_columns`): only then are they told, and tasks' columns.
+    pub fn board_columns(&self) -> bool {
+        self.team.is_some_and(|team| team.board_columns)
+    }
+
+    /// `list`'s columns as the hub has them now; its tasks keep their columns by id (a column gone: the first, as
+    /// the hub moves them too: what it was told of them follows, so that nothing goes back to it).
+    fn set_columns(&mut self, list: u32, columns: Vec<Column>) {
+        let Some(l) = self.lists.iter_mut().find(|l| l.id == list) else {
+            return;
+        };
+        let old: Vec<String> = l.columns.iter().map(|c| c.hub.clone()).collect();
+        l.columns = columns;
+        let new: Vec<String> = l.columns.iter().map(|c| c.hub.clone()).collect();
+        for task in self.tasks.iter_mut().filter(|t| t.list == list) {
+            let kept = old
+                .get(task.column)
+                .and_then(|hub| new.iter().position(|h| h == hub));
+            task.column = kept.unwrap_or(0);
+            if kept.is_none()
+                && let Some(told) = self.told_tasks.get_mut(&task.id)
+                && told.get("column_id").is_some()
+            {
+                told["column_id"] = new.first().map_or(Value::Null, |c| json!(c));
+            }
+        }
+    }
+
+    /// A task's `column_id` for the hub: its column's id (null on a board without columns); none unless the hub
+    /// keeps columns.
+    fn column_wire(&self, task: &Task) -> Option<Value> {
+        if !self.board_columns() {
+            return None;
+        }
+        Some(
+            self.list(task.list)
+                .and_then(|l| l.columns.get(task.column).or(l.columns.first()))
+                .map_or(Value::Null, |c| json!(c.hub)),
+        )
     }
 
     /// A task made or changed.
@@ -1341,11 +1516,27 @@ impl Board {
         let shared =
             self.private_planning() && self.list(list).is_some_and(|l| l.kind == Kind::Board);
         let private_day = self.private_plans.get(&hub).copied();
+        // Its column by the hub's id: an unknown one (or none) is the first.
+        let column = match value.get("column_id") {
+            Some(column) if self.board_columns() => Some(
+                column
+                    .as_str()
+                    .and_then(|c| {
+                        self.list(list)
+                            .and_then(|l| l.columns.iter().position(|x| x.hub == c))
+                    })
+                    .unwrap_or(0),
+            ),
+            _ => None,
+        };
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
         if task.list != list {
             task.column = 0;
+        }
+        if let Some(column) = column {
+            task.column = column;
         }
         task.hub = hub;
         task.list = list;
@@ -1415,7 +1606,10 @@ impl Board {
                 by: text(a, "by"),
             })
             .collect();
-        let told = task_wire(task, &text(value, "list_id"), clock);
+        let Some(task) = self.task(id) else {
+            return;
+        };
+        let told = task_wire(task, &text(value, "list_id"), self.column_wire(task), clock);
         self.told_tasks.insert(id, told);
     }
 
@@ -1744,6 +1938,7 @@ impl Board {
             }
         }
         let lists: Vec<u32> = self.lists.iter().map(|l| l.id).collect();
+        let columns = self.board_columns();
         for id in lists {
             let writable = self
                 .list(id)
@@ -1754,18 +1949,29 @@ impl Board {
             if list.hub.is_empty() {
                 list.hub = new_id();
             }
-            let wire = list_wire(list);
+            for column in list.columns.iter_mut().filter(|c| c.hub.is_empty()) {
+                column.hub = new_id();
+            }
+            let wire = list_wire(list, columns);
             if self.told_lists.get(&id) == Some(&wire) {
                 continue;
             }
+            let mut back = None;
             match self.told_lists.get(&id) {
-                Some(told) if !writable => list.name = text(told, "name"),
+                Some(told) if !writable => {
+                    list.name = text(told, "name");
+                    back = columns_of(told);
+                }
                 _ => {
                     let mut put = wire.clone();
                     put["updated_ms"] = json!(now_ms);
                     out.push(json!({"t": "list", "op": "put", "list": put}));
                     self.told_lists.insert(id, wire);
                 }
+            }
+            // Columns changed in a space this person only views: as the hub has them.
+            if let Some(back) = back {
+                self.set_columns(id, back);
             }
         }
         let tasks: Vec<u32> = self.tasks.iter().map(|t| t.id).collect();
@@ -1783,6 +1989,7 @@ impl Board {
                 .and_then(|t| self.list(t.list))
                 .map(|l| l.hub.clone())
                 .unwrap_or_default();
+            let column = self.task(id).and_then(|t| self.column_wire(t));
             let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
                 continue;
             };
@@ -1821,7 +2028,7 @@ impl Board {
             } else if task.plan_day == Some(clock.today) {
                 task.plan_day = None;
             }
-            let wire = task_wire(task, &list_hub, clock);
+            let wire = task_wire(task, &list_hub, column, clock);
             let told = self.told_tasks.get(&id);
             if told == Some(&wire) {
                 continue;
@@ -1904,13 +2111,22 @@ impl Board {
     }
 }
 
-fn list_wire(list: &List) -> Value {
-    json!({"id": list.hub, "space_id": list.space, "name": list.name})
+/// A list as the hub's put has it; its columns only to a hub that keeps them.
+fn list_wire(list: &List, columns: bool) -> Value {
+    let mut wire = json!({"id": list.hub, "space_id": list.space, "name": list.name});
+    if columns {
+        wire["columns"] = list
+            .columns
+            .iter()
+            .map(|c| json!({"id": c.hub, "name": c.name}))
+            .collect();
+    }
+    wire
 }
 
-/// A task as the hub's put has it (all but who and when).
-fn task_wire(task: &Task, list: &str, clock: &Clock) -> Value {
-    json!({
+/// A task as the hub's put has it (all but who and when); its `column_id` only to a hub that keeps columns.
+fn task_wire(task: &Task, list: &str, column: Option<Value>, clock: &Clock) -> Value {
+    let mut wire = json!({
         "id": task.hub,
         "list_id": list,
         "title": task.title,
@@ -1927,7 +2143,11 @@ fn task_wire(task: &Task, list: &str, clock: &Clock) -> Value {
             .map(|(i, s)| json!({"id": s.id, "title": s.title, "done": s.done, "position": i}))
             .collect::<Vec<_>>(),
         "assignee_ids": task.assignees,
-    })
+    });
+    if let Some(column) = column {
+        wire["column_id"] = column;
+    }
+    wire
 }
 
 /// Whether `filter` lets `task` through, today being `today`.
@@ -2877,5 +3097,200 @@ mod tests {
         let out = board.changes(6, &clock(), &mut fresh_ids());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["task"]["note"], "Written offline");
+    }
+
+    /// A hub that keeps boards' columns, Office's three of them, the report in the second.
+    fn columns_welcome() -> Value {
+        let mut message = team_welcome();
+        message["team_capabilities"]["board_columns"] = json!(true);
+        message["lists"][1]["columns"] = json!([
+            {"id": "c1", "name": "To do"}, {"id": "c2", "name": "Doing"}, {"id": "c3", "name": "Done"}]);
+        message["lists"][2]["columns"] = json!([]);
+        message["tasks"][0]["column_id"] = json!("c2");
+        message
+    }
+
+    fn column_names(board: &Board, list: u32) -> Vec<String> {
+        board
+            .list(list)
+            .unwrap()
+            .columns
+            .iter()
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_board_s_columns_and_its_tasks_places_come_from_the_hub() {
+        let mut board = Board::empty();
+        board.hub_welcome(&columns_welcome(), &clock());
+        assert!(board.board_columns());
+        let office = list_of(&board, "l2");
+        assert_eq!(column_names(&board, office), ["To do", "Doing", "Done"]);
+        let report = board.task_by_hub("t1").unwrap();
+        assert_eq!(board.task(report).unwrap().column, 1);
+        // As it came, nothing to tell.
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+        // An unknown column, or none, is the first.
+        let mut put = welcome()["tasks"][0].clone();
+        put["column_id"] = json!("gone");
+        board.hub_task(&put, &clock());
+        assert_eq!(board.task(report).unwrap().column, 0);
+        put["column_id"] = json!("c3");
+        board.hub_task(&put, &clock());
+        assert_eq!(board.task(report).unwrap().column, 2);
+        put["column_id"] = Value::Null;
+        board.hub_task(&put, &clock());
+        assert_eq!(board.task(report).unwrap().column, 0);
+        // Without the key, the column stays.
+        put["column_id"] = json!("c2");
+        board.hub_task(&put, &clock());
+        put.as_object_mut().unwrap().remove("column_id");
+        board.hub_task(&put, &clock());
+        assert_eq!(board.task(report).unwrap().column, 1);
+        // The columns changed on another device: the task keeps its column by id, or goes to the first.
+        board.hub_list(&json!({"id": "l2", "space_id": "s2", "name": "Office",
+            "columns": [{"id": "c3", "name": "Done"}, {"id": "c2", "name": "Doing now"}]}));
+        assert_eq!(column_names(&board, office), ["Done", "Doing now"]);
+        assert_eq!(board.task(report).unwrap().column, 1);
+        board.hub_list(&json!({"id": "l2", "space_id": "s2", "name": "Office",
+            "columns": [{"id": "c3", "name": "Done"}]}));
+        assert_eq!(board.task(report).unwrap().column, 0);
+        // A list put without columns leaves them.
+        board.hub_list(&json!({"id": "l2", "space_id": "s2", "name": "Office"}));
+        assert_eq!(column_names(&board, office), ["Done"]);
+        assert!(board.changes(6, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn a_column_added_renamed_or_a_card_moved_is_told() {
+        let mut board = Board::empty();
+        board.hub_welcome(&columns_welcome(), &clock());
+        let office = list_of(&board, "l2");
+        assert!(!board.add_column(office, "   "));
+        assert!(board.add_column(office, &format!("  {}  ", "R".repeat(50))));
+        assert!(board.rename_column(office, 0, " Backlog "));
+        let out = board.changes(7, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (out[0]["t"].as_str(), out[0]["op"].as_str()),
+            (Some("list"), Some("put"))
+        );
+        assert_eq!(
+            out[0]["list"]["columns"],
+            json!([{"id": "c1", "name": "Backlog"}, {"id": "c2", "name": "Doing"},
+                {"id": "c3", "name": "Done"}, {"id": "new1", "name": "R".repeat(COLUMN_NAME)}])
+        );
+        let report = board.task_by_hub("t1").unwrap();
+        assert!(board.shift(report, true));
+        let out = board.changes(8, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["task"]["column_id"], "c3");
+        // To a list without columns: null.
+        let tasks = list_of(&board, "l1");
+        assert!(board.move_to(report, tasks));
+        let out = board.changes(9, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"]["column_id"], Value::Null);
+        // At most twelve.
+        while board.add_column(office, "More") {}
+        assert_eq!(board.list(office).unwrap().columns.len(), MOST_COLUMNS);
+    }
+
+    #[test]
+    fn a_deleted_column_s_tasks_go_to_the_first_other_column() {
+        let mut board = Board::empty();
+        board.hub_welcome(&columns_welcome(), &clock());
+        let office = list_of(&board, "l2");
+        let report = board.task_by_hub("t1").unwrap();
+        let other = board.add("Slides", office, 2, None, false).unwrap();
+        board.changes(9, &clock(), &mut fresh_ids());
+        assert_eq!(board.tasks_in_column(office, 1), 1);
+        assert_eq!(board.column_heir(office, 1).unwrap().name, "To do");
+        assert_eq!(board.column_heir(office, 0).unwrap().name, "Doing");
+        assert_eq!(board.delete_column(office, 1), Some(1));
+        assert_eq!(column_names(&board, office), ["To do", "Done"]);
+        assert_eq!(board.task(report).unwrap().column, 0);
+        assert_eq!(board.task(other).unwrap().column, 1);
+        let out = board.changes(10, &clock(), &mut fresh_ids());
+        // The columns first, then the task that moved; the one that only shifted place keeps its column id.
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[0]["list"]["columns"],
+            json!([{"id": "c1", "name": "To do"}, {"id": "c3", "name": "Done"}])
+        );
+        assert_eq!(
+            (out[1]["task"]["id"].as_str(), &out[1]["task"]["column_id"]),
+            (Some("t1"), &json!("c1"))
+        );
+        // The first column deleted: its tasks go to what was second.
+        assert_eq!(board.delete_column(office, 0), Some(1));
+        assert_eq!(column_names(&board, office), ["Done"]);
+        assert_eq!(board.task(report).unwrap().column, 0);
+        // Never the last column.
+        assert!(!board.column_deletable(office, 0));
+        assert_eq!(board.delete_column(office, 0), None);
+    }
+
+    #[test]
+    fn a_viewer_changes_no_columns() {
+        let mut board = Board::empty();
+        let mut welcome = columns_welcome();
+        welcome["lists"][2]["columns"] =
+            json!([{"id": "g1", "name": "Need"}, {"id": "g2", "name": "Got"}]);
+        board.hub_welcome(&welcome, &clock());
+        let groceries = list_of(&board, "l3");
+        assert!(!board.columns_editable(groceries));
+        assert!(!board.add_column(groceries, "Later"));
+        assert!(!board.rename_column(groceries, 0, "Want"));
+        assert!(!board.column_deletable(groceries, 0));
+        // Changed all the same: undone, as the hub has them.
+        board
+            .lists
+            .iter_mut()
+            .find(|l| l.id == groceries)
+            .unwrap()
+            .columns
+            .pop();
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+        assert_eq!(column_names(&board, groceries), ["Need", "Got"]);
+    }
+
+    #[test]
+    fn an_older_hub_hears_nothing_of_columns() {
+        let mut board = Board::empty();
+        let mut welcome = columns_welcome();
+        welcome["team_capabilities"]["board_columns"] = json!(false);
+        board.hub_welcome(&welcome, &clock());
+        assert!(!board.board_columns());
+        let office = list_of(&board, "l2");
+        // Its words about columns are not taken: they are this window's own, as before.
+        assert!(column_names(&board, office).is_empty());
+        assert!(board.add_column(office, "To do") && board.add_column(office, "Done"));
+        assert!(board.rename_column(office, 1, "Finished"));
+        let report = board.task_by_hub("t1").unwrap();
+        assert!(board.shift(report, true));
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+        assert_eq!(board.delete_column(office, 1), Some(1));
+        assert!(board.changes(6, &clock(), &mut fresh_ids()).is_empty());
+        // A change of its own carries no column.
+        board.task_mut(report).unwrap().title = "Report, final".to_owned();
+        let out = board.changes(7, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert!(out[0]["task"].get("column_id").is_none());
+        board
+            .lists
+            .iter_mut()
+            .find(|l| l.id == office)
+            .unwrap()
+            .name = "Office 2".to_owned();
+        let out = board.changes(8, &clock(), &mut fresh_ids());
+        assert!(out[0]["list"].get("columns").is_none());
+    }
+
+    #[test]
+    fn the_hub_announces_board_columns() {
+        let welcome = columns_welcome();
+        assert!(TeamCapabilities::of(&welcome).unwrap().board_columns);
+        assert!(!TeamCapabilities::of(&team_welcome()).unwrap().board_columns);
     }
 }
