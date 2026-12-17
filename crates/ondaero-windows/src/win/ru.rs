@@ -190,10 +190,6 @@ const LINES: &[(&str, &str)] = &[
         "Введите email коллеги",
     ),
     (
-        "The hub accepted the email invitation request.",
-        "Хаб принял запрос на приглашение по email.",
-    ),
-    (
         "Email invitation code, then Enter",
         "Код из письма, затем Enter",
     ),
@@ -225,10 +221,6 @@ const LINES: &[(&str, &str)] = &[
     (
         "Set up SMTP on the hub server. Never enter SMTP credentials here.",
         "Настройте SMTP на сервере хаба. Не вводите пароль SMTP здесь.",
-    ),
-    (
-        "Connect to the hub to check mail status",
-        "Подключитесь к хабу, чтобы проверить почту",
     ),
     (
         "Waiting for the hub to queue the invitation…",
@@ -293,18 +285,58 @@ const LINES: &[(&str, &str)] = &[
         "Возьмите код на устройстве, которое уже подключено к этому хабу",
     ),
     ("Self-hosted Hub address", "Адрес своего хаба"),
-    (
-        "Use a host, host:port, or HTTPS address. Leave blank for local discovery.",
-        "Введите имя, имя:порт или адрес HTTPS. Пустое поле запускает поиск в локальной сети.",
-    ),
     ("Continue without a Hub", "Продолжить без хаба"),
+    ("Continue", "Продолжить"),
+    (
+        "Host or host:port. Blank: search this network",
+        "Имя или имя:порт. Пусто: поиск в этой сети",
+    ),
+    (
+        "Enter the hub\u{2019}s host or host:port",
+        "Введите имя хаба или имя:порт",
+    ),
+    (
+        "Forget the old hub configuration",
+        "Забыть прежние настройки хаба",
+    ),
+    (
+        "Needed before joining a hub again",
+        "Нужно перед новым подключением к хабу",
+    ),
+    ("Forget\u{2026}", "Забыть\u{2026}"),
+    ("Forget", "Забыть"),
+    (
+        "Forget the old hub configuration?",
+        "Забыть прежние настройки хаба?",
+    ),
+    (
+        "Its address and token here are deleted",
+        "Адрес и токен на этом компьютере будут удалены",
+    ),
+    ("Hub", "Хаб"),
+    ("Not connected to a Hub", "Хаб не подключён"),
+    (
+        "Local tools only. Connect to sync your devices",
+        "Только локальные функции. Подключите хаб для синхронизации",
+    ),
+    ("Connect", "Подключить"),
+    ("You", "Вы"),
+    ("Send", "Отправить"),
+    (
+        "No reply from the hub. Try again later.",
+        "Хаб не ответил. Попробуйте позже.",
+    ),
+    (
+        "No reply from the hub. Check the invitation before sending it again.",
+        "Хаб не ответил. Проверьте приглашение перед повторной отправкой.",
+    ),
+    (
+        "No reply from the hub. Check your workspaces before trying again.",
+        "Хаб не ответил. Перед повтором проверьте список пространств.",
+    ),
     (
         "Local tools remain available. Hub synchronization is off.",
         "Локальные инструменты доступны. Синхронизация с хабом выключена.",
-    ),
-    (
-        "Enter a TLS hub host, host:port or HTTPS origin",
-        "Введите адрес хаба: имя, имя:порт или URL HTTPS.",
     ),
     (
         "This computer already has a hub configuration; it was not changed",
@@ -319,10 +351,6 @@ const LINES: &[(&str, &str)] = &[
     ("Workspace created", "Пространство создано"),
     ("Workspace invitations", "Приглашения в пространства"),
     ("Accept invitation", "Принять приглашение"),
-    ("Invite as editor", "Пригласить редактором"),
-    ("Person ID, then Enter", "ID участника, затем Enter"),
-    ("Copy my person ID", "Копировать мой ID"),
-    ("Person ID copied", "ID скопирован"),
     ("Connect to your hub first", "Сначала подключитесь к хабу"),
     (
         "The hub did not create the workspace.",
@@ -336,7 +364,6 @@ const LINES: &[(&str, &str)] = &[
         "This list cannot be added to this workspace",
         "Не удалось добавить список в это пространство",
     ),
-    ("Enter your teammate's person ID", "Введите ID коллеги"),
     (
         "An invitation cannot be sent right now",
         "Сейчас нельзя отправить приглашение",
@@ -349,7 +376,6 @@ const LINES: &[(&str, &str)] = &[
         "No pending workspace invitations.",
         "Нет ожидающих приглашений.",
     ),
-    ("Workspace invitation created.", "Приглашение создано."),
     ("Workspace invitation accepted.", "Приглашение принято."),
     ("New list", "Новый список"),
     ("List name, then Enter", "Название списка и Enter"),
