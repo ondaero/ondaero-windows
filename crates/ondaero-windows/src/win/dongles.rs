@@ -78,7 +78,11 @@ static REMOTES: Mutex<Vec<(String, String, u8, bool, Instant)>> = Mutex::new(Vec
 static PROTOCOL_2: AtomicBool = AtomicBool::new(false);
 
 /// Where what the hub tells over protocol 2 goes: the phone's battery, whether it is shown, and the window's call.
-type Feed = (Arc<Mutex<Option<Phone>>>, Arc<AtomicBool>, Arc<dyn Fn() + Send + Sync>);
+type Feed = (
+    Arc<Mutex<Option<Phone>>>,
+    Arc<AtomicBool>,
+    Arc<dyn Fn() + Send + Sync>,
+);
 static FEED: std::sync::OnceLock<Feed> = std::sync::OnceLock::new();
 
 /// The protocol 2 line came up or went down.
@@ -176,7 +180,9 @@ impl Dongles {
     /// has, the hub tells every Isle the call ended; until then its alert stays.
     pub fn reject_call(&self) {
         if protocol_2() {
-            super::sync::send(&serde_json::json!({"t": "command", "to": "phones", "name": "reject"}));
+            super::sync::send(
+                &serde_json::json!({"t": "command", "to": "phones", "name": "reject"}),
+            );
             return;
         }
         let (file, token) = (self.hub_file.clone(), self.token.clone());

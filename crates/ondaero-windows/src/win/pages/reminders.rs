@@ -540,13 +540,13 @@ impl RemindersPage {
             Action::Reminders(Ask::New),
         );
         // Beside it, the Tasks window: lists, dates, files and comments, the same tasks.
-        let all = Rect::new(
-            add.x - size - cx.px(HEADER_SPACING),
-            add.y,
-            size,
-            size,
+        let all = Rect::new(add.x - size - cx.px(HEADER_SPACING), add.y, size, size);
+        cx.round_button(
+            all,
+            "isle-open-symbolic",
+            ADD_ICON,
+            Action::Reminders(Ask::All),
         );
-        cx.round_button(all, "isle-open-symbolic", ADD_ICON, Action::Reminders(Ask::All));
         if let Some(count) = cx.line(&self.items.len().to_string(), Style::RemindersCount) {
             let right = all.x - cx.px(HEADER_SPACING + COUNT_PADDING);
             let _ = count.draw(
@@ -791,7 +791,11 @@ impl RemindersPage {
                 let hover = cx.hovered(open);
                 let lit = cx.hover(open, super::HOVER);
                 if lit > 0.0 {
-                    dim.pill(open, size / 2.0, dim.white(if cx.glass { 0.16 } else { 0.1 } * lit));
+                    dim.pill(
+                        open,
+                        size / 2.0,
+                        dim.white(if cx.glass { 0.16 } else { 0.1 } * lit),
+                    );
                 }
                 let icon = cx.px(REMOVE_ICON);
                 dim.icon(

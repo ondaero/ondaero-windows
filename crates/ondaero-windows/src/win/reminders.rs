@@ -476,7 +476,11 @@ impl App {
 
     /// A shared task's reminder from the hub, shown as the island shows its own: a bell, the task's title.
     pub(super) fn task_reminder(&mut self, title: &str, task_id: &str) {
-        let title: String = title.trim().chars().take(crate::reminders::MAX_TEXT).collect();
+        let title: String = title
+            .trim()
+            .chars()
+            .take(crate::reminders::MAX_TEXT)
+            .collect();
         if title.is_empty() {
             return;
         }

@@ -283,9 +283,7 @@ pub fn task_changes(
         {
             continue;
         }
-        let updated = was
-            .as_ref()
-            .map_or(now, |was| now.max(was.updated_ms + 1));
+        let updated = was.as_ref().map_or(now, |was| now.max(was.updated_ms + 1));
         let mut task = match was.as_ref().map(|was| &was.raw) {
             Some(Value::Object(raw)) => raw.clone(),
             _ => serde_json::Map::new(),
@@ -497,7 +495,12 @@ mod tests {
         // The line is down: ticked here, nothing told.
         list.set_done(id, true, 50);
         // Back: the server's task is as it was, so this computer's tick stands and is told.
-        take_tasks(&mut list, &[shared("x", "Report", false, 5)], true, &mut known);
+        take_tasks(
+            &mut list,
+            &[shared("x", "Report", false, 5)],
+            true,
+            &mut known,
+        );
         assert!(list.items()[0].done);
         let out = task_changes(&mut list, &mut known, 60, || unreachable!());
         assert_eq!(out.len(), 1);
@@ -508,7 +511,12 @@ mod tests {
     fn deleted_while_away_stays_deleted() {
         let (mut list, mut known) = welcomed(&[shared("x", "Report", false, 5)]);
         list.remove(list.items()[0].id);
-        take_tasks(&mut list, &[shared("x", "Report", false, 5)], true, &mut known);
+        take_tasks(
+            &mut list,
+            &[shared("x", "Report", false, 5)],
+            true,
+            &mut known,
+        );
         assert!(list.items().is_empty());
         let out = task_changes(&mut list, &mut known, 60, || unreachable!());
         assert_eq!(out[0]["op"], "delete");
@@ -520,7 +528,12 @@ mod tests {
         let (mut list, mut known) = welcomed(&[shared("x", "Report", false, 5)]);
         let id = list.items()[0].id;
         list.rename(id, "Report (here)");
-        take_tasks(&mut list, &[shared("x", "Report (phone)", false, 9)], true, &mut known);
+        take_tasks(
+            &mut list,
+            &[shared("x", "Report (phone)", false, 9)],
+            true,
+            &mut known,
+        );
         assert_eq!(list.items()[0].title, "Report (phone)");
         assert!(task_changes(&mut list, &mut known, 60, || unreachable!()).is_empty());
     }

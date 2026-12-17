@@ -93,11 +93,21 @@ pub fn present(dir: &Path) -> bool {
 /// A fresh pairing never overwrites an existing protected token.
 pub fn keep_new(dir: &Path, token: &str) -> bool {
     use std::io::Write;
-    let Some(sealed) = protect(token.as_bytes()) else { return false; };
-    let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(FILE)) else {
+    let Some(sealed) = protect(token.as_bytes()) else {
         return false;
     };
-    if file.write_all(&sealed).and_then(|_| file.sync_all()).is_err() {
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(FILE))
+    else {
+        return false;
+    };
+    if file
+        .write_all(&sealed)
+        .and_then(|_| file.sync_all())
+        .is_err()
+    {
         drop(file);
         forget_new(dir);
         return false;

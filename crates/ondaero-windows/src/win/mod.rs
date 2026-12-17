@@ -2675,9 +2675,13 @@ impl App {
                 return (done, None);
             }
             WM_GETMINMAXINFO => {
-                let hwnd = self.shell.as_ref().map_or_else(HWND::default, |shell| shell.hwnd);
-                let scale = f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
-                    / 96.0;
+                let hwnd = self
+                    .shell
+                    .as_ref()
+                    .map_or_else(HWND::default, |shell| shell.hwnd);
+                let scale =
+                    f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
+                        / 96.0;
                 let least = (
                     settings_window::LEAST.0.max(tasks_window::LEAST.0),
                     settings_window::LEAST.1.max(tasks_window::LEAST.1),

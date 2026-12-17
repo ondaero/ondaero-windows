@@ -299,7 +299,10 @@ impl Hub {
         use std::io::Write;
         let bytes = serde_json::to_vec_pretty(self).map_err(other)?;
         let path = dir.join("hub.json");
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
         if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
             drop(file);
             let _ = std::fs::remove_file(path);
