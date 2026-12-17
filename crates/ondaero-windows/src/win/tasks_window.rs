@@ -96,6 +96,8 @@ enum Hit {
     Check(u32),
     Row(u32),
     RowMenu(u32),
+    /// A row's own delete, beside its ⋯ under the pointer.
+    RowDelete(u32),
     Suggest,
     SuggestAdd(u32),
     Look(BoardLook),
@@ -125,6 +127,7 @@ enum Hit {
     CommentRemove(usize),
     Done,
     SubCheck(usize),
+    SubRemove(usize),
     SubAdd,
     TagAdd,
     TagRemove(usize),
@@ -166,6 +169,8 @@ enum Edit {
     Note,
     NewList,
     NewTeamList(u32),
+    /// A list's new name, typed where its name was.
+    RenameList(u32),
     NewWorkspace,
     InviteEmail(u32),
     ClaimEmailInvite,
@@ -185,8 +190,18 @@ enum PopKind {
     Repeat,
     Tag,
     Row(u32),
+    /// A list's own menu (a right click on it in the menu).
+    ListMenu(u32),
     Filter,
     Assign,
+}
+
+/// What a list's menu offers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ListAction {
+    Rename,
+    ClearDone,
+    Delete,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,8 +223,8 @@ struct Picker {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Dialog {
-    Delete(u32),
-    ClearDone,
+    /// A list and its tasks, for everyone in its space: the one delete that asks first (it can't be undone).
+    DeleteList(u32),
     CreateView,
     /// A new task on a day (and at a time) from the calendar: its title asked for.
     NewTask(Due),
@@ -272,7 +287,10 @@ pub struct TasksWindow {
     text: String,
     /// Words under a field that was asked of in vain ("Type a title first").
     error: Option<(Edit, &'static str)>,
-    toast: Option<(String, Option<planner::Task>)>,
+    /// A word at the foot of the middle, gone with the next click.
+    toast: Option<String>,
+    /// Deletes that can be undone a while (the newest shows with its Undo).
+    undos: planner::Undos,
     looks: Vec<(u32, BoardLook)>,
     filter: Filter,
     period: u8,
@@ -365,6 +383,8 @@ fn tr(words: &str) -> String {
 const TEAM_WAIT: Duration = Duration::from_secs(45);
 /// The main window's timer for the wait above.
 pub const TEAM_TIMER: usize = 98;
+/// When the newest delete can no longer be undone (its delete then goes to the hub).
+pub const UNDO_TIMER: usize = 97;
 
 /// Input guard only, refusing what the hub refuses (`invite_mail_address` in ondaero-hub, on the trimmed address):
 /// at most 254 bytes, a local part of 1 to 64 of the atom's characters with no dot first, last or twice, and a
@@ -513,6 +533,7 @@ impl TasksWindow {
             text: String::new(),
             error: None,
             toast: None,
+            undos: planner::Undos::default(),
             looks: Vec::new(),
             filter: Filter::Everything,
             period: 7,
@@ -604,7 +625,129 @@ impl TasksWindow {
     /// The graphics device gone: its icons read again on the new one.
     /// The tasks, for the app to keep while the window is closed.
     pub fn take_board(&mut self) -> Board {
+        // The window going: what could still be undone is deleted for good.
+        let ids = self.undos.drain();
+        self.board.release(&ids);
         std::mem::replace(&mut self.board, Board::empty())
+    }
+
+    /// Tasks deleted, an Undo offered for a while instead of asking first; `words` say what was done.
+    fn delete_tasks(&mut self, ids: &[u32], words: &str) {
+        self.finish_edit(true);
+        let gone = self.board.delete_held(ids);
+        if gone.is_empty() {
+            self.toast = Some(tr("Only those who may change these tasks delete them"));
+            return;
+        }
+        if let Side::Task(id) = self.side
+            && gone.iter().any(|t| t.id == id)
+        {
+            self.side = Side::Nothing;
+            self.opened_from = None;
+        }
+        // The focus on a row that went: the next row, else the field to add one.
+        if let Some(Hit::Row(id) | Hit::Check(id) | Hit::RowMenu(id) | Hit::RowDelete(id)) =
+            self.focus
+            && gone.iter().any(|t| t.id == id)
+        {
+            self.focus = Some(Hit::Quick);
+        }
+        let words = if gone.len() > 1 && words == "Task deleted" {
+            format!("{} {}", tr("Tasks deleted:"), gone.len())
+        } else {
+            tr(words)
+        };
+        self.toast = None;
+        self.undos.push(words, gone, Instant::now());
+        self.arm_undo_timer();
+    }
+
+    /// The newest delete undone (Undo, Ctrl+Z); whether there was one.
+    fn undo(&mut self) -> bool {
+        let Some(undo) = self.undos.undo(Instant::now()) else {
+            return false;
+        };
+        let back = self.board.restore(undo.tasks);
+        self.toast = Some(if back == 0 {
+            tr("It was deleted meanwhile")
+        } else {
+            tr("Restored")
+        });
+        self.arm_undo_timer();
+        true
+    }
+
+    fn arm_undo_timer(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), UNDO_TIMER);
+            if let Some(until) = self.undos.next() {
+                let wait = until.saturating_duration_since(Instant::now());
+                let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
+                SetTimer(Some(self.hwnd), UNDO_TIMER, ms, None);
+            }
+        }
+    }
+
+    /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub); whether anything changed.
+    pub(super) fn undo_expired(&mut self) -> bool {
+        let ids = self.undos.expire(Instant::now());
+        self.board.release(&ids);
+        self.arm_undo_timer();
+        !ids.is_empty()
+    }
+
+    /// What a list's menu offers it.
+    fn list_actions(&self, list: u32) -> Vec<ListAction> {
+        let mut actions = Vec::new();
+        if self.board.list_renamable(list) {
+            actions.push(ListAction::Rename);
+        }
+        if !self
+            .board
+            .completed_in(View::List(list), now().day)
+            .is_empty()
+        {
+            actions.push(ListAction::ClearDone);
+        }
+        if self.board.list_deletable(list) {
+            actions.push(ListAction::Delete);
+        }
+        actions
+    }
+
+    /// Done tasks of `view` cleared, with an Undo.
+    fn clear_done(&mut self, view: View) {
+        let ids = self.board.completed_in(view, now().day);
+        if ids.is_empty() {
+            self.toast = Some(tr("No completed tasks here"));
+            return;
+        }
+        let n = ids.len();
+        self.delete_tasks(&ids, &format!("{} {n}", tr("Completed tasks cleared:")));
+    }
+
+    /// The hub said about lists: a view on a list that is gone goes to My day; a refused delete said.
+    pub(super) fn lists_heard(&mut self, refused: Option<&str>) {
+        if let View::List(id) = self.view
+            && self.board.list(id).is_none()
+        {
+            self.go(View::MyDay);
+        }
+        if let Some(Hit::Nav(View::List(id))) = self.focus
+            && self.board.list(id).is_none()
+        {
+            self.focus = Some(Hit::Nav(View::MyDay));
+        }
+        if let Some(error) = refused {
+            let words = match error {
+                "forbidden" => "The hub did not delete the list: only its space's editors may",
+                "default_list" => "The hub did not delete the list: it is your default list",
+                _ => "The hub could not delete the list. It is back as it was.",
+            };
+            self.toast = Some(tr(words));
+            self.board.note(tr(words), None);
+        }
     }
 
     /// The hub's task `hub` shown: its list, the task open on the right.
@@ -780,8 +923,10 @@ impl TasksWindow {
                 p.hit([0.0, 0.0, w, h], Hit::Scrim);
                 self.draw_menu(&p, true);
             }
-            if let Some((words, undo)) = &self.toast {
-                self.draw_toast(&p, words, undo.is_some());
+            if let Some(undo) = self.undos.last(Instant::now()) {
+                self.draw_toast(&p, &undo.words, true);
+            } else if let Some(words) = &self.toast {
+                self.draw_toast(&p, words, false);
             }
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
@@ -996,9 +1141,35 @@ impl TasksWindow {
             p.ring_if(hit, r, 4.0 * s);
             *y += 30.0 * s;
         };
+        // A list being renamed: its name in a field where it was.
+        let rename = |y: &mut f64, list: u32| {
+            let edit = Edit::RenameList(list);
+            if self.edit != Some(edit) || mini {
+                return false;
+            }
+            let r = [8.0 * s, *y, w - 16.0 * s, NAV * s];
+            p.field(r, &self.text, "List name, then Enter", true);
+            *y += (NAV + 2.0) * s;
+            if let Some((failed, words)) = self.error
+                && failed == edit
+            {
+                *y += p.wrapped(
+                    words,
+                    &p.f.small,
+                    20.0 * s,
+                    *y,
+                    w - 30.0 * s,
+                    ui.accent_error(),
+                );
+            }
+            true
+        };
         heading(&mut y, "My lists", self.lists_open, Hit::ListsHead);
         if self.lists_open {
             for list in self.board.lists.iter().filter(|l| l.kind == Kind::Personal) {
+                if rename(&mut y, list.id) {
+                    continue;
+                }
                 let n = count(View::List(list.id));
                 item(
                     &mut y,
@@ -1170,6 +1341,9 @@ impl TasksWindow {
                     .iter()
                     .filter(|l| l.space == space.id && l.kind == Kind::Board)
                 {
+                    if rename(&mut y, list.id) {
+                        continue;
+                    }
                     let n = count(View::List(list.id));
                     item(
                         &mut y,
@@ -1666,26 +1840,46 @@ impl TasksWindow {
             );
             right -= 8.0 * s;
         }
+        // Under the pointer (or the focus), its menu and its delete; Tab reaches them when they don't show.
         let menu = Hit::RowMenu(task.id);
-        if p.lit(hit) || p.lit(menu) || p.focus == Some(menu) {
+        let delete = Hit::RowDelete(task.id);
+        let mut actions = vec![menu];
+        if self.board.task_writable(task.id) {
+            actions.push(delete);
+        }
+        let shown = p.lit(hit) || actions.iter().any(|a| p.lit(*a) || p.focus == Some(*a));
+        for action in actions {
             right -= 28.0 * s;
             let m = [right, r[1] + 6.0 * s, 28.0 * s, r[3] - 12.0 * s];
-            p.fill(m, 4.0 * s, ui.control);
-            p.text_center("\u{22EF}", &p.f.body, m, ui.text);
-            p.hit(m, menu);
-            right -= 6.0 * s;
-        } else {
-            // Still reachable by Tab.
-            p.hit_hidden(
-                [right - 28.0 * s, r[1] + 6.0 * s, 28.0 * s, r[3] - 12.0 * s],
-                menu,
-            );
+            if shown {
+                p.fill(
+                    m,
+                    4.0 * s,
+                    if p.lit(action) { ui.nav_on } else { ui.control },
+                );
+                if action == menu {
+                    p.text_center("\u{22EF}", &p.f.body, m, ui.text);
+                } else {
+                    p.icon(
+                        "isle-trash",
+                        m[0] + (m[2] - 16.0 * s) / 2.0,
+                        m[1] + (m[3] - 16.0 * s) / 2.0,
+                        16.0 * s,
+                        if p.lit(action) {
+                            ui.accent_error()
+                        } else {
+                            ui.secondary
+                        },
+                    );
+                }
+                p.hit(m, action);
+            } else {
+                p.hit_hidden(m, action);
+            }
+            p.ring_if(action, m, 4.0 * s);
+            right -= 4.0 * s;
         }
-        p.ring_if(
-            menu,
-            [right, r[1] + 6.0 * s, 28.0 * s, r[3] - 12.0 * s],
-            4.0 * s,
-        );
+        right -= 2.0 * s;
         let tx = r[0] + 44.0 * s;
         let ink = if task.done { ui.secondary } else { ui.text };
         let tw = p.text_mid(
@@ -2494,11 +2688,12 @@ impl TasksWindow {
             let t = [tx, y, tw, 24.0 * s];
             p.fill(t, 12.0 * s, ui.nav_on);
             p.text_mid(tag, &p.f.small, tx + 10.0 * s, t, ui.text, tw - 30.0 * s);
-            p.button_icon(
-                [tx + tw - 24.0 * s, y + 2.0 * s, 20.0 * s, 20.0 * s],
-                "isle-close-symbolic",
-                Hit::TagRemove(i),
-            );
+            if writable {
+                p.remove_chip(
+                    [tx + tw - 24.0 * s, y + 2.0 * s, 20.0 * s, 20.0 * s],
+                    Hit::TagRemove(i),
+                );
+            }
             tx += tw + 6.0 * s;
         }
         if self.edit == Some(Edit::Tag) {
@@ -2598,13 +2793,19 @@ impl TasksWindow {
                 x + 26.0 * s,
                 r,
                 if sub.done { ui.secondary } else { ui.text },
-                inner - 30.0 * s,
+                inner - 62.0 * s,
             );
             if sub.done {
                 p.fill([x + 26.0 * s, y + 15.0 * s, tw, s], 0.0, ui.secondary);
             }
             p.hit(r, hit);
             p.ring_if(hit, r, 4.0 * s);
+            if writable {
+                p.remove_button(
+                    [r[0] + r[2] - 30.0 * s, y + 3.0 * s, 26.0 * s, 24.0 * s],
+                    Hit::SubRemove(i),
+                );
+            }
             y += 30.0 * s;
         }
         let sr = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
@@ -2663,9 +2864,8 @@ impl TasksWindow {
             p.hit(r, hit);
             p.ring_if(hit, r, 4.0 * s);
             if writable {
-                p.button_icon(
+                p.remove_button(
                     [r[0] + r[2] - 34.0 * s, y + 3.0 * s, 28.0 * s, 24.0 * s],
-                    "isle-close-symbolic",
                     Hit::FileRemove(i),
                 );
             }
@@ -2708,9 +2908,8 @@ impl TasksWindow {
                     inner - 34.0 * s,
                 );
                 if mine {
-                    p.button_icon(
+                    p.remove_button(
                         [x + inner - 26.0 * s, y - 4.0 * s, 26.0 * s, 22.0 * s],
-                        "isle-close-symbolic",
                         Hit::CommentRemove(i),
                     );
                 }
@@ -2924,6 +3123,9 @@ impl TasksWindow {
         );
         if undo {
             let u = [r[0] + r[2] - 76.0 * s, r[1] + 4.0 * s, 68.0 * s, 30.0 * s];
+            if p.lit(Hit::ToastUndo) {
+                p.fill(u, 15.0 * s, paint::color(0.5, 0.5, 0.5, 0.25));
+            }
             p.text_center("Undo", &p.f.head, u, ui.accent);
             p.hit(u, Hit::ToastUndo);
             p.ring_if(Hit::ToastUndo, u, 15.0 * s);
@@ -3047,9 +3249,21 @@ impl TasksWindow {
                     items.push((tr("Move to the next column"), String::new(), false));
                     items.push((tr("Move to the previous column"), String::new(), false));
                 }
-                items.push((tr("Delete\u{2026}"), String::new(), false));
+                items.push((tr("Delete"), "Del".to_owned(), false));
                 items
             }
+            PopKind::ListMenu(id) => self
+                .list_actions(*id)
+                .into_iter()
+                .map(|action| {
+                    let words = match action {
+                        ListAction::Rename => "Rename list",
+                        ListAction::ClearDone => "Clear completed",
+                        ListAction::Delete => "Delete list\u{2026}",
+                    };
+                    (tr(words), String::new(), false)
+                })
+                .collect(),
             PopKind::Assign => match task {
                 Some(task) => self
                     .board
@@ -3103,7 +3317,7 @@ impl TasksWindow {
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter"),
             PopKind::Assign => Some("Assigned to"),
-            PopKind::Row(_) => None,
+            PopKind::Row(_) | PopKind::ListMenu(_) => None,
         };
         let width = items
             .iter()
@@ -3331,23 +3545,28 @@ impl TasksWindow {
             return;
         };
         let (title, line, yes): (String, String, &str) = match dialog {
-            Dialog::Delete(id) => (
-                tr("Delete this task?"),
-                format!(
-                    "\u{201C}{}\u{201D} {}",
-                    self.board
-                        .task(id)
-                        .map(|t| tr(&t.title))
-                        .unwrap_or_default(),
-                    tr("goes away with its notes and subtasks. You can undo right after.")
-                ),
-                "Delete",
-            ),
-            Dialog::ClearDone => (
-                tr("Clear completed tasks?"),
-                tr("Completed tasks in this view go away. You can undo right after."),
-                "Clear",
-            ),
+            Dialog::DeleteList(id) => {
+                let name = self
+                    .board
+                    .list(id)
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                let n = self.board.tasks_of(id);
+                let tasks = match n {
+                    0 => tr("It has no tasks."),
+                    1 => tr("Its 1 task goes with it."),
+                    n => format!("{} {n}", tr("Tasks that go with it:")),
+                };
+                (
+                    tr("Delete this list?"),
+                    format!(
+                        "\u{201C}{name}\u{201D} \u{2014} {} {tasks} {}",
+                        tr("for everyone in its space."),
+                        tr("This can't be undone.")
+                    ),
+                    "Delete",
+                )
+            }
             Dialog::CreateView => (
                 tr("Create a view"),
                 tr("A view gathers tasks from every list. Pick how it is organized."),
@@ -3848,7 +4067,7 @@ impl TasksWindow {
         p.text("Keys", &p.f.head, x, y, ui.text, inner);
         y += 22.0 * s;
         p.wrapped(
-            "1 My day \u{2022} 2 Next 7 days \u{2022} 3 All tasks \u{2022} 4 Calendar \u{2022} N new task \u{2022} Ctrl+F search \u{2022} \u{2191}\u{2193} move \u{2022} Enter open \u{2022} Space done \u{2022} Ctrl+\u{2190}\u{2192} move a card \u{2022} Del delete \u{2022} Esc close",
+            "1 My day \u{2022} 2 Next 7 days \u{2022} 3 All tasks \u{2022} 4 Calendar \u{2022} N new task \u{2022} Ctrl+F search \u{2022} \u{2191}\u{2193} move \u{2022} Enter open \u{2022} Space done \u{2022} Ctrl+\u{2190}\u{2192} move a card \u{2022} Del delete \u{2022} Ctrl+Z undo \u{2022} Esc close",
             &p.f.small, x, y, inner, ui.secondary,
         );
     }
@@ -3923,7 +4142,7 @@ impl TasksWindow {
                     .and_then(|t| self.board.list(t.list))
                     .and_then(|l| l.columns.get(column).cloned())
                     .unwrap_or_default();
-                self.toast = Some((format!("{} \u{2192} {}", tr("Moved"), tr(&name)), None));
+                self.toast = Some(format!("{} \u{2192} {}", tr("Moved"), tr(&name)));
             }
             self.pressed = None;
             return;
@@ -3945,8 +4164,24 @@ impl TasksWindow {
             return false;
         }
         match self.hit_at(x, y) {
-            Some(Hit::Row(id)) | Some(Hit::Check(id)) => {
+            Some(hit) => self.context_on(hit, x, y),
+            None => false,
+        }
+    }
+
+    /// The menu of what `hit` is (a task, a list), opened at (`x`, `y`); whether there was one.
+    fn context_on(&mut self, hit: Hit, x: f64, y: f64) -> bool {
+        match hit {
+            Hit::Row(id) | Hit::Check(id) | Hit::RowMenu(id) | Hit::RowDelete(id) => {
                 self.open_pop(PopKind::Row(id), [x, y, 0.0, 0.0], Some(Hit::Row(id)));
+                true
+            }
+            Hit::Nav(View::List(id)) if !self.list_actions(id).is_empty() => {
+                self.open_pop(
+                    PopKind::ListMenu(id),
+                    [x, y, 0.0, 0.0],
+                    Some(Hit::Nav(View::List(id))),
+                );
                 true
             }
             _ => false,
@@ -4162,7 +4397,7 @@ impl TasksWindow {
                 }
                 _ => "No reply from the hub. Try again later.",
             };
-            self.toast = Some((tr(note), None));
+            self.toast = Some(tr(note));
             changed = true;
         }
         if self
@@ -4171,9 +4406,8 @@ impl TasksWindow {
             .is_some_and(|(_, since)| since.elapsed() >= TEAM_WAIT)
         {
             self.creating_workspace = None;
-            self.toast = Some((
-                tr("No reply from the hub. Check your workspaces before trying again."),
-                None,
+            self.toast = Some(tr(
+                "No reply from the hub. Check your workspaces before trying again.",
             ));
             changed = true;
         }
@@ -4269,7 +4503,7 @@ impl TasksWindow {
                 }
             };
             if let Some(note) = note {
-                self.toast = Some((tr(note), None));
+                self.toast = Some(tr(note));
             }
         }
         let offline = message["t"] == "offline";
@@ -4286,9 +4520,9 @@ impl TasksWindow {
                 } else {
                     "The hub did not create the workspace."
                 };
-                self.toast = Some((tr(note), None));
+                self.toast = Some(tr(note));
             } else {
-                self.toast = Some((tr("Workspace created"), None));
+                self.toast = Some(tr("Workspace created"));
             }
         }
     }
@@ -4334,7 +4568,7 @@ impl TasksWindow {
                             .list(list)
                             .map(|l| tr(&l.name))
                             .unwrap_or_default();
-                        self.toast = Some((format!("{} {name}", tr("Added to")), None));
+                        self.toast = Some(format!("{} {name}", tr("Added to")));
                         let _ = id;
                     }
                     None => self.error = Some((Edit::Quick, need_title)),
@@ -4439,6 +4673,19 @@ impl TasksWindow {
                     self.error = Some((edit, "This list cannot be added to this workspace"));
                 }
             }
+            Edit::RenameList(id) => {
+                let name = self.text.trim().to_owned();
+                if name.is_empty() {
+                    self.error = Some((edit, "Type a name first"));
+                } else {
+                    if let Some(list) = self.board.lists.iter_mut().find(|l| l.id == id) {
+                        list.name = name;
+                    }
+                    self.edit = None;
+                    self.text.clear();
+                    self.focus = Some(Hit::Nav(View::List(id)));
+                }
+            }
             Edit::NewList => match self.board.add_list(&self.text) {
                 Some(id) => {
                     self.edit = None;
@@ -4513,27 +4760,28 @@ impl TasksWindow {
             return;
         };
         match dialog {
-            Dialog::Delete(id) => {
-                let removed = self.board.delete(id);
-                self.close_over(false);
-                if self.side == Side::Task(id) {
-                    self.side = Side::Nothing;
-                    self.focus = self.opened_from.take();
-                }
-                if let Some(task) = removed {
-                    self.toast = Some((tr("Task deleted"), Some(task)));
-                }
-            }
-            Dialog::ClearDone => {
-                let ids: Vec<u32> = self
+            Dialog::DeleteList(id) => {
+                let name = self
                     .board
-                    .tasks_in(self.view, now().day)
-                    .iter()
-                    .map(|t| t.id)
-                    .collect();
-                let n = self.board.clear_done(&ids);
+                    .list(id)
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis() as i64);
+                let deleted = self.board.delete_list(id, now_ms);
                 self.close_over(false);
-                self.toast = Some((format!("{} {n}", tr("Completed tasks cleared:")), None));
+                if let Side::Task(task) = self.side
+                    && self.board.task(task).is_none()
+                {
+                    self.side = Side::Nothing;
+                }
+                self.lists_heard(None);
+                self.focus = Some(Hit::Nav(View::MyDay));
+                self.toast = Some(match deleted {
+                    Some(_) => format!("{} \u{201C}{name}\u{201D}", tr("List deleted:")),
+                    None => tr("This list can't be deleted"),
+                });
             }
             Dialog::CreateView => {
                 let name = ["By due date", "By list and board", "Completed tasks"]
@@ -4541,7 +4789,7 @@ impl TasksWindow {
                 let id = self.board.add_view(name);
                 self.close_over(false);
                 self.go(View::Custom(id));
-                self.toast = Some((tr("View created"), None));
+                self.toast = Some(tr("View created"));
             }
             Dialog::NewTask(due) => match self.board.add(
                 &self.text,
@@ -4672,7 +4920,7 @@ impl TasksWindow {
                         .list(list)
                         .map(|l| tr(&l.name))
                         .unwrap_or_default();
-                    self.toast = Some((format!("{} {name}", tr("Moved to")), None));
+                    self.toast = Some(format!("{} {name}", tr("Moved to")));
                 }
             }
             PopKind::Repeat => {
@@ -4713,6 +4961,23 @@ impl TasksWindow {
                 self.scroll = 0.0;
             }
             PopKind::Row(id) => self.quick_action(id, index),
+            PopKind::ListMenu(id) => match self.list_actions(id).get(index) {
+                Some(ListAction::Rename) => {
+                    let name = self
+                        .board
+                        .list(id)
+                        .map(|l| l.name.clone())
+                        .unwrap_or_default();
+                    self.start_edit(Edit::RenameList(id), name);
+                }
+                Some(ListAction::ClearDone) => self.clear_done(View::List(id)),
+                Some(ListAction::Delete) => {
+                    self.dialog = Some(Dialog::DeleteList(id));
+                    self.over = Some(Over::Dialog);
+                    self.focus = Some(Hit::DialogNo);
+                }
+                None => {}
+            },
             PopKind::Assign => {
                 if let Some(task) = task {
                     let person = self
@@ -4736,10 +5001,7 @@ impl TasksWindow {
 
     fn change_my_day(&mut self, id: u32, value: Option<bool>) {
         if !self.board.may_plan_my_day(id) {
-            self.toast = Some((
-                tr("Private My day is not available for this workspace yet"),
-                None,
-            ));
+            self.toast = Some(tr("Private My day is not available for this workspace yet"));
             return;
         }
         if let Some(task) = self.board.task_mut(id) {
@@ -4782,7 +5044,7 @@ impl TasksWindow {
                 let repeat = task.remind.map(|r| r.repeat).unwrap_or_default();
                 task.remind = Some(Remind { at, repeat });
                 let words = planner::exact(at, lang(), self.twelve.get());
-                self.toast = Some((format!("{} {words}", tr("Reminder saved:")), None));
+                self.toast = Some(format!("{} {words}", tr("Reminder saved:")));
             }
             (5, _) => self.open_task(id, Some(Hit::Row(id))),
             (6, true) => {
@@ -4791,11 +5053,7 @@ impl TasksWindow {
             (7, true) => {
                 self.board.shift(id, false);
             }
-            _ => {
-                self.dialog = Some(Dialog::Delete(id));
-                self.over = Some(Over::Dialog);
-                self.focus = Some(Hit::DialogNo);
-            }
+            _ => self.delete_tasks(&[id], "Task deleted"),
         }
     }
 
@@ -4804,7 +5062,7 @@ impl TasksWindow {
             && let Some(task) = self.board.task_mut(id)
         {
             task.remind = None;
-            self.toast = Some((tr("Reminder turned off"), None));
+            self.toast = Some(tr("Reminder turned off"));
         }
     }
 
@@ -4942,9 +5200,10 @@ impl TasksWindow {
                     task.done = !task.done;
                     if task.done {
                         let title = task.title.clone();
-                        self.toast = Some((
-                            format!("{} \u{201C}{}\u{201D}", tr("Completed"), tr(&title)),
-                            None,
+                        self.toast = Some(format!(
+                            "{} \u{201C}{}\u{201D}",
+                            tr("Completed"),
+                            tr(&title)
                         ));
                     }
                 }
@@ -4982,16 +5241,7 @@ impl TasksWindow {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::Filter, under, Some(hit));
             }
-            Hit::ClearDone => {
-                let any = self.board.tasks_in(self.view, today).iter().any(|t| t.done);
-                if any {
-                    self.dialog = Some(Dialog::ClearDone);
-                    self.over = Some(Over::Dialog);
-                    self.focus = Some(Hit::DialogNo);
-                } else {
-                    self.toast = Some((tr("No completed tasks here"), None));
-                }
-            }
+            Hit::ClearDone => self.clear_done(self.view),
             Hit::CalToday => self.cal_start = self.period_start(today),
             Hit::CalStep(forward) => {
                 let step = i64::from(self.period);
@@ -5096,10 +5346,7 @@ impl TasksWindow {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     self.board.asks.push(Ask::Upload { task, path });
-                    self.toast = Some((
-                        format!("{} \u{201C}{name}\u{201D}\u{2026}", tr("Sending")),
-                        None,
-                    ));
+                    self.toast = Some(format!("{} \u{201C}{name}\u{201D}\u{2026}", tr("Sending")));
                 }
             }
             Hit::FileOpen(i) => {
@@ -5107,10 +5354,7 @@ impl TasksWindow {
                     && let Some(file) = self.board.task(id).and_then(|t| t.attachments.get(i))
                 {
                     let (id, name) = (file.id.clone(), file.name.clone());
-                    self.toast = Some((
-                        format!("{} \u{201C}{name}\u{201D}\u{2026}", tr("Opening")),
-                        None,
-                    ));
+                    self.toast = Some(format!("{} \u{201C}{name}\u{201D}\u{2026}", tr("Opening")));
                     self.board.asks.push(Ask::Open { id, name });
                 }
             }
@@ -5159,15 +5403,28 @@ impl TasksWindow {
                     && i < task.tags.len()
                 {
                     task.tags.remove(i);
+                    self.focus = Some(Hit::TagAdd);
+                }
+            }
+            Hit::SubRemove(i) => {
+                if let Side::Task(id) = self.side
+                    && let Some(task) = self.board.task_mut(id)
+                    && i < task.subtasks.len()
+                {
+                    task.subtasks.remove(i);
+                    self.focus = Some(if i < task.subtasks.len() {
+                        Hit::SubRemove(i)
+                    } else {
+                        Hit::SubAdd
+                    });
                 }
             }
             Hit::Delete => {
                 if let Side::Task(id) = self.side {
-                    self.dialog = Some(Dialog::Delete(id));
-                    self.over = Some(Over::Dialog);
-                    self.focus = Some(Hit::DialogNo);
+                    self.delete_tasks(&[id], "Task deleted");
                 }
             }
+            Hit::RowDelete(id) => self.delete_tasks(&[id], "Task deleted"),
             Hit::Pop(i) => self.pick(i),
             Hit::PickDay(step) => {
                 if let Some(pick) = &mut self.picker {
@@ -5248,9 +5505,7 @@ impl TasksWindow {
                 self.board.feed.clear();
             }
             Hit::ToastUndo => {
-                if let Some((_, Some(task))) = self.toast.take() {
-                    self.board.tasks.push(task);
-                }
+                self.undo();
             }
         }
         if matches!(hit, Hit::Bell) {
@@ -5298,6 +5553,7 @@ impl TasksWindow {
                     Edit::Title => Hit::Title,
                     Edit::Note => Hit::Note,
                     Edit::NewList => Hit::NewList,
+                    Edit::RenameList(id) => Hit::Nav(View::List(id)),
                     Edit::NewTeamList(anchor) => Hit::NewTeamList(anchor),
                     Edit::NewWorkspace => Hit::NewWorkspace,
                     Edit::InviteEmail(anchor) => Hit::InviteEmail(anchor),
@@ -5377,16 +5633,33 @@ impl TasksWindow {
                 true
             }
             k if k == VK_DELETE.0 => {
-                if let Some(Hit::Row(id)) = self.focus.or(match self.side {
-                    Side::Task(id) => Some(Hit::Row(id)),
-                    _ => None,
-                }) {
-                    self.dialog = Some(Dialog::Delete(id));
-                    self.over = Some(Over::Dialog);
-                    self.focus = Some(Hit::DialogNo);
+                let selected = match self.focus {
+                    Some(Hit::Row(id) | Hit::Check(id) | Hit::RowMenu(id) | Hit::RowDelete(id)) => {
+                        Some(id)
+                    }
+                    _ => match self.side {
+                        Side::Task(id) => Some(id),
+                        _ => None,
+                    },
+                };
+                if let Some(id) = selected
+                    && self.over.is_none()
+                {
+                    self.delete_tasks(&[id], "Task deleted");
                 }
                 true
             }
+            // Ctrl+Z: the newest delete undone, while its Undo shows.
+            0x5A if control => self.undo(),
+            // The menu key, or Shift+F10: the menu of the row or list with the focus.
+            k if k == 0x5D || (k == 0x79 && shift) => match self.focus {
+                Some(hit @ (Hit::Row(_) | Hit::Nav(View::List(_)))) => {
+                    let r = self.rect_of(hit);
+                    self.context_on(hit, r[0] + 24.0 * self.scale(), r[1] + r[3]);
+                    true
+                }
+                _ => false,
+            },
             k if self.over.is_none() && !control => {
                 let view = match k {
                     0x31 => Some(View::MyDay),
@@ -5753,6 +6026,52 @@ impl Painter<'_> {
         );
         self.hit(r, hit);
         self.ring_if(hit, r, 4.0 * self.s);
+    }
+
+    /// A remove control (a subtask, a file, a comment): a bin, red under the pointer.
+    fn remove_button(&self, r: [f64; 4], hit: Hit) {
+        let s = self.s;
+        let lit = self.lit(hit) || self.focus == Some(hit);
+        if lit {
+            self.fill(r, 4.0 * s, self.ui.accent_error_soft());
+        }
+        let size = 16.0 * s;
+        self.icon(
+            "isle-trash",
+            r[0] + (r[2] - size) / 2.0,
+            r[1] + (r[3] - size) / 2.0,
+            size,
+            if lit {
+                self.ui.accent_error()
+            } else {
+                self.ui.secondary
+            },
+        );
+        self.hit(r, hit);
+        self.ring_if(hit, r, 4.0 * s);
+    }
+
+    /// A tag's remove control: its ×, red under the pointer.
+    fn remove_chip(&self, r: [f64; 4], hit: Hit) {
+        let s = self.s;
+        let lit = self.lit(hit) || self.focus == Some(hit);
+        if lit {
+            self.fill(r, r[3] / 2.0, self.ui.accent_error_soft());
+        }
+        let size = 12.0 * s;
+        self.icon(
+            "isle-close-symbolic",
+            r[0] + (r[2] - size) / 2.0,
+            r[1] + (r[3] - size) / 2.0,
+            size,
+            if lit {
+                self.ui.accent_error()
+            } else {
+                self.ui.secondary
+            },
+        );
+        self.hit(r, hit);
+        self.ring_if(hit, r, r[3] / 2.0);
     }
 
     /// A button with an icon and words: filled with the accent when `on`.

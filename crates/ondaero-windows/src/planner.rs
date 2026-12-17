@@ -188,6 +188,8 @@ pub struct List {
     /// Its id on the hub, and its space's.
     pub hub: String,
     pub space: String,
+    /// The hub's default list (the `Tasks` of a person's own Personal space): never deleted.
+    pub default: bool,
 }
 
 /// What the middle of the window shows.
@@ -298,6 +300,83 @@ pub struct Board {
     pub outbox: Vec<Value>,
     /// What the app is to do for the window (files).
     pub asks: Vec<Ask>,
+    /// Tasks deleted here whose delete is held back while it can be undone: not told to the hub yet.
+    held: Vec<u32>,
+    /// Lists deleted here, to be (or being) asked of the hub.
+    list_deletes: Vec<ListDelete>,
+}
+
+/// A list deleted here: its hub id, when, and (once asked of the hub) the request's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListDelete {
+    hub: String,
+    updated_ms: i64,
+    request: Option<String>,
+}
+
+/// How long a delete can be undone.
+pub const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Deletes that can still be undone, the newest last: the tasks they took, and until when.
+#[derive(Debug, Clone, Default)]
+pub struct Undos {
+    items: Vec<Undo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Undo {
+    /// What the toast says ("Task deleted").
+    pub words: String,
+    pub tasks: Vec<Task>,
+    pub until: std::time::Instant,
+}
+
+impl Undos {
+    /// A delete that can be undone for `UNDO_FOR` from `now`.
+    pub fn push(&mut self, words: String, tasks: Vec<Task>, now: std::time::Instant) {
+        if tasks.is_empty() {
+            return;
+        }
+        self.items.push(Undo {
+            words,
+            tasks,
+            until: now + UNDO_FOR,
+        });
+    }
+
+    /// The newest delete still undoable: what the toast shows.
+    pub fn last(&self, now: std::time::Instant) -> Option<&Undo> {
+        self.items.last().filter(|undo| undo.until > now)
+    }
+
+    /// The newest delete still undoable, taken to be undone (Undo, Ctrl+Z).
+    pub fn undo(&mut self, now: std::time::Instant) -> Option<Undo> {
+        self.last(now)?;
+        self.items.pop()
+    }
+
+    /// The deletes whose time has passed, let go: their tasks' ids (their deletes now go to the hub).
+    pub fn expire(&mut self, now: std::time::Instant) -> Vec<u32> {
+        let (gone, kept): (Vec<Undo>, Vec<Undo>) =
+            self.items.drain(..).partition(|undo| undo.until <= now);
+        self.items = kept;
+        gone.iter()
+            .flat_map(|u| u.tasks.iter().map(|t| t.id))
+            .collect()
+    }
+
+    /// Every delete let go at once (the window closing): their tasks' ids.
+    pub fn drain(&mut self) -> Vec<u32> {
+        self.items
+            .drain(..)
+            .flat_map(|u| u.tasks.into_iter().map(|t| t.id))
+            .collect()
+    }
+
+    /// When the next delete's time passes.
+    pub fn next(&self) -> Option<std::time::Instant> {
+        self.items.iter().map(|u| u.until).min()
+    }
 }
 
 /// The features a hub announces in `welcome` as `team_capabilities`.
@@ -307,6 +386,8 @@ pub struct TeamCapabilities {
     pub personal_plan: bool,
     pub invite_email: bool,
     pub assistant_chat: bool,
+    /// The hub deletes a whole list (`t:"list"`, `op:"delete"`) and answers with `list_result`.
+    pub list_delete: bool,
 }
 
 impl TeamCapabilities {
@@ -319,6 +400,7 @@ impl TeamCapabilities {
             personal_plan: on("personal_plan"),
             invite_email: on("invite_email"),
             assistant_chat: on("assistant_chat"),
+            list_delete: on("list_delete"),
         })
     }
 }
@@ -347,6 +429,7 @@ impl Board {
             columns: Vec::new(),
             hub: format!("l{id}"),
             space: "mine".to_owned(),
+            default: false,
         };
         let board = |id, name: &str, icon, depth, columns: &[&str]| List {
             id,
@@ -357,6 +440,7 @@ impl Board {
             columns: columns.iter().map(|c| (*c).to_owned()).collect(),
             hub: format!("l{id}"),
             space: "team".to_owned(),
+            default: false,
         };
         let flow = ["To do", "In progress", "Done"];
         let lists = vec![
@@ -548,27 +632,35 @@ impl Board {
         self.tasks.iter_mut().find(|t| t.id == id)
     }
 
+    /// Whether `task` belongs in `view` (done or not).
+    fn in_view(task: &Task, view: View, today: Day) -> bool {
+        match view {
+            View::MyDay => task.my_day || (task.pinned && !task.done),
+            View::All | View::Custom(_) => true,
+            View::List(id) => task.list == id,
+            View::Next7 => task.due.is_some_and(|d| d.day <= today.add(6)),
+            View::Calendar => task.due.is_some(),
+        }
+    }
+
     /// The tasks of a list or view, open ones first (by due date), done ones last.
     pub fn tasks_in(&self, view: View, today: Day) -> Vec<&Task> {
-        let shown = |t: &&Task| self.prefs.show_done || !t.done;
-        let mut tasks: Vec<&Task> = match view {
-            View::MyDay => self
-                .tasks
-                .iter()
-                .filter(|t| t.my_day || (t.pinned && !t.done))
-                .collect(),
-            View::All | View::Custom(_) => self.tasks.iter().collect(),
-            View::List(id) => self.tasks.iter().filter(|t| t.list == id).collect(),
-            View::Next7 => self
-                .tasks
-                .iter()
-                .filter(|t| t.due.is_some_and(|d| d.day <= today.add(6)))
-                .collect(),
-            View::Calendar => self.tasks.iter().filter(|t| t.due.is_some()).collect(),
-        };
-        tasks.retain(shown);
+        let mut tasks: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| Self::in_view(t, view, today) && (self.prefs.show_done || !t.done))
+            .collect();
         tasks.sort_by_key(|t| (t.done, !t.pinned, t.due.is_none(), t.due, t.id));
         tasks
+    }
+
+    /// The done tasks "Clear completed" takes from `view` (shown or not): only those this person may change.
+    pub fn completed_in(&self, view: View, today: Day) -> Vec<u32> {
+        self.tasks
+            .iter()
+            .filter(|t| t.done && Self::in_view(t, view, today) && self.writable(t.list))
+            .map(|t| t.id)
+            .collect()
     }
 
     /// The tasks due on `day` (in Next 7 days, today's block takes the overdue too).
@@ -681,6 +773,7 @@ impl Board {
                 columns: Vec::new(),
                 hub: String::new(),
                 space,
+                default: false,
             },
         );
         Some(id)
@@ -748,11 +841,99 @@ impl Board {
         Some(self.tasks.remove(at))
     }
 
-    /// Done tasks of a view taken away; how many.
-    pub fn clear_done(&mut self, ids: &[u32]) -> usize {
-        let before = self.tasks.len();
-        self.tasks.retain(|t| !(t.done && ids.contains(&t.id)));
-        before - self.tasks.len()
+    /// Tasks deleted here, their deletes held back (not told to the hub) until `release`d, so they can be undone;
+    /// the tasks, to put back. Only those this person may change.
+    pub fn delete_held(&mut self, ids: &[u32]) -> Vec<Task> {
+        let mut gone = Vec::new();
+        for &id in ids {
+            if !self.task_writable(id) {
+                continue;
+            }
+            if let Some(task) = self.delete(id) {
+                self.held.push(id);
+                gone.push(task);
+            }
+        }
+        gone
+    }
+
+    /// Deleted tasks put back (Undo): what the hub was told of them stands, so nothing goes to it. Not one the hub
+    /// meanwhile deleted itself, nor one whose list is gone.
+    pub fn restore(&mut self, tasks: Vec<Task>) -> usize {
+        let mut back = 0;
+        for task in tasks {
+            let held = self.held.contains(&task.id);
+            self.held.retain(|id| *id != task.id);
+            let known = task.hub.is_empty() || self.told_tasks.contains_key(&task.id);
+            if held && known && self.list(task.list).is_some() && self.task(task.id).is_none() {
+                self.tasks.push(task);
+                back += 1;
+            }
+        }
+        back
+    }
+
+    /// Held deletes let go: told to the hub with the next changes.
+    pub fn release(&mut self, ids: &[u32]) {
+        self.held.retain(|id| !ids.contains(id));
+    }
+
+    /// Whether `list` can be deleted here: the hub deletes lists, it isn't the default one, and this person may
+    /// change it.
+    pub fn list_deletable(&self, list: u32) -> bool {
+        self.team.is_some_and(|team| team.list_delete)
+            && self
+                .list(list)
+                .is_some_and(|l| !l.default && self.writable(l.id))
+    }
+
+    /// Whether `list` can be renamed here.
+    pub fn list_renamable(&self, list: u32) -> bool {
+        self.writable(list)
+    }
+
+    /// How many tasks are in `list` (what goes with it if it is deleted).
+    pub fn tasks_of(&self, list: u32) -> usize {
+        self.tasks.iter().filter(|t| t.list == list).count()
+    }
+
+    /// `list` deleted here with its tasks; the hub is asked to delete it (now, or once it is back); how many tasks
+    /// went. None if it may not be deleted.
+    pub fn delete_list(&mut self, list: u32, now_ms: i64) -> Option<usize> {
+        if !self.list_deletable(list) {
+            return None;
+        }
+        let at = self.lists.iter().position(|l| l.id == list)?;
+        let gone = self.lists.remove(at);
+        let n = self.forget_list(list, &gone.hub);
+        if self.told_lists.remove(&list).is_some() && !gone.hub.is_empty() {
+            self.list_deletes.push(ListDelete {
+                hub: gone.hub,
+                updated_ms: now_ms,
+                request: None,
+            });
+        }
+        Some(n)
+    }
+
+    /// A list's tasks taken away here, with what the hub was told of them (the hub deletes them with the list, so
+    /// nothing goes to it for them); how many.
+    fn forget_list(&mut self, list: u32, hub: &str) -> usize {
+        let ids: Vec<u32> = self
+            .tasks
+            .iter()
+            .filter(|t| t.list == list)
+            .map(|t| t.id)
+            .collect();
+        self.tasks.retain(|t| t.list != list);
+        for id in &ids {
+            self.comments.remove(id);
+        }
+        self.told_tasks.retain(|id, told| {
+            !ids.contains(id) && (hub.is_empty() || text(told, "list_id") != hub)
+        });
+        self.held.retain(|id| self.told_tasks.contains_key(id));
+        ids.len()
     }
 
     /// Tasks whose title, note, subtasks or tags have `query` in them (any case), open ones first.
@@ -898,6 +1079,8 @@ impl Board {
             private_plan_ready: false,
             outbox: Vec::new(),
             asks: Vec::new(),
+            held: Vec::new(),
+            list_deletes: Vec::new(),
         }
     }
 
@@ -1070,6 +1253,10 @@ impl Board {
         if hub.is_empty() || value.get("gone").and_then(Value::as_bool) == Some(true) {
             return;
         }
+        // Deleted here, the hub not yet answering: it stays gone.
+        if self.list_deletes.iter().any(|d| d.hub == hub) {
+            return;
+        }
         let space = text(value, "space_id");
         let own = value["default"].as_bool() == Some(true) && self.role(&space) == "owner";
         let id = match self.list_by_hub(&hub) {
@@ -1090,6 +1277,7 @@ impl Board {
                     columns: Vec::new(),
                     hub: hub.clone(),
                     space: space.clone(),
+                    default: false,
                 };
                 // In its space's place, by the hub's order.
                 let at = self
@@ -1111,6 +1299,7 @@ impl Board {
         if let Some(list) = self.lists.iter_mut().find(|l| l.id == id) {
             list.name = text(value, "name");
             list.space = space;
+            list.default = value["default"].as_bool() == Some(true);
         }
         if let Some(list) = self.list(id) {
             let told = list_wire(list);
@@ -1121,6 +1310,14 @@ impl Board {
     /// A task made or changed.
     pub fn hub_task(&mut self, value: &Value, clock: &Clock) {
         let hub = text(value, "id");
+        // Deleted here, its delete held for Undo: it stays gone (the delete is told when the time is up).
+        if self.held.iter().any(|id| {
+            self.told_tasks
+                .get(id)
+                .is_some_and(|told| text(told, "id") == hub)
+        }) {
+            return;
+        }
         let Some(list) = self.list_by_hub(&text(value, "list_id")) else {
             // A list this person doesn't see (or not yet): not theirs to show.
             if let Some(id) = self.task_by_hub(&hub) {
@@ -1228,6 +1425,58 @@ impl Board {
             self.tasks.retain(|t| t.id != id);
             self.told_tasks.remove(&id);
             self.comments.remove(&id);
+        }
+        // One deleted here too, its delete held: nothing left to tell.
+        let held: Vec<u32> = self
+            .held
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.told_tasks
+                    .get(id)
+                    .is_some_and(|told| text(told, "id") == hub)
+            })
+            .collect();
+        for id in held {
+            self.told_tasks.remove(&id);
+            self.comments.remove(&id);
+        }
+    }
+
+    /// A list deleted (on any device): it goes, with its tasks.
+    pub fn hub_list_gone(&mut self, hub: &str) {
+        if hub.is_empty() {
+            return;
+        }
+        self.list_deletes.retain(|d| d.hub != hub);
+        let Some(id) = self.list_by_hub(hub) else {
+            self.forget_list(0, hub);
+            return;
+        };
+        self.lists.retain(|l| l.id != id);
+        self.told_lists.remove(&id);
+        self.forget_list(id, hub);
+    }
+
+    /// The hub's answer to a list delete asked here (`list_result`): none if it answers nothing asked; else
+    /// whether it was done, or the hub's reason it wasn't (`forbidden`, `default_list`, `internal`). Refused, the
+    /// hub sends the list and its tasks again, as they come.
+    pub fn hub_list_result(&mut self, message: &Value) -> Option<Result<(), String>> {
+        let request = text(message, "request_id");
+        let at = self.list_deletes.iter().position(|d| match &d.request {
+            Some(id) => request.is_empty() || *id == request,
+            None => false,
+        })?;
+        self.list_deletes.remove(at);
+        if message["ok"].as_bool() == Some(true) {
+            Some(Ok(()))
+        } else {
+            let error = text(message, "error");
+            Some(Err(if error.is_empty() {
+                "internal".to_owned()
+            } else {
+                error
+            }))
         }
     }
 
@@ -1451,6 +1700,10 @@ impl Board {
 
     /// The hub's line went down: what is here stays, but nothing is changed until it is back.
     pub fn hub_gone(&mut self) {
+        // A list delete asked and never answered is asked again once the hub is back.
+        for delete in &mut self.list_deletes {
+            delete.request = None;
+        }
         self.team = None;
         self.private_plan_ready = false;
         self.private_plan_query = None;
@@ -1595,19 +1848,28 @@ impl Board {
         for told in undo {
             self.hub_task(&told, clock);
         }
+        // A task deleted here is told once its delete can no longer be undone.
         let gone: Vec<u32> = self
             .told_tasks
             .keys()
-            .filter(|id| !self.tasks.iter().any(|t| t.id == **id))
+            .filter(|id| !self.tasks.iter().any(|t| t.id == **id) && !self.held.contains(id))
             .copied()
             .collect();
         for id in gone {
             if let Some(told) = self.told_tasks.remove(&id) {
-                out.push(json!({"t": "task", "op": "delete", "id": told["id"]}));
+                out.push(
+                    json!({"t": "task", "op": "delete", "id": told["id"], "updated_ms": now_ms}),
+                );
             }
             self.comments.remove(&id);
         }
         out.extend(private_writes);
+        for delete in self.list_deletes.iter_mut().filter(|d| d.request.is_none()) {
+            let request = new_id();
+            out.push(json!({"t": "list", "op": "delete", "id": delete.hub,
+                "updated_ms": delete.updated_ms, "request_id": request}));
+            delete.request = Some(request);
+        }
         out
     }
 
@@ -2319,7 +2581,10 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out[0]["task"]["id"], "new1");
         assert_eq!(out[0]["task"]["plan_day"], today().key());
-        assert_eq!(out[1], json!({"t": "task", "op": "delete", "id": "t1"}));
+        assert_eq!(
+            out[1],
+            json!({"t": "task", "op": "delete", "id": "t1", "updated_ms": 102})
+        );
         assert_eq!(board.task(new).unwrap().hub, "new1");
     }
 
@@ -2374,6 +2639,229 @@ mod tests {
         // Not on a task this person only views.
         let milk = board.task_by_hub("t2").unwrap();
         assert_eq!(board.comment(milk, "Hi", 8, "c3".to_owned()), None);
+    }
+
+    /// A hub that deletes whole lists.
+    fn list_delete_welcome() -> Value {
+        let mut message = team_welcome();
+        message["team_capabilities"]["list_delete"] = json!(true);
+        message
+    }
+
+    fn list_of(board: &Board, hub: &str) -> u32 {
+        board.lists.iter().find(|l| l.hub == hub).unwrap().id
+    }
+
+    #[test]
+    fn only_a_hub_that_deletes_lists_offers_it_and_never_for_the_default_or_a_viewer() {
+        let mut board = Board::empty();
+        board.hub_welcome(&team_welcome(), &clock());
+        let (tasks, office, groceries) = (
+            list_of(&board, "l1"),
+            list_of(&board, "l2"),
+            list_of(&board, "l3"),
+        );
+        assert!(!board.list_deletable(office), "the hub lacks it");
+        board.hub_welcome(&list_delete_welcome(), &clock());
+        assert!(board.list(tasks).unwrap().default);
+        assert!(!board.list_deletable(tasks), "the default list");
+        assert!(!board.list_deletable(groceries), "a viewer's");
+        assert!(board.list_deletable(office));
+        assert!(board.list_renamable(office) && !board.list_renamable(groceries));
+        board.hub_gone();
+        assert!(
+            !board.list_deletable(office),
+            "offline, the hub's word is not known"
+        );
+    }
+
+    #[test]
+    fn a_deleted_list_is_asked_of_the_hub_with_its_tasks_gone_here() {
+        let mut board = Board::empty();
+        board.hub_welcome(&list_delete_welcome(), &clock());
+        let office = list_of(&board, "l2");
+        assert_eq!(board.tasks_of(office), 1);
+        assert_eq!(board.delete_list(office, 50), Some(1));
+        assert!(board.task_by_hub("t1").is_none() && board.list(office).is_none());
+        let out = board.changes(51, &clock(), &mut fresh_ids());
+        // The list alone: the hub deletes its tasks itself.
+        assert_eq!(
+            out,
+            vec![
+                json!({"t": "list", "op": "delete", "id": "l2", "updated_ms": 50,
+                "request_id": "new1"})
+            ]
+        );
+        assert!(board.changes(52, &clock(), &mut fresh_ids()).is_empty());
+        // The hub's own messages about it, crossing the delete, don't bring it back.
+        board.hub_list(&json!({"id": "l2", "space_id": "s2", "name": "Office"}));
+        assert!(board.lists.iter().all(|l| l.hub != "l2"));
+        assert_eq!(
+            board.hub_list_result(&json!({"t": "list_result", "request_id": "new1", "ok": true})),
+            Some(Ok(()))
+        );
+        board.hub_task_gone("t1");
+        board.hub_list_gone("l2");
+        assert!(board.changes(53, &clock(), &mut fresh_ids()).is_empty());
+        // An answer to nothing asked is not this one's.
+        assert_eq!(
+            board.hub_list_result(&json!({"t": "list_result", "request_id": "x", "ok": true})),
+            None
+        );
+    }
+
+    #[test]
+    fn a_refused_list_delete_takes_back_what_the_hub_sends_again() {
+        let mut board = Board::empty();
+        board.hub_welcome(&list_delete_welcome(), &clock());
+        let office = list_of(&board, "l2");
+        board.delete_list(office, 50);
+        board.changes(51, &clock(), &mut fresh_ids());
+        assert_eq!(
+            board.hub_list_result(&json!({"t": "list_result", "ok": false, "error": "forbidden"})),
+            Some(Err("forbidden".to_owned()))
+        );
+        board.hub_list(&json!({"id": "l2", "space_id": "s2", "name": "Office"}));
+        let welcome = list_delete_welcome();
+        board.hub_task(&welcome["tasks"][0], &clock());
+        let back = list_of(&board, "l2");
+        assert_eq!(board.tasks_of(back), 1);
+        assert!(board.changes(52, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn a_list_deleted_on_another_device_goes_with_its_tasks() {
+        let mut board = Board::empty();
+        board.hub_welcome(&list_delete_welcome(), &clock());
+        board.hub_list_gone("l2");
+        assert!(board.task_by_hub("t1").is_none());
+        assert!(board.lists.iter().all(|l| l.hub != "l2"));
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn a_list_delete_made_as_the_line_drops_is_asked_again_and_survives_the_welcome() {
+        let mut board = Board::empty();
+        board.hub_welcome(&list_delete_welcome(), &clock());
+        board.delete_list(list_of(&board, "l2"), 50);
+        assert_eq!(board.changes(51, &clock(), &mut fresh_ids()).len(), 1);
+        board.hub_gone();
+        assert!(board.changes(52, &clock(), &mut fresh_ids()).is_empty());
+        board.hub_welcome(&list_delete_welcome(), &clock());
+        assert!(board.lists.iter().all(|l| l.hub != "l2"));
+        assert!(board.task_by_hub("t1").is_none());
+        let out = board.changes(53, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (out[0]["op"].as_str(), out[0]["id"].as_str()),
+            (Some("delete"), Some("l2"))
+        );
+    }
+
+    #[test]
+    fn a_deleted_task_waits_for_its_undo_before_the_hub_hears() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let report = board.task_by_hub("t1").unwrap();
+        let gone = board.delete_held(&[report]);
+        assert_eq!(gone.len(), 1);
+        assert!(board.task(report).is_none());
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+        // The hub's word on it meanwhile doesn't bring it back.
+        board.hub_task(&welcome()["tasks"][0], &clock());
+        assert!(board.task_by_hub("t1").is_none());
+        // Undone: back as it was, nothing to tell.
+        assert_eq!(board.restore(gone), 1);
+        assert!(board.task(report).is_some());
+        assert!(board.changes(6, &clock(), &mut fresh_ids()).is_empty());
+        // Let go: told, with when.
+        board.delete_held(&[report]);
+        board.release(&[report]);
+        assert_eq!(
+            board.changes(7, &clock(), &mut fresh_ids()),
+            vec![json!({"t": "task", "op": "delete", "id": "t1", "updated_ms": 7})]
+        );
+        // Only one's own to change.
+        let milk = board.task_by_hub("t2").unwrap();
+        assert!(board.delete_held(&[milk]).is_empty());
+    }
+
+    #[test]
+    fn a_task_deleted_offline_is_told_once_the_hub_is_back() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        board.hub_gone();
+        let report = board.task_by_hub("t1").unwrap();
+        board.delete_held(&[report]);
+        board.release(&[report]);
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+        board.hub_welcome(&welcome(), &clock());
+        assert!(board.task_by_hub("t1").is_none());
+        let out = board.changes(6, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (out[0]["op"].as_str(), out[0]["id"].as_str()),
+            (Some("delete"), Some("t1"))
+        );
+    }
+
+    #[test]
+    fn clear_completed_takes_the_view_s_done_tasks_that_may_be_changed() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let (report, milk) = (
+            board.task_by_hub("t1").unwrap(),
+            board.task_by_hub("t2").unwrap(),
+        );
+        let office = list_of(&board, "l2");
+        let groceries = list_of(&board, "l3");
+        assert!(board.completed_in(View::List(office), today()).is_empty());
+        board.task_mut(report).unwrap().done = true;
+        board.task_mut(milk).unwrap().done = true;
+        // Hidden done tasks are cleared too; a viewer's never.
+        board.prefs.show_done = false;
+        assert_eq!(
+            board.completed_in(View::List(office), today()),
+            vec![report]
+        );
+        assert_eq!(board.completed_in(View::All, today()), vec![report]);
+        assert!(
+            board
+                .completed_in(View::List(groceries), today())
+                .is_empty()
+        );
+        let cleared = board.delete_held(&board.completed_in(View::All, today()));
+        assert_eq!(cleared.len(), 1);
+        assert!(board.task(report).is_none() && board.task(milk).is_some());
+        assert_eq!(board.restore(cleared), 1);
+    }
+
+    #[test]
+    fn undo_takes_the_newest_delete_until_its_time_is_up() {
+        let start = std::time::Instant::now();
+        let mut undos = Undos::default();
+        let task = |id| Task::new(id, "T", 1);
+        undos.push("Task deleted".to_owned(), vec![task(1)], start);
+        let later = start + std::time::Duration::from_secs(2);
+        undos.push(
+            "Completed tasks cleared".to_owned(),
+            vec![task(2), task(3)],
+            later,
+        );
+        undos.push("Nothing".to_owned(), Vec::new(), later);
+        assert_eq!(undos.next(), Some(start + UNDO_FOR));
+        assert_eq!(undos.last(later).unwrap().words, "Completed tasks cleared");
+        // Ctrl+Z: the newest; then the one before it.
+        let undone = undos.undo(later).unwrap();
+        assert_eq!(undone.tasks.len(), 2);
+        assert_eq!(undos.last(later).unwrap().tasks[0].id, 1);
+        // Its time up: let go, and nothing left to undo.
+        let past = start + UNDO_FOR;
+        assert!(undos.last(past).is_none() && undos.undo(past).is_none());
+        assert_eq!(undos.expire(past), vec![1]);
+        assert_eq!(undos.next(), None);
+        undos.push("Task deleted".to_owned(), vec![task(4)], past);
+        assert_eq!(undos.drain(), vec![4]);
     }
 
     #[test]

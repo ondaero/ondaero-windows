@@ -93,6 +93,7 @@ impl App {
             }
         }
         let board = self.planner_mut();
+        let mut refused = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -105,6 +106,12 @@ impl App {
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_invites_changed" | "assistant_chat_result" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),
+            "list" if op == "delete" => board.hub_list_gone(&text("id")),
+            "list_result" => {
+                if let Some(Err(error)) = board.hub_list_result(message) {
+                    refused = Some(error);
+                }
+            }
             "task" if op == "delete" => board.hub_task_gone(&text("id")),
             "task" => board.hub_task(&message["task"], &clock),
             "space" if op == "put" => board.hub_space(&message["space"]),
@@ -145,6 +152,7 @@ impl App {
         }
         if let Some(window) = &mut self.tasks_window {
             window.hub_chat_message(message);
+            window.lists_heard(refused.as_deref());
         }
         self.tasks_tell();
         self.draw_tasks();

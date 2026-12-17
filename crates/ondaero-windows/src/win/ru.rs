@@ -493,7 +493,6 @@ const LINES: &[(&str, &str)] = &[
     ("Mark as done", "Выполнено"),
     ("Mark as not done", "Не выполнено"),
     ("Delete", "Удалить"),
-    ("Delete\u{2026}", "Удалить\u{2026}"),
     (
         "Overdue, due today and soon. Press + to add one to My day; nothing is added by itself.",
         "Просроченные, на сегодня и ближайшие. Нажмите +, чтобы добавить в «Мой день»; само ничего не добавляется.",
@@ -528,16 +527,6 @@ const LINES: &[(&str, &str)] = &[
     ("Remind me on", "Напомнить"),
     ("Due on", "Срок:"),
     ("Save", "Сохранить"),
-    ("Delete this task?", "Удалить задачу?"),
-    (
-        "goes away with its notes and subtasks. You can undo right after.",
-        "будет удалена вместе с заметками и подзадачами. Сразу после можно отменить.",
-    ),
-    ("Clear completed tasks?", "Очистить выполненные?"),
-    (
-        "Completed tasks in this view go away. You can undo right after.",
-        "Выполненные задачи этого вида будут удалены.",
-    ),
     ("Clear", "Очистить"),
     ("Create a view", "Создать представление"),
     (
@@ -600,10 +589,45 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Keys", "Клавиши"),
     (
-        "1 My day \u{2022} 2 Next 7 days \u{2022} 3 All tasks \u{2022} 4 Calendar \u{2022} N new task \u{2022} Ctrl+F search \u{2022} \u{2191}\u{2193} move \u{2022} Enter open \u{2022} Space done \u{2022} Ctrl+\u{2190}\u{2192} move a card \u{2022} Del delete \u{2022} Esc close",
-        "1 Мой день \u{2022} 2 7 дней \u{2022} 3 Все задачи \u{2022} 4 Календарь \u{2022} N новая задача \u{2022} Ctrl+F поиск \u{2022} \u{2191}\u{2193} выбор \u{2022} Enter открыть \u{2022} Пробел выполнено \u{2022} Ctrl+\u{2190}\u{2192} карточку в колонку \u{2022} Del удалить \u{2022} Esc закрыть",
+        "1 My day \u{2022} 2 Next 7 days \u{2022} 3 All tasks \u{2022} 4 Calendar \u{2022} N new task \u{2022} Ctrl+F search \u{2022} \u{2191}\u{2193} move \u{2022} Enter open \u{2022} Space done \u{2022} Ctrl+\u{2190}\u{2192} move a card \u{2022} Del delete \u{2022} Ctrl+Z undo \u{2022} Esc close",
+        "1 Мой день \u{2022} 2 7 дней \u{2022} 3 Все задачи \u{2022} 4 Календарь \u{2022} N новая задача \u{2022} Ctrl+F поиск \u{2022} \u{2191}\u{2193} выбор \u{2022} Enter открыть \u{2022} Пробел выполнено \u{2022} Ctrl+\u{2190}\u{2192} карточку в колонку \u{2022} Del удалить \u{2022} Ctrl+Z отменить \u{2022} Esc закрыть",
     ),
     ("Task deleted", "Задача удалена"),
+    ("Tasks deleted:", "Удалено задач:"),
+    (
+        "Only those who may change these tasks delete them",
+        "Удалять задачи могут только те, кто может их менять",
+    ),
+    ("It was deleted meanwhile", "Её уже удалили"),
+    ("Restored", "Восстановлено"),
+    ("Rename list", "Переименовать список"),
+    ("Delete list\u{2026}", "Удалить список\u{2026}"),
+    ("Delete this list?", "Удалить этот список?"),
+    ("It has no tasks.", "Задач в нём нет."),
+    (
+        "Its 1 task goes with it.",
+        "Вместе с ним удалится 1 задача.",
+    ),
+    ("Tasks that go with it:", "Вместе с ним удалится задач:"),
+    (
+        "for everyone in its space.",
+        "у всех участников пространства.",
+    ),
+    ("This can't be undone.", "Это нельзя отменить."),
+    ("List deleted:", "Список удалён:"),
+    ("This list can't be deleted", "Этот список нельзя удалить"),
+    (
+        "The hub did not delete the list: only its space's editors may",
+        "Хаб не удалил список: это могут только редакторы пространства",
+    ),
+    (
+        "The hub did not delete the list: it is your default list",
+        "Хаб не удалил список: это ваш список по умолчанию",
+    ),
+    (
+        "The hub could not delete the list. It is back as it was.",
+        "Хаб не смог удалить список. Он вернулся как был.",
+    ),
     ("Completed tasks cleared:", "Выполненных удалено:"),
     ("View created", "Представление создано"),
     ("Added to", "Добавлено в"),

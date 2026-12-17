@@ -2707,6 +2707,16 @@ impl App {
                 return (done, None);
             }
             // A workspace request's wait is over, whichever half shows.
+            // A delete's Undo is over, whichever half shows: it goes to the hub.
+            WM_TIMER if wparam.0 == tasks_window::UNDO_TIMER => {
+                if let Some(window) = &mut self.tasks_window
+                    && window.undo_expired()
+                {
+                    self.tasks_tell();
+                    self.draw_tasks();
+                }
+                return (done, None);
+            }
             WM_TIMER if wparam.0 == tasks_window::TEAM_TIMER => {
                 if let Some(window) = &mut self.tasks_window
                     && window.team_expired()
