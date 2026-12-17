@@ -99,7 +99,7 @@ impl App {
             "offline" => board.hub_gone(),
             "team_result" => board.private_plan_reply(message, clock.today),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
-            "team_invites_changed" => {}
+            "team_invites_changed" | "assistant_chat_result" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),
             "task" if op == "delete" => board.hub_task_gone(&text("id")),
             "task" => board.hub_task(&message["task"], &clock),
@@ -138,6 +138,9 @@ impl App {
                 );
             }
             _ => return,
+        }
+        if let Some(window) = &mut self.tasks_window {
+            window.hub_chat_message(message);
         }
         self.tasks_tell();
         self.draw_tasks();

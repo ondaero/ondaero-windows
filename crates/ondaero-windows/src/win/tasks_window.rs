@@ -63,6 +63,10 @@ const RADIUS: f64 = 6.0;
 /// Something on screen a click or a key can reach.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
+    HubChat,
+    HubChatField,
+    HubChatSend,
+    HubChatCopy,
     /// Behind an overlay: a click there closes it.
     Scrim,
     Collapse,
@@ -152,6 +156,7 @@ impl Hit {
 /// The text being typed, and into what.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Edit {
+    HubChat,
     Quick,
     QuickDay(i64),
     QuickColumn(usize),
@@ -211,6 +216,7 @@ enum Dialog {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Over {
+    HubChat,
     Pop,
     Picker,
     Dialog,
@@ -227,7 +233,13 @@ enum Side {
     Suggestions,
 }
 
+#[path = "hub_chat.rs"]
+mod hosted_chat;
+
 pub struct TasksWindow {
+    hub_chat: hosted_chat::Chat,
+    hub_chat_scroll: f64,
+    hub_chat_limit: Cell<f64>,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
     pub wants_settings: bool,
@@ -434,6 +446,9 @@ impl TasksWindow {
         let view = board.prefs.start_view;
         let week = planner::week_of(today, board.prefs.week_start);
         let mut window = Self {
+            hub_chat: hosted_chat::Chat::default(),
+            hub_chat_scroll: 0.0,
+            hub_chat_limit: Cell::new(0.0),
             hwnd,
             wants_settings: false,
             visual,
@@ -738,6 +753,7 @@ impl TasksWindow {
                     Over::Picker => self.draw_picker(&p),
                     Over::Dialog => self.draw_dialog(&p),
                     Over::Search => self.draw_search(&p),
+                    Over::HubChat => self.draw_hub_chat(&p),
                     Over::Feed => self.draw_feed(&p),
                     Over::Settings => self.draw_settings(&p),
                 }
@@ -1021,6 +1037,17 @@ impl TasksWindow {
                     None,
                 );
             }
+        }
+        if self.board.online {
+            item(
+                &mut y,
+                "isle-bell",
+                "Hub chat",
+                Hit::HubChat,
+                false,
+                0,
+                None,
+            );
         }
         let pending_mail = self
             .team_request
@@ -3396,6 +3423,126 @@ impl TasksWindow {
         );
     }
 
+    fn draw_hub_chat(&self, p: &Painter) {
+        let s = p.s;
+        let ui = p.ui;
+        let r = self.modal(p, 640.0 * s, 520.0 * s, false);
+        let x = r[0] + 16.0 * s;
+        let inner = r[2] - 32.0 * s;
+        let foot = r[1] + r[3] - 52.0 * s;
+        p.text(
+            "Hub chat",
+            &p.f.title,
+            x,
+            r[1] + 12.0 * s,
+            ui.text,
+            inner - 40.0 * s,
+        );
+        p.button_icon(
+            [x + inner - 34.0 * s, r[1] + 9.0 * s, 34.0 * s, 32.0 * s],
+            "isle-close-symbolic",
+            Hit::Close,
+        );
+        let status = self
+            .hub_chat
+            .status
+            .unwrap_or(if self.hub_chat.timed_out() {
+                "No reply from the hub. Reopen chat to check history before sending again."
+            } else if self.hub_chat.waiting() {
+                "Waiting for the hub…"
+            } else if self.hub_chat.configured {
+                "Only the text you type is sent to Hub chat. Local files are not attached."
+            } else {
+                "Hub chat is unavailable on this hub"
+            });
+        let text_top = r[1]
+            + 50.0 * s
+            + p.wrapped(status, &p.f.small, x, r[1] + 43.0 * s, inner, ui.secondary);
+        let area = [x, text_top, inner, (foot - 36.0 * s - text_top).max(0.0)];
+        let mut y = text_top - self.hub_chat_scroll;
+        p.clip(area);
+        for (user, words) in self.hub_chat.messages.iter().rev() {
+            p.text(
+                if *user { "You" } else { "Hub assistant" },
+                &p.f.head,
+                x,
+                y,
+                ui.text,
+                inner,
+            );
+            y += 22.0 * s;
+            y += p.wrapped(words, &p.f.body, x, y, inner, ui.text) + 12.0 * s;
+        }
+        p.unclip();
+        self.hub_chat_limit
+            .set((y + self.hub_chat_scroll - text_top - area[3]).max(0.0));
+        if self.hub_chat.messages.iter().any(|(user, _)| !*user) {
+            p.pill_button(
+                [x, foot - 34.0 * s, 118.0 * s, 28.0 * s],
+                "",
+                "Copy answer",
+                Hit::HubChatCopy,
+                false,
+            );
+        }
+        if self.hub_chat.configured && !self.hub_chat.waiting() && !self.hub_chat.timed_out() {
+            let f = [x, foot, inner - 86.0 * s, 36.0 * s];
+            p.field(
+                f,
+                &self.text,
+                "Write to Hub chat",
+                self.edit == Some(Edit::HubChat),
+            );
+            p.hit(f, Hit::HubChatField);
+            p.pill_button(
+                [x + inner - 80.0 * s, foot, 80.0 * s, 36.0 * s],
+                "",
+                "Send",
+                Hit::HubChatSend,
+                true,
+            );
+        }
+    }
+
+    fn request_hub_chat(&mut self, op: hosted_chat::Op, text: Option<&str>) -> bool {
+        if self.board.online
+            && let Some(message) = self.hub_chat.request(super::tasks_hub::new_id(), op, text)
+        {
+            self.board.outbox.push(message);
+            return true;
+        }
+        false
+    }
+
+    fn submit_hub_chat(&mut self) {
+        if self.over != Some(Over::HubChat) {
+            return;
+        }
+        let text = self.text.clone();
+        if text.len() > 4000 {
+            self.hub_chat.status = Some("Hub chat messages are limited to 4,000 bytes.");
+        } else if self.request_hub_chat(hosted_chat::Op::Send, Some(&text)) {
+            self.text.clear();
+        }
+    }
+
+    pub(super) fn hub_chat_message(&mut self, message: &serde_json::Value) {
+        match message["t"].as_str() {
+            Some("offline") => self.hub_chat.disconnect(),
+            Some("welcome") if self.over == Some(Over::HubChat) => {
+                self.hub_chat.disconnect();
+                self.request_hub_chat(hosted_chat::Op::Capabilities, None);
+            }
+            Some("assistant_chat_result") => {
+                self.hub_chat_scroll = 0.0;
+                if self.hub_chat.reply(message) && self.over == Some(Over::HubChat) {
+                    self.request_hub_chat(hosted_chat::Op::History, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn draw_search(&self, p: &Painter) {
         let s = p.s;
         let ui = p.ui;
@@ -3771,6 +3918,11 @@ impl TasksWindow {
 
     pub fn wheel(&mut self, delta: i32, sideways: bool) -> bool {
         let step = f64::from(delta) / 120.0 * 48.0 * self.scale();
+        if self.over == Some(Over::HubChat) {
+            let before = self.hub_chat_scroll;
+            self.hub_chat_scroll = (before - step).clamp(0.0, self.hub_chat_limit.get());
+            return before != self.hub_chat_scroll;
+        }
         if self.over.is_some() {
             return false;
         }
@@ -3851,7 +4003,7 @@ impl TasksWindow {
         let was = self.over.take();
         self.picker = None;
         self.dialog = None;
-        if matches!(self.edit, Some(Edit::Search | Edit::Dialog)) {
+        if matches!(self.edit, Some(Edit::Search | Edit::Dialog | Edit::HubChat)) {
             self.edit = None;
             self.text.clear();
         }
@@ -3864,6 +4016,7 @@ impl TasksWindow {
                 Hit::DueButton
             }),
             Some(Over::Search) => Some(Hit::Search),
+            Some(Over::HubChat) => Some(Hit::HubChat),
             Some(Over::Feed) => Some(Hit::Bell),
             Some(Over::Settings) => Some(Hit::Gear),
             _ => self.focus,
@@ -4230,6 +4383,7 @@ impl TasksWindow {
                 self.text.clear();
                 self.focus = Some(Hit::TagAdd);
             }
+            Edit::HubChat => self.submit_hub_chat(),
             Edit::Search => {
                 if let Some(first) = self.board.search(&self.text).first().map(|t| t.id) {
                     self.found(first);
@@ -4644,6 +4798,24 @@ impl TasksWindow {
                     self.menu_over = true;
                 }
                 self.start_edit(Edit::NewList, String::new());
+            }
+            Hit::HubChat => {
+                self.finish_edit(true);
+                self.over = Some(Over::HubChat);
+                self.edit = Some(Edit::HubChat);
+                self.focus = Some(Hit::HubChatField);
+                self.text.clear();
+                self.hub_chat_scroll = 0.0;
+                self.request_hub_chat(hosted_chat::Op::Capabilities, None);
+            }
+            Hit::HubChatField => self.edit = Some(Edit::HubChat),
+            Hit::HubChatSend => self.submit_hub_chat(),
+            Hit::HubChatCopy => {
+                if let Some((_, text)) =
+                    self.hub_chat.messages.iter().rev().find(|(user, _)| !*user)
+                {
+                    super::field::set_clipboard(self.hwnd, text);
+                }
             }
             Hit::Search => {
                 self.over = Some(Over::Search);

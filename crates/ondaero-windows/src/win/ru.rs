@@ -242,6 +242,51 @@ const LINES: &[(&str, &str)] = &[
         "Too many invitations. Try again later.",
         "Слишком много приглашений. Попробуйте позже.",
     ),
+    ("Hub chat", "Чат на хабе"),
+    ("Hub assistant", "Ассистент хаба"),
+    ("Write to Hub chat", "Сообщение в чат хаба"),
+    ("Copy answer", "Копировать ответ"),
+    ("Waiting for the hub…", "Ждём ответа хаба…"),
+    (
+        "No reply from the hub. Reopen chat to check history before sending again.",
+        "Хаб не ответил. Откройте чат снова и проверьте историю перед повтором.",
+    ),
+    (
+        "Only the text you type is sent to Hub chat. Local files are not attached.",
+        "В чат хаба отправляется только введённый текст. Локальные файлы не прикрепляются.",
+    ),
+    (
+        "Hub chat is unavailable on this hub",
+        "Чат на этом хабе недоступен",
+    ),
+    (
+        "Hub chat is limited to devices with hub owner access.",
+        "Чат хаба доступен только устройствам владельца.",
+    ),
+    (
+        "Hub chat is busy. Try again later.",
+        "Чат хаба занят. Попробуйте позже.",
+    ),
+    (
+        "Hub chat messages are limited to 4,000 bytes.",
+        "Сообщение не должно превышать 4000 байт.",
+    ),
+    (
+        "The hub could not reach the chat provider.",
+        "Хаб не смог связаться с провайдером чата.",
+    ),
+    (
+        "The hub did not accept this chat request.",
+        "Хаб не принял запрос чата.",
+    ),
+    (
+        "The hub did not return chat history.",
+        "Хаб не вернул историю чата.",
+    ),
+    (
+        "Connection lost. Check Hub chat before sending again.",
+        "Связь потеряна. Проверьте историю чата перед повтором.",
+    ),
     ("New workspace", "Новое пространство"),
     (
         "Workspace name, then Enter",
