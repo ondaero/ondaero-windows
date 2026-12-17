@@ -2706,6 +2706,15 @@ impl App {
                 self.shell = None;
                 return (done, None);
             }
+            // A workspace request's wait is over, whichever half shows.
+            WM_TIMER if wparam.0 == tasks_window::TEAM_TIMER => {
+                if let Some(window) = &mut self.tasks_window
+                    && window.team_expired()
+                {
+                    self.draw_tasks();
+                }
+                return (done, None);
+            }
             WM_SETTINGCHANGE | WM_THEMECHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
                 // Light or dark, the accent, contrast: both halves follow, the hidden one too.
                 let _ = self.settings_message(message, wparam, lparam);

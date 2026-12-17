@@ -282,6 +282,9 @@ pub struct Board {
     pub online: bool,
     /// The authenticated Hub explicitly announced a configured mail invitation path.
     pub email_invites: bool,
+    /// What the hub said it offers beyond v0.5.1's tasks (`team_capabilities` in `welcome`); none from an older
+    /// hub, which drops `t:"team"` and `t:"assistant_chat"` without a word.
+    pub team: Option<TeamCapabilities>,
     /// The tasks and lists as the hub last had them, by id here: what `changes` compares with.
     told_tasks: HashMap<u32, Value>,
     told_lists: HashMap<u32, Value>,
@@ -295,6 +298,29 @@ pub struct Board {
     pub outbox: Vec<Value>,
     /// What the app is to do for the window (files).
     pub asks: Vec<Ask>,
+}
+
+/// The features a hub announces in `welcome` as `team_capabilities`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TeamCapabilities {
+    pub team: bool,
+    pub personal_plan: bool,
+    pub invite_email: bool,
+    pub assistant_chat: bool,
+}
+
+impl TeamCapabilities {
+    /// From a `welcome`; none if the hub doesn't announce any (an older hub).
+    pub fn of(welcome: &Value) -> Option<Self> {
+        let said = welcome.get("team_capabilities")?.as_object()?;
+        let on = |key: &str| said.get(key) == Some(&Value::Bool(true));
+        Some(Self {
+            team: on("team"),
+            personal_plan: on("personal_plan"),
+            invite_email: on("invite_email"),
+            assistant_chat: on("assistant_chat"),
+        })
+    }
 }
 
 /// A demo board's space (tests only).
@@ -625,7 +651,7 @@ impl Board {
     /// Add a board to the space represented by this existing shared list, never to one's personal space.
     pub fn add_team_list(&mut self, anchor: u32, name: &str) -> Option<u32> {
         let list = self.list(anchor)?;
-        if list.kind != Kind::Board || !self.online || !self.writable(anchor) {
+        if list.kind != Kind::Board || !self.teams() || !self.writable(anchor) {
             return None;
         }
         self.add_list_in(name, list.space.clone(), Kind::Board)
@@ -862,6 +888,7 @@ impl Board {
             comments: HashMap::new(),
             online: false,
             email_invites: false,
+            team: None,
             told_tasks: HashMap::new(),
             told_lists: HashMap::new(),
             today: None,
@@ -981,7 +1008,8 @@ impl Board {
     /// All of it, as one connects: the person, their spaces and people, lists and tasks.
     pub fn hub_welcome(&mut self, message: &Value, clock: &Clock) {
         self.online = true;
-        self.email_invites = message["team_capabilities"]["invite_email"] == true;
+        self.team = TeamCapabilities::of(message);
+        self.email_invites = self.team.is_some_and(|team| team.team && team.invite_email);
         self.me = (
             text(&message["me"], "person_id"),
             text(&message["me"], "name"),
@@ -1113,7 +1141,8 @@ impl Board {
             }
         };
         let today = clock.today;
-        let shared = self.list(list).is_some_and(|l| l.kind == Kind::Board);
+        let shared =
+            self.private_planning() && self.list(list).is_some_and(|l| l.kind == Kind::Board);
         let private_day = self.private_plans.get(&hub).copied();
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return;
@@ -1307,9 +1336,28 @@ impl Board {
         }
     }
 
-    /// The hub's line went down: what is here stays, but nothing is changed until it is back.
-    /// Negotiate support by asking for the caller's private task plans.
+    /// Whether the hub keeps each person's own My Day for shared lists (`personal_plan`); an older hub has the
+    /// shared `plan_day` only, as v0.5.1 used.
+    pub fn private_planning(&self) -> bool {
+        self.team.is_some_and(|team| team.personal_plan)
+    }
+
+    /// Whether the hub offers workspaces and their invitations (`team`).
+    pub fn teams(&self) -> bool {
+        self.online && self.team.is_some_and(|team| team.team)
+    }
+
+    /// Whether the hub offers its own chat (`assistant_chat`).
+    pub fn hub_chat(&self) -> bool {
+        self.online && self.team.is_some_and(|team| team.assistant_chat)
+    }
+
+    /// Whether My Day may change for `task`: always with an older hub (its shared `plan_day`); for a shared list
+    /// with a newer one, only once its private plans have been read.
     pub fn may_plan_my_day(&self, task: u32) -> bool {
+        if !self.private_planning() {
+            return true;
+        }
         self.task(task)
             .and_then(|task| self.list(task.list))
             .is_some_and(|list| {
@@ -1317,6 +1365,7 @@ impl Board {
             })
     }
 
+    /// Negotiate support by asking for the caller's private task plans.
     pub fn query_private_plans(&mut self, id: String) {
         self.private_plan_ready = false;
         self.private_plan_pending.clear();
@@ -1400,7 +1449,9 @@ impl Board {
         }
     }
 
+    /// The hub's line went down: what is here stays, but nothing is changed until it is back.
     pub fn hub_gone(&mut self) {
+        self.team = None;
         self.private_plan_ready = false;
         self.private_plan_query = None;
         self.private_plan_pending.clear();
@@ -1425,11 +1476,13 @@ impl Board {
         // My day is the day's: as the day turns, a task planned for the day before is no longer in it.
         if self.today != Some(clock.today) {
             self.today = Some(clock.today);
+            let private = self.private_planning();
             for task in &mut self.tasks {
-                task.my_day = if self
-                    .lists
-                    .iter()
-                    .any(|l| l.id == task.list && l.kind == Kind::Board)
+                task.my_day = if private
+                    && self
+                        .lists
+                        .iter()
+                        .any(|l| l.id == task.list && l.kind == Kind::Board)
                 {
                     self.private_plans.get(&task.hub) == Some(&clock.today)
                 } else {
@@ -1467,10 +1520,11 @@ impl Board {
         let mut private_writes = Vec::new();
         for id in tasks {
             let writable = self.task_writable(id);
-            let shared = self
-                .task(id)
-                .and_then(|t| self.list(t.list))
-                .is_some_and(|l| l.kind == Kind::Board);
+            let shared = self.private_planning()
+                && self
+                    .task(id)
+                    .and_then(|t| self.list(t.list))
+                    .is_some_and(|l| l.kind == Kind::Board);
             let list_hub = self
                 .task(id)
                 .and_then(|t| self.list(t.list))
@@ -2041,6 +2095,38 @@ mod tests {
         })
     }
 
+    /// A hub announcing every team feature.
+    fn team_welcome() -> Value {
+        let mut message = welcome();
+        message["team_capabilities"] = json!({"team": true, "personal_plan": true, "invite_email": true, "assistant_chat": true});
+        message
+    }
+
+    #[test]
+    fn an_older_hub_keeps_the_shared_plan_day_and_no_team_features() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        assert_eq!(board.team, None);
+        assert!(!board.teams() && !board.hub_chat() && !board.email_invites);
+        let office = board.lists.iter().find(|l| l.hub == "l2").unwrap().id;
+        assert!(board.add_team_list(office, "Sprint").is_none());
+        let task = board.task_by_hub("t1").unwrap();
+        assert!(board.task(task).unwrap().my_day);
+        assert!(board.may_plan_my_day(task));
+        assert!(board.changes(9, &clock(), &mut fresh_ids()).is_empty());
+        board.task_mut(task).unwrap().my_day = false;
+        let writes = board.changes(10, &clock(), &mut fresh_ids());
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["t"], "task");
+        assert_eq!(writes[0]["task"]["plan_day"], Value::Null);
+        let mut chat_off = team_welcome();
+        chat_off["team_capabilities"]["assistant_chat"] = json!(false);
+        board.hub_welcome(&chat_off, &clock());
+        assert!(board.teams() && !board.hub_chat());
+        board.hub_gone();
+        assert_eq!(board.team, None);
+    }
+
     fn fresh_ids() -> impl FnMut() -> String {
         let mut n = 0;
         move || {
@@ -2052,7 +2138,7 @@ mod tests {
     #[test]
     fn a_new_team_list_uses_only_the_requested_writable_space() {
         let mut board = Board::empty();
-        board.hub_welcome(&welcome(), &clock());
+        board.hub_welcome(&team_welcome(), &clock());
         let office = board.lists.iter().find(|l| l.hub == "l2").unwrap().id;
         let family = board.lists.iter().find(|l| l.hub == "l3").unwrap().id;
         assert!(board.add_team_list(family, "Denied").is_none());
@@ -2071,7 +2157,7 @@ mod tests {
     #[test]
     fn shared_my_day_uses_private_messages_never_a_shared_task_write() {
         let mut board = Board::empty();
-        board.hub_welcome(&welcome(), &clock());
+        board.hub_welcome(&team_welcome(), &clock());
         let task = board.task_by_hub("t1").unwrap();
         assert!(!board.task(task).unwrap().my_day); // Legacy shared plan is not the user's plan.
         board.task_mut(task).unwrap().my_day = true;
@@ -2110,7 +2196,7 @@ mod tests {
     #[test]
     fn moving_a_personal_task_into_a_team_does_not_publish_its_plan() {
         let mut board = Board::empty();
-        board.hub_welcome(&welcome(), &clock());
+        board.hub_welcome(&team_welcome(), &clock());
         let personal = board.first_list().unwrap();
         let team = board.lists.iter().find(|l| l.hub == "l2").unwrap().id;
         assert!(board.changes(9, &clock(), &mut fresh_ids()).is_empty());
@@ -2133,6 +2219,12 @@ mod tests {
         assert!(!board.email_invites);
         let mut ready = welcome();
         ready["team_capabilities"] = json!({"invite_email":true});
+        board.hub_welcome(&ready, &clock());
+        assert!(
+            !board.email_invites,
+            "mail invitations come with workspaces"
+        );
+        ready["team_capabilities"] = json!({"team":true,"invite_email":true});
         board.hub_welcome(&ready, &clock());
         assert!(board.email_invites);
         board.hub_gone();
@@ -2159,7 +2251,7 @@ mod tests {
                 minute: Some(10 * 60 + 30)
             })
         );
-        assert!(!t.my_day && t.pinned);
+        assert!(t.my_day && t.pinned);
         assert_eq!(
             t.remind,
             Some(Remind {

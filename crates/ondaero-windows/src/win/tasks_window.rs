@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use windows::UI::Composition::{
     CompositionDrawingSurface, CompositionStretch, ContainerVisual, SpriteVisual,
@@ -264,8 +265,9 @@ pub struct TasksWindow {
     dialog: Option<Dialog>,
     dialog_pick: usize,
     edit: Option<Edit>,
-    creating_workspace: Option<String>,
-    team_request: Option<(String, &'static str)>,
+    /// The workspace being created, by its request's id, and since when.
+    creating_workspace: Option<(String, Instant)>,
+    team_request: Option<(String, &'static str, Instant)>,
     team_invites: Vec<(String, String)>,
     text: String,
     /// Words under a field that was asked of in vain ("Type a title first").
@@ -357,6 +359,12 @@ fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
 fn tr(words: &str) -> String {
     super::ru::tr(words).into_owned()
 }
+
+/// How long a workspace request waits for the hub's answer, as Hub chat's do; then it is given up
+/// (`TasksWindow::team_expired`, on `TEAM_TIMER`).
+const TEAM_WAIT: Duration = Duration::from_secs(45);
+/// The main window's timer for the wait above.
+pub const TEAM_TIMER: usize = 98;
 
 /// Input guard only; the Hub performs authoritative validation without disclosing account existence.
 fn email_looks_valid(address: &str) -> bool {
@@ -1014,7 +1022,7 @@ impl TasksWindow {
                     ui.accent_error(),
                 );
             }
-        } else if self.board.online {
+        } else if self.board.teams() {
             if self.creating_workspace.is_some() {
                 if !mini {
                     y += p.wrapped(
@@ -1038,7 +1046,7 @@ impl TasksWindow {
                 );
             }
         }
-        if self.board.online {
+        if self.board.hub_chat() {
             item(
                 &mut y,
                 "isle-bell",
@@ -1052,8 +1060,8 @@ impl TasksWindow {
         let pending_mail = self
             .team_request
             .as_ref()
-            .and_then(|(_, op)| mail_pending_label(op));
-        if self.board.online {
+            .and_then(|(_, op, _)| mail_pending_label(op));
+        if self.board.teams() {
             item(
                 &mut y,
                 "isle-bell",
@@ -1149,7 +1157,7 @@ impl TasksWindow {
                     .lists
                     .iter()
                     .find(|l| l.space == space.id && l.kind == Kind::Board)
-                    && self.board.online
+                    && self.board.teams()
                     && self.board.writable(anchor.id)
                 {
                     let edit = Edit::NewTeamList(anchor.id);
@@ -1182,7 +1190,7 @@ impl TasksWindow {
                     }
                 }
                 if space.role == "owner"
-                    && self.board.online
+                    && self.board.teams()
                     && self.board.email_invites
                     && pending_mail.is_none()
                     && let Some(anchor) = self
@@ -3505,7 +3513,7 @@ impl TasksWindow {
     }
 
     fn request_hub_chat(&mut self, op: hosted_chat::Op, text: Option<&str>) -> bool {
-        if self.board.online
+        if self.board.hub_chat()
             && let Some(message) = self.hub_chat.request(super::tasks_hub::new_id(), op, text)
         {
             self.board.outbox.push(message);
@@ -4080,9 +4088,8 @@ impl TasksWindow {
         }
     }
 
-    /// The comment typed sent; the field emptied for the next.
     fn request_team(&mut self, op: &'static str, mut fields: serde_json::Value) -> bool {
-        if !self.board.online || self.team_request.is_some() {
+        if !self.board.teams() || self.team_request.is_some() {
             return false;
         }
         let id = super::tasks_hub::new_id();
@@ -4090,8 +4097,69 @@ impl TasksWindow {
         fields["op"] = serde_json::json!(op);
         fields["request_id"] = serde_json::json!(id);
         self.board.outbox.push(fields);
-        self.team_request = Some((id, op));
+        self.team_request = Some((id, op, Instant::now()));
+        self.arm_team_timer(TEAM_WAIT);
         true
+    }
+
+    fn arm_team_timer(&self, wait: Duration) {
+        let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(
+                Some(self.hwnd),
+                TEAM_TIMER,
+                ms,
+                None,
+            );
+        }
+    }
+
+    /// `TEAM_TIMER` came: a workspace request the hub never answered is given up, and said so; whether anything
+    /// changed. The timer is set again for one still waiting.
+    pub(super) fn team_expired(&mut self) -> bool {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(self.hwnd), TEAM_TIMER);
+        }
+        let mut changed = false;
+        if self
+            .team_request
+            .as_ref()
+            .is_some_and(|(_, _, since)| since.elapsed() >= TEAM_WAIT)
+        {
+            let op = self.team_request.take().map(|(_, op, _)| op);
+            let note = match op {
+                Some("invite_email") => {
+                    "No reply from the hub. Check the invitation before sending it again."
+                }
+                _ => "No reply from the hub. Try again later.",
+            };
+            self.toast = Some((tr(note), None));
+            changed = true;
+        }
+        if self
+            .creating_workspace
+            .as_ref()
+            .is_some_and(|(_, since)| since.elapsed() >= TEAM_WAIT)
+        {
+            self.creating_workspace = None;
+            self.toast = Some((
+                tr("No reply from the hub. Check your workspaces before trying again."),
+                None,
+            ));
+            changed = true;
+        }
+        let left = [
+            self.team_request.as_ref().map(|(_, _, since)| *since),
+            self.creating_workspace.as_ref().map(|(_, since)| *since),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|since| TEAM_WAIT.saturating_sub(since.elapsed()))
+        .min();
+        if let Some(left) = left {
+            self.arm_team_timer(left);
+        }
+        changed
     }
 
     pub(super) fn team_result(&mut self, message: &serde_json::Value) {
@@ -4105,7 +4173,7 @@ impl TasksWindow {
             }
             _ => {}
         }
-        if let Some((id, op)) = &self.team_request
+        if let Some((id, op, _)) = &self.team_request
             && message["request_id"].as_str() == Some(id)
             && message["op"].as_str() == Some(*op)
         {
@@ -4179,7 +4247,8 @@ impl TasksWindow {
         if self.creating_workspace.is_some()
             && (offline
                 || (message["op"] == "space_create"
-                    && self.creating_workspace.as_deref() == message["request_id"].as_str()))
+                    && self.creating_workspace.as_ref().map(|(id, _)| id.as_str())
+                        == message["request_id"].as_str()))
         {
             self.creating_workspace = None;
             if message["ok"] != true {
@@ -4315,14 +4384,15 @@ impl TasksWindow {
             Edit::NewWorkspace => {
                 if self.creating_workspace.is_none() {
                     let name = self.text.trim();
-                    if !self.board.online {
+                    if !self.board.teams() {
                         self.error = Some((Edit::NewWorkspace, "Connect to your hub first"));
                     } else if name.is_empty() {
                         self.error = Some((Edit::NewWorkspace, "Type a name first"));
                     } else {
                         let id = super::tasks_hub::new_id();
                         self.board.outbox.push(serde_json::json!({"t":"team","op":"space_create","request_id":id,"name":name}));
-                        self.creating_workspace = Some(id);
+                        self.creating_workspace = Some((id, Instant::now()));
+                        self.arm_team_timer(TEAM_WAIT);
                         self.edit = None;
                         self.text.clear();
                     }
@@ -4741,7 +4811,7 @@ impl TasksWindow {
             Hit::ListsHead => self.lists_open = !self.lists_open,
             Hit::SpaceHead => self.space_open = !self.space_open,
             Hit::ClaimEmailInvite => {
-                if self.board.online && self.board.email_invites && self.team_request.is_none() {
+                if self.board.teams() && self.board.email_invites && self.team_request.is_none() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
                     }
@@ -4752,7 +4822,7 @@ impl TasksWindow {
                 }
             }
             Hit::InviteEmail(anchor) => {
-                if self.board.online && self.board.email_invites && self.team_request.is_none() {
+                if self.board.teams() && self.board.email_invites && self.team_request.is_none() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
                     }
@@ -4771,7 +4841,7 @@ impl TasksWindow {
                 }
             }
             Hit::NewWorkspace => {
-                if self.creating_workspace.is_none() && self.board.online {
+                if self.creating_workspace.is_none() && self.board.teams() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
                     }

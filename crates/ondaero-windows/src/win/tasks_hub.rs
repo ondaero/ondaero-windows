@@ -80,9 +80,11 @@ impl App {
             window.team_result(message);
         }
         if matches!(message["t"].as_str(), Some("welcome" | "offline")) {
-            let ready =
-                message["t"] == "welcome" && message["team_capabilities"]["invite_email"] == true;
-            let admin = message["t"] == "welcome" && message["you"]["role"] == "owner";
+            // Only a hub that announces its team features (an older one has no mail invitations at all).
+            let team = crate::planner::TeamCapabilities::of(message).filter(|team| team.team);
+            let ready = message["t"] == "welcome" && team.is_some_and(|team| team.invite_email);
+            let admin =
+                message["t"] == "welcome" && team.is_some() && message["you"]["role"] == "owner";
             if crate::panel::note_hub(|note| {
                 note.email_invites = ready;
                 note.mail_admin = admin;
@@ -94,7 +96,9 @@ impl App {
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
-                board.query_private_plans(new_id());
+                if board.private_planning() {
+                    board.query_private_plans(new_id());
+                }
             }
             "offline" => board.hub_gone(),
             "team_result" => board.private_plan_reply(message, clock.today),
