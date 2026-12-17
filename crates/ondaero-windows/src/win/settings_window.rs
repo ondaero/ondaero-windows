@@ -296,6 +296,7 @@ fn section_icon(section: Section) -> &'static str {
         Section::Island => "isle-display-symbolic",
         Section::Pages => "isle-apps",
         Section::Calendar => "isle-calendar",
+        Section::Tasks => "isle-tasks",
         Section::Alerts => "isle-bell",
         Section::Usage => "isle-gauge",
         Section::Assistant => "isle-sparkle-symbolic",
@@ -324,6 +325,15 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             symbolic("isle-display-symbolic")
         }
         Key::UseSelection | Key::Language => symbolic("isle-text"),
+        Key::WindowTheme => symbolic("isle-sun-symbolic"),
+        Key::TasksOpens => symbolic("isle-tasks"),
+        Key::TasksWeekStart => symbolic("isle-calendar"),
+        Key::TasksMorning => symbolic("isle-clock-symbolic"),
+        Key::TasksSuggestions => symbolic("isle-sparkle-symbolic"),
+        Key::TasksCompleted => symbolic("isle-check-symbolic"),
+        Key::TasksNote(0) => symbolic("isle-calendar"),
+        Key::TasksNote(1) => symbolic("isle-bell"),
+        Key::TasksNote(_) => symbolic("isle-keyboard-symbolic"),
         Key::ClockFormat
         | Key::ClockSeconds
         | Key::ShowAmPm
@@ -609,6 +619,16 @@ impl SettingsWindow {
 
     pub fn collapsed(&self) -> bool {
         self.collapsed
+    }
+
+    /// `section`'s page shown, from its top.
+    pub fn show_section(&mut self, section: Section) {
+        if let Some(i) = SECTIONS.iter().position(|s| *s == section)
+            && i != self.section
+        {
+            self.section = i;
+            self.scroll = 0.0;
+        }
     }
 
     /// The navigation collapsed or not, as Tasks' was.

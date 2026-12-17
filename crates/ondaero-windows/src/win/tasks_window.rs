@@ -143,7 +143,6 @@ enum Hit {
     DialogField,
     SearchField,
     Found(u32),
-    Pref(u8, u8),
     FeedItem(usize),
     FeedClear,
     ToastUndo,
@@ -237,7 +236,6 @@ enum Over {
     Dialog,
     Search,
     Feed,
-    Settings,
 }
 
 /// What the right of the window shows.
@@ -258,6 +256,8 @@ pub struct TasksWindow {
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
     pub wants_settings: bool,
+    /// And on its Tasks page (the gear in Tasks' top bar).
+    pub wants_tasks_page: bool,
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
     size: (u32, u32),
@@ -507,6 +507,7 @@ impl TasksWindow {
             hub_chat_limit: Cell::new(0.0),
             hwnd,
             wants_settings: false,
+            wants_tasks_page: false,
             visual,
             surface,
             size: (1, 1),
@@ -944,7 +945,6 @@ impl TasksWindow {
                     Over::Search => self.draw_search(&p),
                     Over::HubChat => self.draw_hub_chat(&p),
                     Over::Feed => self.draw_feed(&p),
-                    Over::Settings => self.draw_settings(&p),
                 }
             }
             if let Some(id) = self.dragging
@@ -3840,111 +3840,6 @@ impl TasksWindow {
         }
     }
 
-    fn draw_settings(&self, p: &Painter) {
-        let s = p.s;
-        let ui = p.ui;
-        let prefs = &self.board.prefs;
-        let r = self.modal(p, 560.0 * s, 560.0 * s, false);
-        let x = r[0] + 22.0 * s;
-        let inner = r[2] - 44.0 * s;
-        let mut y = r[1] + 18.0 * s;
-        p.text(
-            "Tasks settings",
-            &p.f.title,
-            x,
-            y,
-            ui.text,
-            inner - 50.0 * s,
-        );
-        p.button_icon(
-            [r[0] + r[2] - 50.0 * s, y - 2.0 * s, 34.0 * s, 32.0 * s],
-            "isle-close-symbolic",
-            Hit::Close,
-        );
-        y += 40.0 * s;
-        let rows: [(&str, Vec<&str>, usize); 6] = [
-            (
-                "Theme",
-                vec!["As Windows", "Light", "Dark"],
-                match prefs.theme {
-                    Theme::Auto => 0,
-                    Theme::Light => 1,
-                    Theme::Dark => 2,
-                },
-            ),
-            (
-                "Week starts on",
-                vec!["Sunday", "Monday"],
-                prefs.week_start as usize,
-            ),
-            (
-                "Opens on",
-                vec!["My day", "Next 7 days", "All tasks"],
-                match prefs.start_view {
-                    View::Next7 => 1,
-                    View::All => 2,
-                    _ => 0,
-                },
-            ),
-            (
-                "Tomorrow morning is",
-                vec!["8:00", "9:00", "10:00"],
-                (prefs.reminder_minute / 60).saturating_sub(8).min(2) as usize,
-            ),
-            (
-                "My day suggestions",
-                vec!["On", "Off"],
-                usize::from(!prefs.suggestions),
-            ),
-            (
-                "Completed tasks",
-                vec!["Show", "Hide"],
-                usize::from(!prefs.show_done),
-            ),
-        ];
-        for (row, (name, options, on)) in rows.iter().enumerate() {
-            p.text(name, &p.f.body, x, y + 7.0 * s, ui.text, inner * 0.4);
-            let mut ox = x + inner * 0.42;
-            let each = (inner * 0.58) / options.len() as f64;
-            let seg = [ox, y, inner * 0.58, 32.0 * s];
-            p.fill(seg, 4.0 * s, ui.control);
-            for (i, option) in options.iter().enumerate() {
-                let o = [ox + 2.0 * s, y + 2.0 * s, each - 4.0 * s, 28.0 * s];
-                let hit = Hit::Pref(row as u8, i as u8);
-                if i == *on {
-                    p.fill(o, 3.0 * s, ui.accent);
-                    p.text_center(option, &p.f.small, o, ui.on_accent);
-                } else {
-                    if p.lit(hit) {
-                        p.fill(o, 3.0 * s, ui.nav_hover);
-                    }
-                    p.text_center(option, &p.f.small, o, ui.text);
-                }
-                p.hit(o, hit);
-                p.ring_if(hit, o, 3.0 * s);
-                ox += each;
-            }
-            y += 42.0 * s;
-        }
-        y += 4.0 * s;
-        p.text("Calendar and reminders", &p.f.head, x, y, ui.text, inner);
-        y += 22.0 * s;
-        y += p.wrapped(
-            "Tasks with a due date show in Calendar. Ondaero's own calendar and its accounts stay in Settings \u{2192} Calendar.",
-            &p.f.small, x, y, inner, ui.secondary,
-        ) + 6.0 * s;
-        y += p.wrapped(
-            "Reminders here are a preview: they are saved in this window and are not delivered as notifications.",
-            &p.f.small, x, y, inner, ui.secondary,
-        ) + 10.0 * s;
-        p.text("Keys", &p.f.head, x, y, ui.text, inner);
-        y += 22.0 * s;
-        p.wrapped(
-            "1 My day \u{2022} 2 Next 7 days \u{2022} 3 All tasks \u{2022} 4 Calendar \u{2022} N new task \u{2022} Ctrl+F search \u{2022} \u{2191}\u{2193} move \u{2022} Enter open \u{2022} Space done \u{2022} Ctrl+\u{2190}\u{2192} move a card \u{2022} Del delete \u{2022} Ctrl+Z undo \u{2022} Esc close",
-            &p.f.small, x, y, inner, ui.secondary,
-        );
-    }
-
     // Input.
 
     fn hit_at(&self, x: f64, y: f64) -> Option<Hit> {
@@ -4105,6 +4000,16 @@ impl TasksWindow {
         }
     }
 
+    /// Settings' Theme and Tasks page as they are now: the window light or dark, its week, its morning hour.
+    pub fn set_prefs(&mut self, prefs: planner::Prefs) {
+        if prefs == self.board.prefs {
+            return;
+        }
+        self.board.prefs = prefs;
+        self.cal_start = self.period_start(now().day);
+        self.theme();
+    }
+
     fn period_start(&self, day: Day) -> Day {
         if self.period == 7 {
             planner::week_of(day, self.board.prefs.week_start)
@@ -4163,7 +4068,6 @@ impl TasksWindow {
             Some(Over::Search) => Some(Hit::Search),
             Some(Over::HubChat) => Some(Hit::HubChat),
             Some(Over::Feed) => Some(Hit::Bell),
-            Some(Over::Settings) => Some(Hit::Gear),
             _ => self.focus,
         };
         self.ringed = keyboard;
@@ -5063,8 +4967,8 @@ impl TasksWindow {
             }
             Hit::AppSettings => self.wants_settings = true,
             Hit::Gear => {
-                self.over = Some(Over::Settings);
-                self.focus = Some(Hit::Close);
+                self.wants_settings = true;
+                self.wants_tasks_page = true;
             }
             Hit::Quick => self.start_edit(Edit::Quick, String::new()),
             Hit::QuickDay(n) => self.start_edit(Edit::QuickDay(n), String::new()),
@@ -5147,13 +5051,7 @@ impl TasksWindow {
                 self.text.clear();
                 self.over = Some(Over::Dialog);
             }
-            Hit::Close => {
-                if self.over == Some(Over::Settings) {
-                    self.close_over(keyboard);
-                } else {
-                    self.close_side(keyboard);
-                }
-            }
+            Hit::Close => self.close_side(keyboard),
             Hit::Title => {
                 let title = match self.side {
                     Side::Task(id) => self
@@ -5347,27 +5245,6 @@ impl TasksWindow {
             Hit::DialogField => self.edit = Some(Edit::Dialog),
             Hit::SearchField => self.edit = Some(Edit::Search),
             Hit::Found(id) => self.found(id),
-            Hit::Pref(row, option) => {
-                let prefs = &mut self.board.prefs;
-                match row {
-                    0 => {
-                        prefs.theme =
-                            [Theme::Auto, Theme::Light, Theme::Dark][usize::from(option).min(2)];
-                        self.theme();
-                    }
-                    1 => {
-                        prefs.week_start = u32::from(option);
-                        self.cal_start = self.period_start(today);
-                    }
-                    2 => {
-                        prefs.start_view =
-                            [View::MyDay, View::Next7, View::All][usize::from(option).min(2)]
-                    }
-                    3 => prefs.reminder_minute = (8 + u32::from(option)) * 60,
-                    4 => prefs.suggestions = option == 0,
-                    _ => prefs.show_done = option == 0,
-                }
-            }
             Hit::FeedItem(i) => {
                 let task = self.board.feed.get(i).and_then(|n| n.task);
                 if let Some(note) = self.board.feed.get_mut(i) {

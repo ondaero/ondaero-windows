@@ -15,6 +15,52 @@ pub enum Language {
     Russian,
 }
 
+/// Ondaero's window light or dark (Tasks and Settings are one window): as Windows' app mode, or one chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowTheme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The view Tasks opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TasksOpens {
+    #[default]
+    MyDay,
+    Next7,
+    All,
+}
+
+/// Tasks' own preferences (Settings, its Tasks page), kept with the rest so they outlast a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TasksSettings {
+    /// The week's first day: Monday, else Sunday.
+    pub week_starts_monday: bool,
+    pub opens: TasksOpens,
+    /// "Tomorrow morning" and a date-only reminder's hour: 8, 9 or 10.
+    pub morning_hour: u8,
+    /// My Day suggests tasks due soon.
+    pub suggestions: bool,
+    pub show_completed: bool,
+}
+
+impl Default for TasksSettings {
+    fn default() -> Self {
+        Self {
+            week_starts_monday: true,
+            opens: TasksOpens::MyDay,
+            morning_hour: 9,
+            suggestions: true,
+            show_completed: true,
+        }
+    }
+}
+
 /// How the closed island hides itself (GNOME's `auto-hide`; its "top-bar" is GNOME's alone): never; once the
 /// pointer has been off it a while; or while an app's window reaches the top of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -107,6 +153,8 @@ pub struct Settings {
     pub icon_only_tabs: bool,
     pub clock_format: ClockFormat,
     pub language: Language,
+    pub window_theme: WindowTheme,
+    pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
     pub clock_seconds: crate::clock::Seconds,
@@ -273,6 +321,8 @@ impl Default for Settings {
             shape: Shape::Notch,
             clock_format: ClockFormat::Windows,
             language: Language::System,
+            window_theme: WindowTheme::System,
+            tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,
             island_clock: true,

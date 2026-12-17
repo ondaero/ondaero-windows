@@ -462,6 +462,7 @@ unsafe fn start() -> windows::core::Result<App> {
     let settings_path = settings_path();
     let (settings, settings_writable) = Settings::load(&settings_path);
     ru::choose(settings.language);
+    nav::set_dark(window_dark(&settings));
     if !settings_writable {
         crate::report::trouble(
             "The settings couldn\u{2019}t be read; they are not saved until Isle starts again",
@@ -2469,8 +2470,21 @@ impl App {
         );
         let shortcut = (&next.voice_shortcut, next.voice_assistant)
             != (&self.settings.voice_shortcut, self.settings.voice_assistant);
+        // The window's theme and the Tasks page: both halves of the window take them at once.
+        let tasks =
+            (next.window_theme, next.tasks) != (self.settings.window_theme, self.settings.tasks);
         let before = std::mem::replace(&mut self.settings, next);
         self.island.notifications.muted = self.settings.notifications_muted;
+        if tasks {
+            nav::set_dark(window_dark(&self.settings));
+            let prefs = tasks_prefs(&self.settings);
+            if let Some(window) = &mut self.tasks_window {
+                window.set_prefs(prefs);
+            }
+            if let Some(window) = &mut self.settings_window {
+                window.theme();
+            }
+        }
         if bot {
             self.island.voice.set_look(&self.settings);
             decision::set_bot_look(&self.settings);
@@ -2502,7 +2516,7 @@ impl App {
         self.call_adopted();
         self.follow_ticks();
         self.draw_settings();
-        if language {
+        if language || tasks {
             self.draw_tasks();
         }
         self.agents_adopted(&before);
@@ -2598,10 +2612,11 @@ impl App {
                 }
             }
             Mode::Tasks if self.tasks_window.is_none() => {
-                let board = self
+                let mut board = self
                     .planner
                     .take()
                     .unwrap_or_else(crate::planner::Board::empty);
+                board.prefs = tasks_prefs(&self.settings);
                 let spare = board.clone();
                 match TasksWindow::new(hwnd, &self.graphics, board, &root) {
                     Ok(window) => self.tasks_window = Some(window),
@@ -2772,10 +2787,19 @@ impl App {
             self.resize_views();
         }
         // Settings asked for from Tasks' menu.
-        if let Some(window) = &mut self.tasks_window
-            && std::mem::take(&mut window.wants_settings)
-        {
+        let asked = self.tasks_window.as_mut().map(|window| {
+            (
+                std::mem::take(&mut window.wants_settings),
+                std::mem::take(&mut window.wants_tasks_page),
+            )
+        });
+        if let Some((true, tasks_page)) = asked {
             self.show_mode(Mode::Settings);
+            // The gear in Tasks opens Settings on its Tasks page.
+            if tasks_page && let Some(window) = &mut self.settings_window {
+                window.show_section(crate::panel::Section::Tasks);
+                self.draw_settings();
+            }
         }
         answer
     }
@@ -3356,5 +3380,37 @@ impl App {
             self.draw_tasks();
         }
         done
+    }
+}
+
+/// The window light or dark as Settings has it: `None` as Windows' app mode.
+fn window_dark(settings: &Settings) -> Option<bool> {
+    match settings.window_theme {
+        crate::settings::WindowTheme::System => None,
+        crate::settings::WindowTheme::Light => Some(false),
+        crate::settings::WindowTheme::Dark => Some(true),
+    }
+}
+
+/// Tasks' preferences as Settings keeps them (its Theme and its Tasks page).
+fn tasks_prefs(settings: &Settings) -> crate::planner::Prefs {
+    use crate::planner::{Theme, View};
+    use crate::settings::{TasksOpens, WindowTheme};
+    let tasks = settings.tasks;
+    crate::planner::Prefs {
+        theme: match settings.window_theme {
+            WindowTheme::System => Theme::Auto,
+            WindowTheme::Light => Theme::Light,
+            WindowTheme::Dark => Theme::Dark,
+        },
+        week_start: u32::from(tasks.week_starts_monday),
+        start_view: match tasks.opens {
+            TasksOpens::MyDay => View::MyDay,
+            TasksOpens::Next7 => View::Next7,
+            TasksOpens::All => View::All,
+        },
+        reminder_minute: u32::from(tasks.morning_hour.clamp(8, 10)) * 60,
+        suggestions: tasks.suggestions,
+        show_done: tasks.show_completed,
     }
 }

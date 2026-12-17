@@ -12,6 +12,8 @@ pub enum Section {
     Island,
     Pages,
     Calendar,
+    /// Tasks' own preferences: the view it opens on, the week, the morning hour, My Day.
+    Tasks,
     /// What shows in the island on its own (GNOME Settings' Alerts page).
     Alerts,
     Usage,
@@ -21,10 +23,11 @@ pub enum Section {
     About,
 }
 
-pub const SECTIONS: [Section; 8] = [
+pub const SECTIONS: [Section; 9] = [
     Section::Island,
     Section::Pages,
     Section::Calendar,
+    Section::Tasks,
     Section::Alerts,
     Section::Usage,
     Section::Assistant,
@@ -35,8 +38,9 @@ pub const SECTIONS: [Section; 8] = [
 impl Section {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Island => "Island",
+            Self::Island => "General",
             Self::Calendar => "Calendar",
+            Self::Tasks => "Tasks",
             Self::Pages => "Pages",
             Self::Alerts => "Alerts",
             Self::Usage => "AI Usage",
@@ -112,6 +116,15 @@ pub enum Key {
     ClockFormat,
     /// The language of Ondaero's words.
     Language,
+    /// The window light or dark (Tasks and Settings).
+    WindowTheme,
+    TasksWeekStart,
+    TasksOpens,
+    TasksMorning,
+    TasksSuggestions,
+    TasksCompleted,
+    /// What Tasks says about dates, reminders and its keys, a line each.
+    TasksNote(u8),
     /// Seconds on the clock (GNOME's `clock-seconds`).
     ClockSeconds,
     ShowAmPm,
@@ -791,7 +804,7 @@ const LANGUAGES: [&str; 3] = [
     "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}",
 ];
 
-/// The About page's groups: the language, where updating stands and the switch to look (prefs.js's `updateRows`),
+/// The About page's groups: where updating stands and the switch to look (prefs.js's `updateRows`),
 /// the bug report, and the reset.
 fn about(settings: &Settings) -> Vec<Group> {
     let notes = notes();
@@ -802,15 +815,6 @@ fn about(settings: &Settings) -> Vec<Group> {
         notes.offset,
     );
     vec![
-        Group {
-            title: "Language",
-            rows: vec![Row {
-                key: Key::Language,
-                title: "Language",
-                subtitle: "System follows Windows\u{2019} display language",
-                control: Control::Choice(&LANGUAGES),
-            }],
-        },
         Group {
             title: "Updates",
             rows: vec![
@@ -1496,6 +1500,23 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
             });
             vec![
                 Group {
+                    title: "Window",
+                    rows: vec![
+                        Row {
+                            key: Key::Language,
+                            title: "Language",
+                            subtitle: "System follows Windows\u{2019} display language",
+                            control: Control::Choice(&LANGUAGES),
+                        },
+                        Row {
+                            key: Key::WindowTheme,
+                            title: "Theme",
+                            subtitle: "Light or dark for Tasks and Settings",
+                            control: Control::Choice(&["As Windows", "Light", "Dark"]),
+                        },
+                    ],
+                },
+                Group {
                     title: "Look",
                     rows: look,
                 },
@@ -1805,7 +1826,78 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
         Section::Assistant => assistant(settings),
         Section::Devices => devices_groups(&hub_note(), settings.hub_skipped),
         Section::About => about(settings),
+        Section::Tasks => tasks_groups(),
     }
+}
+
+/// What Tasks says beyond its settings: where dated tasks show, what its reminders are, and its keys.
+pub const TASKS_NOTES: [(&str, &str); 3] = [
+    (
+        "Calendar",
+        "Tasks with a due date show in Tasks\u{2019} Calendar; accounts are on the Calendar page",
+    ),
+    (
+        "Reminders",
+        "A preview: they are kept in the Tasks window and don\u{2019}t come as notifications yet",
+    ),
+    (
+        "Keys",
+        "1\u{2013}4 views \u{2022} N new task \u{2022} Ctrl+F search \u{2022} Space done \u{2022} Del delete \u{2022} Ctrl+Z undo",
+    ),
+];
+
+/// The Tasks page: its settings, then what it says about dates, reminders and keys.
+fn tasks_groups() -> Vec<Group> {
+    vec![
+        Group {
+            title: "Tasks",
+            rows: vec![
+                Row {
+                    key: Key::TasksOpens,
+                    title: "Open on",
+                    subtitle: "The view Tasks shows first",
+                    control: Control::Choice(&["My day", "Next 7 days", "All tasks"]),
+                },
+                Row {
+                    key: Key::TasksWeekStart,
+                    title: "Week starts on",
+                    subtitle: "In Calendar and Next 7 days",
+                    control: Control::Choice(&["Sunday", "Monday"]),
+                },
+                Row {
+                    key: Key::TasksMorning,
+                    title: "Tomorrow morning",
+                    subtitle: "The hour \u{201c}Tomorrow morning\u{201d} and a reminder without a time use",
+                    control: Control::Choice(&["8:00", "9:00", "10:00"]),
+                },
+                Row {
+                    key: Key::TasksSuggestions,
+                    title: "My day suggestions",
+                    subtitle: "Tasks due soon, offered for today",
+                    control: Control::Switch,
+                },
+                Row {
+                    key: Key::TasksCompleted,
+                    title: "Show completed tasks",
+                    subtitle: "Off: done tasks leave the lists",
+                    control: Control::Switch,
+                },
+            ],
+        },
+        Group {
+            title: "Good to know",
+            rows: TASKS_NOTES
+                .iter()
+                .enumerate()
+                .map(|(i, (title, subtitle))| Row {
+                    key: Key::TasksNote(i as u8),
+                    title,
+                    subtitle,
+                    control: Control::Note,
+                })
+                .collect(),
+        },
+    ]
 }
 
 /// The Tabs group's rows in Isle's own order (`tab_rows` puts them in the user's): one per page.
@@ -2089,6 +2181,22 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
             crate::settings::Language::English => 1,
             crate::settings::Language::Russian => 2,
         }),
+        Key::WindowTheme => Value::Chosen(match settings.window_theme {
+            crate::settings::WindowTheme::System => 0,
+            crate::settings::WindowTheme::Light => 1,
+            crate::settings::WindowTheme::Dark => 2,
+        }),
+        Key::TasksOpens => Value::Chosen(match settings.tasks.opens {
+            crate::settings::TasksOpens::MyDay => 0,
+            crate::settings::TasksOpens::Next7 => 1,
+            crate::settings::TasksOpens::All => 2,
+        }),
+        Key::TasksWeekStart => Value::Chosen(usize::from(settings.tasks.week_starts_monday)),
+        Key::TasksMorning => {
+            Value::Chosen(usize::from(settings.tasks.morning_hour.clamp(8, 10) - 8))
+        }
+        Key::TasksSuggestions => Value::On(settings.tasks.suggestions),
+        Key::TasksCompleted => Value::On(settings.tasks.show_completed),
         Key::ClockSeconds => Value::Chosen(match settings.clock_seconds {
             Seconds::System => 0,
             Seconds::Show => 1,
@@ -2148,6 +2256,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::ClearChat
         | Key::AboutAi(_)
         | Key::HomeCardsNote
+        | Key::TasksNote(_)
         | Key::Update
         | Key::BugReport
         | Key::Join
@@ -2270,6 +2379,24 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
                 crate::settings::Language::Russian,
             ][i.min(2)];
         }
+        (Key::WindowTheme, Value::Chosen(i)) => {
+            next.window_theme = [
+                crate::settings::WindowTheme::System,
+                crate::settings::WindowTheme::Light,
+                crate::settings::WindowTheme::Dark,
+            ][i.min(2)];
+        }
+        (Key::TasksOpens, Value::Chosen(i)) => {
+            next.tasks.opens = [
+                crate::settings::TasksOpens::MyDay,
+                crate::settings::TasksOpens::Next7,
+                crate::settings::TasksOpens::All,
+            ][i.min(2)];
+        }
+        (Key::TasksWeekStart, Value::Chosen(i)) => next.tasks.week_starts_monday = i == 1,
+        (Key::TasksMorning, Value::Chosen(i)) => next.tasks.morning_hour = 8 + i.min(2) as u8,
+        (Key::TasksSuggestions, Value::On(on)) => next.tasks.suggestions = on,
+        (Key::TasksCompleted, Value::On(on)) => next.tasks.show_completed = on,
         (Key::ClockSeconds, Value::Chosen(i)) => {
             next.clock_seconds = [Seconds::System, Seconds::Show, Seconds::Hide][i.min(2)];
         }
