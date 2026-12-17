@@ -43,6 +43,7 @@ use super::nav::{self, PAGE_LEFT, PAGE_TOP};
 use super::pages::{Action, Cx, Rect};
 use super::paint::{self, Text, color};
 use super::text::Texts;
+use crate::onboarding::{Act, Entry};
 use crate::panel::{self, Control, Key, SECTIONS, Section, Tiles, Value};
 use crate::settings::{Look, Settings, Shape};
 
@@ -374,13 +375,35 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::AboutAi(_) => symbolic("isle-info-symbolic"),
         Key::Update => symbolic("isle-update-symbolic"),
         Key::BugReport => symbolic("isle-text"),
-        Key::JoinCode | Key::InviteCode => symbolic("isle-link"),
-        Key::JoinAddress | Key::HubState => symbolic("isle-wifi-symbolic"),
-        Key::ContinueLocal => symbolic("isle-laptop-symbolic"),
+        Key::InviteCode => symbolic("isle-link"),
+        Key::HubState => symbolic("isle-wifi-symbolic"),
         Key::ConnectHub => symbolic("isle-wifi-symbolic"),
         Key::HubMailStatus => symbolic("isle-link"),
-        Key::Join | Key::Invite => symbolic("isle-plus-symbolic"),
-        Key::InviteQr => symbolic("isle-smartphone-symbolic"),
+        Key::Invite => symbolic("isle-plus-symbolic"),
+        Key::InviteQr | Key::PersonQr => symbolic("isle-smartphone-symbolic"),
+        Key::Do(act) => symbolic(match act {
+            Act::Local | Act::Keep => "isle-laptop-symbolic",
+            Act::NewHub | Act::Guide => "isle-home",
+            Act::CopyCommand | Act::CopyLink => "isle-clipboard",
+            Act::Search | Act::Hub(_) | Act::UseAddress | Act::Join => "isle-wifi-symbolic",
+            Act::Move | Act::Finish | Act::Allow | Act::Next => "isle-check-symbolic",
+            Act::Deny => "isle-trash",
+            Act::InvitePerson | Act::CreateInvite => "isle-plus-symbolic",
+            Act::WithEmail | Act::SendEmail | Act::SaveProfile => "isle-text",
+            Act::UseLink
+            | Act::SetUp
+            | Act::WithDevice
+            | Act::Invited
+            | Act::SignIn
+            | Act::SignInEmail
+            | Act::Back => "isle-link",
+        }),
+        Key::Entry(Entry::Address) => symbolic("isle-wifi-symbolic"),
+        Key::Entry(Entry::Link | Entry::Code | Entry::SetupCode | Entry::EmailCode) => {
+            symbolic("isle-link")
+        }
+        Key::Entry(_) | Key::ApproveWho | Key::InviteSpace => symbolic("isle-text"),
+        Key::Say(_) => symbolic("isle-info-symbolic"),
         Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
         Key::LeaveHub | Key::ForgetHub => symbolic("isle-trash"),
         Key::VoiceAssistant | Key::VoiceProvider | Key::VoiceModel => {
@@ -1339,7 +1362,7 @@ impl SettingsWindow {
         starts_with_windows: bool,
     ) -> Option<Asked> {
         if let Some(key) = self.recording
-            && matches!(key, Key::JoinCode | Key::JoinAddress)
+            && matches!(key, Key::Entry(_))
         {
             return Some(self.type_key(key, virtual_key));
         }
@@ -1570,25 +1593,31 @@ impl SettingsWindow {
         }
     }
 
-    /// A key pressed while a field is typed in: Backspace takes the last letter, Enter ends it (in the code's field,
-    /// joins), Esc ends it, Ctrl+V pastes; letters come as WM_CHAR (`typed`), in the keyboard's own layout.
+    /// A key pressed while a field is typed in: Backspace takes the last letter, Enter ends it (and presses the
+    /// button its step goes on with), Esc and Tab end it, Ctrl+V pastes; letters come as WM_CHAR (`typed`), in the
+    /// keyboard's own layout.
     fn type_key(&mut self, key: Key, virtual_key: u16) -> Asked {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_BACK, VK_CONTROL};
+        let Key::Entry(entry) = key else {
+            return Asked::Nothing;
+        };
         match virtual_key {
             k if k == VK_BACK.0 => {
                 panel::note_hub(|note| {
-                    let text = if key == Key::JoinCode {
-                        &mut note.code
-                    } else {
-                        &mut note.address
-                    };
+                    let text = note.texts.entry(entry).or_default();
                     text.pop();
+                    // A code's dash goes with the letter before it.
+                    if text.ends_with('-') {
+                        text.pop();
+                    }
                 });
                 Asked::Nothing
             }
             k if k == VK_RETURN.0 => {
                 self.recording = None;
-                Asked::Press(Key::Join)
+                entry
+                    .submit()
+                    .map_or(Asked::Nothing, |act| Asked::Press(Key::Do(act)))
             }
             k if k == VK_ESCAPE.0 || k == VK_TAB.0 => {
                 self.recording = None;
@@ -1596,9 +1625,7 @@ impl SettingsWindow {
             }
             0x56 if unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 => {
                 let pasted = super::selection::clipboard_text();
-                for c in pasted.chars() {
-                    self.typed(c);
-                }
+                super::onboarding::paste(entry, &pasted);
                 Asked::Nothing
             }
             _ => Asked::Nothing,
@@ -1607,39 +1634,15 @@ impl SettingsWindow {
 
     /// Whether letters typed now go into a field (WM_CHAR is then taken).
     pub fn typing(&self) -> bool {
-        matches!(self.recording, Some(Key::JoinCode | Key::JoinAddress))
+        matches!(self.recording, Some(Key::Entry(_)))
     }
 
-    /// A letter typed into the field being typed in: the code takes letters and digits (and its dashes are its
-    /// own), the address what a host name or address has.
+    /// A letter typed into the field being typed in, if it takes it (`Entry::type_char`).
     pub fn typed(&mut self, c: char) {
-        let Some(key) = self.recording else {
+        let Some(Key::Entry(entry)) = self.recording else {
             return;
         };
-        panel::note_hub(|note| match key {
-            Key::JoinCode if c.is_ascii_alphanumeric() && note.code.len() < 16 => {
-                note.code.push(c.to_ascii_uppercase());
-                // Shown in groups of four, as the hub shows it.
-                let plain: String = note
-                    .code
-                    .chars()
-                    .filter(char::is_ascii_alphanumeric)
-                    .collect();
-                note.code = plain
-                    .as_bytes()
-                    .chunks(4)
-                    .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-                    .collect::<Vec<_>>()
-                    .join("-");
-            }
-            Key::JoinAddress
-                if (c.is_ascii_alphanumeric() || ".:-[]".contains(c))
-                    && note.address.len() < 80 =>
-            {
-                note.address.push(c);
-            }
-            _ => {}
-        });
+        panel::note_hub(|note| entry.type_char(note.texts.entry(entry).or_default(), c));
     }
 
     /// A key pressed while a shortcut is being set (`recording`): with Ctrl, Alt or the Windows key it is the
@@ -2756,10 +2759,14 @@ fn draw_row(
             }
         }
         (Control::Qr(modules), _) => {
-            let rows = panel::hub_note()
-                .invite
-                .map(|(_, rows, _)| rows)
-                .unwrap_or_default();
+            let note = panel::hub_note();
+            let rows = if row.key == Key::PersonQr {
+                note.person_invite
+                    .map(|invite| invite.qr)
+                    .unwrap_or_default()
+            } else {
+                note.invite.map(|(_, rows, _)| rows).unwrap_or_default()
+            };
             let side = qr_side(*modules) * s;
             let (x, top) = (edge - side, middle - side / 2.0);
             let white = D2D1_COLOR_F {

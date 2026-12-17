@@ -33,25 +33,10 @@ pub(super) fn press(key: Key) {
         Key::Update => {
             with_app(App::settings_update);
         }
-        Key::Join => join(),
-        Key::ContinueLocal if !panel::hub_note().busy => {
-            // Kept, so the form doesn't come back each time; Settings > Devices offers the way back.
-            with_app(|app| {
-                app.adopt(crate::settings::Settings {
-                    hub_skipped: true,
-                    ..app.settings.clone()
-                });
-                app.close_main();
-            });
-        }
+        Key::Do(act) => super::onboarding::press(act),
+        // Welcome again, for a hub after all.
         Key::ConnectHub => {
-            with_app(|app| {
-                app.adopt(crate::settings::Settings {
-                    hub_skipped: false,
-                    ..app.settings.clone()
-                });
-                app.draw_settings();
-            });
+            with_app(App::show_welcome);
         }
         Key::Invite => invite(),
         Key::HubDevice(place) => {
@@ -67,7 +52,7 @@ pub(super) fn press(key: Key) {
                 .map(|device| device.id);
             off_hub(me.unwrap_or_default(), true);
         }
-        Key::ForgetHub if !panel::hub_note().busy => forget_stale_hub(),
+        Key::ForgetHub if !panel::hub_note().flow.busy => forget_stale_hub(),
         Key::BugReport => {
             // Copied already: the button leads to where it is pasted.
             if panel::notes().report_copied {
@@ -87,55 +72,6 @@ pub(super) fn press(key: Key) {
         }
         _ => {}
     }
-}
-
-/// Joins the hub with the code typed (and the address, if one is), on a thread of its own; the page says how it goes.
-fn join() {
-    let note = panel::hub_note();
-    if note.busy {
-        return;
-    }
-    if crate::line::normal(&note.code).len() != 12 {
-        panel::note_hub(|note| note.joining = Some("Type the 12-letter code first".into()));
-        super::sync::refresh();
-        return;
-    }
-    let Some(dir) = super::sync::dir() else {
-        return;
-    };
-    panel::note_hub(|note| {
-        note.busy = true;
-        note.joining = Some("Looking for the hub\u{2026}".into());
-    });
-    super::sync::refresh();
-    let address = Some(note.address.trim().to_owned()).filter(|address| !address.is_empty());
-    let _ = std::thread::Builder::new()
-        .name("ondaero-join".into())
-        .spawn(move || {
-            let check = |number: &str| {
-                panel::note_hub(|note| {
-                    note.joining = Some(format!(
-                        "Waiting for a yes \u{2022} the other device must show {} {}",
-                        &number[..number.len().min(3)],
-                        &number[number.len().min(3)..]
-                    ));
-                });
-                super::sync::refresh();
-            };
-            let joined = super::joining::join(&dir, &note.code, address.as_deref(), &check);
-            panel::note_hub(|note| {
-                note.busy = false;
-                match &joined {
-                    Ok(_) => {
-                        note.joining = None;
-                        note.code.clear();
-                        note.address.clear();
-                    }
-                    Err(problem) => note.joining = Some(problem.words().into()),
-                }
-            });
-            super::sync::refresh();
-        });
 }
 
 /// A new code for a device to join with, and its QR code, shown on the page.
@@ -196,7 +132,7 @@ fn forget_stale_hub() {
     crate::line::Hub::forget(&dir);
     panel::note_hub(|note| {
         note.stale = false;
-        note.joining = None;
+        note.flow.status = None;
     });
     super::sync::refresh();
 }

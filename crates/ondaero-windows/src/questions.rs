@@ -41,9 +41,9 @@ pub fn question(key: Key) -> Option<Question> {
             "Remove",
         ),
         Key::LeaveHub => (
-            "Leave this hub?",
-            "This computer stops syncing with your other devices",
-            "Leave",
+            "Sign out of this hub?",
+            "Your tasks stay on the hub. This computer stops syncing and keeps only its own",
+            "Sign out",
         ),
         Key::ForgetHub => (
             "Forget the old hub configuration?",

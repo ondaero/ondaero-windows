@@ -61,6 +61,8 @@ mod motion;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod notifications;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod onboarding;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod osd;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod package;

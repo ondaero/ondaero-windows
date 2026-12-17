@@ -36,6 +36,7 @@ mod media;
 mod mixer;
 mod nav;
 mod notifications;
+mod onboarding;
 mod osd;
 mod pages;
 mod paint;
@@ -404,6 +405,7 @@ pub fn run() {
         };
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with_app(|app| app.tick_clock());
+        with_app(App::welcome_first_run);
         if tasks_asked() {
             with_app(App::open_tasks);
         }
@@ -746,6 +748,8 @@ fn settings_later(asked: Asked) {
                 with_app(|app| {
                     let next = crate::panel::choose(&app.settings, key, names, chosen);
                     app.adopt(next);
+                    // A choice on the Devices page changes no setting: drawn anew all the same.
+                    app.draw_settings();
                 });
             } else if chosen.is_some() {
                 settings_asks::press(key);

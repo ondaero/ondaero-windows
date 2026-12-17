@@ -56,7 +56,7 @@ pub(super) fn new_id() -> String {
 
 impl App {
     /// The planner: the open window's, else the app's own.
-    fn planner_mut(&mut self) -> &mut Board {
+    pub(super) fn planner_mut(&mut self) -> &mut Board {
         if let Some(window) = &mut self.tasks_window {
             return window.board_mut();
         }

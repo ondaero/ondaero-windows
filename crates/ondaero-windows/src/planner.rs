@@ -2175,6 +2175,10 @@ impl Board {
             return;
         }
         let mut lists: Vec<LocalList> = file.map(|f| f.lists.clone()).unwrap_or_default();
+        // Beside a hub, only lists that still hold tasks: empty ones would sit next to the hub's own.
+        if !fresh && lists.iter().all(|list| list.tasks.is_empty()) {
+            return;
+        }
         if lists.is_empty() {
             if !fresh {
                 return;
@@ -2322,6 +2326,14 @@ impl Board {
         self.lists.retain(|l| l.space != LOCAL_SPACE);
         self.spaces.retain(|s| s.id != LOCAL_SPACE);
         Some(moved)
+    }
+
+    /// Joined with nothing of this computer's own to keep: its empty lists go, so only the hub's show.
+    pub fn drop_empty_local(&mut self) {
+        if self.local_count() == 0 {
+            self.lists.retain(|l| l.space != LOCAL_SPACE);
+            self.spaces.retain(|s| s.id != LOCAL_SPACE);
+        }
     }
 
     /// Kept on this computer beside a hub: its default list named so, apart from the hub's own "Tasks".

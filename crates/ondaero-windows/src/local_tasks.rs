@@ -55,6 +55,7 @@ pub struct LocalSubtask {
 }
 
 impl LocalFile {
+    #[cfg(test)]
     pub fn tasks(&self) -> usize {
         self.lists.iter().map(|list| list.tasks.len()).sum()
     }
