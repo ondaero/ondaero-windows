@@ -71,6 +71,12 @@ enum Hit {
     ListsHead,
     SpaceHead,
     NewList,
+    NewTeamList(u32),
+    NewWorkspace,
+    InviteMember(u32),
+    RefreshInvites,
+    CopyPersonId,
+    AcceptInvite(usize),
     Search,
     Bell,
     Gear,
@@ -153,6 +159,9 @@ enum Edit {
     Title,
     Note,
     NewList,
+    NewTeamList(u32),
+    NewWorkspace,
+    InviteMember(u32),
     Subtask,
     Tag,
     Search,
@@ -242,6 +251,9 @@ pub struct TasksWindow {
     dialog: Option<Dialog>,
     dialog_pick: usize,
     edit: Option<Edit>,
+    creating_workspace: Option<String>,
+    team_request: Option<(String, &'static str)>,
+    team_invites: Vec<(String, String)>,
     text: String,
     /// Words under a field that was asked of in vain ("Type a title first").
     error: Option<(Edit, &'static str)>,
@@ -336,7 +348,12 @@ fn tr(words: &str) -> String {
 impl TasksWindow {
     /// Tasks in Ondaero's window `hwnd`, drawn in a visual of its own under `root` (the window's, which Settings
     /// shares).
-    pub fn new(hwnd: HWND, graphics: &Graphics, board: Board, root: &ContainerVisual) -> Result<Self> {
+    pub fn new(
+        hwnd: HWND,
+        graphics: &Graphics,
+        board: Board,
+        root: &ContainerVisual,
+    ) -> Result<Self> {
         unsafe {
             let _ = DwmExtendFrameIntoClientArea(
                 hwnd,
@@ -381,6 +398,9 @@ impl TasksWindow {
             dialog: None,
             dialog_pick: 0,
             edit: None,
+            creating_workspace: None,
+            team_request: None,
+            team_invites: Vec::new(),
             text: String::new(),
             error: None,
             toast: None,
@@ -711,8 +731,19 @@ impl TasksWindow {
         if !mini {
             // Whose tasks these are, as the hub knows them.
             let who = &self.board.me.1;
-            let ww = if who.is_empty() { 0.0 } else { (p.measure(who, &p.f.small) + 8.0 * s).min(w * 0.45) };
-            p.text_mid("Tasks", &p.f.head, 54.0 * s, button, ui.text, w - 74.0 * s - ww);
+            let ww = if who.is_empty() {
+                0.0
+            } else {
+                (p.measure(who, &p.f.small) + 8.0 * s).min(w * 0.45)
+            };
+            p.text_mid(
+                "Tasks",
+                &p.f.head,
+                54.0 * s,
+                button,
+                ui.text,
+                w - 74.0 * s - ww,
+            );
             if !who.is_empty() {
                 p.text_right(who, &p.f.small, w - 14.0 * s, button, ui.secondary);
             }
@@ -896,6 +927,68 @@ impl TasksWindow {
                 );
             }
         }
+        if self.edit == Some(Edit::NewWorkspace) && !mini {
+            let r = [8.0 * s, y, w - 16.0 * s, NAV * s];
+            p.field(r, &self.text, "Workspace name, then Enter", true);
+            y += (NAV + 2.0) * s;
+            if let Some((Edit::NewWorkspace, message)) = self.error {
+                y += p.wrapped(
+                    message,
+                    &p.f.small,
+                    20.0 * s,
+                    y,
+                    w - 30.0 * s,
+                    ui.accent_error(),
+                );
+            }
+        } else if self.board.online {
+            item(
+                &mut y,
+                "isle-plus-symbolic",
+                if self.creating_workspace.is_some() {
+                    "Creating workspace…"
+                } else {
+                    "New workspace"
+                },
+                Hit::NewWorkspace,
+                false,
+                0,
+                None,
+            );
+        }
+        if self.board.online {
+            item(
+                &mut y,
+                "isle-bell",
+                "Workspace invitations",
+                Hit::RefreshInvites,
+                false,
+                0,
+                None,
+            );
+            if !self.board.me.0.is_empty() {
+                item(
+                    &mut y,
+                    "isle-link",
+                    "Copy my person ID",
+                    Hit::CopyPersonId,
+                    false,
+                    0,
+                    None,
+                );
+            }
+            for (index, (_, label)) in self.team_invites.iter().enumerate() {
+                item(
+                    &mut y,
+                    "isle-plus-symbolic",
+                    label,
+                    Hit::AcceptInvite(index),
+                    false,
+                    0,
+                    None,
+                );
+            }
+        }
         // Each shared space, with its lists.
         for space in self.board.shared_spaces() {
             heading(&mut y, &space.name, self.space_open, Hit::SpaceHead);
@@ -916,6 +1009,80 @@ impl TasksWindow {
                         list.depth,
                         n,
                     );
+                }
+                if let Some(anchor) = self
+                    .board
+                    .lists
+                    .iter()
+                    .find(|l| l.space == space.id && l.kind == Kind::Board)
+                    && self.board.online
+                    && self.board.writable(anchor.id)
+                {
+                    let edit = Edit::NewTeamList(anchor.id);
+                    if self.edit == Some(edit) && !mini {
+                        let r = [8.0 * s, y, w - 16.0 * s, NAV * s];
+                        p.field(r, &self.text, "List name, then Enter", true);
+                        y += (NAV + 2.0) * s;
+                        if let Some((failed, words)) = self.error
+                            && failed == edit
+                        {
+                            y += p.wrapped(
+                                words,
+                                &p.f.small,
+                                20.0 * s,
+                                y,
+                                w - 30.0 * s,
+                                ui.accent_error(),
+                            );
+                        }
+                    } else {
+                        item(
+                            &mut y,
+                            "isle-plus-symbolic",
+                            "New list",
+                            Hit::NewTeamList(anchor.id),
+                            false,
+                            0,
+                            None,
+                        );
+                    }
+                }
+                if space.role == "owner"
+                    && self.board.online
+                    && let Some(anchor) = self
+                        .board
+                        .lists
+                        .iter()
+                        .find(|l| l.space == space.id && l.kind == Kind::Board)
+                {
+                    let edit = Edit::InviteMember(anchor.id);
+                    if self.edit == Some(edit) && !mini {
+                        let r = [8.0 * s, y, w - 16.0 * s, NAV * s];
+                        p.field(r, &self.text, "Person ID, then Enter", true);
+                        y += (NAV + 2.0) * s;
+                        if let Some((failed, words)) = self.error
+                            && failed == edit
+                        {
+                            y += p.wrapped(
+                                words,
+                                &p.f.small,
+                                20.0 * s,
+                                y,
+                                w - 30.0 * s,
+                                ui.accent_error(),
+                            );
+                        }
+                    } else {
+                        item(
+                            &mut y,
+                            "isle-plus-symbolic",
+                            "Invite as editor",
+                            Hit::InviteMember(anchor.id),
+                            false,
+                            0,
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -3652,6 +3819,95 @@ impl TasksWindow {
     }
 
     /// The comment typed sent; the field emptied for the next.
+    fn request_team(&mut self, op: &'static str, mut fields: serde_json::Value) -> bool {
+        if !self.board.online || self.team_request.is_some() {
+            return false;
+        }
+        let id = super::tasks_hub::new_id();
+        fields["t"] = serde_json::json!("team");
+        fields["op"] = serde_json::json!(op);
+        fields["request_id"] = serde_json::json!(id);
+        self.board.outbox.push(fields);
+        self.team_request = Some((id, op));
+        true
+    }
+
+    pub(super) fn team_result(&mut self, message: &serde_json::Value) {
+        match message["t"].as_str() {
+            Some("offline") => {
+                self.team_request = None;
+                self.team_invites.clear();
+            }
+            Some("team_invites_changed") => {
+                self.request_team("invites_list", serde_json::json!({}));
+            }
+            _ => {}
+        }
+        if let Some((id, op)) = &self.team_request
+            && message["request_id"].as_str() == Some(id)
+            && message["op"].as_str() == Some(*op)
+        {
+            let op = *op;
+            self.team_request = None;
+            let note = if message["ok"] != true {
+                Some("The hub did not accept this workspace action.")
+            } else {
+                match op {
+                    "invites_list" => {
+                        self.team_invites = message["result"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|invite| {
+                                Some((
+                                    invite["id"].as_str()?.to_owned(),
+                                    format!(
+                                        "{}: {}",
+                                        super::ru::tr("Accept invitation"),
+                                        invite["space_name"].as_str()?
+                                    ),
+                                ))
+                            })
+                            .collect();
+                        if self.team_invites.is_empty() {
+                            Some("No pending workspace invitations.")
+                        } else {
+                            None
+                        }
+                    }
+                    "invite_create" => Some("Workspace invitation created."),
+                    "invite_accept" => {
+                        self.team_invites.clear();
+                        self.request_team("invites_list", serde_json::json!({}));
+                        Some("Workspace invitation accepted.")
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(note) = note {
+                self.toast = Some((tr(note), None));
+            }
+        }
+        let offline = message["t"] == "offline";
+        if self.creating_workspace.is_some()
+            && (offline
+                || (message["op"] == "space_create"
+                    && self.creating_workspace.as_deref() == message["request_id"].as_str()))
+        {
+            self.creating_workspace = None;
+            if message["ok"] != true {
+                let note = if offline {
+                    "Connection lost. Check your workspaces before trying again."
+                } else {
+                    "The hub did not create the workspace."
+                };
+                self.toast = Some((tr(note), None));
+            } else {
+                self.toast = Some((tr("Workspace created"), None));
+            }
+        }
+    }
+
     fn post_comment(&mut self, task: u32) {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3731,6 +3987,52 @@ impl TasksWindow {
                 {
                     self.edit = None;
                     self.text.clear();
+                }
+            }
+            Edit::InviteMember(anchor) => {
+                let person = self.text.trim().to_owned();
+                let space = self.board.list(anchor).map(|l| l.space.clone());
+                if person.is_empty() || person == self.board.me.0 {
+                    self.error = Some((edit, "Enter your teammate's person ID"));
+                } else if let Some(space) = space
+                    && self.board.role(&space) == "owner"
+                    && self.request_team(
+                        "invite_create",
+                        serde_json::json!({"space_id":space,"person_id":person,"role":"editor"}),
+                    )
+                {
+                    self.edit = None;
+                    self.text.clear();
+                } else {
+                    self.error = Some((edit, "An invitation cannot be sent right now"));
+                }
+            }
+            Edit::NewWorkspace => {
+                if self.creating_workspace.is_none() {
+                    let name = self.text.trim();
+                    if !self.board.online {
+                        self.error = Some((Edit::NewWorkspace, "Connect to your hub first"));
+                    } else if name.is_empty() {
+                        self.error = Some((Edit::NewWorkspace, "Type a name first"));
+                    } else {
+                        let id = super::tasks_hub::new_id();
+                        self.board.outbox.push(serde_json::json!({"t":"team","op":"space_create","request_id":id,"name":name}));
+                        self.creating_workspace = Some(id);
+                        self.edit = None;
+                        self.text.clear();
+                    }
+                }
+            }
+            Edit::NewTeamList(anchor) => {
+                if self.text.trim().is_empty() {
+                    self.error = Some((edit, "Type a name first"));
+                } else if let Some(id) = self.board.add_team_list(anchor, &self.text) {
+                    self.edit = None;
+                    self.text.clear();
+                    self.go(View::List(id));
+                    self.focus = Some(Hit::Quick);
+                } else {
+                    self.error = Some((edit, "This list cannot be added to this workspace"));
                 }
             }
             Edit::NewList => match self.board.add_list(&self.text) {
@@ -4116,6 +4418,51 @@ impl TasksWindow {
             }
             Hit::ListsHead => self.lists_open = !self.lists_open,
             Hit::SpaceHead => self.space_open = !self.space_open,
+            Hit::InviteMember(anchor) => {
+                if self.board.online && self.team_request.is_none() {
+                    if self.collapsed && !self.narrow() {
+                        self.collapsed = false;
+                    }
+                    if self.narrow() {
+                        self.menu_over = true;
+                    }
+                    self.start_edit(Edit::InviteMember(anchor), String::new());
+                }
+            }
+            Hit::CopyPersonId => {
+                if !self.board.me.0.is_empty() {
+                    super::field::set_clipboard(self.hwnd, &self.board.me.0);
+                    self.toast = Some((tr("Person ID copied"), None));
+                }
+            }
+            Hit::RefreshInvites => {
+                self.request_team("invites_list", serde_json::json!({}));
+            }
+            Hit::AcceptInvite(index) => {
+                if let Some((id, _)) = self.team_invites.get(index) {
+                    self.request_team("invite_accept", serde_json::json!({"invite_id":id}));
+                }
+            }
+            Hit::NewWorkspace => {
+                if self.creating_workspace.is_none() && self.board.online {
+                    if self.collapsed && !self.narrow() {
+                        self.collapsed = false;
+                    }
+                    if self.narrow() {
+                        self.menu_over = true;
+                    }
+                    self.start_edit(Edit::NewWorkspace, String::new());
+                }
+            }
+            Hit::NewTeamList(anchor) => {
+                if self.collapsed && !self.narrow() {
+                    self.collapsed = false;
+                }
+                if self.narrow() {
+                    self.menu_over = true;
+                }
+                self.start_edit(Edit::NewTeamList(anchor), String::new());
+            }
             Hit::NewList => {
                 if self.collapsed && !self.narrow() {
                     self.collapsed = false;
@@ -4518,6 +4865,9 @@ impl TasksWindow {
                     Edit::Title => Hit::Title,
                     Edit::Note => Hit::Note,
                     Edit::NewList => Hit::NewList,
+                    Edit::NewTeamList(anchor) => Hit::NewTeamList(anchor),
+                    Edit::NewWorkspace => Hit::NewWorkspace,
+                    Edit::InviteMember(anchor) => Hit::InviteMember(anchor),
                     Edit::Subtask => Hit::SubAdd,
                     Edit::Tag => Hit::TagAdd,
                     Edit::QuickDay(n) => Hit::QuickDay(n),

@@ -612,12 +612,24 @@ impl Board {
     }
 
     pub fn add_list(&mut self, name: &str) -> Option<u32> {
+        let space = self.own_space()?;
+        self.add_list_in(name, space, Kind::Personal)
+    }
+
+    /// Add a board to the space represented by this existing shared list, never to one's personal space.
+    pub fn add_team_list(&mut self, anchor: u32, name: &str) -> Option<u32> {
+        let list = self.list(anchor)?;
+        if list.kind != Kind::Board || !self.online || !self.writable(anchor) {
+            return None;
+        }
+        self.add_list_in(name, list.space.clone(), Kind::Board)
+    }
+
+    fn add_list_in(&mut self, name: &str, space: String, kind: Kind) -> Option<u32> {
         let name = name.trim();
         if name.is_empty() {
             return None;
         }
-        // In this person's own space.
-        let space = self.own_space()?;
         let id = self.next;
         self.next += 1;
         // After the last of My lists, before the space's boards.
@@ -632,7 +644,7 @@ impl Board {
                 id,
                 name: name.to_owned(),
                 icon: "isle-tasks",
-                kind: Kind::Personal,
+                kind,
                 depth: 0,
                 columns: Vec::new(),
                 hub: String::new(),
@@ -1883,6 +1895,25 @@ mod tests {
             n += 1;
             format!("new{n}")
         }
+    }
+
+    #[test]
+    fn a_new_team_list_uses_only_the_requested_writable_space() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let office = board.lists.iter().find(|l| l.hub == "l2").unwrap().id;
+        let family = board.lists.iter().find(|l| l.hub == "l3").unwrap().id;
+        assert!(board.add_team_list(family, "Denied").is_none());
+        assert!(board.add_team_list(u32::MAX, "Unknown").is_none());
+        assert!(board.add_team_list(office, " ").is_none());
+        let id = board.add_team_list(office, "Sprint").unwrap();
+        assert_eq!(board.list(id).unwrap().kind, Kind::Board);
+        let writes = board.changes(10, &clock(), &mut fresh_ids());
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["list"]["space_id"], "s2");
+        assert_eq!(writes[0]["list"]["name"], "Sprint");
+        board.hub_gone();
+        assert!(board.add_team_list(office, "Offline").is_none());
     }
 
     #[test]

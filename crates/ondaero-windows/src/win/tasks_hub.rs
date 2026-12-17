@@ -38,7 +38,7 @@ fn today() -> calendar::Day {
 }
 
 /// A new id for the hub: a UUID's form, from the system's random source.
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     let mut bytes = [0u8; 16];
     let _ = ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -72,10 +72,18 @@ impl App {
         };
         let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
         let op = text("op");
+        if matches!(
+            message["t"].as_str(),
+            Some("team_result" | "team_invites_changed" | "offline")
+        ) && let Some(window) = &mut self.tasks_window
+        {
+            window.team_result(message);
+        }
         let board = self.planner_mut();
         match text("t").as_str() {
             "welcome" => board.hub_welcome(message, &clock),
             "offline" => board.hub_gone(),
+            "team_result" | "team_invites_changed" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),
             "task" if op == "delete" => board.hub_task_gone(&text("id")),
             "task" => board.hub_task(&message["task"], &clock),
