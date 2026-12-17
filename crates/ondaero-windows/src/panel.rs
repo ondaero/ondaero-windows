@@ -194,6 +194,7 @@ pub enum Key {
     JoinCode,
     JoinAddress,
     ContinueLocal,
+    ConnectHub,
     Join,
     HubState,
     HubMailStatus,
@@ -905,7 +906,7 @@ fn smtp_setup_status_is_owner_only_and_noninteractive() {
         ..HubNote::default()
     };
     let row = |hub: &HubNote| {
-        devices_groups(hub)
+        devices_groups(hub, false)
             .into_iter()
             .flat_map(|group| group.rows)
             .find(|row| row.key == Key::HubMailStatus)
@@ -928,7 +929,7 @@ fn smtp_setup_status_is_owner_only_and_noninteractive() {
 #[test]
 fn an_unusable_hub_configuration_can_be_forgotten_and_a_pinned_one_cannot() {
     let keys = |hub: &HubNote| -> Vec<Key> {
-        devices_groups(hub)
+        devices_groups(hub, false)
             .into_iter()
             .flat_map(|group| group.rows)
             .map(|row| row.key)
@@ -944,6 +945,25 @@ fn an_unusable_hub_configuration_can_be_forgotten_and_a_pinned_one_cannot() {
     note.hub = Some("Pinned".into());
     let rows = keys(&note);
     assert!(!rows.contains(&Key::ForgetHub) && rows.contains(&Key::LeaveHub));
+}
+
+#[cfg(test)]
+#[test]
+fn continuing_without_a_hub_leaves_only_the_way_back() {
+    let keys = |hub: &HubNote, skipped: bool| -> Vec<Key> {
+        devices_groups(hub, skipped)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .map(|row| row.key)
+            .collect()
+    };
+    let mut note = HubNote::default();
+    assert!(keys(&note, false).contains(&Key::ContinueLocal));
+    assert_eq!(keys(&note, true), [Key::ConnectHub]);
+    note.hub = Some("Joined".into());
+    assert!(!keys(&note, true).contains(&Key::ConnectHub));
+    assert!(Settings::parse(r#"{"hub_skipped": true}"#).hub_skipped);
+    assert!(!Settings::default().hub_skipped);
 }
 
 static HUB_NOTE: std::sync::Mutex<Option<HubNote>> = std::sync::Mutex::new(None);
@@ -969,9 +989,21 @@ pub fn hub_note() -> HubNote {
         .unwrap_or_default()
 }
 
-/// The Devices page: joining a hub, or the hub this computer is with, a code for a new device, and the devices.
-fn devices_groups(note: &HubNote) -> Vec<Group> {
+/// The Devices page: joining a hub (or, `skipped` with "Continue without a Hub", only a way back to it), or the hub
+/// this computer is with, a code for a new device, and the devices.
+fn devices_groups(note: &HubNote, skipped: bool) -> Vec<Group> {
     let Some(hub) = &note.hub else {
+        if skipped && !note.busy {
+            return vec![Group {
+                title: "Hub",
+                rows: vec![Row {
+                    key: Key::ConnectHub,
+                    title: "Not connected to a Hub",
+                    subtitle: "Local tools only. Connect to sync your devices",
+                    control: Control::Button("Connect"),
+                }],
+            }];
+        }
         let mut rows = Vec::new();
         if note.stale {
             rows.push(Row {
@@ -1772,7 +1804,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
         }
         Section::Usage => usage_groups(settings, &crate::usage::found_here()),
         Section::Assistant => assistant(settings),
-        Section::Devices => devices_groups(&hub_note()),
+        Section::Devices => devices_groups(&hub_note(), settings.hub_skipped),
         Section::About => about(settings),
     }
 }
@@ -2121,6 +2153,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::BugReport
         | Key::Join
         | Key::ContinueLocal
+        | Key::ConnectHub
         | Key::HubState
         | Key::HubMailStatus
         | Key::Invite

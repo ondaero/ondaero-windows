@@ -198,6 +198,9 @@ pub struct Settings {
     /// Said once, the first time a focus session started with Windows' own Do not disturb off: other apps' banners
     /// still show, and where Windows' own is turned on (never said again).
     pub focus_dnd_hinted: bool,
+    /// "Continue without a Hub" chosen on the Devices page: it then offers only a way back to joining, not the
+    /// whole form, until "Connect" is pressed there.
+    pub hub_skipped: bool,
     /// Notifications left to Windows' own banners: no alert in the island (GNOME's `gnome-banners`).
     pub windows_banners: bool,
     /// The Notifications page taller, by up to three more cards, within the display's top half (GNOME's
@@ -317,6 +320,7 @@ impl Default for Settings {
             chimes: true,
             focus_dnd: true,
             focus_dnd_hinted: false,
+            hub_skipped: false,
             windows_banners: false,
             tall_notifications: true,
             tall_notifications_fit: true,

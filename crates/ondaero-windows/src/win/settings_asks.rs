@@ -35,7 +35,23 @@ pub(super) fn press(key: Key) {
         }
         Key::Join => join(),
         Key::ContinueLocal if !panel::hub_note().busy => {
-            with_app(App::close_main);
+            // Kept, so the form doesn't come back each time; Settings > Devices offers the way back.
+            with_app(|app| {
+                app.adopt(crate::settings::Settings {
+                    hub_skipped: true,
+                    ..app.settings.clone()
+                });
+                app.close_main();
+            });
+        }
+        Key::ConnectHub => {
+            with_app(|app| {
+                app.adopt(crate::settings::Settings {
+                    hub_skipped: false,
+                    ..app.settings.clone()
+                });
+                app.draw_settings();
+            });
         }
         Key::Invite => invite(),
         Key::HubDevice(place) => {
