@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/ondaero-windows"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ondaero/ondaero-windows"
+publish = false
+
+[workspace.dependencies]
+# The code and pictures Ondaero on Windows and on Linux share (https://github.com/ondaero/ondaero-core).
+ondaero-core = { git = "https://github.com/ondaero/ondaero-core" }
+ondaero-assistant = { git = "https://github.com/ondaero/ondaero-core" }
+httparse = "1"
+md5 = "0.8"
+qrcode = { version = "0.15", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subtle = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
