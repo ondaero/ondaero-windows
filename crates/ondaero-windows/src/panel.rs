@@ -876,6 +876,8 @@ pub struct HubNote {
     pub role: String,
     pub online: bool,
     pub email_invites: bool,
+    /// Device owner role reported by the current authenticated Hub connection.
+    pub mail_admin: bool,
     /// Typed on the page.
     pub code: String,
     pub address: String,
@@ -905,6 +907,8 @@ fn smtp_setup_status_is_owner_only_and_noninteractive() {
     };
     assert!(row(&hub).is_none());
     hub.role = "owner".into();
+    assert!(row(&hub).is_none());
+    hub.mail_admin = true;
     let enabled = row(&hub).unwrap();
     assert_eq!(enabled.subtitle, "SMTP is enabled on the hub");
     assert!(matches!(enabled.control, Control::Note));
@@ -987,7 +991,7 @@ fn devices_groups(note: &HubNote) -> Vec<Group> {
             control: Control::Note,
         }],
     }];
-    if owner {
+    if note.mail_admin {
         groups.push(Group {
             title: "Self-hosted mail",
             rows: vec![Row {

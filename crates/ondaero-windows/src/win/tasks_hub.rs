@@ -82,7 +82,11 @@ impl App {
         if matches!(message["t"].as_str(), Some("welcome" | "offline")) {
             let ready =
                 message["t"] == "welcome" && message["team_capabilities"]["invite_email"] == true;
-            if crate::panel::note_hub(|note| note.email_invites = ready) {
+            let admin = message["t"] == "welcome" && message["you"]["role"] == "owner";
+            if crate::panel::note_hub(|note| {
+                note.email_invites = ready;
+                note.mail_admin = admin;
+            }) {
                 self.draw_settings();
             }
         }
