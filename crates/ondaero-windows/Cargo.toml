@@ -22,6 +22,8 @@ httparse.workspace = true
 md5.workspace = true
 qrcode.workspace = true
 subtle.workspace = true
+ring.workspace = true
+rustls.workspace = true
 
 # Everything that draws or talks to Windows; on Linux only the parts that are sums are built (and tested).
 [target.'cfg(windows)'.dependencies]

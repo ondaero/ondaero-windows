@@ -35,6 +35,16 @@ pub fn question(key: Key) -> Option<Question> {
             "Back to how Ondaero came, the Timer\u{2019}s lengths too; your data stays",
             "Reset",
         ),
+        Key::HubDevice(_) => (
+            "Remove this device?",
+            "It stops syncing at once; to come back it needs a new code",
+            "Remove",
+        ),
+        Key::LeaveHub => (
+            "Leave this hub?",
+            "This computer stops syncing with your other devices",
+            "Leave",
+        ),
         _ => return None,
     };
     Some(Question {

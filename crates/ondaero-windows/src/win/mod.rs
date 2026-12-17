@@ -20,37 +20,39 @@ mod decision;
 mod desk;
 mod devices;
 pub(crate) mod dongles;
-mod ru;
-mod gcal;
-mod phonecall;
-mod sync;
-mod remote;
-mod mixer;
 mod field;
 mod focus;
 mod fullscreen;
+mod gcal;
 mod glass;
 mod graphics;
 mod http;
 mod icons;
 mod identity;
 mod island;
+mod joining;
 mod lyrics;
 mod media;
+mod mixer;
 mod notifications;
 mod osd;
 mod pages;
 mod paint;
 mod paths;
+mod phonecall;
 mod privacy;
 mod reminders;
+mod remote;
 mod report;
+mod ru;
+mod secret;
 mod selection;
 mod settings_asks;
 mod settings_window;
 mod shelf;
 mod shortcuts;
 mod space;
+mod sync;
 mod text;
 mod theme;
 mod toasts;
@@ -1206,7 +1208,10 @@ impl App {
                         .iter()
                         .find(|a| a.key == key)
                         .map_or(0.0, |a| if a.muted { 0.0 } else { a.level });
-                    audio::set_app_level(&key, (level + if delta > 0 { 0.05 } else { -0.05 }).clamp(0.0, 1.0));
+                    audio::set_app_level(
+                        &key,
+                        (level + if delta > 0 { 0.05 } else { -0.05 }).clamp(0.0, 1.0),
+                    );
                     self.audio_read();
                     let _ = self.island.draw(&self.graphics);
                     return done;
@@ -1975,7 +1980,9 @@ impl App {
         let there = self.remote_playing();
         let (playing, shown) = match (here, there) {
             (Some(here), _) if here.playing => (Some(here), None),
-            (here, Some((device, there))) if there.playing || here.is_none() => (Some(there), Some(device)),
+            (here, Some((device, there))) if there.playing || here.is_none() => {
+                (Some(there), Some(device))
+            }
             (here, _) => (here, None),
         };
         self.sync.shown = shown;
@@ -2686,6 +2693,14 @@ impl App {
                 let (x, y) = point(lparam);
                 let asked = window.click(x, y, &self.settings, tray::starts_with_windows());
                 (done, self.settings_asked(asked))
+            }
+            // A letter for the field being typed in (the Devices page's code or address).
+            WM_CHAR if window.typing() => {
+                if let Some(c) = char::from_u32(wparam.0 as u32) {
+                    window.typed(c);
+                }
+                self.draw_settings();
+                (done, None)
             }
             // Alt held, a key comes as a system key: while a shortcut is set, it is one of its keys.
             WM_SYSKEYDOWN if window.recording.is_none() => (None, None),

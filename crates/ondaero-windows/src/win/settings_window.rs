@@ -297,6 +297,7 @@ fn section_icon(section: Section) -> (&'static str, &'static str) {
         Section::Alerts => ("isle-nav-alerts", "isle-bell"),
         Section::Usage => ("isle-nav-usage", "isle-gauge"),
         Section::Assistant => ("isle-nav-assistant", "isle-sparkle-symbolic"),
+        Section::Devices => ("isle-nav-devices", "isle-laptop-symbolic"),
         Section::About => ("isle-nav-about", "isle-info-symbolic"),
     }
 }
@@ -367,6 +368,12 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::AboutAi(_) => symbolic("isle-info-symbolic"),
         Key::Update => symbolic("isle-update-symbolic"),
         Key::BugReport => symbolic("isle-text"),
+        Key::JoinCode | Key::InviteCode => symbolic("isle-link"),
+        Key::JoinAddress | Key::HubState => symbolic("isle-wifi-symbolic"),
+        Key::Join | Key::Invite => symbolic("isle-plus-symbolic"),
+        Key::InviteQr => symbolic("isle-smartphone-symbolic"),
+        Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
+        Key::LeaveHub => symbolic("isle-trash"),
         Key::VoiceAssistant | Key::VoiceProvider | Key::VoiceModel => {
             symbolic("isle-sparkle-symbolic")
         }
@@ -403,9 +410,20 @@ const KEYCAP_GAP: f64 = 4.0;
 const ROW_ICON: f64 = 18.0;
 const ROW_ICON_GAP: f64 = 14.0;
 
+/// A field's width (the Devices page's code and address).
+const FIELD_WIDTH: f64 = 200.0;
+/// A QR code's module, and the white margin around it that scanners need.
+const QR_MODULE: f64 = 4.0;
+const QR_QUIET: f64 = 4.0;
+
+fn qr_side(modules: usize) -> f64 {
+    (modules as f64 + 2.0 * QR_QUIET) * QR_MODULE
+}
+
 /// How tall `row` is in a page `width` pixels wide at scale `s`: a picker's as tall as its tiles need.
 fn row_height(row: &panel::Row, width: f64, s: f64) -> f64 {
     match row.control {
+        Control::Qr(modules) => (qr_side(modules) + 24.0).max(ROW) * s,
         Control::Picker(names, tiles) => {
             let (tile, gap) = tile_size(tiles);
             let room = width - (2.0 * ROW_PADDING + ROW_ICON + ROW_ICON_GAP) * s;
@@ -842,9 +860,13 @@ impl SettingsWindow {
                         &sub_font,
                         icons,
                         (self.recording == Some(row.key)).then(|| {
-                            self.record_hint.unwrap_or(
-                                "Press the new keys \u{2022} Esc cancels \u{2022} Backspace clears",
-                            )
+                            if matches!(row.control, Control::Field(_)) {
+                                "Type, or Ctrl+V to paste \u{2022} Enter when done"
+                            } else {
+                                self.record_hint.unwrap_or(
+                                    "Press the new keys \u{2022} Esc cancels \u{2022} Backspace clears",
+                                )
+                            }
                         }),
                     );
                     if let Control::Asking(action) = row.control {
@@ -1229,6 +1251,10 @@ impl SettingsWindow {
                         }
                         Asked::Nothing
                     }
+                    (Control::Field(_), _) => {
+                        self.recording = Some(key);
+                        Asked::Nothing
+                    }
                     // Buttons that only change a setting: done at once.
                     (Control::Button(_), _)
                         if matches!(key, Key::ResetPageOrder | Key::IgnoredApp(_)) =>
@@ -1257,6 +1283,11 @@ impl SettingsWindow {
         settings: &Settings,
         starts_with_windows: bool,
     ) -> Option<Asked> {
+        if let Some(key) = self.recording
+            && matches!(key, Key::JoinCode | Key::JoinAddress)
+        {
+            return Some(self.type_key(key, virtual_key));
+        }
         if let Some(key) = self.recording {
             return Some(self.record(key, virtual_key, settings));
         }
@@ -1478,6 +1509,78 @@ impl SettingsWindow {
             }
             _ => Asked::Nothing,
         }
+    }
+
+    /// A key pressed while a field is typed in: Backspace takes the last letter, Enter ends it (in the code's field,
+    /// joins), Esc ends it, Ctrl+V pastes; letters come as WM_CHAR (`typed`), in the keyboard's own layout.
+    fn type_key(&mut self, key: Key, virtual_key: u16) -> Asked {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_BACK, VK_CONTROL};
+        match virtual_key {
+            k if k == VK_BACK.0 => {
+                panel::note_hub(|note| {
+                    let text = if key == Key::JoinCode {
+                        &mut note.code
+                    } else {
+                        &mut note.address
+                    };
+                    text.pop();
+                });
+                Asked::Nothing
+            }
+            k if k == VK_RETURN.0 => {
+                self.recording = None;
+                Asked::Press(Key::Join)
+            }
+            k if k == VK_ESCAPE.0 || k == VK_TAB.0 => {
+                self.recording = None;
+                Asked::Nothing
+            }
+            0x56 if unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 => {
+                let pasted = super::selection::clipboard_text();
+                for c in pasted.chars() {
+                    self.typed(c);
+                }
+                Asked::Nothing
+            }
+            _ => Asked::Nothing,
+        }
+    }
+
+    /// Whether letters typed now go into a field (WM_CHAR is then taken).
+    pub fn typing(&self) -> bool {
+        matches!(self.recording, Some(Key::JoinCode | Key::JoinAddress))
+    }
+
+    /// A letter typed into the field being typed in: the code takes letters and digits (and its dashes are its
+    /// own), the address what a host name or address has.
+    pub fn typed(&mut self, c: char) {
+        let Some(key) = self.recording else {
+            return;
+        };
+        panel::note_hub(|note| match key {
+            Key::JoinCode if c.is_ascii_alphanumeric() && note.code.len() < 16 => {
+                note.code.push(c.to_ascii_uppercase());
+                // Shown in groups of four, as the hub shows it.
+                let plain: String = note
+                    .code
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect();
+                note.code = plain
+                    .as_bytes()
+                    .chunks(4)
+                    .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
+                    .collect::<Vec<_>>()
+                    .join("-");
+            }
+            Key::JoinAddress
+                if (c.is_ascii_alphanumeric() || ".:-[]".contains(c))
+                    && note.address.len() < 80 =>
+            {
+                note.address.push(c);
+            }
+            _ => {}
+        });
     }
 
     /// A key pressed while a shortcut is being set (`recording`): with Ctrl, Alt or the Windows key it is the
@@ -2288,6 +2391,8 @@ fn draw_row(
         Control::Slider(..) => SLIDER_WIDTH + 100.0,
         Control::Button(_) => BUTTON.0 + 24.0,
         Control::Recorder => 190.0,
+        Control::Field(_) => FIELD_WIDTH + 24.0,
+        Control::Qr(modules) => qr_side(modules) + 24.0,
         Control::Picker(..) | Control::Note => 0.0,
         Control::Asking(_) => ANSWERS_ROOM,
     } * s;
@@ -2541,6 +2646,70 @@ fn draw_row(
                     middle - high.height / 2.0,
                     ui.secondary,
                 );
+            }
+        }
+        (Control::Field(empty), Value::Text(text)) => {
+            let (w, h) = (FIELD_WIDTH * s, BUTTON.1 * s);
+            let (x, top) = (edge - w, middle - h / 2.0);
+            let editing = recording.is_some();
+            let _ = paint::pill(context, x, top, w, h, 4.0 * s, ui.control);
+            if editing {
+                let _ = paint::outline_pill(context, [x, top, w, h], 4.0 * s, ui.accent, 2.0 * s);
+            } else {
+                let _ = paint::outline_pill(context, [x, top, w, h], 4.0 * s, ui.stroke, s);
+            }
+            let shown = if editing {
+                format!("{text}|")
+            } else if text.is_empty() {
+                (*empty).to_owned()
+            } else {
+                text.clone()
+            };
+            let colour = if text.is_empty() && !editing {
+                ui.secondary
+            } else {
+                ui.text
+            };
+            if let Ok(label) = Text::fitted(graphics, &shown, row_font, 0.0, w - 20.0 * s) {
+                let _ = label.draw(context, x + 10.0 * s, middle - label.height / 2.0, colour);
+            }
+        }
+        (Control::Qr(modules), _) => {
+            let rows = panel::hub_note()
+                .invite
+                .map(|(_, rows, _)| rows)
+                .unwrap_or_default();
+            let side = qr_side(*modules) * s;
+            let (x, top) = (edge - side, middle - side / 2.0);
+            let white = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            };
+            let black = D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            };
+            let _ = paint::pill(context, x, top, side, side, 6.0 * s, white);
+            let module = QR_MODULE * s;
+            let (left, upper) = (x + QR_QUIET * module, top + QR_QUIET * module);
+            for (row, line) in rows.iter().enumerate() {
+                for (column, dark) in line.bytes().enumerate() {
+                    if dark == b'1' {
+                        let _ = paint::pill(
+                            context,
+                            left + column as f64 * module,
+                            upper + row as f64 * module,
+                            module + 0.5,
+                            module + 0.5,
+                            0.0,
+                            black,
+                        );
+                    }
+                }
             }
         }
         _ => {}

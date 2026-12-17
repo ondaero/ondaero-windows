@@ -33,6 +33,21 @@ pub(super) fn press(key: Key) {
         Key::Update => {
             with_app(App::settings_update);
         }
+        Key::Join => join(),
+        Key::Invite => invite(),
+        Key::HubDevice(place) => {
+            if let Some(device) = panel::hub_note().devices.get(place).cloned() {
+                off_hub(device.id, false);
+            }
+        }
+        Key::LeaveHub => {
+            let me = panel::hub_note()
+                .devices
+                .into_iter()
+                .find(|device| device.me)
+                .map(|device| device.id);
+            off_hub(me.unwrap_or_default(), true);
+        }
         Key::BugReport => {
             // Copied already: the button leads to where it is pasted.
             if panel::notes().report_copied {
@@ -52,6 +67,96 @@ pub(super) fn press(key: Key) {
         }
         _ => {}
     }
+}
+
+/// Joins the hub with the code typed (and the address, if one is), on a thread of its own; the page says how it goes.
+fn join() {
+    let note = panel::hub_note();
+    if note.busy {
+        return;
+    }
+    if crate::line::normal(&note.code).len() != 12 {
+        panel::note_hub(|note| note.joining = Some("Type the 12-letter code first".into()));
+        super::sync::refresh();
+        return;
+    }
+    let Some(dir) = super::sync::dir() else {
+        return;
+    };
+    panel::note_hub(|note| {
+        note.busy = true;
+        note.joining = Some("Looking for the hub\u{2026}".into());
+    });
+    super::sync::refresh();
+    let address = Some(note.address.trim().to_owned()).filter(|address| !address.is_empty());
+    let _ = std::thread::Builder::new()
+        .name("ondaero-join".into())
+        .spawn(move || {
+            let check = |number: &str| {
+                panel::note_hub(|note| {
+                    note.joining = Some(format!(
+                        "Waiting for a yes \u{2022} the other device must show {} {}",
+                        &number[..number.len().min(3)],
+                        &number[number.len().min(3)..]
+                    ));
+                });
+                super::sync::refresh();
+            };
+            let joined = super::joining::join(&dir, &note.code, address.as_deref(), &check);
+            panel::note_hub(|note| {
+                note.busy = false;
+                match &joined {
+                    Ok(_) => {
+                        note.joining = None;
+                        note.code.clear();
+                        note.address.clear();
+                    }
+                    Err(problem) => note.joining = Some(problem.words().into()),
+                }
+            });
+            super::sync::refresh();
+        });
+}
+
+/// A new code for a device to join with, and its QR code, shown on the page.
+fn invite() {
+    let Some(dir) = super::sync::dir() else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("ondaero-invite".into())
+        .spawn(move || {
+            let made = super::joining::invite(&dir, "owner");
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs());
+            panel::note_hub(|note| {
+                note.invite = made.map(|(code, link, seconds)| {
+                    (code, crate::share::qr_rows(&link), now + seconds)
+                });
+            });
+            super::sync::refresh();
+        });
+}
+
+/// A device taken off the hub; `leaving`, this computer itself, whose hub is forgotten here even if the hub is out
+/// of reach (it then still lists it, for an owner to remove).
+fn off_hub(id: String, leaving: bool) {
+    let Some(dir) = super::sync::dir() else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("ondaero-remove".into())
+        .spawn(move || {
+            if !id.is_empty() {
+                super::joining::remove(&dir, &id);
+            }
+            if leaving {
+                super::secret::forget(&dir);
+                crate::line::Hub::forget(&dir);
+            }
+            super::sync::refresh();
+        });
 }
 
 thread_local! {

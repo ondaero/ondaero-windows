@@ -16,16 +16,19 @@ pub enum Section {
     Alerts,
     Usage,
     Assistant,
+    /// This computer's hub and the devices with it (docs/protocol.md in ondaero-hub).
+    Devices,
     About,
 }
 
-pub const SECTIONS: [Section; 7] = [
+pub const SECTIONS: [Section; 8] = [
     Section::Island,
     Section::Pages,
     Section::Calendar,
     Section::Alerts,
     Section::Usage,
     Section::Assistant,
+    Section::Devices,
     Section::About,
 ];
 
@@ -38,6 +41,7 @@ impl Section {
             Self::Alerts => "Alerts",
             Self::Usage => "AI Usage",
             Self::Assistant => "Assistant",
+            Self::Devices => "Devices",
             Self::About => "About",
         }
     }
@@ -182,6 +186,18 @@ pub enum Key {
     /// copies are never kept, by its place there; and one of the programs open now onto it.
     ClearClipboard,
     IgnoredApp(usize),
+    /// The Devices page (`devices_groups`): the invite code typed, the hub's address typed (only if it is not
+    /// found), joining, the hub as it stands, a new code and its QR code, a device of the hub by its place in the
+    /// list, and leaving the hub.
+    JoinCode,
+    JoinAddress,
+    Join,
+    HubState,
+    Invite,
+    InviteCode,
+    InviteQr,
+    HubDevice(usize),
+    LeaveHub,
     AddIgnoredApp,
     /// Answering Claude Code, and Codex, from the island (`agent-alerts-claude`, `agent-alerts-codex`).
     AgentClaude,
@@ -820,6 +836,198 @@ fn about(settings: &Settings) -> Vec<Group> {
     ]
 }
 
+/// A device of the hub, as the Devices page lists it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HubDevice {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub role: String,
+    pub online: bool,
+    pub me: bool,
+}
+
+/// What the Devices page shows: the hub this computer is with (if any), what is typed to join one, how joining or
+/// inviting goes, and the devices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HubNote {
+    /// The hub's name, once this computer is with one (`hub.json`, pinned).
+    pub hub: Option<String>,
+    /// "owner" or "member".
+    pub role: String,
+    pub online: bool,
+    /// Typed on the page.
+    pub code: String,
+    pub address: String,
+    /// How joining goes, in words (the number to compare, a problem); none before.
+    pub joining: Option<String>,
+    pub busy: bool,
+    /// A code for a new device: shown, its link's QR code (rows of 0 and 1), and until when (seconds since 1970).
+    pub invite: Option<(String, Vec<String>, u64)>,
+    pub devices: Vec<HubDevice>,
+}
+
+static HUB_NOTE: std::sync::Mutex<Option<HubNote>> = std::sync::Mutex::new(None);
+
+/// Notes what the Devices page shows; whether anything changed.
+pub fn note_hub(change: impl FnOnce(&mut HubNote)) -> bool {
+    let mut note = HUB_NOTE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = note.clone().unwrap_or_default();
+    let mut next = before.clone();
+    change(&mut next);
+    let changed = next != before;
+    *note = Some(next);
+    changed
+}
+
+pub fn hub_note() -> HubNote {
+    HUB_NOTE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .unwrap_or_default()
+}
+
+/// The Devices page: joining a hub, or the hub this computer is with, a code for a new device, and the devices.
+fn devices_groups(note: &HubNote) -> Vec<Group> {
+    let Some(hub) = &note.hub else {
+        return vec![Group {
+            title: "Join your devices",
+            rows: vec![
+                Row {
+                    key: Key::JoinCode,
+                    title: "Invite code",
+                    subtitle: "Shown by a device already with your hub",
+                    control: Control::Field("ABCD-EFGH-JKLM"),
+                },
+                Row {
+                    key: Key::Join,
+                    title: if note.busy { "Joining\u{2026}" } else { "Join" },
+                    subtitle: kept(
+                        note.joining
+                            .as_deref()
+                            .unwrap_or("Looks for the hub on this network"),
+                    ),
+                    control: if note.busy {
+                        Control::Note
+                    } else {
+                        Control::Button("Join")
+                    },
+                },
+                Row {
+                    key: Key::JoinAddress,
+                    title: "Hub address (advanced)",
+                    subtitle: "Only if the hub is not found by itself",
+                    control: Control::Field("192.168.1.2"),
+                },
+            ],
+        }];
+    };
+    let owner = note.role == "owner";
+    let mut groups = vec![Group {
+        title: "Your hub",
+        rows: vec![Row {
+            key: Key::HubState,
+            title: kept(hub),
+            subtitle: match (note.online, owner) {
+                (true, true) => "Connected \u{2022} you can add and remove devices",
+                (true, false) => "Connected \u{2022} as a guest device",
+                (false, _) => "Not reached right now \u{2022} trying again",
+            },
+            control: Control::Note,
+        }],
+    }];
+    if owner {
+        let mut rows = vec![Row {
+            key: Key::Invite,
+            title: "Add a device",
+            subtitle: if note.invite.is_some() {
+                "A new code replaces this one"
+            } else {
+                "Shows a code to scan or type on the new device"
+            },
+            control: Control::Button(if note.invite.is_some() {
+                "New code"
+            } else {
+                "Show code"
+            }),
+        }];
+        if let Some((code, qr, _)) = &note.invite {
+            rows.push(Row {
+                key: Key::InviteCode,
+                title: kept(code),
+                subtitle: "Valid 10 minutes, for one device; you confirm it here",
+                control: Control::Note,
+            });
+            if !qr.is_empty() {
+                rows.push(Row {
+                    key: Key::InviteQr,
+                    title: "Or scan it",
+                    subtitle: "With the Ondaero app on the phone",
+                    control: Control::Qr(qr.len()),
+                });
+            }
+        }
+        groups.push(Group {
+            title: "Add a device",
+            rows,
+        });
+    }
+    let mut rows: Vec<Row> = note
+        .devices
+        .iter()
+        .enumerate()
+        .map(|(place, device)| Row {
+            key: Key::HubDevice(place),
+            title: kept(&device.name),
+            subtitle: kept(&format!(
+                "{}{} \u{2022} {}",
+                device_kind(&device.kind),
+                if device.role == "owner" {
+                    ""
+                } else {
+                    " \u{2022} guest"
+                },
+                if device.me {
+                    "this computer"
+                } else if device.online {
+                    "online"
+                } else {
+                    "offline"
+                }
+            )),
+            control: if owner && !device.me {
+                Control::Button("Remove\u{2026}")
+            } else {
+                Control::Note
+            },
+        })
+        .collect();
+    rows.push(Row {
+        key: Key::LeaveHub,
+        title: "Leave this hub",
+        subtitle: "This computer stops syncing; join again with a new code",
+        control: Control::Button("Leave\u{2026}"),
+    });
+    groups.push(Group {
+        title: "Devices",
+        rows,
+    });
+    groups
+}
+
+fn device_kind(kind: &str) -> &'static str {
+    match kind {
+        "phone" | "android" => "Phone",
+        "tablet" => "Tablet",
+        "windows" => "Windows",
+        "linux" | "gnome" | "laptop" => "Linux",
+        _ => "Device",
+    }
+}
+
 /// What the top bar's row says of its shade (prefs.js's `topBarRow`).
 fn top_bar_words(level: u8) -> &'static str {
     match level {
@@ -904,6 +1112,10 @@ pub enum Control {
     /// A shortcut, set by pressing it (prefs.js's `shortcutRow`): clicked, the next keys pressed are it; Esc
     /// leaves it as it was, Backspace clears it.
     Recorder,
+    /// A line of text typed in (clicked, the keys type; Enter or Esc ends it), with these words while empty.
+    Field(&'static str),
+    /// A QR code of this many modules a side (the Devices page's invite), drawn at the row's end.
+    Qr(usize),
 }
 
 /// What a picker's tiles show: the island in each look, shape or size, or the assistant in each shape or colour.
@@ -943,6 +1155,8 @@ pub enum Value {
     Level(u8),
     /// A shortcut as Isle writes it ("Ctrl+Alt+M"); empty for none.
     Shortcut(String),
+    /// What is typed in a field.
+    Text(String),
 }
 
 /// The groups of `section`, as they are with `settings` (glass's tint only while the island is glass).
@@ -1218,8 +1432,8 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 })
                 // Each titled as its Tabs row (its icon too: `win/settings_window.rs`), in Isle's own order.
                 .chain(page_rows().into_iter().filter_map(|row| {
-                    let name =
-                        tab_name(row.key).filter(|name| !["home", "shelf", "mixer"].contains(name))?;
+                    let name = tab_name(row.key)
+                        .filter(|name| !["home", "shelf", "mixer"].contains(name))?;
                     Some(Row {
                         key: Key::HomeCard(name),
                         title: row.title,
@@ -1438,6 +1652,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
         }
         Section::Usage => usage_groups(settings, &crate::usage::found_here()),
         Section::Assistant => assistant(settings),
+        Section::Devices => devices_groups(&hub_note()),
         Section::About => about(settings),
     }
 }
@@ -1778,7 +1993,16 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::AboutAi(_)
         | Key::HomeCardsNote
         | Key::Update
-        | Key::BugReport => Value::On(false),
+        | Key::BugReport
+        | Key::Join
+        | Key::HubState
+        | Key::Invite
+        | Key::InviteCode
+        | Key::InviteQr
+        | Key::HubDevice(_)
+        | Key::LeaveHub => Value::On(false),
+        Key::JoinCode => Value::Text(hub_note().code),
+        Key::JoinAddress => Value::Text(hub_note().address),
         Key::AlertPower => Value::On(settings.alert_power),
         Key::AlertBluetooth => Value::On(settings.alert_bluetooth),
         Key::AlertBluetoothBattery => Value::On(settings.alert_bluetooth_battery),
@@ -2243,7 +2467,12 @@ mod tests {
                         Control::Slider(..) => {
                             vec![Value::Level(0), Value::Level(55), Value::Level(100)]
                         }
-                        Control::Button(_) | Control::Note | Control::Asking(_) => vec![],
+                        // A field's words and a QR code are the Devices page's, not settings.
+                        Control::Button(_)
+                        | Control::Note
+                        | Control::Asking(_)
+                        | Control::Field(_)
+                        | Control::Qr(_) => vec![],
                         Control::Recorder => vec![
                             Value::Shortcut("Win+Ctrl+F7".into()),
                             Value::Shortcut(String::new()),
@@ -2800,6 +3029,8 @@ mod tests {
                 Control::Button(_) => 134.0,
                 Control::Asking(_) => 240.0,
                 Control::Choice(_) => return 61,
+                Control::Field(_) => 224.0,
+                Control::Qr(_) => 172.0,
                 Control::Picker(..) | Control::Note => 0.0,
             };
             ((530.0 - room) / 5.5) as usize

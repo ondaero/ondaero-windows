@@ -5,13 +5,15 @@
 //! phone's message, typed on the island's reply page.
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::line::{self, Pin};
+
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
-    VK_LEFT, VK_RIGHT,
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
+    VIRTUAL_KEY, VK_LEFT, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -19,11 +21,20 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 /// A web link opened in the default browser (only http and https: nothing else is run).
 pub fn open(url: &str) {
-    if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(char::is_whitespace) {
+    if !(url.starts_with("https://") || url.starts_with("http://"))
+        || url.chars().any(char::is_whitespace)
+    {
         return;
     }
     unsafe {
-        let _ = ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(url),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
     }
 }
 
@@ -39,13 +50,21 @@ pub fn key(which: &str) {
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: key,
-                dwFlags: KEYEVENTF_EXTENDEDKEY | if up { KEYEVENTF_KEYUP } else { Default::default() },
+                dwFlags: KEYEVENTF_EXTENDEDKEY
+                    | if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
                 ..Default::default()
             },
         },
     };
     unsafe {
-        SendInput(&[press(key, false), press(key, true)], std::mem::size_of::<INPUT>() as i32);
+        SendInput(
+            &[press(key, false), press(key, true)],
+            std::mem::size_of::<INPUT>() as i32,
+        );
     }
 }
 
@@ -58,7 +77,8 @@ pub fn power(action: &str) {
         "shutdown" => {
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("shutdown.exe")
-                .args(["/s", "/t", "0"])
+                // A minute to save work; `shutdown /a` (or the phone) can still stop it.
+                .args(["/s", "/t", "60"])
                 .creation_flags(0x0800_0000)
                 .spawn();
         }
@@ -70,10 +90,20 @@ pub fn power(action: &str) {
 pub fn safe_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || "\\/:*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let cleaned = cleaned.trim().trim_matches('.').to_owned();
-    if cleaned.is_empty() { "file".to_owned() } else { cleaned.chars().take(120).collect() }
+    if cleaned.is_empty() {
+        "file".to_owned()
+    } else {
+        cleaned.chars().take(120).collect()
+    }
 }
 
 /// `name` in `folder`, numbered if one of that name is there already: "photo.jpg", "photo (2).jpg".
@@ -92,17 +122,32 @@ pub fn free_path(folder: &Path, name: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
-/// The file `id` fetched from the server at `address` (with this computer's token) into Downloads; where it went.
-pub fn download(address: &str, token: &str, id: &str, name: &str) -> Option<PathBuf> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+/// The file `id` fetched from the hub at `host` (with this computer's token) into Downloads; where it went. Marked as
+/// come from another computer, as a browser marks its downloads, so Windows asks before running it.
+pub fn download(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    id: &str,
+    name: &str,
+) -> Option<PathBuf> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return None;
     }
     let folder = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Downloads");
-    let at = address.to_socket_addrs().ok()?.next()?;
-    let mut stream = TcpStream::connect_timeout(&at, Duration::from_secs(5)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(60))).ok()?;
+    let mut stream = line::open(host, port, pin, Duration::from_secs(5)).ok()?;
+    stream
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .ok()?;
     let request = format!(
-        "GET /v1/files/{id} HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\r\n"
+        "GET /v1/files/{id} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
+        line::authority(host, port)
     );
     stream.write_all(request.as_bytes()).ok()?;
     // The headers, read up to their end; then the body, straight into the file.
@@ -117,47 +162,109 @@ pub fn download(address: &str, token: &str, id: &str, name: &str) -> Option<Path
     if !head.starts_with(b"HTTP/1.1 200") && !head.starts_with(b"HTTP/1.0 200") {
         return None;
     }
+    let length: Option<u64> = String::from_utf8_lossy(&head).lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse().ok())?
+    });
     let path = free_path(&folder, &safe_name(name));
     let mut file = std::fs::File::create(&path).ok()?;
-    if std::io::copy(&mut stream, &mut file).is_err() {
-        drop(file);
+    let copied = match length {
+        Some(length) => std::io::copy(&mut (&mut stream).take(length), &mut file)
+            .ok()
+            .filter(|&n| n == length),
+        // No length: up to the end (the hub's TLS may end without its goodbye).
+        None => {
+            let mut total = 0u64;
+            let mut chunk = vec![0u8; 64 * 1024];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break Some(total),
+                    Ok(read) => {
+                        if file.write_all(&chunk[..read]).is_err() {
+                            break None;
+                        }
+                        total += read as u64;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        break Some(total);
+                    }
+                    Err(_) => break None,
+                }
+            }
+        }
+    };
+    drop(file);
+    if copied.is_none() {
         let _ = std::fs::remove_file(&path);
         return None;
     }
+    mark_of_the_web(&path);
     Some(path)
 }
 
-/// `path` put on the server at `address` (`POST /v1/files`, with this computer's token): its id there, name and size.
-pub fn upload(address: &str, token: &str, path: &Path) -> Option<(String, String, u64)> {
+/// The Zone.Identifier stream Windows reads to warn before running what came from elsewhere (zone 3, the internet's).
+fn mark_of_the_web(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    let _ = std::fs::write(PathBuf::from(stream), "[ZoneTransfer]\r\nZoneId=3\r\n");
+}
+
+/// `path` put on the hub at `host` (`POST /v1/files`, with this computer's token): its id there, name and size.
+pub fn upload(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    path: &Path,
+) -> Option<(String, String, u64)> {
     let mut file = std::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     let name = path.file_name()?.to_string_lossy().into_owned();
-    let at = address.to_socket_addrs().ok()?.next()?;
-    let mut stream = TcpStream::connect_timeout(&at, Duration::from_secs(5)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(120))).ok()?;
-    stream.set_write_timeout(Some(Duration::from_secs(120))).ok()?;
+    let mut stream = line::open(host, port, pin, Duration::from_secs(5)).ok()?;
+    stream
+        .sock
+        .set_read_timeout(Some(Duration::from_secs(120)))
+        .ok()?;
+    stream
+        .sock
+        .set_write_timeout(Some(Duration::from_secs(120)))
+        .ok()?;
     let request = format!(
-        "POST /v1/files?name={} HTTP/1.0\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\
-         Content-Type: application/octet-stream\r\nContent-Length: {size}\r\n\r\n",
-        query_escaped(&name)
+        "POST /v1/files?name={} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Type: application/octet-stream\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n",
+        query_escaped(&name),
+        line::authority(host, port)
     );
     stream.write_all(request.as_bytes()).ok()?;
     std::io::copy(&mut file, &mut stream).ok()?;
+    stream.flush().ok()?;
     let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).ok()?;
+    match stream.read_to_end(&mut answer) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof && !answer.is_empty() => {}
+        Err(_) => return None,
+    }
     let answer = String::from_utf8_lossy(&answer);
     if !answer.starts_with("HTTP/1.1 200") && !answer.starts_with("HTTP/1.0 200") {
         return None;
     }
     let body: serde_json::Value = serde_json::from_str(answer.split("\r\n\r\n").nth(1)?).ok()?;
-    Some((body["id"].as_str()?.to_owned(), body["name"].as_str().unwrap_or(&name).to_owned(), size))
+    Some((
+        body["id"].as_str()?.to_owned(),
+        body["name"].as_str().unwrap_or(&name).to_owned(),
+        size,
+    ))
 }
 
 /// `text` safe in a URL's query: letters, digits and `-_.~` as they are, every other byte as %XX.
 fn query_escaped(text: &str) -> String {
     text.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(b).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(b).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
@@ -169,8 +276,17 @@ impl super::App {
     /// «Ответить» on a phone's message: the island opens on the reply page, the field typed in at once.
     pub(super) fn reply_open(&mut self, key: String, who: String, said: String) {
         use super::pages::reply::Message;
-        let who = if who.is_empty() { "Телефон".to_owned() } else { who };
-        let same = self.island.reply.to.as_ref().is_some_and(|to| to.key == key);
+        let who = if who.is_empty() {
+            "Телефон".to_owned()
+        } else {
+            who
+        };
+        let same = self
+            .island
+            .reply
+            .to
+            .as_ref()
+            .is_some_and(|to| to.key == key);
         if !same {
             self.island.reply.field.edit.clear();
         }
@@ -214,8 +330,10 @@ impl super::App {
         if words.is_empty() {
             return false;
         }
-        super::sync::send(&serde_json::json!({"t": "command", "to": "phones", "name": "reply",
-            "args": {"key": to.key, "text": words}}));
+        super::sync::send(
+            &serde_json::json!({"t": "command", "to": "phones", "name": "reply",
+            "args": {"key": to.key, "text": words}}),
+        );
         self.reply_close();
         true
     }
@@ -225,7 +343,8 @@ impl super::App {
         self.island.reply.to = None;
         self.island.reply.field.edit.clear();
         self.stop_typing(true);
-        self.island.go(&self.graphics, crate::layout::State::Closed, &self.settings);
+        self.island
+            .go(&self.graphics, crate::layout::State::Closed, &self.settings);
         self.follow_ticks();
     }
 }
@@ -256,4 +375,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
-

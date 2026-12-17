@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Isle Sync (docs/sync-protocol.md) on Windows: one WebSocket to the server on the home server (`hub.txt`), over
-//! which the timer and the to-do list are shared with the other devices, the song playing here is told and theirs
-//! shown when nothing plays here, and the phone's remote is obeyed (music, volume, lock). The phone's notifications,
-//! calls and battery still come by the first hub's line (win/dongles.rs).
+//! Ondaero Hub (docs/protocol.md in ondaero-hub) on Windows: one WebSocket over TLS to the hub this computer joined
+//! (`hub.json`, its certificate pinned: src/line.rs), over which the timer and the to-do list are shared with the
+//! other devices, the song playing here is told and theirs shown when nothing plays here, and the phone's remote is
+//! obeyed (music, volume, lock). Moving from the first version, `hub.txt`'s hosts are reached over TLS and the
+//! certificate the hub names on the first line this computer's own token opens is pinned from then on.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -19,6 +19,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use super::App;
+use super::secret;
+use crate::line::{self, Hub, Line, Pin};
 use crate::sync::{self as sums, Known, Remote};
 
 /// Something came from the server.
@@ -30,6 +32,11 @@ static OUTBOX: Mutex<Option<Sender<String>>> = Mutex::new(None);
 /// Isle's folder and the island's window, for the threads that fetch a file and say when it is saved.
 static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 static WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Where this computer keeps what it knows of the hub, once the line started.
+pub(super) fn dir() -> Option<std::path::PathBuf> {
+    DIR.get().cloned()
+}
 
 /// What the island knows of the other devices.
 #[derive(Default)]
@@ -55,6 +62,10 @@ pub struct Service {
     loud_focus: bool,
     /// The devices a file can go to (the server's own, not the old hub's): name, kind, online, by id.
     pub peers: BTreeMap<String, (String, String, bool)>,
+    /// Each device's role at the hub ("owner" or "member"), by id.
+    pub roles: BTreeMap<String, String>,
+    /// Commands already run, by id, the newest last: one delivered twice runs once.
+    done: std::collections::VecDeque<String>,
 }
 
 impl Service {
@@ -79,6 +90,11 @@ impl Service {
     pub fn online(&self) -> bool {
         !self.me.is_empty()
     }
+}
+
+/// The Devices page drawn anew from what is known (from a thread that joined, invited or removed).
+pub(super) fn refresh() {
+    tell_island(json!({"t": "devices"}));
 }
 
 /// A message for the island from a thread of its own (a file saved).
@@ -108,15 +124,20 @@ fn now_ms() -> i64 {
 }
 
 fn random() -> u128 {
-    use std::hash::{BuildHasher, Hasher};
-    let part = || {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u128(Instant::now().elapsed().as_nanos() ^ u128::from(std::process::id()));
-        hasher.write_i64(now_ms());
-        hasher.finish()
-    };
-    u128::from(part()) << 64 | u128::from(part())
+    let mut bytes = [0u8; 16];
+    // The system's own random source (as ring takes it), not a hash of the time.
+    if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).is_err() {
+        bytes = (now_ms() as u128 ^ u128::from(std::process::id()) << 64).to_be_bytes();
+    }
+    u128::from_be_bytes(bytes)
 }
+
+/// The commands this computer runs for the other devices (told to the hub: others are never sent here).
+pub(super) const ACCEPTS: [&str; 9] = [
+    "media", "volume", "lock", "open", "clip", "file", "key", "power", "mixer",
+];
+/// Commands that hand this computer something or act on it: only from the person's own devices (owners).
+const OWNERS_ONLY: [&str; 5] = ["open", "clip", "file", "key", "power"];
 
 // The line
 
@@ -129,65 +150,55 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
             let _ = PostMessageW(Some(HWND(window as *mut _)), MESSAGE, WPARAM(0), LPARAM(0));
         }
     };
-    let token_file = dir.join("sync-token.txt");
+    let mut failures = 0u32;
     loop {
-        let addresses = addresses(&dir.join("hub.txt"));
-        if addresses.is_empty() {
-            thread::sleep(Duration::from_secs(30));
+        tell(json!({"t": "devices"}));
+        let Some(mut hub) = Hub::load(dir) else {
+            // Nothing to reach until this computer joins (the Devices page writes hub.json).
+            thread::sleep(Duration::from_secs(2));
             continue;
-        }
-        let mut token = std::fs::read_to_string(&token_file)
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        if token.is_empty() {
-            token = addresses
-                .iter()
-                .find_map(|address| register(address, dir))
-                .unwrap_or_default();
+        };
+        let mut token = secret::token(dir);
+        let mut up = false;
+        for host in hub.hosts.clone() {
+            let pin = hub.pin();
             if token.is_empty() {
-                thread::sleep(Duration::from_secs(60));
-                continue;
+                // Only while moving from the first version: its setup token, over TLS.
+                match register(&host, hub.port, &pin, dir) {
+                    Some(own) => {
+                        secret::keep(dir, &own);
+                        token = own;
+                    }
+                    None => continue,
+                }
             }
-            let _ = std::fs::write(&token_file, &token);
-        }
-        for address in &addresses {
-            match session(address, &token, outbox, &tell) {
+            match session(&host, &mut hub, &pin, &token, dir, outbox, &tell) {
                 Ended::Refused => {
-                    // The server no longer knows this computer: it joins again.
-                    let _ = std::fs::remove_file(&token_file);
+                    // The hub no longer knows this computer: it was removed there (or left). One the first version
+                    // set up registers again with its setup token; a joined one joins again with a new code.
+                    secret::forget(dir);
+                    if hub.pinned() {
+                        Hub::forget(dir);
+                    }
+                    tell(json!({"t": "removed"}));
                     break;
                 }
-                Ended::Dropped => tell(json!({"t": "offline"})),
+                Ended::Dropped => {
+                    up = true;
+                    tell(json!({"t": "offline"}));
+                    break;
+                }
                 Ended::Unreached => {}
             }
         }
-        thread::sleep(Duration::from_secs(5));
+        // Soon again after a line that was up; else 2, 4, 8… seconds, up to a minute.
+        failures = if up { 0 } else { (failures + 1).min(6) };
+        thread::sleep(Duration::from_secs((1u64 << failures).min(60)));
     }
 }
 
-/// The server's addresses (`hub.txt`, "http://host:port" a line each), as "host:port".
-fn addresses(file: &Path) -> Vec<String> {
-    std::fs::read_to_string(file)
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            let line = line.trim_start_matches("http://").trim_end_matches('/');
-            line.split('/').next().unwrap_or(line).to_owned()
-        })
-        .collect()
-}
-
-fn connect(address: &str) -> Option<TcpStream> {
-    let at = address.to_socket_addrs().ok()?.next()?;
-    TcpStream::connect_timeout(&at, Duration::from_secs(3)).ok()
-}
-
-/// This computer made a device of the server with its setup token (Isle's phone token, the first hub's); its own
-/// token.
-fn register(address: &str, dir: &Path) -> Option<String> {
+/// This computer made a device of the hub with the first version's setup token (Isle's phone token); its own token.
+fn register(host: &str, port: u16, pin: &std::sync::Arc<Pin>, dir: &Path) -> Option<String> {
     let setup = std::fs::read_to_string(dir.join("phone-token.txt"))
         .ok()?
         .trim()
@@ -196,25 +207,19 @@ fn register(address: &str, dir: &Path) -> Option<String> {
         return None;
     }
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows".into());
-    let body = json!({"name": name, "kind": "windows"}).to_string();
-    let mut stream = connect(address)?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .ok()?;
-    let request = format!(
-        "POST /v1/register HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {setup}\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    stream.write_all(request.as_bytes()).ok()?;
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).ok()?;
-    if !answer.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    let (_, body) = answer.split_once("\r\n\r\n")?;
-    let body: Value = serde_json::from_str(body.trim()).ok()?;
-    Some(body.get("token")?.as_str()?.to_owned())
+    let body = json!({"name": name, "kind": "windows"});
+    let (status, answer) = line::request(
+        host,
+        port,
+        pin,
+        "POST",
+        "/v1/register",
+        Some(&setup),
+        Some(&body),
+        Duration::from_secs(10),
+    )
+    .ok()?;
+    (status == 200).then(|| answer["token"].as_str().map(str::to_owned))?
 }
 
 enum Ended {
@@ -223,17 +228,65 @@ enum Ended {
     Dropped,
 }
 
-/// One stay on the server at `address`, until its line drops.
-fn session(address: &str, token: &str, outbox: &Receiver<String>, tell: &dyn Fn(Value)) -> Ended {
-    let Some(mut stream) = connect(address) else {
+/// What this computer is, for the hub's list of devices.
+fn hello() -> Value {
+    json!({
+        "t": "hello",
+        "platform": windows_name(),
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "accepts": ACCEPTS,
+    })
+}
+
+fn windows_name() -> String {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::w;
+    let mut buffer = [0u16; 64];
+    let mut size = (buffer.len() * 2) as u32;
+    let build = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuild"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    let build: u32 = if build.is_ok() {
+        String::from_utf16_lossy(&buffer[..(size as usize / 2).saturating_sub(1)])
+            .parse()
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    if build >= 22000 {
+        "Windows 11".into()
+    } else {
+        "Windows 10".into()
+    }
+}
+
+/// One stay on the hub at `host`, until its line drops.
+fn session(
+    host: &str,
+    hub: &mut Hub,
+    pin: &std::sync::Arc<Pin>,
+    token: &str,
+    dir: &Path,
+    outbox: &Receiver<String>,
+    tell: &dyn Fn(Value),
+) -> Ended {
+    let Ok(mut stream) = line::open(host, hub.port, pin, Duration::from_secs(3)) else {
         return Ended::Unreached;
     };
     let key = sums::base64(&random().to_be_bytes());
     let request = format!(
-        "GET /v1/ws HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-         Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n"
+        "GET /v1/ws HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n",
+        line::authority(host, hub.port)
     );
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     if stream.write_all(request.as_bytes()).is_err() {
         return Ended::Unreached;
     }
@@ -260,20 +313,52 @@ fn session(address: &str, token: &str, outbox: &Receiver<String>, tell: &dyn Fn(
         return Ended::Unreached;
     }
     buffer.drain(..head_end);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = stream
+        .sock
+        .set_read_timeout(Some(Duration::from_millis(200)));
     let mut heard = Instant::now();
-    let write = |stream: &mut TcpStream, opcode: u8, payload: &[u8]| {
+    let write = |stream: &mut Line, opcode: u8, payload: &[u8]| {
         let mask = (random() as u32).to_be_bytes();
         stream
             .write_all(&sums::frame(opcode, payload, mask))
             .is_ok()
+            && stream.flush().is_ok()
     };
+    if !write(&mut stream, sums::TEXT, hello().to_string().as_bytes()) {
+        return Ended::Dropped;
+    }
     loop {
         while let Some((frame, used)) = sums::parse(&buffer) {
             buffer.drain(..used);
             match frame.opcode {
                 sums::TEXT => {
                     if let Ok(message) = serde_json::from_slice::<Value>(&frame.payload) {
+                        if message["t"] == "welcome" && !hub.pinned() {
+                            // Moved from the first version: pinned only if the hub names the certificate seen.
+                            let named = message["tls"]["fingerprint"].as_str().unwrap_or_default();
+                            match pin.seen() {
+                                Some(seen) if seen == named => {
+                                    hub.fingerprint = seen;
+                                    hub.port = message["tls"]["port"]
+                                        .as_u64()
+                                        .and_then(|port| u16::try_from(port).ok())
+                                        .unwrap_or(line::PORT);
+                                    hub.name = message["server"]["name"]
+                                        .as_str()
+                                        .unwrap_or("Ondaero Hub")
+                                        .into();
+                                    let _ = hub.save(dir);
+                                }
+                                _ => return Ended::Unreached,
+                            }
+                        }
+                        if message["t"] == "welcome" {
+                            let role = message["you"]["role"].as_str().unwrap_or("owner");
+                            if hub.role != role {
+                                hub.role = role.to_owned();
+                                let _ = hub.save(dir);
+                            }
+                        }
                         tell(message);
                     }
                 }
@@ -320,7 +405,7 @@ fn session(address: &str, token: &str, outbox: &Receiver<String>, tell: &dyn Fn(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) =>
             {
-                // The server pings every 25 s: a minute's silence is a line gone.
+                // The hub pings every 25 s: a minute's silence is a line gone.
                 if heard.elapsed() > Duration::from_secs(70) {
                     return Ended::Dropped;
                 }
@@ -328,6 +413,19 @@ fn session(address: &str, token: &str, outbox: &Receiver<String>, tell: &dyn Fn(
             Err(_) => return Ended::Dropped,
         }
     }
+}
+
+/// A file to or from the hub, at the first of its hosts that answers.
+fn with_hub<T>(
+    dir: &Path,
+    work: impl Fn(&str, u16, &std::sync::Arc<Pin>, &str) -> Option<T>,
+) -> Option<T> {
+    let hub = Hub::load(dir).filter(Hub::pinned)?;
+    let token = secret::token(dir);
+    let pin = hub.pin();
+    hub.hosts
+        .iter()
+        .find_map(|host| work(host, hub.port, &pin, &token))
 }
 
 // The island
@@ -344,7 +442,60 @@ impl App {
         }
     }
 
+    /// The Devices page's note brought up to date with the line; drawn again if it changed.
+    pub(super) fn sync_note(&mut self) {
+        let hub = DIR.get().and_then(|dir| Hub::load(dir)).filter(Hub::pinned);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let devices: Vec<crate::panel::HubDevice> = self
+            .sync
+            .peers
+            .iter()
+            .map(|(id, (name, kind, online))| crate::panel::HubDevice {
+                id: id.clone(),
+                name: name.clone(),
+                kind: kind.clone(),
+                role: self
+                    .sync
+                    .roles
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| "owner".into()),
+                online: *online,
+                me: *id == self.sync.me,
+            })
+            .collect();
+        let online = self.sync.online();
+        let changed = crate::panel::note_hub(|note| {
+            note.hub = hub.as_ref().map(|hub| hub.name.clone());
+            note.role = hub.as_ref().map(|hub| hub.role.clone()).unwrap_or_default();
+            note.online = online;
+            if note.hub.is_some() {
+                note.devices = devices;
+            } else {
+                note.devices.clear();
+                note.invite = None;
+            }
+            if note
+                .invite
+                .as_ref()
+                .is_some_and(|(_, _, until)| *until <= now)
+            {
+                note.invite = None;
+            }
+        });
+        if changed {
+            self.draw_settings();
+        }
+    }
+
     fn sync_one(&mut self, message: &Value) {
+        self.sync_one_message(message);
+        self.sync_note();
+    }
+
+    fn sync_one_message(&mut self, message: &Value) {
         let text = |key: &str| {
             message
                 .get(key)
@@ -359,6 +510,7 @@ impl App {
                     .as_i64()
                     .map_or(0, |server| server - now_ms());
                 self.sync.names.clear();
+                self.sync.roles.clear();
                 self.sync.peers.clear();
                 for device in message["devices"].as_array().into_iter().flatten() {
                     self.sync_device(device);
@@ -393,6 +545,7 @@ impl App {
             "device_removed" => {
                 let id = text("id");
                 self.sync.names.remove(&id);
+                self.sync.roles.remove(&id);
                 self.sync.peers.remove(&id);
                 if self.sync.media.remove(&id).is_some() {
                     self.playing_changed();
@@ -418,18 +571,63 @@ impl App {
                 }
             }
             "command" => {
-                let from = self.sync.names.get(&text("from")).cloned().unwrap_or_else(|| "другого устройства".to_owned());
-                self.sync_command(&text("name"), &message["args"], &from);
+                let id = text("id");
+                if !id.is_empty() {
+                    if self.sync.done.contains(&id) {
+                        return;
+                    }
+                    self.sync.done.push_back(id);
+                    if self.sync.done.len() > 200 {
+                        self.sync.done.pop_front();
+                    }
+                }
+                let name = text("name");
+                let sender = text("from");
+                // A member's device (someone else's) may not hand this computer links, text, files or keys.
+                if self
+                    .sync
+                    .roles
+                    .get(&sender)
+                    .is_some_and(|role| role != "owner")
+                    && OWNERS_ONLY.contains(&name.as_str())
+                {
+                    return;
+                }
+                let from = self
+                    .sync
+                    .names
+                    .get(&sender)
+                    .cloned()
+                    .unwrap_or_else(|| "другого устройства".to_owned());
+                self.sync_command(&name, &message["args"], &from);
             }
+            "join_request" => super::joining::ask(message.clone()),
+            "join_done" => {
+                super::joining::answered(&text("join_id"));
+                // The code shown was used up.
+                crate::panel::note_hub(|note| note.invite = None);
+            }
+            "removed" => {
+                self.sync.me.clear();
+                self.sync.media.clear();
+                self.playing_changed();
+            }
+            "devices" => {}
             "settings" => self.sync_settings(&message["data"]),
             // A file from the shelf, put on the server by its thread (or not).
             "sent" => {
                 let (name, to) = (text("name"), text("to"));
                 let ok = message["ok"].as_bool() == Some(true);
                 let (title, subtitle) = if ok {
-                    (format!("Отправлено на «{to}»"), format!("{name} · ждёт там в «Загрузках»"))
+                    (
+                        format!("Отправлено на «{to}»"),
+                        format!("{name} · ждёт там в «Загрузках»"),
+                    )
                 } else {
-                    (format!("Не отправлено на «{to}»"), format!("{name} · сервер не принял файл"))
+                    (
+                        format!("Не отправлено на «{to}»"),
+                        format!("{name} · сервер не принял файл"),
+                    )
                 };
                 self.post(super::alert::Alert {
                     key: "sent-file",
@@ -437,7 +635,11 @@ impl App {
                     lead: super::alert::Lead::Icon("isle-send-symbolic"),
                     title,
                     subtitle,
-                    tone: Some(if ok { crate::look::GREEN } else { crate::look::RED }),
+                    tone: Some(if ok {
+                        crate::look::GREEN
+                    } else {
+                        crate::look::RED
+                    }),
                     millis: 6000,
                     ..Default::default()
                 });
@@ -457,8 +659,17 @@ impl App {
                     lead: super::alert::Lead::Icon("isle-save-symbolic"),
                     title: format!("Файл от «{from}»"),
                     subtitle,
-                    tone: Some(if ok { crate::look::GREEN } else { crate::look::RED }),
-                    action: ok.then(|| ("Показать", super::pages::Action::Shelf(super::pages::shelf::Ask::Show(path)))),
+                    tone: Some(if ok {
+                        crate::look::GREEN
+                    } else {
+                        crate::look::RED
+                    }),
+                    action: ok.then(|| {
+                        (
+                            "Показать",
+                            super::pages::Action::Shelf(super::pages::shelf::Ask::Show(path)),
+                        )
+                    }),
                     millis: if ok { 8000 } else { 6000 },
                     ..Default::default()
                 });
@@ -470,10 +681,14 @@ impl App {
     fn sync_device(&mut self, device: &Value) {
         if let (Some(id), Some(name)) = (device["id"].as_str(), device["name"].as_str()) {
             self.sync.names.insert(id.to_owned(), name.to_owned());
+            let role = device["role"].as_str().unwrap_or("owner");
+            self.sync.roles.insert(id.to_owned(), role.to_owned());
             if device["legacy"].as_bool() != Some(true) {
                 let kind = device["kind"].as_str().unwrap_or_default().to_owned();
                 let online = device["online"].as_bool().unwrap_or(false);
-                self.sync.peers.insert(id.to_owned(), (name.to_owned(), kind, online));
+                self.sync
+                    .peers
+                    .insert(id.to_owned(), (name.to_owned(), kind, online));
             }
         }
     }
@@ -503,7 +718,12 @@ impl App {
             return;
         };
         let to = to.to_owned();
-        let device = self.sync.names.get(&to).cloned().unwrap_or_else(|| "устройство".to_owned());
+        let device = self
+            .sync
+            .names
+            .get(&to)
+            .cloned()
+            .unwrap_or_else(|| "устройство".to_owned());
         let name = crate::shelf::file_name(&path).to_owned();
         self.post(super::alert::Alert {
             key: "sent-file",
@@ -514,17 +734,18 @@ impl App {
             millis: 60_000,
             ..Default::default()
         });
-        let _ = thread::Builder::new().name("isle-send".into()).spawn(move || {
-            let token = std::fs::read_to_string(dir.join("sync-token.txt")).unwrap_or_default();
-            let put = addresses(&dir.join("hub.txt"))
-                .iter()
-                .find_map(|address| super::remote::upload(address, token.trim(), Path::new(&path)));
-            if let Some((id, name, size)) = &put {
-                send(&json!({"t": "command", "to": to, "name": "file",
+        let _ = thread::Builder::new()
+            .name("isle-send".into())
+            .spawn(move || {
+                let put = with_hub(&dir, |host, port, pin, token| {
+                    super::remote::upload(host, port, pin, token, Path::new(&path))
+                });
+                if let Some((id, name, size)) = &put {
+                    send(&json!({"t": "command", "to": to, "name": "file",
                     "args": {"id": id, "name": name, "size": size}}));
-            }
-            tell_island(json!({"t": "sent", "ok": put.is_some(), "name": name, "to": device}));
-        });
+                }
+                tell_island(json!({"t": "sent", "ok": put.is_some(), "name": name, "to": device}));
+            });
     }
 
     fn sync_settings(&mut self, settings: &Value) {
@@ -549,7 +770,9 @@ impl App {
 
     /// The clipboard's words sent to the phone: a link to open there, other text onto its clipboard.
     pub(super) fn send_clipboard_to_phone(&mut self) {
-        let Some(words) = super::field::clipboard(self.island.hwnd).filter(|w| !w.trim().is_empty()) else {
+        let Some(words) =
+            super::field::clipboard(self.island.hwnd).filter(|w| !w.trim().is_empty())
+        else {
             return;
         };
         let words = words.trim().to_owned();
@@ -564,7 +787,12 @@ impl App {
             key: "phone-file",
             id: "sent".into(),
             lead: super::alert::Lead::Icon("isle-phone-symbolic"),
-            title: if link { "Ссылка отправлена на телефон" } else { "Текст отправлен на телефон" }.into(),
+            title: if link {
+                "Ссылка отправлена на телефон"
+            } else {
+                "Текст отправлен на телефон"
+            }
+            .into(),
             subtitle: words.chars().take(80).collect(),
             millis: 3000,
             ..Default::default()
@@ -777,27 +1005,38 @@ impl App {
                     ..Default::default()
                 });
                 let from = from.to_owned();
-                let _ = thread::Builder::new().name("isle-file".into()).spawn(move || {
-                    let token = std::fs::read_to_string(dir.join("sync-token.txt")).unwrap_or_default();
-                    let saved = addresses(&dir.join("hub.txt"))
-                        .iter()
-                        .find_map(|address| super::remote::download(address, token.trim(), &id, &name));
-                    let shown = saved
-                        .as_ref()
-                        .and_then(|path| path.file_name())
-                        .map_or(name.clone(), |file| file.to_string_lossy().into_owned());
-                    let path = saved.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-                    tell_island(json!({"t": "saved", "name": shown, "ok": saved.is_some(), "from": from,
-                        "path": path}));
-                });
+                let _ = thread::Builder::new()
+                    .name("isle-file".into())
+                    .spawn(move || {
+                        let saved = with_hub(&dir, |host, port, pin, token| {
+                            super::remote::download(host, port, pin, token, &id, &name)
+                        });
+                        let shown = saved
+                            .as_ref()
+                            .and_then(|path| path.file_name())
+                            .map_or(name.clone(), |file| file.to_string_lossy().into_owned());
+                        let path = saved
+                            .as_ref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        tell_island(
+                            json!({"t": "saved", "name": shown, "ok": saved.is_some(), "from": from,
+                        "path": path}),
+                        );
+                    });
             }
             "key" => super::remote::key(args["key"].as_str().unwrap_or_default()),
             "power" => super::remote::power(args["action"].as_str().unwrap_or_default()),
             "mixer" => {
                 let key = args["id"].as_str().unwrap_or_default();
                 match args["action"].as_str().unwrap_or_default() {
-                    "set" => super::audio::set_app_level(key, args["level"].as_f64().unwrap_or(100.0) / 100.0),
-                    "mute" => super::audio::set_app_muted(key, args["muted"].as_bool().unwrap_or(true)),
+                    "set" => super::audio::set_app_level(
+                        key,
+                        args["level"].as_f64().unwrap_or(100.0) / 100.0,
+                    ),
+                    "mute" => {
+                        super::audio::set_app_muted(key, args["muted"].as_bool().unwrap_or(true))
+                    }
                     _ => {}
                 }
                 // The apps and their sound now, for the phone's list.
