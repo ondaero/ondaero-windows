@@ -2362,7 +2362,12 @@ fn draw_row(
     recording: Option<&str>,
 ) {
     let (left, right) = (layout.left, layout.right);
-    let height = ROW * s;
+    // A QR code's row is as tall as the code (`row_height`); the rest are one row high (a picker places its own).
+    let height = if matches!(row.control, Control::Qr(_)) {
+        row_height(row, right - left, s)
+    } else {
+        ROW * s
+    };
     let picker = matches!(row.control, Control::Picker(..));
     // Under the pointer, the row lit inside its card (a picker's tiles light themselves; a row that only says
     // something has nothing to press).

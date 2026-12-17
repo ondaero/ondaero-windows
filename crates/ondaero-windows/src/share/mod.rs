@@ -25,6 +25,17 @@ pub struct Lan {
 }
 
 impl Lan {
+    /// This network's broadcast address (a /31 or /32 has none: its own address).
+    pub fn broadcast(&self) -> Ipv4Addr {
+        if self.prefix >= 31 {
+            return self.ip;
+        }
+        let mask = u32::MAX
+            .checked_shl(32 - u32::from(self.prefix))
+            .unwrap_or(0);
+        Ipv4Addr::from(u32::from(self.ip) | !mask)
+    }
+
     /// Whether `peer` is on this network (a phone on the same Wi-Fi), or is this computer.
     pub fn contains(&self, peer: IpAddr) -> bool {
         let IpAddr::V4(peer) = peer.to_canonical() else {
@@ -137,6 +148,27 @@ pub fn qr_rows(url: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_has_its_broadcast_address() {
+        let lan = |ip: [u8; 4], prefix| Lan {
+            ip: ip.into(),
+            prefix,
+            interface: String::new(),
+        };
+        assert_eq!(
+            lan([192, 168, 1, 67], 24).broadcast(),
+            Ipv4Addr::new(192, 168, 1, 255)
+        );
+        assert_eq!(
+            lan([10, 1, 2, 3], 8).broadcast(),
+            Ipv4Addr::new(10, 255, 255, 255)
+        );
+        assert_eq!(
+            lan([10, 1, 2, 3], 32).broadcast(),
+            Ipv4Addr::new(10, 1, 2, 3)
+        );
+    }
 
     #[test]
     fn the_code_is_square_and_small() {

@@ -56,7 +56,18 @@ pub fn discover(wait: Duration) -> Vec<(String, Value)> {
     };
     let _ = socket.set_broadcast(true);
     let _ = socket.set_read_timeout(Some(Duration::from_millis(300)));
-    let _ = socket.send_to(b"ONDAERO?", ("255.255.255.255", DISCOVERY_PORT));
+    // Every network's own broadcast address too: with several adapters (a VPN's, a virtual machine's) Windows sends
+    // 255.255.255.255 out of only one of them.
+    let mut targets = vec![std::net::Ipv4Addr::BROADCAST];
+    for (lan, _) in super::shelf::phone::adapters().0 {
+        let broadcast = lan.broadcast();
+        if lan.prefix < 31 && !targets.contains(&broadcast) {
+            targets.push(broadcast);
+        }
+    }
+    for target in targets {
+        let _ = socket.send_to(b"ONDAERO?", (target, DISCOVERY_PORT));
+    }
     let start = Instant::now();
     let mut found: Vec<(String, Value)> = Vec::new();
     let mut buffer = [0u8; 2048];

@@ -186,7 +186,7 @@ impl Phone {
 }
 
 /// The adapters' IPv4 networks that are up, and every address of this computer.
-fn adapters() -> (Vec<(Lan, bool)>, Vec<IpAddr>) {
+pub(in crate::win) fn adapters() -> (Vec<(Lan, bool)>, Vec<IpAddr>) {
     let mut lans = Vec::new();
     let mut own = vec![
         IpAddr::V4(Ipv4Addr::LOCALHOST),
