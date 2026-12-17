@@ -8,7 +8,6 @@
 //! the reminders.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use windows::UI::Composition::{
@@ -783,32 +782,6 @@ impl TasksWindow {
 
     pub fn forget(&self) {
         self.icons.forget();
-    }
-
-    pub fn remember(&self, path: &Path) {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowPlacement, SW_SHOWMAXIMIZED, WINDOWPLACEMENT,
-        };
-        let mut place = WINDOWPLACEMENT {
-            length: size_of::<WINDOWPLACEMENT>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetWindowPlacement(self.hwnd, &mut place) }.is_err() {
-            return;
-        }
-        let r = place.rcNormalPosition;
-        let maximized = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
-        let _ = std::fs::write(
-            path,
-            format!(
-                "{} {} {} {} {}\n",
-                r.left,
-                r.top,
-                r.right,
-                r.bottom,
-                u8::from(maximized)
-            ),
-        );
     }
 
     // Where things are.
@@ -6139,15 +6112,8 @@ impl Painter<'_> {
     }
 }
 
-/// Where the Tasks window first opens: the middle of the display the pointer is on.
+/// Where Ondaero's window first opens, before a place kept puts it back (`settings_window::show`): as big as Tasks
+/// is made, in the middle of the work area of the display the pointer is on, whole inside it.
 pub fn first_place() -> (i32, i32, i32, i32) {
-    let (x, y, w, h) = super::settings_window::first_place();
-    let scale = (f64::from(w) / super::settings_window::SIZE.0).max(1.0);
-    let (width, height) = ((SIZE.0 * scale) as i32, (SIZE.1 * scale) as i32);
-    (
-        (x + w / 2 - width / 2).max(0),
-        (y + h / 2 - height / 2).max(0),
-        width,
-        height,
-    )
+    super::settings_window::first_place_of(SIZE)
 }

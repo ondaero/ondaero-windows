@@ -147,6 +147,7 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
     ("Certificate {}", "Сертификат {}"),
+    ("{} \u{2022} Certificate {}", "{} \u{2022} Сертификат {}"),
     (
         "{} \u{2022} New hub \u{2014} needs setup",
         "{} \u{2022} Новый хаб \u{2014} нужна настройка",
@@ -2011,8 +2012,8 @@ const LINES: &[(&str, &str)] = &[
     ("Advanced", "Дополнительно"),
     ("Welcome to Ondaero", "Добро пожаловать в Ondaero"),
     (
-        "Tasks, notes and your devices, in sync.",
-        "Задачи, заметки и ваши устройства — синхронно.",
+        "Your tasks and notes on every device.",
+        "Ваши задачи и заметки — на всех устройствах.",
     ),
     (
         "Everything stays here. You can connect a hub later.",
@@ -2128,6 +2129,33 @@ const LINES: &[(&str, &str)] = &[
     ("Code from the e-mail", "Код из письма"),
     ("8 letters and digits", "8 букв и цифр"),
     ("The code holds 15 minutes", "Код действует 15 минут"),
+    // The Welcome screens (welcome.rs).
+    (
+        "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices",
+        "Мешает старая настройка хаба. Удалите её в Настройки \u{2192} Устройства",
+    ),
+    ("Get Ondaero Hub", "Скачайте Ondaero Hub"),
+    ("Start it", "Запустите его"),
+    ("Note the setup code", "Найдите код настройки"),
+    (
+        "No hub found on this network. Check that it is running, or enter its address.",
+        "В этой сети хаб не найден. Проверьте, что он запущен, или введите его адрес.",
+    ),
+    (
+        "New hub \u{2014} needs setup",
+        "Новый хаб \u{2014} нужна настройка",
+    ),
+    ("Waiting for approval", "Ждём подтверждения"),
+    ("Waiting for approval\u{2026}", "Ждём подтверждения\u{2026}"),
+    (
+        "On your other device, check that it shows this number, then allow it.",
+        "На другом устройстве проверьте, что там это же число, и разрешите вход.",
+    ),
+    (
+        "Moved, they go to your Tasks list on the hub. Kept, they stay in an \u{201C}On this device\u{201D} list.",
+        "Перенесённые попадут в ваш список «Задачи» на хабе, оставленные \u{2014} в список «На этом устройстве».",
+    ),
+    ("Open Tasks", "Открыть задачи"),
     (
         "Your tasks and devices sync through it now",
         "Теперь задачи и устройства синхронизируются через него",
@@ -2398,6 +2426,15 @@ mod tests {
             "Deny",
             "Welcome to Ondaero",
             "Sign out of this hub?",
+            // The Welcome screens.
+            "Your tasks and notes on every device.",
+            "Get Ondaero Hub",
+            "Start it",
+            "Note the setup code",
+            "Continue",
+            "New hub \u{2014} needs setup",
+            "Waiting for approval",
+            "Open Tasks",
         ] {
             assert!(lines().contains_key(words), "\"{words}\" has no Russian");
         }

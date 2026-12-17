@@ -99,8 +99,7 @@ const ANSWERS_ROOM: f64 = 240.0;
 const SLIDER_WIDTH: f64 = 180.0;
 /// The glass slider moves this much a key press.
 const SLIDER_STEP: u8 = 5;
-/// The window as it first opens, and no smaller (pixels at 96 DPI).
-pub const SIZE: (f64, f64) = (860.0, 620.0);
+/// Ondaero's window no smaller than this while Settings shows (pixels at 96 DPI; it first opens as big as Tasks).
 pub const LEAST: (f64, f64) = (600.0, 440.0);
 /// The About page's lines, each this tall.
 const ABOUT_LINE: f64 = 32.0;
@@ -396,7 +395,9 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             | Act::Invited
             | Act::SignIn
             | Act::SignInEmail
-            | Act::Back => "isle-link",
+            | Act::Back
+            | Act::Cancel
+            | Act::Advanced => "isle-link",
         }),
         Key::Entry(Entry::Address) => symbolic("isle-wifi-symbolic"),
         Key::Entry(Entry::Link | Entry::Code | Entry::SetupCode | Entry::EmailCode) => {
@@ -512,18 +513,7 @@ impl SettingsWindow {
     /// Settings in Ondaero's window `hwnd`, drawn in a visual of its own under `root` (the window's, which Tasks
     /// shares).
     pub fn new(hwnd: HWND, graphics: &Graphics, root: &ContainerVisual) -> Result<Self> {
-        unsafe {
-            // The page drawn over the whole window, Windows' backdrop behind it.
-            let _ = DwmExtendFrameIntoClientArea(
-                hwnd,
-                &MARGINS {
-                    cxLeftWidth: -1,
-                    cxRightWidth: -1,
-                    cyTopHeight: -1,
-                    cyBottomHeight: -1,
-                },
-            );
-        }
+        extend_frame(hwnd);
         let surface = graphics.surface(1, 1)?;
         let visual = graphics.compositor.CreateSpriteVisual()?;
         let brush = graphics
@@ -580,25 +570,7 @@ impl SettingsWindow {
     /// Its title bar and backdrop as Windows has them now: dark or light, Mica or (high contrast, or a Windows
     /// without Mica for apps) its own colour.
     pub fn theme(&mut self) {
-        let contrast = high_contrast();
-        let dark = i32::from(nav::dark() && !contrast);
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&raw const dark).cast(),
-                4,
-            );
-            let mica = DWMSBT_MAINWINDOW;
-            self.mica = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_SYSTEMBACKDROP_TYPE,
-                (&raw const mica).cast(),
-                4,
-            )
-            .is_ok()
-                && !contrast;
-        }
+        self.mica = backdrop(self.hwnd);
     }
 
     /// Its surface as big as its window's inside.
@@ -1812,37 +1784,10 @@ impl SettingsWindow {
             .flat_map(|(_, _, rows)| rows)
             .any(|(row, _)| row.key == key && matches!(row.control, Control::Slider(..)))
     }
-
-    /// Where it is and how big, kept at `path` for the next time it opens (as Windows keeps it: its size when not
-    /// maximized, and whether it was).
-    pub fn remember(&self, path: &Path) {
-        let mut place = WINDOWPLACEMENT {
-            length: size_of::<WINDOWPLACEMENT>() as u32,
-            ..Default::default()
-        };
-        if unsafe { GetWindowPlacement(self.hwnd, &mut place) }.is_err() {
-            return;
-        }
-        let r = place.rcNormalPosition;
-        let maximized = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
-        let text = format!(
-            "{} {} {} {} {}\n",
-            r.left,
-            r.top,
-            r.right,
-            r.bottom,
-            u8::from(maximized)
-        );
-        let temporary = path.with_extension("new");
-        if std::fs::write(&temporary, text).is_ok() {
-            let _ = std::fs::rename(&temporary, path);
-        }
-    }
 }
 
-/// Where Settings first opens, before what was kept (`show`) puts it back: the middle of the display the pointer is
-/// on, at that display's scale, within its work area. Screen pixels: left, top, width, height.
-pub fn first_place() -> (i32, i32, i32, i32) {
+/// The work area (left, top, right, bottom, in screen pixels) of the display the pointer is on, and its scale.
+fn pointer_work_area() -> ([i32; 4], f64) {
     let mut at = POINT::default();
     let _ = unsafe { GetCursorPos(&mut at) };
     let monitor = unsafe { MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST) };
@@ -1853,17 +1798,79 @@ pub fn first_place() -> (i32, i32, i32, i32) {
     let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
     let (mut dpi, mut unused) = (96u32, 96u32);
     let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut unused) };
-    let scale = f64::from(dpi.max(96)) / 96.0;
     let work = info.rcWork;
-    let room = (work.right - work.left, work.bottom - work.top);
-    let width = ((SIZE.0 * scale) as i32).min(room.0 - 32).max(1);
-    let height = ((SIZE.1 * scale) as i32).min(room.1 - 32).max(1);
     (
-        work.left + (room.0 - width) / 2,
-        work.top + (room.1 - height) / 2,
-        width,
-        height,
+        [work.left, work.top, work.right, work.bottom],
+        f64::from(dpi.max(96)) / 96.0,
     )
+}
+
+/// A window `size` big (pixels at 96 DPI) as it first opens: in the middle of the work area of the display the
+/// pointer is on, at its scale, whole inside it. Screen pixels: left, top, width, height.
+pub fn first_place_of(size: (f64, f64)) -> (i32, i32, i32, i32) {
+    let (work, scale) = pointer_work_area();
+    let want = ((size.0 * scale) as i32, (size.1 * scale) as i32);
+    let [left, top, right, bottom] =
+        crate::layout::centred(work, want, (16.0 * scale).round() as i32);
+    (left, top, right - left, bottom - top)
+}
+
+/// Ondaero's window, unless maximized, moved (and cut where larger) so what shows of it is whole within the work
+/// area of the display it is mostly on: a place kept from another display, scale or taskbar never leaves part of it
+/// past the screen's edge. Its frame's own unseen edges (Windows 11's resize borders) may hang past.
+pub fn fit_on_screen(hwnd: HWND) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::MonitorFromWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, IsZoomed, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    };
+    unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let mut window = RECT::default();
+        if GetWindowRect(hwnd, &mut window).is_err() {
+            return;
+        }
+        let mut seen = window;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut seen).cast(),
+            size_of::<RECT>() as u32,
+        )
+        .is_err()
+        {
+            seen = window;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let work = info.rcWork;
+        let seen_now = [seen.left, seen.top, seen.right, seen.bottom];
+        let fitted =
+            crate::layout::inside(seen_now, [work.left, work.top, work.right, work.bottom]);
+        if fitted == seen_now {
+            return;
+        }
+        // The unseen edges round what shows kept as they are.
+        let (left, top) = (seen.left - window.left, seen.top - window.top);
+        let (right, bottom) = (window.right - seen.right, window.bottom - seen.bottom);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            fitted[0] - left,
+            fitted[1] - top,
+            fitted[2] - fitted[0] + left + right,
+            fitted[3] - fitted[1] + top + bottom,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 }
 
 /// Shows Settings' window where it was last (Windows moves it onto a display if that one is gone), maximized if it
@@ -1928,11 +1935,39 @@ pub fn show(hwnd: HWND, path: &Path) {
             ..Default::default()
         };
         if unsafe { SetWindowPlacement(hwnd, &place) }.is_ok() {
+            fit_on_screen(hwnd);
             return;
         }
     }
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, SW_SHOWNORMAL);
+    }
+    fit_on_screen(hwnd);
+}
+
+/// Where Ondaero's window is kept (`show` puts it back there): its place as it is when not maximized, and whether it
+/// is maximized, written whole or not at all.
+pub fn remember(hwnd: HWND, path: &Path) {
+    let mut place = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetWindowPlacement(hwnd, &mut place) }.is_err() {
+        return;
+    }
+    let r = place.rcNormalPosition;
+    let maximized = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+    let text = format!(
+        "{} {} {} {} {}\n",
+        r.left,
+        r.top,
+        r.right,
+        r.bottom,
+        u8::from(maximized)
+    );
+    let temporary = path.with_extension("new");
+    if std::fs::write(&temporary, text).is_ok() {
+        let _ = std::fs::rename(&temporary, path);
     }
 }
 
@@ -2823,6 +2858,39 @@ const ABOUT: [(&str, Option<&str>); 4] = [
         Some("https://github.com/ondaero/ondaero-windows/issues"),
     ),
 ];
+
+/// The page drawn over the whole of Ondaero's window, Windows' backdrop behind it.
+pub(super) fn extend_frame(hwnd: HWND) {
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(
+            hwnd,
+            &MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            },
+        );
+    }
+}
+
+/// The window's title bar and backdrop as Windows has them now: dark or light, Mica or (high contrast, or a Windows
+/// without Mica for apps) its own colour; whether Mica is behind it.
+pub(super) fn backdrop(hwnd: HWND) -> bool {
+    let contrast = high_contrast();
+    let dark = i32::from(nav::dark() && !contrast);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            4,
+        );
+        let mica = DWMSBT_MAINWINDOW;
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, (&raw const mica).cast(), 4).is_ok()
+            && !contrast
+    }
+}
 
 /// Whether apps are in dark mode (Settings → Personalisation → Colours).
 pub fn dark_mode() -> bool {

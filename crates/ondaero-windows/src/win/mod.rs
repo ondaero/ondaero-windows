@@ -65,6 +65,7 @@ mod updates;
 mod usage;
 mod voice;
 pub mod wave;
+mod welcome_window;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -121,6 +122,7 @@ use self::pages::timer::Ask;
 use self::settings_window::{Asked, SettingsWindow};
 use self::tasks_window::TasksWindow;
 use self::tray::{Choice, TRAY_MESSAGE, Tray};
+use self::welcome_window::WelcomeWindow;
 use crate::clock::{Hours, Moment};
 use crate::layout::State;
 use crate::settings::{ClockFormat, Settings};
@@ -273,6 +275,8 @@ struct App {
     settings_window: Option<SettingsWindow>,
     /// The Tasks window, while open.
     tasks_window: Option<TasksWindow>,
+    /// Welcome and the steps after it, while open.
+    welcome_window: Option<WelcomeWindow>,
     /// Ondaero's window, which Tasks and Settings share.
     shell: Option<Shell>,
     /// The hub's tasks as the Tasks window shows them, kept here while it is closed (the window has them while open).
@@ -592,6 +596,7 @@ unsafe fn start() -> windows::core::Result<App> {
         told_update: None,
         settings_window: None,
         tasks_window: None,
+        welcome_window: None,
         shell: None,
         planner: Some(planner),
         local_saved,
@@ -684,15 +689,17 @@ unsafe fn window() -> windows::core::Result<HWND> {
     }
 }
 
-/// Which half Ondaero's window shows.
+/// Which view Ondaero's window shows: Tasks, Settings, or Welcome and the steps after it (no navigation).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Tasks,
     Settings,
+    Welcome,
 }
 
-/// Ondaero's one window: Tasks and Settings draw under its root, each in a visual of its own, one shown at a time.
-/// Each switches to the other from its menu (Settings at the foot of Tasks', Tasks above Settings' sections).
+/// Ondaero's one window: Tasks, Settings and Welcome draw under its root, each in a visual of its own, one shown at a
+/// time. Tasks and Settings switch to the other from its menu (Settings at the foot of Tasks', Tasks above Settings'
+/// sections).
 struct Shell {
     hwnd: HWND,
     _target: windows::UI::Composition::Desktop::DesktopWindowTarget,
@@ -2633,6 +2640,12 @@ impl App {
                     Err(_) => return false,
                 }
             }
+            Mode::Welcome if self.welcome_window.is_none() => {
+                match WelcomeWindow::new(hwnd, &self.graphics, &root) {
+                    Ok(window) => self.welcome_window = Some(window),
+                    Err(_) => return false,
+                }
+            }
             Mode::Tasks if self.tasks_window.is_none() => {
                 let mut board = self
                     .planner
@@ -2657,6 +2670,7 @@ impl App {
         let collapsed = match mode {
             Mode::Settings => self.tasks_window.as_ref().map(TasksWindow::collapsed),
             Mode::Tasks => self.settings_window.as_ref().map(SettingsWindow::collapsed),
+            Mode::Welcome => None,
         };
         if let Some(collapsed) = collapsed {
             match mode {
@@ -2670,6 +2684,7 @@ impl App {
                         window.set_collapsed(collapsed);
                     }
                 }
+                Mode::Welcome => {}
             }
         }
         if let Some(window) = &self.settings_window {
@@ -2678,6 +2693,9 @@ impl App {
         if let Some(window) = &self.tasks_window {
             window.set_shown(mode == Mode::Tasks);
         }
+        if let Some(window) = &self.welcome_window {
+            window.set_shown(mode == Mode::Welcome);
+        }
         self.resize_views();
         match mode {
             Mode::Settings => self.draw_settings(),
@@ -2685,11 +2703,12 @@ impl App {
                 self.tasks_tell();
                 self.draw_tasks();
             }
+            Mode::Welcome => self.draw_welcome(),
         }
         true
     }
 
-    /// Both halves at the window's size (the hidden one too, so it shows at once when switched to).
+    /// Every view at the window's size (the hidden ones too, so each shows at once when switched to).
     fn resize_views(&mut self) {
         if let Some(window) = &mut self.settings_window {
             let _ = window.resize(&self.graphics);
@@ -2697,6 +2716,23 @@ impl App {
         if let Some(window) = &mut self.tasks_window {
             let _ = window.resize(&self.graphics);
         }
+        if let Some(window) = &mut self.welcome_window {
+            let _ = window.resize(&self.graphics);
+        }
+    }
+
+    /// Welcome drawn as the onboarding now is, if it is open.
+    fn draw_welcome(&mut self) {
+        if let Some(window) = &mut self.welcome_window {
+            let _ = window.draw(&self.graphics);
+        }
+    }
+
+    /// The window that shows Welcome: whether it shows it now.
+    fn welcome_shown(&self) -> bool {
+        self.shell
+            .as_ref()
+            .is_some_and(|shell| shell.mode == Mode::Welcome)
     }
 
     /// Where Ondaero's window is kept between openings.
@@ -2706,18 +2742,20 @@ impl App {
 
     /// Ondaero's window closed: where it was kept, the tasks given back to the island, then gone.
     fn close_main(&mut self) {
+        // Welcome closed: answered for good, as "Use on this device only" (C1); a hub can still be connected from
+        // Settings → Devices.
+        if self.welcome_shown() {
+            self.welcome_closed();
+        }
         let Some(shell) = self.shell.take() else {
             return;
         };
-        if let Some(window) = &self.settings_window {
-            window.remember(&self.main_window_path());
-        } else if let Some(window) = &self.tasks_window {
-            window.remember(&self.main_window_path());
-        }
+        settings_window::remember(shell.hwnd, &self.main_window_path());
         if let Some(mut window) = self.tasks_window.take() {
             self.planner = Some(window.take_board());
         }
         self.settings_window = None;
+        self.welcome_window = None;
         unsafe {
             let _ = DestroyWindow(shell.hwnd);
         }
@@ -2770,6 +2808,7 @@ impl App {
                     self.planner = Some(window.take_board());
                 }
                 self.settings_window = None;
+                self.welcome_window = None;
                 self.shell = None;
                 return (done, None);
             }
@@ -2796,6 +2835,10 @@ impl App {
                 // Light or dark, the accent, contrast: both halves follow, the hidden one too.
                 let _ = self.settings_message(message, wparam, lparam);
                 let _ = self.tasks_message(message, wparam, lparam);
+                if let Some(window) = &mut self.welcome_window {
+                    window.theme();
+                }
+                self.draw_welcome();
                 return (None, None);
             }
             _ => {}
@@ -2803,6 +2846,7 @@ impl App {
         let answer = match mode {
             Mode::Settings => self.settings_message(message, wparam, lparam),
             Mode::Tasks => (self.tasks_message(message, wparam, lparam), None),
+            Mode::Welcome => self.welcome_message(message, wparam, lparam),
         };
         if message == WM_DPICHANGED {
             // The half shown placed the window at the new scale; the other follows.
@@ -2855,10 +2899,8 @@ impl App {
     /// Isle ending (quit, signing out, its setup): the settings written, and where Settings' window is kept.
     fn finish(&mut self) {
         self.flush();
-        if let Some(window) = &self.settings_window {
-            window.remember(&self.main_window_path());
-        } else if let Some(window) = &self.tasks_window {
-            window.remember(&self.main_window_path());
+        if let Some(shell) = &self.shell {
+            settings_window::remember(shell.hwnd, &self.main_window_path());
         }
     }
 
@@ -2885,10 +2927,15 @@ impl App {
         if let Some(window) = &self.tasks_window {
             window.forget();
         }
+        if let Some(window) = &self.welcome_window {
+            window.forget();
+        }
         self.draw_tasks();
     }
 
+    /// Settings drawn as it now is, and Welcome with it: both show what the hub says (`sync::refresh`).
     fn draw_settings(&mut self) {
+        self.draw_welcome();
         if self.settings_window.is_none() {
             return;
         }

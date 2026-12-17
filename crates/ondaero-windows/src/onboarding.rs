@@ -2,8 +2,8 @@
 
 //! Onboarding (onboarding-spec.md, C1–C5): the steps from Welcome to a hub joined or set up, or to this device
 //! alone; the fields typed on the way, and the rules for what each takes; the hubs found; and the
-//! `ondaero://join` links a code comes in. Only sums here: the Devices page draws it (panel.rs) and win/onboarding.rs
-//! talks to the hub.
+//! `ondaero://join` links a code comes in. Only sums here: welcome.rs makes its screens of it, win/welcome_window.rs
+//! draws them and win/onboarding.rs talks to the hub.
 
 use serde_json::Value;
 
@@ -40,7 +40,7 @@ pub enum CodeKind {
     Invite,
 }
 
-/// A field typed in on the Devices page.
+/// A field typed in on the Welcome screens or the Devices page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Entry {
     Address,
@@ -60,7 +60,7 @@ pub enum Entry {
     NewPerson,
 }
 
-/// A button on the Devices page beyond the old ones.
+/// A button or card on the Welcome screens, or a button on the Devices page beyond the old ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     Local,
@@ -84,6 +84,10 @@ pub enum Act {
     Keep,
     Finish,
     Back,
+    /// Welcome opened from Settings → Devices left: back there.
+    Cancel,
+    /// The Advanced lines (the hubs' certificates) shown or hidden.
+    Advanced,
     SaveProfile,
     InvitePerson,
     CreateInvite,
@@ -456,8 +460,17 @@ pub struct Flow {
     pub code_kind: CodeKind,
     /// Talking to the hub now: the buttons wait.
     pub busy: bool,
-    /// How it goes, or what went wrong, in words.
+    /// How it goes, in words ("Signing in…", "Copied").
     pub status: Option<String>,
+    /// What went wrong, in words, and the field it is about (said under it); none: the step's as a whole.
+    pub error: Option<String>,
+    pub error_at: Option<Entry>,
+    /// The six digits the other device shows while this one waits to be allowed there.
+    pub check: Option<String>,
+    /// The Advanced lines (the hubs' certificates) shown.
+    pub advanced: bool,
+    /// Opened from Settings → Devices: Welcome leads back there.
+    pub from_settings: bool,
     /// At Done: the hub's name, and how many of this computer's tasks are asked about (none once answered).
     pub joined: String,
     pub moving: Option<usize>,
@@ -477,6 +490,20 @@ impl Flow {
         *self = Self::default();
     }
 
+    /// Welcome, from Settings → Devices: its way back leads there.
+    pub fn open_from_settings(&mut self) {
+        self.open();
+        self.from_settings = true;
+    }
+
+    /// Nothing said any more: no progress, no problem, no number to compare.
+    fn quiet(&mut self) {
+        self.status = None;
+        self.error = None;
+        self.error_at = None;
+        self.check = None;
+    }
+
     /// On to `step`, the way back remembered.
     pub fn go(&mut self, step: Step) {
         if let Some(now) = self.step
@@ -485,7 +512,7 @@ impl Flow {
             self.back.push(now);
         }
         self.step = Some(step);
-        self.status = None;
+        self.quiet();
     }
 
     /// One step back (none while the hub is being asked); Welcome is the first.
@@ -495,7 +522,7 @@ impl Flow {
         }
         if let Some(step) = self.back.pop() {
             self.step = Some(step);
-            self.status = None;
+            self.quiet();
         }
     }
 
@@ -522,7 +549,7 @@ impl Flow {
         self.step = Some(Step::Done);
         self.back.clear();
         self.busy = false;
-        self.status = None;
+        self.quiet();
         self.joined = name.to_owned();
         self.moving = (local_tasks > 0).then_some(local_tasks);
     }
@@ -530,13 +557,32 @@ impl Flow {
     /// Asking the hub: the buttons wait, the words say what is happening.
     pub fn wait(&mut self, words: &str) {
         self.busy = true;
+        self.quiet();
         self.status = Some(words.to_owned());
     }
 
-    /// The hub answered with a problem.
+    /// The other device is to allow this one: it shows `check`.
+    pub fn confirm(&mut self, check: &str) {
+        self.check = Some(check.to_owned());
+    }
+
+    /// Something said in passing ("Copied"), a problem said before gone.
+    pub fn say(&mut self, words: &str) {
+        self.quiet();
+        self.status = Some(words.to_owned());
+    }
+
+    /// The hub answered with a problem, or what was typed won't do: the step's as a whole.
     pub fn failed(&mut self, words: &str) {
         self.busy = false;
-        self.status = Some(words.to_owned());
+        self.quiet();
+        self.error = Some(words.to_owned());
+    }
+
+    /// A problem with what is typed in `entry`: said under it.
+    pub fn failed_at(&mut self, entry: Entry, words: &str) {
+        self.failed(words);
+        self.error_at = Some(entry);
     }
 }
 
@@ -727,12 +773,17 @@ mod tests {
         flow.wait("Signing in");
         flow.back();
         assert_eq!(flow.step, Some(Step::Code));
-        flow.failed("Wrong code");
-        assert_eq!(flow.status.as_deref(), Some("Wrong code"));
+        flow.confirm("123456");
+        flow.failed_at(Entry::Code, "Wrong code");
+        assert_eq!(
+            (flow.error.as_deref(), flow.error_at, flow.status.as_deref()),
+            (Some("Wrong code"), Some(Entry::Code), None)
+        );
+        assert_eq!(flow.check, None);
         flow.back();
         assert_eq!(
-            (flow.step, flow.status.as_deref()),
-            (Some(Step::SignIn), None)
+            (flow.step, flow.error.as_deref(), flow.error_at),
+            (Some(Step::SignIn), None, None)
         );
         flow.back();
         flow.back();

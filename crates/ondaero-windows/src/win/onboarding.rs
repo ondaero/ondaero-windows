@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Onboarding, profile, approvals and person invites on the Devices page (onboarding-spec.md, C1–C8): what each
-//! button does. The steps themselves are sums (crate::onboarding) and the rows panel.rs's; talking to the hub runs
+//! Onboarding, profile, approvals and person invites (onboarding-spec.md, C1–C8): what each card and button of the
+//! Welcome screens (welcome_window.rs) and of the Devices page does. The steps themselves are sums
+//! (crate::onboarding), the screens welcome.rs's and the rows panel.rs's; talking to the hub runs
 //! on threads of its own, which note what happened (`panel::note_hub`) and ask for a redraw, or hand what touches the
 //! app to its thread as a local message (`sync::tell`).
 
@@ -36,7 +37,12 @@ fn failed(words: &str) {
     note(|n| n.flow.failed(words));
 }
 
-/// `act` pressed on the Devices page.
+/// A problem with what is typed in `entry`, said under it.
+fn failed_at(entry: Entry, words: &str) {
+    note(|n| n.flow.failed_at(entry, words));
+}
+
+/// `act` pressed on a Welcome screen or the Devices page.
 pub(super) fn press(act: Act) {
     let now = panel::hub_note();
     // While the hub is asked, only what doesn't ask it again.
@@ -68,7 +74,7 @@ pub(super) fn press(act: Act) {
         },
         Act::CopyCommand => {
             copy(panel::HUB_COMMAND);
-            note(|n| n.flow.status = Some("Copied: paste it on the server".into()));
+            note(|n| n.flow.say("Copied: paste it on the server"));
         }
         Act::Search => search(),
         Act::Hub(place) => {
@@ -87,7 +93,10 @@ pub(super) fn press(act: Act) {
                 });
                 sign_in();
             }
-            None => failed("That is not an ondaero://join link. Copy it again"),
+            None => failed_at(
+                Entry::Link,
+                "That is not an ondaero://join link. Copy it again",
+            ),
         },
         Act::SetUp => set_up(&now),
         Act::WithDevice => note(|n| n.flow.code(CodeKind::Device)),
@@ -98,21 +107,40 @@ pub(super) fn press(act: Act) {
         Act::SignInEmail => {
             let code = onboarding::plain_code(&now.text(Entry::EmailCode));
             if code.len() == 8 {
-                join_with(code);
+                join_with(code, Entry::EmailCode);
             } else {
-                failed("Type the 8 letters and digits from the e-mail");
+                failed_at(
+                    Entry::EmailCode,
+                    "Type the 8 letters and digits from the e-mail",
+                );
             }
         }
-        Act::Move => {
+        // Answered at Done (or on the Devices page): from Done, on to Tasks.
+        Act::Move | Act::Keep => {
+            let done = now.flow.step == Some(Step::Done);
             note(|n| n.flow.moving = None);
-            with_app(App::local_move_now);
+            with_app(|app| {
+                if act == Act::Move {
+                    app.local_move_now();
+                } else {
+                    app.local_keep();
+                }
+                if done {
+                    app.welcome_finished();
+                }
+            });
         }
-        Act::Keep => {
-            note(|n| n.flow.moving = None);
-            with_app(App::local_keep);
+        Act::Finish => {
+            with_app(App::welcome_finished);
         }
-        Act::Finish => note(|n| n.flow.close()),
         Act::Back => note(|n| n.flow.back()),
+        Act::Cancel => {
+            with_app(|app| {
+                panel::note_hub(|n| n.flow.close());
+                app.show_devices();
+            });
+        }
+        Act::Advanced => note(|n| n.flow.advanced = !n.flow.advanced),
         Act::SaveProfile => save_profile(&now),
         Act::InvitePerson => note(|n| {
             n.person_form = true;
@@ -185,7 +213,7 @@ fn choose(hub: FoundHub) {
 /// The address typed, asked what hub it is.
 fn use_address(text: &str) {
     let Some(endpoint) = super::joining::explicit_endpoint(text) else {
-        failed(super::joining::Problem::BadAddress.words());
+        failed_at(Entry::Address, super::joining::Problem::BadAddress.words());
         return;
     };
     note(|n| n.flow.wait("Looking at that address\u{2026}"));
@@ -196,7 +224,7 @@ fn use_address(text: &str) {
                 panel::note_hub(|n| n.flow.busy = false);
                 choose(hub);
             }
-            Err(problem) => failed(problem.words()),
+            Err(problem) => failed_at(Entry::Address, problem.words()),
         });
 }
 
@@ -204,15 +232,15 @@ fn use_address(text: &str) {
 fn sign_in() {
     let code = onboarding::plain_code(&panel::hub_note().text(Entry::Code));
     if code.len() == 12 {
-        join_with(code);
+        join_with(code, Entry::Code);
     } else {
-        failed("Type the 12 letters and digits of the code");
+        failed_at(Entry::Code, "Type the 12 letters and digits of the code");
     }
 }
 
-/// This computer joins the hub chosen with `code`, on a thread; asked to confirm on another device, it says the
-/// number to compare.
-fn join_with(code: String) {
+/// This computer joins the hub chosen with `code` (typed in `entry`, where a problem with it is said), on a thread;
+/// asked to confirm on another device, it shows the number to compare.
+fn join_with(code: String, entry: Entry) {
     let Some(hub) = panel::hub_note().flow.hub else {
         failed("Choose a hub first");
         return;
@@ -224,16 +252,10 @@ fn join_with(code: String) {
     let _ = std::thread::Builder::new()
         .name("ondaero-join".into())
         .spawn(move || {
-            let check = |number: &str| {
-                let words = format!(
-                    "Confirm on your other device: it shows {}",
-                    onboarding::check_words(number)
-                );
-                note(|n| n.flow.status = Some(words));
-            };
+            let check = |number: &str| note(|n| n.flow.confirm(number));
             match super::joining::join_found(&dir, &hub, &code, &check) {
                 Ok(joined) => tell(json!({"t": ONBOARDED, "name": joined.name})),
-                Err(problem) => failed(problem.words()),
+                Err(problem) => failed_at(entry, problem.words()),
             }
         });
 }
@@ -245,16 +267,19 @@ fn set_up(now: &HubNote) {
     let email = now.text(Entry::OwnerEmail);
     let hub_name = now.text(Entry::HubName);
     if code.len() != 12 {
-        return failed("Type the 12 letters and digits of the setup code");
+        return failed_at(
+            Entry::SetupCode,
+            "Type the 12 letters and digits of the setup code",
+        );
     }
     if !onboarding::name_ok(&owner) {
-        return failed("Type your name, up to 40 letters");
+        return failed_at(Entry::OwnerName, "Type your name, up to 40 letters");
     }
     if !email.trim().is_empty() && !onboarding::email_ok(&email) {
-        return failed("Check the e-mail, or leave it empty");
+        return failed_at(Entry::OwnerEmail, "Check the e-mail, or leave it empty");
     }
     if !hub_name.trim().is_empty() && !onboarding::name_ok(&hub_name) {
-        return failed("The hub name is up to 40 letters");
+        return failed_at(Entry::HubName, "The hub name is up to 40 letters");
     }
     let Some(hub) = now.flow.hub.clone() else {
         return failed("Choose a hub first");
@@ -274,7 +299,7 @@ fn set_up(now: &HubNote) {
             };
             match super::joining::setup(&dir, &hub, &asked) {
                 Ok(joined) => tell(json!({"t": ONBOARDED, "name": joined.name})),
-                Err(problem) => failed(problem.words()),
+                Err(problem) => failed_at(Entry::SetupCode, problem.words()),
             }
         });
 }
@@ -283,7 +308,7 @@ fn set_up(now: &HubNote) {
 fn send_email(now: &HubNote) {
     let email = now.text(Entry::Email);
     if !onboarding::email_ok(&email) {
-        return failed("Check the e-mail");
+        return failed_at(Entry::Email, "Check the e-mail");
     }
     let Some(hub) = now.flow.hub.clone() else {
         return failed("Choose a hub first");
@@ -296,7 +321,7 @@ fn send_email(now: &HubNote) {
                 n.flow.busy = false;
                 n.flow.go(Step::EmailCode);
             }),
-            Err(problem) => failed(problem.words()),
+            Err(problem) => failed_at(Entry::Email, problem.words()),
         });
 }
 
@@ -390,7 +415,7 @@ fn answer(now: &HubNote, allow: bool) {
 
 impl App {
     /// Welcome answered for good: it no longer opens by itself.
-    fn onboarding_done(&mut self) {
+    pub(super) fn onboarding_done(&mut self) {
         if !self.settings.onboarding_done {
             self.adopt(crate::settings::Settings {
                 onboarding_done: true,
@@ -400,7 +425,7 @@ impl App {
     }
 
     /// Ondaero's window open on Settings → Devices.
-    fn show_devices(&mut self) {
+    pub(super) fn show_devices(&mut self) {
         self.open_main(Mode::Settings);
         if let Some(window) = &mut self.settings_window {
             window.show_section(Section::Devices);
@@ -408,10 +433,26 @@ impl App {
         self.draw_settings();
     }
 
-    /// Welcome shown (from the start), in Ondaero's window.
+    /// Welcome shown again from Settings → Devices ("Connect to a hub"), from its start, with a way back there.
     pub(super) fn show_welcome(&mut self) {
-        panel::note_hub(|n| n.flow.open());
-        self.show_devices();
+        panel::note_hub(|n| n.flow.open_from_settings());
+        self.open_main(Mode::Welcome);
+    }
+
+    /// Welcome left by closing the window: answered for good, as "Use on this device only" is (C1). A join under
+    /// way goes on: its Done opens the window again.
+    pub(super) fn welcome_closed(&mut self) {
+        self.onboarding_done();
+        let busy = panel::hub_note().flow.busy;
+        if !busy {
+            panel::note_hub(|n| n.flow.close());
+        }
+    }
+
+    /// Done with Welcome (a hub joined, its question answered): on to Tasks in the same window.
+    pub(super) fn welcome_finished(&mut self) {
+        panel::note_hub(|n| n.flow.close());
+        self.open_main(Mode::Tasks);
     }
 
     /// The first start with no hub and no earlier choice opens Welcome once (C1).
@@ -422,7 +463,8 @@ impl App {
         if super::sync::dir().is_some_and(|dir| super::joining::installed_pairing_exists(&dir)) {
             return;
         }
-        self.show_welcome();
+        panel::note_hub(|n| n.flow.open());
+        self.open_main(Mode::Welcome);
     }
 
     /// What the hub (or a thread here) says about onboarding, the profile, approvals and person invites; whether
@@ -448,7 +490,8 @@ impl App {
                         n.texts.remove(&entry);
                     }
                 });
-                self.show_devices();
+                // Done, on its own screen.
+                self.open_main(Mode::Welcome);
             }
             "welcome" => {
                 let me = &message["me"];

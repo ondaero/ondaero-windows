@@ -4,7 +4,7 @@
 use ondaero_assistant::provider::Provider;
 
 use crate::clock::Seconds;
-use crate::onboarding::{Act, CodeKind, Entry, Step};
+use crate::onboarding::{Act, Entry};
 use crate::settings::{AutoHide, ClockFormat, Look, Monitor, Settings, Shape, UsageLayout};
 
 /// A section on the left.
@@ -1064,90 +1064,14 @@ fn an_unusable_hub_configuration_can_be_forgotten_and_a_pinned_one_cannot() {
 fn without_a_hub_the_page_leads_back_to_welcome() {
     let mut note = HubNote::default();
     assert_eq!(keys_of(&devices_groups(&note)), [Key::ConnectHub]);
+    // Welcome open (in its own screens): the page stays as it is, with no onboarding rows.
     note.flow.open();
-    assert_eq!(
-        keys_of(&devices_groups(&note)),
-        [
-            Key::Say(0),
-            Key::Do(Act::Local),
-            Key::Do(Act::Join),
-            Key::Do(Act::NewHub)
-        ]
-    );
+    assert_eq!(keys_of(&devices_groups(&note)), [Key::ConnectHub]);
     note.hub = Some("Joined".into());
     note.flow.close();
     assert!(!keys_of(&devices_groups(&note)).contains(&Key::ConnectHub));
     assert!(Settings::parse(r#"{"onboarding_done": true}"#).onboarding_done);
     assert!(!Settings::default().onboarding_done);
-}
-
-#[cfg(test)]
-#[test]
-fn each_step_offers_one_decision() {
-    use crate::onboarding::FoundHub;
-    let mut note = HubNote::default();
-    note.flow.open();
-    note.flow.go(Step::Find);
-    note.flow.found = vec![
-        FoundHub {
-            name: "Home".into(),
-            hosts: vec!["hub.test".into()],
-            port: 47801,
-            setup: true,
-            ..FoundHub::default()
-        },
-        FoundHub {
-            name: "Office".into(),
-            hosts: vec!["office.test".into()],
-            port: 47801,
-            ..FoundHub::default()
-        },
-    ];
-    let groups = devices_groups(&note);
-    let rows: Vec<&Row> = groups.iter().flat_map(|g| &g.rows).collect();
-    let home = rows.iter().find(|r| r.key == Key::Do(Act::Hub(0))).unwrap();
-    assert!(home.subtitle.contains("New hub \u{2014} needs setup"));
-    let office = rows.iter().find(|r| r.key == Key::Do(Act::Hub(1))).unwrap();
-    assert!(!office.subtitle.contains("setup"));
-    assert!(keys_of(&groups).contains(&Key::Entry(Entry::Address)));
-    assert!(keys_of(&groups).contains(&Key::Entry(Entry::Link)));
-    assert!(keys_of(&groups).contains(&Key::Do(Act::Back)));
-    // A new hub: the setup form; one in use: the ways to sign in, by e-mail only where the hub sends mail.
-    note.flow.choose(note.flow.found[0].clone());
-    let keys = keys_of(&devices_groups(&note));
-    for entry in [
-        Entry::SetupCode,
-        Entry::OwnerName,
-        Entry::OwnerEmail,
-        Entry::HubName,
-    ] {
-        assert!(keys.contains(&Key::Entry(entry)));
-    }
-    assert!(keys.contains(&Key::Do(Act::SetUp)));
-    note.flow.back();
-    note.flow.choose(note.flow.found[1].clone());
-    let keys = keys_of(&devices_groups(&note));
-    assert!(keys.contains(&Key::Do(Act::WithDevice)) && keys.contains(&Key::Do(Act::Invited)));
-    assert!(!keys.contains(&Key::Do(Act::WithEmail)));
-    note.flow.hub.as_mut().unwrap().email_signin = true;
-    assert!(keys_of(&devices_groups(&note)).contains(&Key::Do(Act::WithEmail)));
-    // Busy: nothing to press but what waits.
-    note.flow.code(CodeKind::Device);
-    note.flow.wait("Signing in\u{2026}");
-    let groups = devices_groups(&note);
-    assert!(
-        groups
-            .iter()
-            .flat_map(|g| &g.rows)
-            .all(|r| !matches!(r.control, Control::Button(_)))
-    );
-    // Done: asked once about this computer's tasks.
-    note.flow.joined("Office", 2);
-    let keys = keys_of(&devices_groups(&note));
-    assert!(keys.contains(&Key::Do(Act::Move)) && keys.contains(&Key::Do(Act::Keep)));
-    assert!(!keys.contains(&Key::Do(Act::Back)));
-    note.flow.moving = None;
-    assert!(keys_of(&devices_groups(&note)).contains(&Key::Do(Act::Finish)));
 }
 
 #[cfg(test)]
@@ -1267,26 +1191,6 @@ pub const HUB_GUIDE: &str = "https://github.com/ondaero/ondaero-hub#readme";
 /// The command that starts the hub, for "Copy command".
 pub const HUB_COMMAND: &str = "docker compose up -d";
 
-/// A button's row, its button only while the hub isn't being asked.
-fn button(
-    note: &HubNote,
-    key: Key,
-    title: &'static str,
-    subtitle: &'static str,
-    word: &'static str,
-) -> Row {
-    Row {
-        key,
-        title,
-        subtitle,
-        control: if note.flow.busy {
-            Control::Note
-        } else {
-            Control::Button(word)
-        },
-    }
-}
-
 fn say(number: u8, title: &'static str, subtitle: &'static str) -> Row {
     Row {
         key: Key::Say(number),
@@ -1307,19 +1211,12 @@ fn field(entry: Entry, title: &'static str, subtitle: &'static str, empty: &'sta
 
 /// "Move N tasks from this device to the hub?"
 fn move_words(count: usize) -> &'static str {
-    if count == 1 {
-        "Move 1 task from this device to the hub?"
-    } else {
-        kept(&format!("Move {count} tasks from this device to the hub?"))
-    }
+    kept(&crate::welcome::move_words(count))
 }
 
-/// The Devices page: Welcome and the steps after it while shown; without a hub, the way back to Welcome; with one,
-/// the profile, a device asking to join, adding devices and people, and the devices.
+/// The Devices page: without a hub, the way to Welcome (screens of its own, welcome.rs); with one, the profile, a
+/// device asking to join, adding devices and people, and the devices.
 fn devices_groups(note: &HubNote) -> Vec<Group> {
-    if let Some(step) = note.flow.step {
-        return flow_groups(note, step);
-    }
     let Some(hub) = &note.hub else {
         let mut rows = Vec::new();
         if note.stale {
@@ -1347,328 +1244,6 @@ fn forget_row(note: &HubNote) -> Row {
             Control::Button("Forget\u{2026}")
         },
     }
-}
-
-/// The onboarding's `step`: one decision a screen, a way back from all but the first and the last.
-fn flow_groups(note: &HubNote, step: Step) -> Vec<Group> {
-    let flow = &note.flow;
-    let hub_name = flow.hub.as_ref().map_or("", |hub| hub.name.as_str());
-    let fingerprint = flow
-        .hub
-        .as_ref()
-        .map(|hub| hub.fingerprint.clone())
-        .filter(|fp| !fp.is_empty());
-    let advanced = |rows: &mut Vec<Row>| {
-        if let Some(fp) = &fingerprint {
-            rows.push(say(
-                8,
-                "Advanced",
-                kept(&format!(
-                    "Certificate {}",
-                    crate::onboarding::fingerprint_words(fp)
-                )),
-            ));
-        }
-    };
-    let mut groups = Vec::new();
-    let (title, mut rows): (&'static str, Vec<Row>) = match step {
-        Step::Welcome => {
-            let mut rows = vec![
-                say(0, "Tasks, notes and your devices, in sync.", ""),
-                button(
-                    note,
-                    Key::Do(Act::Local),
-                    "Use on this device only",
-                    "Everything stays here. You can connect a hub later.",
-                    "Choose",
-                ),
-                button(
-                    note,
-                    Key::Do(Act::Join),
-                    "Join a hub",
-                    "Sign in to a hub you or your family already use.",
-                    "Choose",
-                ),
-                button(
-                    note,
-                    Key::Do(Act::NewHub),
-                    "Set up a new hub",
-                    "Run Ondaero Hub on a home server, a Raspberry Pi or a NAS.",
-                    "Choose",
-                ),
-            ];
-            if note.stale {
-                rows.insert(0, forget_row(note));
-            }
-            ("Welcome to Ondaero", rows)
-        }
-        Step::NewHub => (
-            "Set up a new hub",
-            vec![
-                button(
-                    note,
-                    Key::Do(Act::Guide),
-                    "1. Get Ondaero Hub",
-                    "Its guide has the compose file for Docker",
-                    "Open guide",
-                ),
-                button(
-                    note,
-                    Key::Do(Act::CopyCommand),
-                    "2. Start it",
-                    HUB_COMMAND,
-                    "Copy command",
-                ),
-                say(
-                    1,
-                    "3. Note the setup code",
-                    "Shown in the hub\u{2019}s log: docker compose logs hub",
-                ),
-                button(
-                    note,
-                    Key::Do(Act::Next),
-                    "Is it running?",
-                    "Then find it on this network",
-                    "Next",
-                ),
-            ],
-        ),
-        Step::Find => {
-            let mut rows = Vec::new();
-            if flow.searching {
-                rows.push(say(3, "Looking for hubs on this network\u{2026}", ""));
-            }
-            for (place, hub) in flow.found.iter().enumerate() {
-                let address = hub.address();
-                rows.push(button(
-                    note,
-                    Key::Do(Act::Hub(place)),
-                    kept(&hub.name),
-                    kept(&if hub.setup {
-                        format!("{address} \u{2022} New hub \u{2014} needs setup")
-                    } else {
-                        address
-                    }),
-                    "Choose",
-                ));
-            }
-            if !flow.searching && flow.found.is_empty() {
-                rows.push(say(
-                    3,
-                    "No hub found on this network",
-                    "Check that it is running, or enter its address",
-                ));
-            }
-            if !flow.searching {
-                rows.push(button(
-                    note,
-                    Key::Do(Act::Search),
-                    "Search again",
-                    "Hubs on this network answer by themselves",
-                    "Search",
-                ));
-            }
-            groups.push(Group {
-                title: "Find your hub",
-                rows,
-            });
-            (
-                "Or enter it yourself",
-                vec![
-                    field(
-                        Entry::Address,
-                        "Enter address",
-                        "host, host:port or https://host",
-                        "hub.example.net",
-                    ),
-                    button(
-                        note,
-                        Key::Do(Act::UseAddress),
-                        "Use this address",
-                        "The port is 47801 unless you give another",
-                        "Continue",
-                    ),
-                    field(
-                        Entry::Link,
-                        "Or paste a link",
-                        "An ondaero://join link from another device",
-                        "ondaero://join?\u{2026}",
-                    ),
-                    button(
-                        note,
-                        Key::Do(Act::UseLink),
-                        "Use this link",
-                        "Its code signs this computer in",
-                        "Continue",
-                    ),
-                ],
-            )
-        }
-        Step::Setup => {
-            let mut rows = vec![
-                field(
-                    Entry::SetupCode,
-                    "Setup code",
-                    "Shown in the hub\u{2019}s log: docker compose logs hub",
-                    "ABCD-EFGH-JKLM",
-                ),
-                field(Entry::OwnerName, "Your name", "How others see you", "Name"),
-                field(
-                    Entry::OwnerEmail,
-                    "E-mail (optional)",
-                    "For a code when you sign in on a new device",
-                    "name@example.com",
-                ),
-                field(Entry::HubName, "Hub name", "", "Home"),
-                button(
-                    note,
-                    Key::Do(Act::SetUp),
-                    "Set up",
-                    "This computer becomes the hub\u{2019}s first device",
-                    "Set up",
-                ),
-            ];
-            advanced(&mut rows);
-            (kept(&format!("Set up {hub_name}")), rows)
-        }
-        Step::SignIn => {
-            let mut rows = vec![button(
-                note,
-                Key::Do(Act::WithDevice),
-                "Code from another device",
-                "On a device already connected, open Devices \u{2192} Add a device.",
-                "Choose",
-            )];
-            if flow.hub.as_ref().is_some_and(|hub| hub.email_signin) {
-                rows.push(button(
-                    note,
-                    Key::Do(Act::WithEmail),
-                    "Code by e-mail",
-                    "A code goes to the e-mail you gave this hub",
-                    "Choose",
-                ));
-            }
-            rows.push(button(
-                note,
-                Key::Do(Act::Invited),
-                "I was invited",
-                "A code from an invite e-mail or from another person",
-                "Choose",
-            ));
-            advanced(&mut rows);
-            (kept(&format!("Sign in to {hub_name}")), rows)
-        }
-        Step::Code => {
-            let device = flow.code_kind == CodeKind::Device;
-            (
-                if device {
-                    "Code from another device"
-                } else {
-                    "I was invited"
-                },
-                vec![
-                    field(
-                        Entry::Code,
-                        "Code",
-                        if device {
-                            "On a device already connected, open Devices \u{2192} Add a device."
-                        } else {
-                            "12 letters and digits, or paste the link"
-                        },
-                        "ABCD-EFGH-JKLM",
-                    ),
-                    button(
-                        note,
-                        Key::Do(Act::SignIn),
-                        "Sign in",
-                        if device {
-                            "Then confirm on the other device"
-                        } else {
-                            "An invite lets you in at once"
-                        },
-                        "Sign in",
-                    ),
-                ],
-            )
-        }
-        Step::Email => (
-            "Code by e-mail",
-            vec![
-                field(Entry::Email, "E-mail", "", "name@example.com"),
-                button(
-                    note,
-                    Key::Do(Act::SendEmail),
-                    "Send me a code",
-                    "It comes in a minute or two",
-                    "Send code",
-                ),
-            ],
-        ),
-        Step::EmailCode => (
-            "Code by e-mail",
-            vec![
-                say(
-                    4,
-                    "If this e-mail belongs to someone on this hub, a code is on its way",
-                    "",
-                ),
-                field(
-                    Entry::EmailCode,
-                    "Code from the e-mail",
-                    "8 letters and digits",
-                    "ABCD-1234",
-                ),
-                button(
-                    note,
-                    Key::Do(Act::SignInEmail),
-                    "Sign in",
-                    "The code holds 15 minutes",
-                    "Sign in",
-                ),
-            ],
-        ),
-        Step::Done => {
-            let mut rows = vec![say(
-                5,
-                kept(&format!("Connected to {}.", flow.joined)),
-                "Your tasks and devices sync through it now",
-            )];
-            match flow.moving {
-                Some(count) => {
-                    rows.push(button(
-                        note,
-                        Key::Do(Act::Move),
-                        move_words(count),
-                        "They go to your Tasks list on the hub",
-                        "Move",
-                    ));
-                    rows.push(button(
-                        note,
-                        Key::Do(Act::Keep),
-                        "Keep on this device",
-                        "They stay in an \u{201C}On this device\u{201D} list",
-                        "Keep",
-                    ));
-                }
-                None => rows.push(button(
-                    note,
-                    Key::Do(Act::Finish),
-                    "All set",
-                    "See your devices and profile",
-                    "Done",
-                )),
-            }
-            ("Done", rows)
-        }
-    };
-    if let Some(status) = &flow.status {
-        rows.push(say(9, kept(status), ""));
-    }
-    if flow.can_go_back() {
-        rows.push(button(note, Key::Do(Act::Back), "Back", "", "Back"));
-    }
-    groups.push(Group { title, rows });
-    groups
 }
 
 /// The page with a hub: a device asking to join, the profile, tasks still on this computer, mail, adding devices and
