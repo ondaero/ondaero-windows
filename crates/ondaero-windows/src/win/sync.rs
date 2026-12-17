@@ -66,6 +66,8 @@ pub struct Service {
     pub roles: BTreeMap<String, String>,
     /// Commands already run, by id, the newest last: one delivered twice runs once.
     done: std::collections::VecDeque<String>,
+    /// Files sent and received, the last kept in transfers.json.
+    pub transfers: crate::transfers::Transfers,
 }
 
 impl Service {
@@ -74,13 +76,17 @@ impl Service {
         if let Ok(mut outbox) = OUTBOX.lock() {
             *outbox = Some(sender);
         }
+        let dir_for_transfers = dir;
         let (window, dir) = (hwnd.0 as usize, dir.to_path_buf());
         let _ = DIR.set(dir.clone());
         WINDOW.store(window, std::sync::atomic::Ordering::Relaxed);
         let _ = thread::Builder::new()
             .name("isle-sync".into())
             .spawn(move || run(window, &dir, &receiver));
-        Self::default()
+        Self {
+            transfers: crate::transfers::Transfers::load(dir_for_transfers),
+            ..Self::default()
+        }
     }
 
     fn now_ms(&self) -> i64 {
@@ -95,6 +101,71 @@ impl Service {
 /// The Devices page drawn anew from what is known (from a thread that joined, invited or removed).
 pub(super) fn refresh() {
     tell_island(json!({"t": "devices"}));
+}
+
+/// The next transfer's number: from the clock, so it never meets one kept from before.
+static NEXT_TRANSFER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// A transfer going on a thread of its own, telling the island how far it is: at most every TICK, and its end.
+struct Reporter {
+    key: u64,
+    way: &'static str,
+    name: String,
+    peer: String,
+    at: u64,
+    started: std::time::Instant,
+    told: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+const TICK: std::time::Duration = std::time::Duration::from_millis(150);
+
+impl Reporter {
+    fn new(way: &'static str, name: &str, peer: &str) -> Self {
+        let _ = NEXT_TRANSFER.compare_exchange(
+            0,
+            now_ms().max(1) as u64,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        Self {
+            key: NEXT_TRANSFER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            way,
+            name: name.to_owned(),
+            peer: peer.to_owned(),
+            at: unix_now(),
+            started: std::time::Instant::now(),
+            told: std::cell::Cell::new(None),
+        }
+    }
+
+    fn tell(&self, state: &str, done: u64, size: u64, path: &str) {
+        let seconds = self.started.elapsed().as_secs_f64();
+        let rate = if seconds > 0.3 {
+            done as f64 / seconds
+        } else {
+            0.0
+        };
+        tell_island(
+            json!({"t": "transfer", "key": self.key, "way": self.way, "name": self.name,
+            "peer": self.peer, "size": size, "done": done, "state": state, "path": path, "at": self.at,
+            "rate": rate}),
+        );
+    }
+
+    fn progress(&self, done: u64, size: u64) {
+        let now = std::time::Instant::now();
+        if self.told.get().is_some_and(|told| now - told < TICK) && done < size {
+            return;
+        }
+        self.told.set(Some(now));
+        self.tell("going", done, size, "");
+    }
 }
 
 /// A message for the island from a thread of its own (a file saved).
@@ -615,65 +686,7 @@ impl App {
             "devices" => {}
             "settings" => self.sync_settings(&message["data"]),
             // A file from the shelf, put on the server by its thread (or not).
-            "sent" => {
-                let (name, to) = (text("name"), text("to"));
-                let ok = message["ok"].as_bool() == Some(true);
-                let (title, subtitle) = if ok {
-                    (
-                        format!("Отправлено на «{to}»"),
-                        format!("{name} · ждёт там в «Загрузках»"),
-                    )
-                } else {
-                    (
-                        format!("Не отправлено на «{to}»"),
-                        format!("{name} · сервер не принял файл"),
-                    )
-                };
-                self.post(super::alert::Alert {
-                    key: "sent-file",
-                    id: format!("sent-{name}"),
-                    lead: super::alert::Lead::Icon("isle-send-symbolic"),
-                    title,
-                    subtitle,
-                    tone: Some(if ok {
-                        crate::look::GREEN
-                    } else {
-                        crate::look::RED
-                    }),
-                    millis: 6000,
-                    ..Default::default()
-                });
-            }
-            // A file from the phone, fetched by its thread: saved or not.
-            "saved" => {
-                let (name, from, path) = (text("name"), text("from"), text("path"));
-                let ok = message["ok"].as_bool() == Some(true);
-                let subtitle = if ok {
-                    format!("{name} · сохранён в «Загрузках»")
-                } else {
-                    format!("{name} · не получилось принять")
-                };
-                self.post(super::alert::Alert {
-                    key: "phone-file",
-                    id: format!("file-{name}"),
-                    lead: super::alert::Lead::Icon("isle-save-symbolic"),
-                    title: format!("Файл от «{from}»"),
-                    subtitle,
-                    tone: Some(if ok {
-                        crate::look::GREEN
-                    } else {
-                        crate::look::RED
-                    }),
-                    action: ok.then(|| {
-                        (
-                            "Показать",
-                            super::pages::Action::Shelf(super::pages::shelf::Ask::Show(path)),
-                        )
-                    }),
-                    millis: if ok { 8000 } else { 6000 },
-                    ..Default::default()
-                });
-            }
+            "transfer" => self.transfer_update(message),
             _ => {}
         }
     }
@@ -723,29 +736,174 @@ impl App {
             .names
             .get(&to)
             .cloned()
-            .unwrap_or_else(|| "устройство".to_owned());
+            .unwrap_or_else(|| "device".to_owned());
         let name = crate::shelf::file_name(&path).to_owned();
-        self.post(super::alert::Alert {
-            key: "sent-file",
-            id: format!("sending-{name}"),
-            lead: super::alert::Lead::Icon("isle-send-symbolic"),
-            title: format!("Отправляю на «{device}»"),
-            subtitle: format!("{name} · загружаю…"),
-            millis: 60_000,
-            ..Default::default()
-        });
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let reporter = Reporter::new("out", &name, &device);
+        reporter.tell("going", 0, size, "");
         let _ = thread::Builder::new()
             .name("isle-send".into())
             .spawn(move || {
                 let put = with_hub(&dir, |host, port, pin, token| {
-                    super::remote::upload(host, port, pin, token, Path::new(&path))
+                    super::remote::upload(
+                        host,
+                        port,
+                        pin,
+                        token,
+                        Path::new(&path),
+                        &|done, size| reporter.progress(done, size),
+                    )
                 });
                 if let Some((id, name, size)) = &put {
                     send(&json!({"t": "command", "to": to, "name": "file",
                     "args": {"id": id, "name": name, "size": size}}));
                 }
-                tell_island(json!({"t": "sent", "ok": put.is_some(), "name": name, "to": device}));
+                reporter.tell(
+                    if put.is_some() { "done" } else { "failed" },
+                    size,
+                    size,
+                    "",
+                );
             });
+    }
+
+    /// A transfer's news from its thread: kept, on the Transfers tab, and said on the island.
+    fn transfer_update(&mut self, message: &Value) {
+        use super::alert::{Alert, Lead};
+        use super::osd::Trail;
+        use crate::osd::Fill;
+        use crate::transfers::{State, Transfer, Way};
+        let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
+        let number = |key: &str| message[key].as_u64().unwrap_or(0);
+        let transfer = Transfer {
+            key: number("key"),
+            way: if text("way") == "in" {
+                Way::In
+            } else {
+                Way::Out
+            },
+            name: text("name"),
+            peer: text("peer"),
+            size: number("size"),
+            done: number("done"),
+            state: match text("state").as_str() {
+                "done" => State::Done,
+                "failed" => State::Failed,
+                _ => State::Going,
+            },
+            path: text("path"),
+            at: number("at"),
+            rate: message["rate"].as_f64().unwrap_or(0.0),
+        };
+        let finished = self.sync.transfers.update(transfer.clone());
+        if finished && let Some(dir) = DIR.get() {
+            self.sync.transfers.save(dir);
+        }
+        self.island.shelf.transfers = self.sync.transfers.list.clone();
+        let id = format!("transfer-{}", transfer.key);
+        let out = transfer.way == Way::Out;
+        let peer = &transfer.peer;
+        let lead = Lead::Icon(if out {
+            "isle-send-symbolic"
+        } else {
+            "isle-save-symbolic"
+        });
+        let alert = match transfer.state {
+            State::Going => {
+                let now = std::time::Instant::now();
+                let before = self
+                    .island
+                    .alerts
+                    .shown
+                    .as_ref()
+                    .filter(|shown| shown.key == "transfer" && shown.id == id)
+                    .and_then(|shown| match &shown.trail {
+                        Trail::Level(fill, _) => Some(fill.at(now)),
+                        _ => None,
+                    });
+                Alert {
+                    key: "transfer",
+                    id,
+                    lead,
+                    title: if out {
+                        format!("Sending to {peer}")
+                    } else {
+                        format!("Receiving from {peer}")
+                    },
+                    subtitle: format!(
+                        "{} \u{b7} {}",
+                        transfer.name,
+                        crate::transfers::progress_text(&transfer)
+                    ),
+                    trail: Trail::Level(
+                        Fill {
+                            to: transfer.fraction(),
+                            from: before.unwrap_or(0.0),
+                            since: now,
+                            fresh: before.is_none(),
+                        },
+                        transfer.percent(),
+                    ),
+                    millis: 60_000,
+                    page: Some(super::pages::Kind::Shelf),
+                    ..Default::default()
+                }
+            }
+            State::Done => Alert {
+                key: "transfer",
+                id,
+                lead,
+                title: if out {
+                    format!("Sent to {peer}")
+                } else {
+                    format!("Received from {peer}")
+                },
+                subtitle: format!(
+                    "{} \u{b7} {}",
+                    transfer.name,
+                    crate::transfers::size_text(transfer.size)
+                ),
+                tone: Some(crate::look::GREEN),
+                action: (!out && !transfer.path.is_empty()).then(|| {
+                    (
+                        "Show",
+                        super::pages::Action::Shelf(super::pages::shelf::Ask::Show(
+                            transfer.path.clone(),
+                        )),
+                    )
+                }),
+                millis: if out { 5000 } else { 8000 },
+                page: Some(super::pages::Kind::Shelf),
+                ..Default::default()
+            },
+            State::Failed => Alert {
+                key: "transfer",
+                id,
+                lead: Lead::Icon("isle-warning-symbolic"),
+                title: if out {
+                    format!("Not sent to {peer}")
+                } else {
+                    format!("Not received from {peer}")
+                },
+                subtitle: transfer.name.clone(),
+                tone: Some(crate::look::RED),
+                millis: 6000,
+                page: Some(super::pages::Kind::Shelf),
+                ..Default::default()
+            },
+        };
+        self.post(alert);
+        self.shelf_redraw();
+    }
+
+    /// The finished transfers off the Transfers tab, and out of transfers.json.
+    pub(super) fn clear_transfers(&mut self) {
+        self.sync.transfers.clear();
+        if let Some(dir) = DIR.get() {
+            self.sync.transfers.save(dir);
+        }
+        self.island.shelf.transfers = self.sync.transfers.list.clone();
+        self.shelf_redraw();
     }
 
     fn sync_settings(&mut self, settings: &Value) {
@@ -995,33 +1153,35 @@ impl App {
                 let Some(dir) = DIR.get().cloned() else {
                     return;
                 };
-                self.post(super::alert::Alert {
-                    key: "phone-file",
-                    id: format!("file-{name}"),
-                    lead: super::alert::Lead::Icon("isle-save-symbolic"),
-                    title: format!("Файл от «{from}»"),
-                    subtitle: format!("{name} · принимаю…"),
-                    millis: 60_000,
-                    ..Default::default()
-                });
-                let from = from.to_owned();
+                let reporter = Reporter::new("in", &name, from);
+                reporter.tell("going", 0, args["size"].as_u64().unwrap_or(0), "");
                 let _ = thread::Builder::new()
                     .name("isle-file".into())
                     .spawn(move || {
                         let saved = with_hub(&dir, |host, port, pin, token| {
-                            super::remote::download(host, port, pin, token, &id, &name)
+                            super::remote::download(
+                                host,
+                                port,
+                                pin,
+                                token,
+                                &id,
+                                &name,
+                                &|done, size| reporter.progress(done, size),
+                            )
                         });
-                        let shown = saved
-                            .as_ref()
-                            .and_then(|path| path.file_name())
-                            .map_or(name.clone(), |file| file.to_string_lossy().into_owned());
                         let path = saved
                             .as_ref()
                             .map(|path| path.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        tell_island(
-                            json!({"t": "saved", "name": shown, "ok": saved.is_some(), "from": from,
-                        "path": path}),
+                        let size = saved
+                            .as_ref()
+                            .and_then(|path| std::fs::metadata(path).ok())
+                            .map_or(0, |m| m.len());
+                        reporter.tell(
+                            if saved.is_some() { "done" } else { "failed" },
+                            size,
+                            size,
+                            &path,
                         );
                     });
             }

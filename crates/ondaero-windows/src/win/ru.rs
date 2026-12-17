@@ -12,7 +12,25 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 /// LANG_RUSSIAN, the display language's primary part.
 const LANG_RUSSIAN: u16 = 0x19;
 
+/// The language chosen in Settings: 0 as Windows, 1 English, 2 Russian.
+static CHOSEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Settings' Language, from now on.
+pub fn choose(language: crate::settings::Language) {
+    let chosen = match language {
+        crate::settings::Language::System => 0,
+        crate::settings::Language::English => 1,
+        crate::settings::Language::Russian => 2,
+    };
+    CHOSEN.store(chosen, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn on() -> bool {
+    match CHOSEN.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         if let Ok(forced) = std::env::var("ISLE_LANG") {
@@ -77,6 +95,12 @@ pub fn tr(text: &str) -> Cow<'_, str> {
 }
 
 const STARTS: &[(&str, &str)] = &[
+    ("Sending to ", "Отправляю на "),
+    ("Receiving from ", "Принимаю от "),
+    ("Sent to ", "Отправлено на "),
+    ("Received from ", "Получено от "),
+    ("Not sent to ", "Не отправлено на "),
+    ("Not received from ", "Не получено от "),
     ("Updated ", "Обновлено "),
     ("As of ", "На "),
     ("Version ", "Версия "),
@@ -141,6 +165,22 @@ const DATE_WORDS: &[(&str, &str)] = &[
 ];
 
 const LINES: &[(&str, &str)] = &[
+    // File transfers and the language.
+    ("Transfers", "Передачи"),
+    ("No transfers yet", "Передач пока нет"),
+    (
+        "Send a file from the Files tab, or share one from your phone",
+        "Отправьте файл со вкладки «Файлы» или поделитесь им с телефона",
+    ),
+    ("Not sent", "Не отправлено"),
+    ("Not received", "Не получено"),
+    ("Sent", "Отправлено"),
+    ("Show in folder", "Показать в папке"),
+    ("Language", "Язык"),
+    (
+        "As Windows' display language, or your choice",
+        "Как язык интерфейса Windows или выбранный вами",
+    ),
     // Pages and tabs.
     ("Home", "Главная"),
     ("Music", "Музыка"),

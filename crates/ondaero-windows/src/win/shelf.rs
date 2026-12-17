@@ -269,6 +269,7 @@ impl App {
                 self.island.shelf.sending = None;
                 self.shelf_redraw();
             }
+            Ask::ClearTransfers => self.clear_transfers(),
             Ask::Clip(ask) => self.clips_ask(ask),
             Ask::Phone(ask) => self.phone_ask(ask),
             Ask::Show(path) => {
@@ -510,7 +511,7 @@ impl App {
     }
 
     /// Draws the island again unless frames are on their way anyway, and sets the page's wake.
-    fn shelf_redraw(&mut self) {
+    pub(super) fn shelf_redraw(&mut self) {
         if !self.island.moving() {
             let _ = self.island.draw(&self.graphics);
         }

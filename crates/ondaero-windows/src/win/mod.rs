@@ -443,6 +443,7 @@ unsafe fn start() -> windows::core::Result<App> {
     theme::menus_follow_windows();
     let settings_path = settings_path();
     let (settings, settings_writable) = Settings::load(&settings_path);
+    ru::choose(settings.language);
     if !settings_writable {
         crate::report::trouble(
             "The settings couldn\u{2019}t be read; they are not saved until Isle starts again",
@@ -575,6 +576,7 @@ unsafe fn start() -> windows::core::Result<App> {
         saver,
         _queue: queue,
     };
+    app.island.shelf.transfers = app.sync.transfers.list.clone();
     app.follow_fullscreen();
     app.follow_monitor();
     app.follow_top();
@@ -2430,6 +2432,9 @@ impl App {
     fn adopt(&mut self, next: Settings) {
         if next == self.settings {
             return;
+        }
+        if next.language != self.settings.language {
+            ru::choose(next.language);
         }
         // What the island takes when it is placed (`Island::place`): its look and shape, and what the closed island
         // shows (the day, the clock, the song's title), the notch's depth, and the top kept for it.

@@ -131,6 +131,7 @@ pub fn download(
     token: &str,
     id: &str,
     name: &str,
+    progress: &dyn Fn(u64, u64),
 ) -> Option<PathBuf> {
     if id.is_empty()
         || !id
@@ -170,28 +171,31 @@ pub fn download(
     });
     let path = free_path(&folder, &safe_name(name));
     let mut file = std::fs::File::create(&path).ok()?;
-    let copied = match length {
-        Some(length) => std::io::copy(&mut (&mut stream).take(length), &mut file)
-            .ok()
-            .filter(|&n| n == length),
-        // No length: up to the end (the hub's TLS may end without its goodbye).
-        None => {
-            let mut total = 0u64;
-            let mut chunk = vec![0u8; 64 * 1024];
-            loop {
-                match stream.read(&mut chunk) {
-                    Ok(0) => break Some(total),
-                    Ok(read) => {
-                        if file.write_all(&chunk[..read]).is_err() {
-                            break None;
-                        }
-                        total += read as u64;
+    // Up to its length, or with none up to the end (the hub's TLS may end without its goodbye); how far, as it goes.
+    let size = length.unwrap_or(0);
+    progress(0, size);
+    let copied = {
+        let mut total = 0u64;
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let want = match length {
+                Some(length) if total >= length => break Some(total),
+                Some(length) => chunk.len().min((length - total) as usize),
+                None => chunk.len(),
+            };
+            match stream.read(&mut chunk[..want]) {
+                Ok(0) => break length.is_none().then_some(total),
+                Ok(read) => {
+                    if file.write_all(&chunk[..read]).is_err() {
+                        break None;
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                        break Some(total);
-                    }
-                    Err(_) => break None,
+                    total += read as u64;
+                    progress(total, size.max(total));
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    break length.is_none().then_some(total);
+                }
+                Err(_) => break None,
             }
         }
     };
@@ -218,6 +222,7 @@ pub fn upload(
     pin: &Arc<Pin>,
     token: &str,
     path: &Path,
+    progress: &dyn Fn(u64, u64),
 ) -> Option<(String, String, u64)> {
     let mut file = std::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
@@ -238,7 +243,18 @@ pub fn upload(
         line::authority(host, port)
     );
     stream.write_all(request.as_bytes()).ok()?;
-    std::io::copy(&mut file, &mut stream).ok()?;
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut sent = 0u64;
+    progress(0, size);
+    loop {
+        let read = file.read(&mut chunk).ok()?;
+        if read == 0 {
+            break;
+        }
+        stream.write_all(&chunk[..read]).ok()?;
+        sent += read as u64;
+        progress(sent, size);
+    }
     stream.flush().ok()?;
     let mut answer = Vec::new();
     match stream.read_to_end(&mut answer) {

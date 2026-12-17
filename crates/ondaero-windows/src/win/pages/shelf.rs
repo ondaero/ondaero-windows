@@ -93,6 +93,8 @@ const EMPTY_SPACING: f64 = 4.0;
 pub enum Tab {
     Clipboard,
     Files,
+    /// Files sent to and received from the other devices.
+    Transfers,
     /// Only while sharing with a phone.
     Phone,
 }
@@ -102,6 +104,7 @@ impl Tab {
         match self {
             Tab::Clipboard => "Clipboard",
             Tab::Files => "Files",
+            Tab::Transfers => "Transfers",
             Tab::Phone => "Phone",
         }
     }
@@ -130,6 +133,8 @@ pub enum Ask {
     SendTo(String),
     /// The devices' strip closed.
     SendCancel,
+    /// The finished transfers off the Transfers tab.
+    ClearTransfers,
 }
 
 /// A file on its way to another device: which, and the devices online to choose from (id, name, icon).
@@ -226,6 +231,8 @@ pub struct ShelfPage {
     phone: phone::PhoneView,
     /// A file being sent: the devices' strip over the files.
     pub sending: Option<Sending>,
+    /// The Transfers tab's, the newest first.
+    pub transfers: Vec<crate::transfers::Transfer>,
     /// Why sharing couldn't start, said in the Files tab's hint until then.
     share_error: Option<(String, Instant)>,
     tab: Tab,
@@ -259,6 +266,7 @@ impl Default for ShelfPage {
             clips: clips::ClipsView::default(),
             phone: phone::PhoneView::default(),
             sending: None,
+            transfers: Vec::new(),
             share_error: None,
             tab: Tab::Clipboard,
             tab_at: None,
@@ -279,6 +287,25 @@ impl Default for ShelfPage {
             names: RefCell::default(),
             name_format: RefCell::default(),
         }
+    }
+}
+
+/// A transfer's card: wide enough for a name and its figures, as tall as a file's tile.
+const TRANSFER_WIDTH: f64 = 176.0;
+const TRANSFER_HEIGHT: f64 = 2.0 * TILE_PADDING + FRAME_HEIGHT + BOX_SPACING + NAME_LINES * 12.0;
+
+/// When a transfer started: its time today, else its day and time ("Dec 16 14:32").
+fn transfer_time(at: u64) -> String {
+    let ticks = |secs: u64| (secs as i64 + 11_644_473_600) * 10_000_000;
+    let time = crate::win::selection::local_time(ticks(at));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    if now.saturating_sub(at) < 20 * 3600 {
+        time
+    } else {
+        let days = now.saturating_sub(at) / 86_400;
+        format!("{}d \u{b7} {time}", days.max(1))
     }
 }
 
@@ -651,7 +678,7 @@ impl ShelfPage {
 
     /// The tabs shown, in order.
     fn tabs(&self) -> Vec<Tab> {
-        let mut tabs = vec![Tab::Clipboard, Tab::Files];
+        let mut tabs = vec![Tab::Clipboard, Tab::Files, Tab::Transfers];
         if self.phone.sharing() {
             tabs.push(Tab::Phone);
         }
@@ -682,6 +709,7 @@ impl ShelfPage {
         match self.tab {
             Tab::Clipboard => self.clips.draw(&cx, view),
             Tab::Files => self.draw_files(&cx, view),
+            Tab::Transfers => self.draw_transfers(&cx, view),
             Tab::Phone => self.phone.draw(&cx, view),
         }
     }
@@ -758,6 +786,20 @@ impl ShelfPage {
                     self.draw_phone_button(cx, right, middle) - cx.px(BAR_SPACING)
                 };
                 self.draw_hint(cx, left, right, middle);
+            }
+            Tab::Transfers => {
+                if self
+                    .transfers
+                    .iter()
+                    .any(|t| t.state != crate::transfers::State::Going)
+                {
+                    let middle = area.y + height / 2.0;
+                    let width = phone::pill_width(cx, "Clear");
+                    let pill = phone::pill_height(cx);
+                    let rect = Rect::new(right - width, middle - pill / 2.0, width, pill);
+                    phone::pill_button(cx, rect, "Clear", false);
+                    cx.target(rect, Action::Shelf(Ask::ClearTransfers));
+                }
             }
             Tab::Phone => {
                 let middle = area.y + height / 2.0;
@@ -841,6 +883,189 @@ impl ShelfPage {
                 middle - text.height / 2.0,
                 ink,
             );
+        }
+    }
+
+    /// The Transfers tab: a card per file sent or received, the newest at the left, as many as fit; or words saying
+    /// how to send one.
+    fn draw_transfers(&self, cx: &Cx, view: Rect) {
+        use crate::transfers::{State, Way};
+        if self.transfers.is_empty() {
+            let (Some(title), Some(hint)) = (
+                cx.line("No transfers yet", Style::Title),
+                cx.line(
+                    "Send a file from the Files tab, or share one from your phone",
+                    Style::Hint,
+                ),
+            ) else {
+                return;
+            };
+            let icon = cx.px(EMPTY_ICON);
+            let spacing = cx.px(EMPTY_SPACING);
+            let (middle_x, middle_y) = view.middle();
+            let mut y = middle_y - (icon + 3.0 * spacing + title.height + hint.height) / 2.0;
+            cx.icon(
+                "isle-send-symbolic",
+                middle_x - icon / 2.0,
+                y,
+                icon,
+                if cx.glass { 0.56 } else { 0.35 },
+            );
+            y += icon + 2.0 * spacing;
+            let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(1.0));
+            y += title.height + spacing;
+            let _ = hint.draw(
+                cx.context,
+                middle_x - hint.width / 2.0,
+                y,
+                cx.white(if cx.glass { 0.67 } else { 0.5 }),
+            );
+            return;
+        }
+        let pad = cx.px(10.0);
+        let gap = cx.px(TILE_SPACING);
+        let width = cx.px(TRANSFER_WIDTH);
+        let height = view.h.min(cx.px(TRANSFER_HEIGHT));
+        let top = view.y + (view.h - height) / 2.0;
+        let fits = (((view.w + gap) / (width + gap)).floor() as usize).max(1);
+        let accent = crate::look::accent();
+        for (index, transfer) in self.transfers.iter().take(fits).enumerate() {
+            let card = Rect::new(view.x + index as f64 * (width + gap), top, width, height);
+            let openable = transfer.way == Way::In
+                && transfer.state == State::Done
+                && !transfer.path.is_empty();
+            let fill = if openable {
+                cx.hover_fill(card, |hover| cx.white(if hover { 0.12 } else { 0.07 }))
+            } else {
+                cx.white(0.07)
+            };
+            cx.pill(card, cx.px(TILE_RADIUS), fill);
+            // Its way: a tinted disc with the send or save sign, the other device's name, and when.
+            let disc = cx.px(22.0);
+            let tint = match (transfer.state, transfer.way) {
+                (State::Failed, _) => crate::look::RED,
+                (_, Way::In) => crate::look::GREEN,
+                (_, Way::Out) => accent,
+            };
+            let disc_rect = Rect::new(card.x + pad, card.y + pad, disc, disc);
+            cx.pill(disc_rect, disc / 2.0, cx.rgba(tint, 0.85));
+            let glyph = cx.px(12.0);
+            cx.icon(
+                if transfer.way == Way::Out {
+                    "isle-send-symbolic"
+                } else {
+                    "isle-save-symbolic"
+                },
+                disc_rect.x + (disc - glyph) / 2.0,
+                disc_rect.y + (disc - glyph) / 2.0,
+                glyph,
+                1.0,
+            );
+            let when = cx.line(&transfer_time(transfer.at), Style::SmallQuiet);
+            let when_w = when.as_ref().map_or(0.0, |w| w.width);
+            if let Some(when) = &when {
+                let _ = when.draw(
+                    cx.context,
+                    card.right() - pad - when_w,
+                    disc_rect.y + (disc - when.height) / 2.0,
+                    cx.white(0.5),
+                );
+            }
+            let arrow = if transfer.way == Way::Out {
+                "\u{2192} "
+            } else {
+                "\u{2190} "
+            };
+            let peer_x = disc_rect.right() + cx.px(7.0);
+            if let Some(peer) = cx.fitted(
+                &format!("{arrow}{}", transfer.peer),
+                Style::Small,
+                (card.right() - pad - when_w - cx.px(6.0) - peer_x).max(0.0),
+            ) {
+                let _ = peer.draw(
+                    cx.context,
+                    peer_x,
+                    disc_rect.y + (disc - peer.height) / 2.0,
+                    cx.white(0.85),
+                );
+            }
+            // Its name.
+            let name_y = disc_rect.bottom() + cx.px(8.0);
+            if let Some(name) = cx.fitted(&transfer.name, Style::RowTitle, card.w - 2.0 * pad) {
+                let _ = name.draw(cx.context, card.x + pad, name_y, cx.white(1.0));
+            }
+            // How it stands: a bar and its figures while it goes, else its size and end.
+            let bottom = card.bottom() - pad;
+            match transfer.state {
+                State::Going => {
+                    let bar_h = cx.px(4.0);
+                    let bar = Rect::new(card.x + pad, bottom - bar_h, card.w - 2.0 * pad, bar_h);
+                    cx.pill(bar, bar_h / 2.0, cx.white(0.15));
+                    let filled = (bar.w * transfer.fraction()).round();
+                    if filled > 0.0 {
+                        cx.pill(
+                            Rect::new(bar.x, bar.y, filled, bar_h),
+                            (bar_h / 2.0).min(filled / 2.0),
+                            cx.rgba(tint, 1.0),
+                        );
+                    }
+                    let words = format!(
+                        "{} \u{b7} {}",
+                        transfer.percent(),
+                        if transfer.rate >= 1.0 {
+                            format!("{}/s", crate::transfers::size_text(transfer.rate as u64))
+                        } else {
+                            crate::transfers::size_text(transfer.size)
+                        }
+                    );
+                    if let Some(text) = cx.fitted(&words, Style::SmallQuiet, bar.w) {
+                        let _ = text.draw(
+                            cx.context,
+                            bar.x,
+                            bar.y - cx.px(5.0) - text.height,
+                            cx.white(0.7),
+                        );
+                    }
+                }
+                State::Done | State::Failed => {
+                    let (end, ink) = match (transfer.state, transfer.way) {
+                        (State::Failed, Way::Out) => ("Not sent", cx.rgba(crate::look::RED, 1.0)),
+                        (State::Failed, Way::In) => {
+                            ("Not received", cx.rgba(crate::look::RED, 1.0))
+                        }
+                        (_, Way::Out) => ("Sent", cx.white(0.6)),
+                        (_, Way::In) => ("Show in folder", cx.rgba(crate::look::GREEN, 1.0)),
+                    };
+                    let size = cx.line(
+                        &crate::transfers::size_text(transfer.size),
+                        Style::SmallQuiet,
+                    );
+                    let end = cx.fitted(
+                        end,
+                        Style::Small,
+                        card.w - 2.0 * pad - size.as_ref().map_or(0.0, |s| s.width) - cx.px(8.0),
+                    );
+                    if let Some(size) = &size {
+                        let _ = size.draw(
+                            cx.context,
+                            card.x + pad,
+                            bottom - size.height,
+                            cx.white(0.5),
+                        );
+                    }
+                    if let Some(end) = &end {
+                        let _ = end.draw(
+                            cx.context,
+                            card.right() - pad - end.width,
+                            bottom - end.height,
+                            ink,
+                        );
+                    }
+                }
+            }
+            if openable {
+                cx.target(card, Action::Shelf(Ask::Show(transfer.path.clone())));
+            }
         }
     }
 

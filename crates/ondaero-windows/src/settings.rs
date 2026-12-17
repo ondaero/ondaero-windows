@@ -5,6 +5,16 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+/// The language Ondaero's words are in: as Windows' display language, or one chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    Russian,
+}
+
 /// How the closed island hides itself (GNOME's `auto-hide`; its "top-bar" is GNOME's alone): never; once the
 /// pointer has been off it a while; or while an app's window reaches the top of the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -96,6 +106,7 @@ pub struct Settings {
     /// stays narrow with many tabs on.
     pub icon_only_tabs: bool,
     pub clock_format: ClockFormat,
+    pub language: Language,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
     pub clock_seconds: crate::clock::Seconds,
@@ -258,6 +269,7 @@ impl Default for Settings {
             glass_tint: 0,
             shape: Shape::Notch,
             clock_format: ClockFormat::Windows,
+            language: Language::System,
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,
             island_clock: true,

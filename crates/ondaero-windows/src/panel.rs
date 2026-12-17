@@ -110,6 +110,8 @@ pub enum Key {
     /// The tabs without their names (GNOME's `icon-only-tabs`).
     IconOnlyTabs,
     ClockFormat,
+    /// The language of Ondaero's words.
+    Language,
     /// Seconds on the clock (GNOME's `clock-seconds`).
     ClockSeconds,
     ShowAmPm,
@@ -780,6 +782,13 @@ fn clipboard(settings: &Settings) -> Vec<Group> {
 
 /// The About page's groups: where updating stands and the switch to look (prefs.js's `updateRows`), the bug
 /// report, and the reset.
+/// The Language row's choices, each in its own words.
+const LANGUAGES: [&str; 3] = [
+    "As Windows",
+    "English",
+    "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}",
+];
+
 fn about(settings: &Settings) -> Vec<Group> {
     let notes = notes();
     let (title, subtitle, button) = crate::updating::update_row(
@@ -789,6 +798,15 @@ fn about(settings: &Settings) -> Vec<Group> {
         notes.offset,
     );
     vec![
+        Group {
+            title: "Language",
+            rows: vec![Row {
+                key: Key::Language,
+                title: "Language",
+                subtitle: "As Windows' display language, or your choice",
+                control: Control::Choice(&LANGUAGES),
+            }],
+        },
         Group {
             title: "Updates",
             rows: vec![
@@ -1933,6 +1951,11 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
             ClockFormat::TwentyFour => 1,
             ClockFormat::Twelve => 2,
         }),
+        Key::Language => Value::Chosen(match settings.language {
+            crate::settings::Language::System => 0,
+            crate::settings::Language::English => 1,
+            crate::settings::Language::Russian => 2,
+        }),
         Key::ClockSeconds => Value::Chosen(match settings.clock_seconds {
             Seconds::System => 0,
             Seconds::Show => 1,
@@ -2101,6 +2124,13 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
                 ClockFormat::Windows,
                 ClockFormat::TwentyFour,
                 ClockFormat::Twelve,
+            ][i.min(2)];
+        }
+        (Key::Language, Value::Chosen(i)) => {
+            next.language = [
+                crate::settings::Language::System,
+                crate::settings::Language::English,
+                crate::settings::Language::Russian,
             ][i.min(2)];
         }
         (Key::ClockSeconds, Value::Chosen(i)) => {

@@ -243,7 +243,7 @@ fn shortened(body: &str) -> String {
 }
 
 /// A Windows time (100 ns since 1601, UTC) as local "HH:MM".
-fn local_time(ticks: i64) -> String {
+pub(in crate::win) fn local_time(ticks: i64) -> String {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
     let file = FILETIME {
