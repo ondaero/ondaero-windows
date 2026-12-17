@@ -983,7 +983,12 @@ struct Google {
 
 impl Google {
     fn new(file: PathBuf) -> Self {
-        Self { file, texts: Vec::new(), read_at: None, zones: HashMap::new() }
+        Self {
+            file,
+            texts: Vec::new(),
+            read_at: None,
+            zones: HashMap::new(),
+        }
     }
 
     fn any(&self) -> bool {
@@ -995,7 +1000,10 @@ impl Google {
     }
 
     fn wait(&self) -> std::time::Duration {
-        self.read_at.map_or(std::time::Duration::ZERO, |at| GOOGLE_EVERY.saturating_sub(at.elapsed()))
+        self.read_at
+            .map_or(std::time::Duration::ZERO, |at| {
+                GOOGLE_EVERY.saturating_sub(at.elapsed())
+            })
             .max(std::time::Duration::from_secs(1))
     }
 
@@ -1015,7 +1023,9 @@ impl Google {
         let mut texts = Vec::new();
         for (index, address) in addresses.iter().enumerate() {
             match super::http::get(&client, address, &[], std::time::Duration::from_secs(20)) {
-                Ok(reply) if reply.ok() && reply.body.contains("BEGIN:VCALENDAR") => texts.push(reply.body),
+                Ok(reply) if reply.ok() && reply.body.contains("BEGIN:VCALENDAR") => {
+                    texts.push(reply.body)
+                }
                 _ => texts.extend(self.texts.get(index).cloned()),
             }
         }
@@ -1034,7 +1044,11 @@ impl Google {
                 ) else {
                     continue;
                 };
-                let finish = if all_day { finish.max(start + DAY_MS) } else { finish.max(start) };
+                let finish = if all_day {
+                    finish.max(start + DAY_MS)
+                } else {
+                    finish.max(start)
+                };
                 if finish < begin || start > end {
                     continue;
                 }
@@ -1083,12 +1097,17 @@ fn google_wall(
         Stamp::Floating(at) => Some(*at),
         Stamp::Utc(at) => to_here(&system(*at)?),
         Stamp::Zoned(name, at) => {
-            let zone = *zones.entry(name.clone()).or_insert_with(|| windows_zone(name));
+            let zone = *zones
+                .entry(name.clone())
+                .or_insert_with(|| windows_zone(name));
             let Some(zone) = zone else {
                 return Some(*at);
             };
             let mut universal = SYSTEMTIME::default();
-            unsafe { TzSpecificLocalTimeToSystemTimeEx(Some(&zone), &system(*at)?, &mut universal) }.ok()?;
+            unsafe {
+                TzSpecificLocalTimeToSystemTimeEx(Some(&zone), &system(*at)?, &mut universal)
+            }
+            .ok()?;
             to_here(&universal)
         }
     }

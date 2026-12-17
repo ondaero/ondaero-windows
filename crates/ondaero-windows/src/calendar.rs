@@ -1846,7 +1846,8 @@ mod tests {
     fn a_time_in_the_title_stays_in_the_title_and_the_event_is_all_day() {
         // Typed "Lunch 12:30", no time picked, Add: what `calendar_add` hands isle-core.
         let (start, end) = picked_time(false, "", "").unwrap();
-        let parsed = ondaero_core::calendar::Parsed::from_fields("Lunch 12:30", &start, &end).unwrap();
+        let parsed =
+            ondaero_core::calendar::Parsed::from_fields("Lunch 12:30", &start, &end).unwrap();
         let mut calendar = Calendar::default();
         let id = calendar.add_parsed("2026-12-13", parsed).unwrap();
         let event = calendar.events().iter().find(|e| e.id == id).unwrap();

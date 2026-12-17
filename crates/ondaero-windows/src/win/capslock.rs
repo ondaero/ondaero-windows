@@ -44,14 +44,20 @@ fn layout() -> Option<(isize, isize)> {
 
 /// A layout's language: its own name ("Русский", "English") and its short code ("RU", "EN").
 fn language(hkl: isize) -> (String, &'static str) {
-    use windows::Win32::Globalization::{GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SNATIVELANGUAGENAME};
+    use windows::Win32::Globalization::{
+        GetLocaleInfoEx, LCIDToLocaleName, LOCALE_SNATIVELANGUAGENAME,
+    };
     let langid = (hkl as usize & 0xFFFF) as u32;
     let mut locale = [0u16; 85];
     let n = unsafe { LCIDToLocaleName(langid, Some(&mut locale), 0) };
     let tag = String::from_utf16_lossy(&locale[..(n.max(1) as usize - 1)]);
     let mut native = [0u16; 128];
     let m = unsafe {
-        GetLocaleInfoEx(windows::core::PCWSTR(locale.as_ptr()), LOCALE_SNATIVELANGUAGENAME, Some(&mut native))
+        GetLocaleInfoEx(
+            windows::core::PCWSTR(locale.as_ptr()),
+            LOCALE_SNATIVELANGUAGENAME,
+            Some(&mut native),
+        )
     };
     let mut name = String::from_utf16_lossy(&native[..(m.max(1) as usize - 1)]);
     if let Some(first) = name.chars().next() {

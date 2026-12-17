@@ -4,15 +4,15 @@
 use std::cell::Cell;
 
 use super::apps::{Glass, PAGE_TOP, faded, scroll_by};
+use super::{Action, HOVER};
 use super::{Cx, Rect};
 use crate::battery::Place;
 use crate::devices::{Device, LOW_BATTERY};
 use crate::look;
-use crate::win::text::Style;
 use crate::win::desk::switches::Radio;
 use crate::win::dongles::Radios;
+use crate::win::text::Style;
 use crate::win::{battery, paint};
-use super::{Action, HOVER};
 
 /// The room between cards, and a card's height (GAP, CARD_HEIGHT); three rows of them show at once (ROWS_SHOWN).
 const GAP: f64 = 8.0;
@@ -107,7 +107,12 @@ impl DevicesPage {
         // The radios' switches along the top, the cards under them.
         let switches = cx.px(SWITCH_HEIGHT);
         let top = area.y + cx.px(PAGE_TOP);
-        draw_switches(cx, self.radios, Rect::new(area.x, top, area.w, switches), &glass);
+        draw_switches(
+            cx,
+            self.radios,
+            Rect::new(area.x, top, area.w, switches),
+            &glass,
+        );
         let count = self.devices.len();
         if count == 0 {
             return;
@@ -239,7 +244,12 @@ fn draw_switches(cx: &Cx, radios: Radios, rect: Rect, glass: &Glass) {
     let half = ((rect.w - gap) / 2.0).floor();
     let items = [
         (Radio::WiFi, "isle-wifi-symbolic", "Wi-Fi", radios[0]),
-        (Radio::Bluetooth, "isle-bluetooth-symbolic", "Bluetooth", radios[1]),
+        (
+            Radio::Bluetooth,
+            "isle-bluetooth-symbolic",
+            "Bluetooth",
+            radios[1],
+        ),
     ];
     for (index, (radio, icon, name, state)) in items.into_iter().enumerate() {
         let x = rect.x + index as f64 * (half + gap);
@@ -247,7 +257,10 @@ fn draw_switches(cx: &Cx, radios: Radios, rect: Rect, glass: &Glass) {
         let on = state == Some(true);
         let lit = cx.hover(button, HOVER);
         let fill = if on {
-            cx.rgba(if glass.on { GREEN_GLASS } else { look::GREEN }, 0.35 + 0.1 * lit)
+            cx.rgba(
+                if glass.on { GREEN_GLASS } else { look::GREEN },
+                0.35 + 0.1 * lit,
+            )
         } else {
             cx.white(0.07 + 0.05 * lit)
         };
@@ -255,7 +268,13 @@ fn draw_switches(cx: &Cx, radios: Radios, rect: Rect, glass: &Glass) {
         let size = cx.px(16.0);
         let icon_x = button.x + cx.px(14.0);
         let middle = button.y + button.h / 2.0;
-        cx.icon(icon, icon_x, middle - size / 2.0, size, if state.is_some() { 1.0 } else { 0.4 });
+        cx.icon(
+            icon,
+            icon_x,
+            middle - size / 2.0,
+            size,
+            if state.is_some() { 1.0 } else { 0.4 },
+        );
         let label = match state {
             Some(true) => format!("{name}: on"),
             Some(false) => format!("{name}: off"),

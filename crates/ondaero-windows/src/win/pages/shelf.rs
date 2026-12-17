@@ -1256,7 +1256,12 @@ fn draw_sending(cx: &Cx, view: Rect, sending: &Sending) {
     // The files dimmed behind it, the whole strip taking clicks (none reach a tile under it).
     cx.pill(view, cx.px(TILE_RADIUS), cx.rgba([0.0, 0.0, 0.0], 0.82));
     cx.target(view, Action::Shelf(Ask::SendCancel));
-    let close = Rect::new(view.right() - cx.px(30.0), view.y + cx.px(8.0), cx.px(22.0), cx.px(22.0));
+    let close = Rect::new(
+        view.right() - cx.px(30.0),
+        view.y + cx.px(8.0),
+        cx.px(22.0),
+        cx.px(22.0),
+    );
     disc_button(cx, close, "isle-close-symbolic", 1.0);
     cx.target(close, Action::Shelf(Ask::SendCancel));
     let title = format!("Отправить «{}»", sending.name);
@@ -1266,11 +1271,17 @@ fn draw_sending(cx: &Cx, view: Rect, sending: &Sending) {
     let title_h = title.as_ref().map_or(0.0, |t| t.height);
     let top = view.y + (view.h - title_h - gap - pill_h) / 2.0;
     if let Some(title) = &title {
-        let _ = title.draw(cx.context, view.x + (view.w - title.width) / 2.0, top, cx.white(1.0));
+        let _ = title.draw(
+            cx.context,
+            view.x + (view.w - title.width) / 2.0,
+            top,
+            cx.white(1.0),
+        );
     }
     let row_y = top + title_h + gap;
     if sending.peers.is_empty() {
-        if let Some(words) = cx.line("Других устройств сейчас нет в сети", Style::RowBody) {
+        if let Some(words) = cx.line("Других устройств сейчас нет в сети", Style::RowBody)
+        {
             let _ = words.draw(
                 cx.context,
                 view.x + (view.w - words.width) / 2.0,

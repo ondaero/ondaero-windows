@@ -103,7 +103,11 @@ fn unescape(value: &str) -> String {
 fn stamp(params: &str, value: &str) -> Option<Stamp> {
     let value = value.trim();
     let digits = |from: usize, to: usize| value.get(from..to)?.parse::<u32>().ok();
-    let day = Day::new(i32::try_from(digits(0, 4)?).ok()?, digits(4, 6)?, digits(6, 8)?)?;
+    let day = Day::new(
+        i32::try_from(digits(0, 4)?).ok()?,
+        digits(4, 6)?,
+        digits(6, 8)?,
+    )?;
     if value.len() == 8 {
         return Some(Stamp::Date(day));
     }
@@ -182,9 +186,12 @@ fn events(text: &str) -> Vec<Event> {
             "DTEND" => event.end = stamp(params, value),
             "DURATION" => event.duration = duration(value),
             "RRULE" => event.rule = Some(value.to_owned()),
-            "EXDATE" => event
-                .except
-                .extend(value.split(',').filter_map(|v| stamp(params, v)).map(|s| s.wall())),
+            "EXDATE" => event.except.extend(
+                value
+                    .split(',')
+                    .filter_map(|v| stamp(params, v))
+                    .map(|s| s.wall()),
+            ),
             "RECURRENCE-ID" => event.moved_from = stamp(params, value).map(|s| s.wall()),
             "STATUS" => event.cancelled = value.eq_ignore_ascii_case("CANCELLED"),
             "LOCATION" | "DESCRIPTION" | "URL" | "X-GOOGLE-CONFERENCE" => {
@@ -221,7 +228,12 @@ fn repeats(start: &Stamp, rule: &str, until: Wall) -> Vec<Wall> {
             "COUNT" => count = value.parse().ok(),
             "UNTIL" => last = stamp("", value).map(|s| s.wall()),
             "BYDAY" => days = value.split(',').filter_map(by_day).collect(),
-            "BYMONTHDAY" => month_days = value.split(',').filter_map(|d| d.parse::<i32>().ok()).collect(),
+            "BYMONTHDAY" => {
+                month_days = value
+                    .split(',')
+                    .filter_map(|d| d.parse::<i32>().ok())
+                    .collect()
+            }
             _ => {}
         }
     }
@@ -269,7 +281,11 @@ fn repeats(start: &Stamp, rule: &str, until: Wall) -> Vec<Wall> {
             }
         }
         "MONTHLY" | "YEARLY" => {
-            let step = if freq == "YEARLY" { 12 * interval } else { interval };
+            let step = if freq == "YEARLY" {
+                12 * interval
+            } else {
+                interval
+            };
             for index in 0..MOST / 28 {
                 let (year, month) = rules::add_months(day0.year, day0.month, (index * step) as i32);
                 let length = rules::days_in_month(year, month);
@@ -283,7 +299,11 @@ fn repeats(start: &Stamp, rule: &str, until: Wall) -> Vec<Wall> {
                         match nth {
                             0 => chosen.extend(all),
                             n if n > 0 => chosen.extend(all.get(n as usize - 1)),
-                            n => chosen.extend(all.len().checked_sub(n.unsigned_abs() as usize).and_then(|i| all.get(i))),
+                            n => chosen.extend(
+                                all.len()
+                                    .checked_sub(n.unsigned_abs() as usize)
+                                    .and_then(|i| all.get(i)),
+                            ),
                         }
                     }
                 } else if !month_days.is_empty() {
@@ -395,25 +415,45 @@ LOCATION:https://meet.google.com/abc-defg-hij\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n
         // Tue 1st, (Thu 3rd left out), Tue 8th moved, Thu 10th; the day before and after the span count too.
         assert_eq!(stand, vec![at(2026, 12, 1, 10, 0), at(2026, 12, 10, 10, 0)]);
         let moved = found.iter().find(|o| o.title == "Stand up moved").unwrap();
-        assert_eq!(moved.start, Stamp::Zoned("Europe/Kyiv".into(), at(2026, 12, 8, 12, 0)));
+        assert_eq!(
+            moved.start,
+            Stamp::Zoned("Europe/Kyiv".into(), at(2026, 12, 8, 12, 0))
+        );
     }
 
     #[test]
     fn reads_whole_days_utc_and_folded_lines() {
         let found = occurrences(FEED, at(2026, 12, 14, 0, 0), at(2026, 12, 20, 0, 0));
-        let day = found.iter().find(|o| o.title == "Birthday of a friend").unwrap();
+        let day = found
+            .iter()
+            .find(|o| o.title == "Birthday of a friend")
+            .unwrap();
         assert_eq!(day.start, Stamp::Date(Day::new(2026, 12, 16).unwrap()));
         assert_eq!(day.end, Stamp::Date(Day::new(2026, 12, 17).unwrap()));
         let call = found.iter().find(|o| o.title == "Call").unwrap();
         assert_eq!(call.end, Stamp::Utc(at(2026, 12, 15, 8, 30)));
-        assert_eq!(call.texts, vec!["https://meet.google.com/abc-defg-hij".to_owned()]);
+        assert_eq!(
+            call.texts,
+            vec!["https://meet.google.com/abc-defg-hij".to_owned()]
+        );
     }
 
     #[test]
     fn monthly_by_weekday_and_count() {
         let start = Stamp::Floating(at(2026, 1, 13, 9, 0));
-        let got = repeats(&start, "FREQ=MONTHLY;BYDAY=2TU;COUNT=3", at(2027, 1, 1, 0, 0));
-        assert_eq!(got, vec![at(2026, 1, 13, 9, 0), at(2026, 2, 10, 9, 0), at(2026, 3, 10, 9, 0)]);
+        let got = repeats(
+            &start,
+            "FREQ=MONTHLY;BYDAY=2TU;COUNT=3",
+            at(2027, 1, 1, 0, 0),
+        );
+        assert_eq!(
+            got,
+            vec![
+                at(2026, 1, 13, 9, 0),
+                at(2026, 2, 10, 9, 0),
+                at(2026, 3, 10, 9, 0)
+            ]
+        );
     }
 }
 
@@ -431,7 +471,10 @@ mod real_feeds {
             let text = std::fs::read_to_string(file).unwrap();
             let found = super::occurrences(&text, from, to);
             let repeating = text.matches("RRULE:").count();
-            println!("{file}: {} occurrences in Dec–Jan, {repeating} repeating events", found.len());
+            println!(
+                "{file}: {} occurrences in Dec–Jan, {repeating} repeating events",
+                found.len()
+            );
             let _ = rules::DAY_MS;
         }
     }

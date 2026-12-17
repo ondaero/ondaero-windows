@@ -155,7 +155,10 @@ fn version_info(version: &str) -> Vec<u8> {
         ("FileDescription", "Ondaero"),
         ("FileVersion", version),
         ("InternalName", "isle"),
-        ("LegalCopyright", "Copyright (C) 2026 zickrian and Ondaero contributors"),
+        (
+            "LegalCopyright",
+            "Copyright (C) 2026 zickrian and Ondaero contributors",
+        ),
         (
             "Comments",
             "Free software under the GNU General Public License, version 3 or later (GPL-3.0-or-later)",

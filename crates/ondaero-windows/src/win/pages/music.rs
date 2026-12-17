@@ -400,7 +400,9 @@ impl Music {
             .borrow()
             .iter()
             .find(|(k, ..)| k == key)
-            .map_or(f64::NAN, |(_, x0, x1, _)| ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0))
+            .map_or(f64::NAN, |(_, x0, x1, _)| {
+                ((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0)
+            })
     }
 
     /// The app whose slider (`x`, `y`) is on, in the mixer (the wheel there moves it).
@@ -886,14 +888,26 @@ impl Music {
     fn draw_app(&self, cx: &Cx, app: &AppVolume, row: Rect) {
         let middle = row.y + row.h / 2.0;
         let icon = cx.px(OUTPUT_ICON);
-        let speaker = Rect::new(row.x + cx.px(OUTPUT_PAD_X) - cx.px(4.0), middle - icon / 2.0 - cx.px(4.0), icon + cx.px(8.0), icon + cx.px(8.0));
+        let speaker = Rect::new(
+            row.x + cx.px(OUTPUT_PAD_X) - cx.px(4.0),
+            middle - icon / 2.0 - cx.px(4.0),
+            icon + cx.px(8.0),
+            icon + cx.px(8.0),
+        );
         let lit = cx.hover(speaker, super::HOVER);
         if lit > 0.0 {
             cx.pill(speaker, speaker.h / 2.0, cx.white(0.12 * lit));
         }
-        let level = if app.muted { 0.0 } else { app.level.clamp(0.0, 1.0) };
+        let level = if app.muted {
+            0.0
+        } else {
+            app.level.clamp(0.0, 1.0)
+        };
         cx.icon(
-            speaker_icon(Volume { level: app.level, muted: app.muted }),
+            speaker_icon(Volume {
+                level: app.level,
+                muted: app.muted,
+            }),
             row.x + cx.px(OUTPUT_PAD_X),
             middle - icon / 2.0,
             icon,
@@ -903,33 +917,65 @@ impl Music {
         let name_x = speaker.right() + cx.px(OUTPUT_SPACING);
         let name_w = row.w * APP_NAME_SHARE;
         if let Some(name) = cx.fitted(&app.name, Style::RowTitle, name_w) {
-            let _ = name.draw(cx.context, name_x, middle - name.height / 2.0, cx.white(if app.muted { 0.5 } else { 1.0 }));
+            let _ = name.draw(
+                cx.context,
+                name_x,
+                middle - name.height / 2.0,
+                cx.white(if app.muted { 0.5 } else { 1.0 }),
+            );
         }
         let words = format!("{}%", (level * 100.0).round());
         let text = cx.line(&words, Style::Small);
         let text_w = cx.px(VOLUME_TEXT) * 0.8;
         let text_right = row.right() - cx.px(OUTPUT_PAD_X);
         if let Some(text) = &text {
-            let _ = text.draw(cx.context, text_right - text.width, middle - text.height / 2.0, cx.white(0.85));
+            let _ = text.draw(
+                cx.context,
+                text_right - text.width,
+                middle - text.height / 2.0,
+                cx.white(0.85),
+            );
         }
         let x0 = name_x + name_w + cx.px(VOLUME_SPACING) + cx.px(KNOB) / 2.0;
         let x1 = text_right - text_w - cx.px(VOLUME_SPACING) - cx.px(KNOB) / 2.0;
         if x1 <= x0 {
             return;
         }
-        let reach = Rect::new(x0 - cx.px(KNOB) / 2.0, middle - cx.px(SLIDER) / 2.0, x1 - x0 + cx.px(KNOB), cx.px(SLIDER));
+        let reach = Rect::new(
+            x0 - cx.px(KNOB) / 2.0,
+            middle - cx.px(SLIDER) / 2.0,
+            x1 - x0 + cx.px(KNOB),
+            cx.px(SLIDER),
+        );
         let line_y = middle - cx.px(TRACK) / 2.0;
-        cx.pill(Rect::new(x0, line_y, x1 - x0, cx.px(TRACK)), cx.px(2.0), cx.white(if cx.glass { 0.24 } else { 0.2 }));
+        cx.pill(
+            Rect::new(x0, line_y, x1 - x0, cx.px(TRACK)),
+            cx.px(2.0),
+            cx.white(if cx.glass { 0.24 } else { 0.2 }),
+        );
         if level > 0.0 {
-            cx.pill(Rect::new(x0, line_y, (x1 - x0) * level, cx.px(TRACK)), cx.px(2.0), cx.white(1.0));
+            cx.pill(
+                Rect::new(x0, line_y, (x1 - x0) * level, cx.px(TRACK)),
+                cx.px(2.0),
+                cx.white(1.0),
+            );
         }
         let knob_lit = cx.hover(reach, super::HOVER);
         if knob_lit > 0.0 {
             let knob = cx.px(KNOB);
-            cx.pill(Rect::around(x0 + (x1 - x0) * level, middle, knob, knob), knob / 2.0, cx.white(knob_lit));
+            cx.pill(
+                Rect::around(x0 + (x1 - x0) * level, middle, knob, knob),
+                knob / 2.0,
+                cx.white(knob_lit),
+            );
         }
-        cx.target(reach, Action::Music(Ask::AppLevel(app.key.clone(), f64::NAN)));
-        self.app_ends.borrow_mut().push((app.key.clone(), x0, x1, reach));
+        cx.target(
+            reach,
+            Action::Music(Ask::AppLevel(app.key.clone(), f64::NAN)),
+        );
+        self.app_ends
+            .borrow_mut()
+            .push((app.key.clone(), x0, x1, reach));
     }
 
     /// The volume slider from `x0` to `x1` round `middle`: its line, the part heard, the knob under the pointer;

@@ -256,8 +256,7 @@ impl App {
                     .find(|item| item.uri == uri)
                     .map_or_else(|| file_name(&uri).to_owned(), |item| item.name.clone());
                 let peers = self.sync_peers();
-                self.island.shelf.sending =
-                    Some(super::pages::shelf::Sending { uri, name, peers });
+                self.island.shelf.sending = Some(super::pages::shelf::Sending { uri, name, peers });
                 self.shelf_redraw();
             }
             Ask::SendTo(to) => {

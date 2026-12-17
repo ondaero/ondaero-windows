@@ -590,7 +590,10 @@ mod tests {
         );
         // Moved up, it swaps with the one before; at an end it stays; back in Isle's order, nothing is stored.
         let moved = move_page(&[], "focus", -1);
-        assert_eq!(&moved[..5], ["home", "music", "mixer", "focus", "notifications"]);
+        assert_eq!(
+            &moved[..5],
+            ["home", "music", "mixer", "focus", "notifications"]
+        );
         assert_eq!(move_page(&[], "home", -1), Vec::<String>::new());
         assert_eq!(move_page(&moved, "focus", 1), Vec::<String>::new());
     }

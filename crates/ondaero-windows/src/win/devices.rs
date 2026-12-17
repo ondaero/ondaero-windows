@@ -23,8 +23,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{GUID, HSTRING, IInspectable, Interface};
 
 use super::App;
-use super::dongles::Dongles;
 use super::alert::{Alert, Lead};
+use super::dongles::Dongles;
 use super::island::now_ms;
 use super::pages::Kind;
 use super::pages::devices::Ask;

@@ -1812,9 +1812,10 @@ impl Island {
             Action::Mixer(super::pages::mixer::Ask::Level(who, _)) => Action::Mixer(
                 super::pages::mixer::Ask::Level(who.clone(), self.mixer.level_at(who, x)),
             ),
-            Action::Music(music::Ask::AppLevel(key, _)) => {
-                Action::Music(music::Ask::AppLevel(key.clone(), self.music.app_level_at(key, x)))
-            }
+            Action::Music(music::Ask::AppLevel(key, _)) => Action::Music(music::Ask::AppLevel(
+                key.clone(),
+                self.music.app_level_at(key, x),
+            )),
             other => other.clone(),
         })
     }

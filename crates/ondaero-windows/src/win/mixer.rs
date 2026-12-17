@@ -5,10 +5,10 @@
 
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use crate::layout::State;
 use super::pages::Kind;
 use super::pages::mixer::{Ask, Who};
 use super::{App, audio};
+use crate::layout::State;
 
 /// Its timer: the apps read again while the page shows (one may start or stop playing).
 pub const TIMER: usize = 121;

@@ -17,8 +17,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use super::App;
-use super::pages::Action;
 use super::alert::{Alert, Lead};
+use super::pages::Action;
 use crate::layout::State;
 
 /// Calls changed on the phone.
@@ -48,11 +48,27 @@ pub enum Pushed {
     Battery(u8),
     /// A notification: its app's name, its title (who), its text; its key on the phone and whether it can be
     /// answered (Isle Phone's, through the hub).
-    Note { app: String, title: String, text: String, key: String, reply: bool },
+    Note {
+        app: String,
+        title: String,
+        text: String,
+        key: String,
+        reply: bool,
+    },
     /// A call: "ring", "answered", "end" or "missed"; its app (empty: the phone's own), who and their number.
-    Call { state: String, app: String, name: String, number: String },
+    Call {
+        state: String,
+        app: String,
+        name: String,
+        number: String,
+    },
     /// Another computer's battery, through the hub: its id (host name), the name shown, its level, charging.
-    Device { id: String, name: String, level: u8, charging: bool },
+    Device {
+        id: String,
+        name: String,
+        level: u8,
+        charging: bool,
+    },
 }
 
 /// What the phone sent, waiting for the island; and the island's window, told of it.
@@ -78,9 +94,15 @@ pub fn push(pushed: Pushed) {
 /// "Входящий вызов", "Вызов пропущен", "Call Ended").
 fn call_state(state: &str) -> &'static str {
     let state = state.to_lowercase();
-    if ["пропущ", "пропущен", "missed", "пропущений"].iter().any(|w| state.contains(w)) {
+    if ["пропущ", "пропущен", "missed", "пропущений"]
+        .iter()
+        .any(|w| state.contains(w))
+    {
         "missed"
-    } else if ["ring", "incoming", "входящ", "вхідн"].iter().any(|w| state.contains(w)) {
+    } else if ["ring", "incoming", "входящ", "вхідн"]
+        .iter()
+        .any(|w| state.contains(w))
+    {
         "ring"
     } else {
         "end"
@@ -230,13 +252,16 @@ fn ready_phone(adb: &std::path::Path) -> Option<String> {
         .creation_flags(0x0800_0000)
         .output()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().skip(1).find_map(|line| {
-        let mut parts = line.split_whitespace();
-        match (parts.next(), parts.next()) {
-            (Some(serial), Some("device")) => Some(serial.to_owned()),
-            _ => None,
-        }
-    })
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let mut parts = line.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (Some(serial), Some("device")) => Some(serial.to_owned()),
+                _ => None,
+            }
+        })
 }
 
 /// "String (Иван)" or "SpannableString (Иван)": what is inside.
@@ -250,7 +275,9 @@ fn value(text: &str) -> String {
 fn app_of(package: &str) -> &'static str {
     match package {
         "com.whatsapp" | "com.whatsapp.w4b" => "WhatsApp",
-        "org.telegram.messenger" | "org.telegram.messenger.web" | "org.thunderdog.challegram" => "Telegram",
+        "org.telegram.messenger" | "org.telegram.messenger.web" | "org.thunderdog.challegram" => {
+            "Telegram"
+        }
         "com.viber.voip" => "Viber",
         "org.thoughtcrime.securesms" => "Signal",
         "com.discord" => "Discord",
@@ -315,11 +342,20 @@ fn parse(lines: &[String]) -> Vec<PhoneCall> {
 impl App {
     /// What the phone sent by itself: each notification and call shown.
     fn phone_pushed(&mut self) {
-        let pushed: Vec<Pushed> = INBOX.lock().map(|mut inbox| std::mem::take(&mut *inbox)).unwrap_or_default();
+        let pushed: Vec<Pushed> = INBOX
+            .lock()
+            .map(|mut inbox| std::mem::take(&mut *inbox))
+            .unwrap_or_default();
         for pushed in pushed {
             match pushed {
                 Pushed::Battery(_) | Pushed::Device { .. } => {}
-                Pushed::Note { app, title, text, key, reply } => {
+                Pushed::Note {
+                    app,
+                    title,
+                    text,
+                    key,
+                    reply,
+                } => {
                     let said = format!("{app}\u{1f}{title}\u{1f}{text}");
                     if self
                         .phonecall
@@ -333,7 +369,11 @@ impl App {
                     if title.is_empty() && text.is_empty() {
                         continue;
                     }
-                    let app = if app.is_empty() { "Телефон".to_owned() } else { app };
+                    let app = if app.is_empty() {
+                        "Телефон".to_owned()
+                    } else {
+                        app
+                    };
                     // Quiet while the shared timer is on a focus, as the shared settings say (Isle's own notes, a
                     // reminder or a battery, still come).
                     if app != "Isle" && app != "Ondaero" && self.focus_quiet() {
@@ -365,14 +405,35 @@ impl App {
                         ..Default::default()
                     });
                 }
-                Pushed::Call { state, app, name, number } => {
-                    let app = if app.is_empty() { "Телефон".to_owned() } else { app };
-                    let who = if name.is_empty() { number.clone() } else { name };
-                    let who = if who.is_empty() { "Неизвестный номер".to_owned() } else { who };
+                Pushed::Call {
+                    state,
+                    app,
+                    name,
+                    number,
+                } => {
+                    let app = if app.is_empty() {
+                        "Телефон".to_owned()
+                    } else {
+                        app
+                    };
+                    let who = if name.is_empty() {
+                        number.clone()
+                    } else {
+                        name
+                    };
+                    let who = if who.is_empty() {
+                        "Неизвестный номер".to_owned()
+                    } else {
+                        who
+                    };
                     let id = "pushed-call".to_owned();
                     match call_state(&state) {
                         "ring" => {
-                            let detail = if number.is_empty() || who == number { String::new() } else { number };
+                            let detail = if number.is_empty() || who == number {
+                                String::new()
+                            } else {
+                                number
+                            };
                             self.show_call(id, &app, who, detail);
                         }
                         "missed" => {
@@ -398,12 +459,20 @@ impl App {
     /// A call ringing, in green, until it ends (45 s at most).
     fn show_call(&mut self, id: String, app: &str, who: String, text: String) {
         let video = text.to_lowercase().contains("видео") || text.to_lowercase().contains("video");
-        let subtitle = if text.is_empty() { format!("{app}: звонок") } else { format!("{app}: {text}") };
+        let subtitle = if text.is_empty() {
+            format!("{app}: звонок")
+        } else {
+            format!("{app}: {text}")
+        };
         self.phonecall.shown.insert(id.clone());
         self.post(Alert {
             key: KEY,
             id,
-            lead: Lead::Icon(if video { "isle-video-symbolic" } else { "isle-phone-symbolic" }),
+            lead: Lead::Icon(if video {
+                "isle-video-symbolic"
+            } else {
+                "isle-phone-symbolic"
+            }),
             motion: Some(crate::motion::IconMotion::Bounce),
             title: who,
             subtitle,
@@ -411,7 +480,10 @@ impl App {
             // Answered, quietened or declined on the phone, through the hub.
             decision: Some(Box::new(super::decision::Decision {
                 buttons: vec![
-                    super::decision::Button { primary: true, ..super::decision::Button::new("Принять", Action::PhoneAnswer) },
+                    super::decision::Button {
+                        primary: true,
+                        ..super::decision::Button::new("Принять", Action::PhoneAnswer)
+                    },
                     super::decision::Button::new("Без звука", Action::PhoneSilence),
                     super::decision::Button::new("Отклонить", Action::PhoneReject),
                 ],
@@ -440,7 +512,11 @@ impl App {
             .unwrap_or_default();
         let first = !self.phonecall.started;
         self.phonecall.started = true;
-        let live: HashSet<String> = calls.iter().filter(|c| !c.missed).map(|c| c.key.clone()).collect();
+        let live: HashSet<String> = calls
+            .iter()
+            .filter(|c| !c.missed)
+            .map(|c| c.key.clone())
+            .collect();
         let gone: Vec<String> = self
             .phonecall
             .shown
@@ -474,7 +550,8 @@ impl App {
             if !self.phonecall.shown.insert(call.key.clone()) {
                 continue;
             }
-            let video = call.text.to_lowercase().contains("видео") || call.text.to_lowercase().contains("video");
+            let video = call.text.to_lowercase().contains("видео")
+                || call.text.to_lowercase().contains("video");
             let subtitle = if call.text.is_empty() {
                 format!("{}: звонок", call.app)
             } else {
@@ -483,7 +560,11 @@ impl App {
             self.post(Alert {
                 key: KEY,
                 id: call.key,
-                lead: Lead::Icon(if video { "isle-video-symbolic" } else { "isle-phone-symbolic" }),
+                lead: Lead::Icon(if video {
+                    "isle-video-symbolic"
+                } else {
+                    "isle-phone-symbolic"
+                }),
                 motion: Some(crate::motion::IconMotion::Bounce),
                 title: call.name,
                 subtitle,

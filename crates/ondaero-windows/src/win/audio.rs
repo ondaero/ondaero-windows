@@ -236,7 +236,8 @@ fn sessions() -> Vec<(u32, bool, windows::Win32::Media::Audio::ISimpleAudioVolum
     let Ok(device) = (unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }) else {
         return Vec::new();
     };
-    let Ok(manager) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }) else {
+    let Ok(manager) = (unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) })
+    else {
         return Vec::new();
     };
     let Ok(list) = (unsafe { manager.GetSessionEnumerator() }) else {
@@ -254,7 +255,8 @@ fn sessions() -> Vec<(u32, bool, windows::Win32::Media::Audio::ISimpleAudioVolum
         let Ok(control2) = control.cast::<IAudioSessionControl2>() else {
             continue;
         };
-        let system = unsafe { control2.IsSystemSoundsSession() } == windows::Win32::Foundation::S_OK;
+        let system =
+            unsafe { control2.IsSystemSoundsSession() } == windows::Win32::Foundation::S_OK;
         let pid = unsafe { control2.GetProcessId() }.unwrap_or(0);
         let Ok(volume) = control.cast::<ISimpleAudioVolume>() else {
             continue;
@@ -295,11 +297,17 @@ fn program(pid: u32, system: bool) -> Option<Program> {
 /// A process's program file (lower case) and its name, read from the file.
 fn program_named(pid: u32) -> Option<Program> {
     let path = super::call::path_of(pid)?;
-    let file = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_lowercase();
+    let file = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(&path)
+        .to_lowercase();
     let name = super::call::description(&path).unwrap_or_else(|| {
         let stem = file.trim_end_matches(".exe");
         let mut chars = stem.chars();
-        chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+        chars
+            .next()
+            .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
     });
     let icon = super::call::icon_of(&path, u64::from(pid)).map(std::sync::Arc::new);
     Some((file, name, icon))
@@ -321,7 +329,13 @@ pub fn app_volumes() -> Vec<AppVolume> {
                 volume.GetMute().is_ok_and(|m| m.as_bool()),
             )
         };
-        apps.push(AppVolume { key, name, level, muted, icon });
+        apps.push(AppVolume {
+            key,
+            name,
+            level,
+            muted,
+            icon,
+        });
     }
     apps.sort_by_key(|app| app.key == "system");
     apps
@@ -351,4 +365,3 @@ pub fn set_app_muted(key: &str, muted: bool) {
         }
     }
 }
-

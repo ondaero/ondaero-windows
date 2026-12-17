@@ -318,8 +318,10 @@ mod tests {
             https://accounts.google.com/o/oauth2/auth?access_type=offline&scope=openid | \
             Waiting for authentication (timeout 60s)...: agy stopped";
         assert!(WAITS_FOR_SIGN_IN.iter().all(|words| waited.contains(words)));
-        let failure =
-            ondaero_assistant::provider::explain(ondaero_assistant::provider::Provider::Agy, waited);
+        let failure = ondaero_assistant::provider::explain(
+            ondaero_assistant::provider::Provider::Agy,
+            waited,
+        );
         assert!(failure.sign_in, "{waited}");
         let mut events = Events::new(&b""[..]);
         assert_eq!(

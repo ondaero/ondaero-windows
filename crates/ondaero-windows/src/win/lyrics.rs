@@ -500,7 +500,12 @@ impl App {
                 }
             }
             Ask::AppMute(key) => {
-                let muted = self.island.music.apps.iter().any(|a| a.key == key && a.muted);
+                let muted = self
+                    .island
+                    .music
+                    .apps
+                    .iter()
+                    .any(|a| a.key == key && a.muted);
                 super::audio::set_app_muted(&key, !muted);
                 self.audio_read();
             }

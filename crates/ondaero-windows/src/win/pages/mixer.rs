@@ -133,8 +133,21 @@ impl MixerPage {
         let gap = cx.px(GAP);
         // The output, apart, at the top.
         let output = Rect::new(area.x, top, area.w, row);
-        let name = if self.output.is_empty() { "Звук" } else { &self.output };
-        self.draw_row(cx, &glass, output, Who::Output, name, None, self.master.unwrap_or_default(), true);
+        let name = if self.output.is_empty() {
+            "Звук"
+        } else {
+            &self.output
+        };
+        self.draw_row(
+            cx,
+            &glass,
+            output,
+            Who::Output,
+            name,
+            None,
+            self.master.unwrap_or_default(),
+            true,
+        );
         let view = Rect::new(
             area.x,
             output.bottom() + gap * 1.5,
@@ -166,11 +179,26 @@ impl MixerPage {
                     continue;
                 }
                 let rect = Rect::new(view.x, y, view.w, row);
-                let icon = app.icon.as_ref().and_then(|icon| self.bitmap(cx, &app.key, icon));
-                let volume = Volume { level: app.level, muted: app.muted };
+                let icon = app
+                    .icon
+                    .as_ref()
+                    .and_then(|icon| self.bitmap(cx, &app.key, icon));
+                let volume = Volume {
+                    level: app.level,
+                    muted: app.muted,
+                };
                 // Only the part on show takes the pointer.
                 let shown = rect.y >= view.y - 0.5 && rect.bottom() <= view.bottom() + 0.5;
-                self.draw_row(cx, &glass, rect, Who::App(app.key.clone()), &app.name, Some(icon), volume, shown);
+                self.draw_row(
+                    cx,
+                    &glass,
+                    rect,
+                    Who::App(app.key.clone()),
+                    &app.name,
+                    Some(icon),
+                    volume,
+                    shown,
+                );
             }
         });
     }
@@ -202,12 +230,24 @@ impl MixerPage {
         let is_app = icon.is_some();
         match icon.flatten() {
             Some(bitmap) => {
-                let _ = paint::draw_cover(cx.context, &bitmap, icon_x, middle - size / 2.0, size, cx.px(5.0), cx.alpha * dim);
+                let _ = paint::draw_cover(
+                    cx.context,
+                    &bitmap,
+                    icon_x,
+                    middle - size / 2.0,
+                    size,
+                    cx.px(5.0),
+                    cx.alpha * dim,
+                );
             }
             None => {
                 let glyph = size * 0.8;
                 cx.icon(
-                    if !is_app { "isle-speaker-device-symbolic" } else { "isle-apps" },
+                    if !is_app {
+                        "isle-speaker-device-symbolic"
+                    } else {
+                        "isle-apps"
+                    },
                     icon_x + (size - glyph) / 2.0,
                     middle - glyph / 2.0,
                     glyph,
@@ -218,7 +258,12 @@ impl MixerPage {
         let name_x = icon_x + size + cx.px(SPACING);
         let name_w = rect.w * NAME_SHARE;
         if let Some(text) = cx.fitted(name, Style::RowTitle, name_w) {
-            let _ = text.draw(cx.context, name_x, middle - text.height / 2.0, cx.white(dim));
+            let _ = text.draw(
+                cx.context,
+                name_x,
+                middle - text.height / 2.0,
+                cx.white(dim),
+            );
         }
         // The speaker at the right, the level before it.
         let speaker_size = cx.px(SPEAKER);
@@ -241,7 +286,11 @@ impl MixerPage {
             glyph,
             1.0,
         );
-        let share = if volume.muted { 0.0 } else { volume.level.clamp(0.0, 1.0) };
+        let share = if volume.muted {
+            0.0
+        } else {
+            volume.level.clamp(0.0, 1.0)
+        };
         let words = format!("{}%", (share * 100.0).round());
         let percent_right = speaker.x - cx.px(SPACING);
         if let Some(text) = cx.line(&words, Style::Small) {
@@ -310,14 +359,19 @@ impl MixerPage {
         };
         let bitmap = unsafe {
             cx.context.CreateBitmap(
-                D2D_SIZE_U { width: icon.width, height: icon.height },
+                D2D_SIZE_U {
+                    width: icon.width,
+                    height: icon.height,
+                },
                 Some(icon.pixels.as_ptr().cast()),
                 icon.width * 4,
                 &properties,
             )
         }
         .ok()?;
-        self.bitmaps.borrow_mut().insert(key.to_owned(), (device, bitmap.clone()));
+        self.bitmaps
+            .borrow_mut()
+            .insert(key.to_owned(), (device, bitmap.clone()));
         Some(bitmap)
     }
 }

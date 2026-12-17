@@ -67,7 +67,10 @@ pub fn find(name: &str, places: &Places, exists: impl Fn(&Path) -> bool) -> Opti
         .chain(install_dirs(places))
         .filter(|dir| rooted(dir))
         .flat_map(|dir| {
-            let mut found: Vec<PathBuf> = RUNNABLE.iter().map(|kind| dir.join(format!("{name}.{kind}"))).collect();
+            let mut found: Vec<PathBuf> = RUNNABLE
+                .iter()
+                .map(|kind| dir.join(format!("{name}.{kind}")))
+                .collect();
             // winget's Codex: its program keeps its build's name, and winget's "codex" alias may be missing.
             if name == "codex" {
                 found.push(dir.join("codex-x86_64-pc-windows-msvc.exe"));

@@ -37,7 +37,10 @@ pub struct ReplyPage {
 
 impl Default for ReplyPage {
     fn default() -> Self {
-        Self { to: None, field: Field::new("Сообщение", 2000) }
+        Self {
+            to: None,
+            field: Field::new("Сообщение", 2000),
+        }
     }
 }
 
@@ -66,12 +69,21 @@ impl ReplyPage {
         cx.pill(badge, badge.h / 2.0, cx.rgba(crate::look::accent(), 0.22));
         let icon = cx.px(20.0);
         let (mx, my) = badge.middle();
-        cx.icon("isle-smartphone-symbolic", mx - icon / 2.0, my - icon / 2.0, icon, 1.0);
+        cx.icon(
+            "isle-smartphone-symbolic",
+            mx - icon / 2.0,
+            my - icon / 2.0,
+            icon,
+            1.0,
+        );
         let words_x = badge.right() + cx.px(SPACING);
         let words_w = right - cx.px(CLOSE) - cx.px(8.0) - words_x;
         let name = cx.fitted(&to.who, Style::PeekTitle, words_w);
-        let quote = (!to.said.is_empty()).then(|| cx.fitted(&to.said, Style::PeekSubtitle, words_w)).flatten();
-        let lines = name.as_ref().map_or(0.0, |t| t.height) + quote.as_ref().map_or(0.0, |t| t.height + cx.px(2.0));
+        let quote = (!to.said.is_empty())
+            .then(|| cx.fitted(&to.said, Style::PeekSubtitle, words_w))
+            .flatten();
+        let lines = name.as_ref().map_or(0.0, |t| t.height)
+            + quote.as_ref().map_or(0.0, |t| t.height + cx.px(2.0));
         let mut y = my - lines / 2.0;
         if let Some(name) = name {
             let _ = name.draw(cx.context, words_x, y, cx.white(1.0));
@@ -80,8 +92,20 @@ impl ReplyPage {
         if let Some(quote) = quote {
             let _ = quote.draw(cx.context, words_x, y, cx.white(0.6));
         }
-        let close = Rect::new(right - cx.px(CLOSE), my - cx.px(CLOSE) / 2.0, cx.px(CLOSE), cx.px(CLOSE));
-        cx.flat_button(close, "isle-close-symbolic", 14.0, 0.6, true, Action::Reply(Ask::Close));
+        let close = Rect::new(
+            right - cx.px(CLOSE),
+            my - cx.px(CLOSE) / 2.0,
+            cx.px(CLOSE),
+            cx.px(CLOSE),
+        );
+        cx.flat_button(
+            close,
+            "isle-close-symbolic",
+            14.0,
+            0.6,
+            true,
+            Action::Reply(Ask::Close),
+        );
 
         // The field and, at its end, the round send button in the accent.
         let row_y = badge.bottom() + cx.px(GAP);
@@ -93,10 +117,20 @@ impl ReplyPage {
         let typed = !self.field.edit.text().trim().is_empty();
         let lit = cx.hover(send, super::HOVER);
         let accent = crate::look::accent();
-        cx.pill(send, send.h / 2.0, cx.rgba(accent, if typed { 0.9 + 0.1 * lit } else { 0.35 }));
+        cx.pill(
+            send,
+            send.h / 2.0,
+            cx.rgba(accent, if typed { 0.9 + 0.1 * lit } else { 0.35 }),
+        );
         let icon = cx.px(18.0);
         let (sx, sy) = send.middle();
-        cx.icon("isle-send-symbolic", sx - icon / 2.0, sy - icon / 2.0, icon, if typed { 1.0 } else { 0.6 });
+        cx.icon(
+            "isle-send-symbolic",
+            sx - icon / 2.0,
+            sy - icon / 2.0,
+            icon,
+            if typed { 1.0 } else { 0.6 },
+        );
         cx.target(send, Action::Reply(Ask::Send));
     }
 }

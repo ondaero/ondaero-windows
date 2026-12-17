@@ -149,7 +149,11 @@ pub fn program_dirs(
                 .join("Packages")
                 .join("Anthropic.ClaudeCode_Microsoft.Winget.Source_8wekyb3d8bbwe"),
         );
-        dirs.push(winget.join("Packages").join("OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe"));
+        dirs.push(
+            winget
+                .join("Packages")
+                .join("OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe"),
+        );
     }
     // Codex's own installer (its install.ps1).
     if let Some(local) = local {

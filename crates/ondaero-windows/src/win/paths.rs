@@ -105,7 +105,10 @@ pub(super) fn registry_text(root: HKEY, key: PCWSTR, name: PCWSTR) -> Option<Str
 /// paths inside its own files following them, and Isle's entry in the Run list goes (Ondaero's own takes its place
 /// when it starts with Windows). Nothing is done once Ondaero has a folder of its own.
 pub fn move_from_isle() {
-    for (folder, name) in [(&FOLDERID_RoamingAppData, "Roaming"), (&FOLDERID_LocalAppData, "Local")] {
+    for (folder, name) in [
+        (&FOLDERID_RoamingAppData, "Roaming"),
+        (&FOLDERID_LocalAppData, "Local"),
+    ] {
         let base = known(folder);
         let (old, new) = (base.join("Isle"), base.join("Ondaero"));
         if new.exists() || !old.is_dir() || std::fs::rename(&old, &new).is_err() {
@@ -132,13 +135,21 @@ pub fn move_from_isle() {
 /// `text` (a JSON file of Ondaero's) with each path into AppData\<roaming>\Isle pointing into ...\Ondaero instead: as a
 /// path (its backslashes doubled, as JSON writes them) and as a file: link.
 fn moved_paths(text: &str, roaming: &str) -> String {
-    text.replace(&format!("\\\\AppData\\\\{roaming}\\\\Isle\\\\"), &format!("\\\\AppData\\\\{roaming}\\\\Ondaero\\\\"))
-        .replace(&format!("/AppData/{roaming}/Isle/"), &format!("/AppData/{roaming}/Ondaero/"))
+    text.replace(
+        &format!("\\\\AppData\\\\{roaming}\\\\Isle\\\\"),
+        &format!("\\\\AppData\\\\{roaming}\\\\Ondaero\\\\"),
+    )
+    .replace(
+        &format!("/AppData/{roaming}/Isle/"),
+        &format!("/AppData/{roaming}/Ondaero/"),
+    )
 }
 
 /// Isle's own entry in the Run list, which would start the old program too; Ondaero's in its place.
 fn forget_isle_autostart() {
-    use windows::Win32::System::Registry::{KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW};
+    use windows::Win32::System::Registry::{
+        KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    };
     unsafe {
         let mut key = HKEY::default();
         if RegOpenKeyExW(
