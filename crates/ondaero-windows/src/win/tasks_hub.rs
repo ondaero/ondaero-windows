@@ -81,9 +81,14 @@ impl App {
         }
         let board = self.planner_mut();
         match text("t").as_str() {
-            "welcome" => board.hub_welcome(message, &clock),
+            "welcome" => {
+                board.hub_welcome(message, &clock);
+                board.query_private_plans(new_id());
+            }
             "offline" => board.hub_gone(),
-            "team_result" | "team_invites_changed" => {}
+            "team_result" => board.private_plan_reply(message, clock.today),
+            "team_plan_changed" => board.private_plan_changed(message, clock.today),
+            "team_invites_changed" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),
             "task" if op == "delete" => board.hub_task_gone(&text("id")),
             "task" => board.hub_task(&message["task"], &clock),

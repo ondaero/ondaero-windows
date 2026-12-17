@@ -4329,8 +4329,25 @@ impl TasksWindow {
         }
     }
 
+    fn change_my_day(&mut self, id: u32, value: Option<bool>) {
+        if !self.board.may_plan_my_day(id) {
+            self.toast = Some((
+                tr("Private My day is not available for this workspace yet"),
+                None,
+            ));
+            return;
+        }
+        if let Some(task) = self.board.task_mut(id) {
+            task.my_day = value.unwrap_or(!task.my_day);
+        }
+    }
+
     /// A row's quick action, from its menu.
     fn quick_action(&mut self, id: u32, index: usize) {
+        if index == 1 {
+            self.change_my_day(id, None);
+            return;
+        }
         let today = now().day;
         let board = self
             .board
@@ -4342,7 +4359,6 @@ impl TasksWindow {
         };
         match (index, board) {
             (0, _) => task.done = !task.done,
-            (1, _) => task.my_day = !task.my_day,
             (2, _) => {
                 task.due = Some(Due {
                     day: today,
@@ -4523,16 +4539,7 @@ impl TasksWindow {
                     self.opened_from = Some(Hit::Suggest);
                 }
             }
-            Hit::SuggestAdd(id) => {
-                if let Some(task) = self.board.task_mut(id) {
-                    task.my_day = true;
-                    let title = task.title.clone();
-                    self.toast = Some((
-                        format!("{} \u{201C}{}\u{201D}", tr("Added to My day:"), tr(&title)),
-                        None,
-                    ));
-                }
-            }
+            Hit::SuggestAdd(id) => self.change_my_day(id, Some(true)),
             Hit::Look(look) => {
                 if let Some(list) = self.board_shown() {
                     self.looks.retain(|(id, _)| *id != list);
@@ -4636,10 +4643,8 @@ impl TasksWindow {
                 self.open_pop(PopKind::Repeat, under, Some(hit));
             }
             Hit::MyDayButton => {
-                if let Side::Task(id) = self.side
-                    && let Some(task) = self.board.task_mut(id)
-                {
-                    task.my_day = !task.my_day;
+                if let Side::Task(id) = self.side {
+                    self.change_my_day(id, None);
                 }
             }
             Hit::PinButton => {

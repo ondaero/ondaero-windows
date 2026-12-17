@@ -285,6 +285,10 @@ pub struct Board {
     told_lists: HashMap<u32, Value>,
     /// The day `my_day` was last read for.
     today: Option<Day>,
+    private_plans: HashMap<String, Day>,
+    private_plan_query: Option<String>,
+    private_plan_pending: HashMap<String, String>,
+    private_plan_ready: bool,
     /// Messages for the hub made here beyond `changes` (comments, asking for them).
     pub outbox: Vec<Value>,
     /// What the app is to do for the window (files).
@@ -858,6 +862,10 @@ impl Board {
             told_tasks: HashMap::new(),
             told_lists: HashMap::new(),
             today: None,
+            private_plans: HashMap::new(),
+            private_plan_query: None,
+            private_plan_pending: HashMap::new(),
+            private_plan_ready: false,
             outbox: Vec::new(),
             asks: Vec::new(),
         }
@@ -1101,6 +1109,8 @@ impl Board {
             }
         };
         let today = clock.today;
+        let shared = self.list(list).is_some_and(|l| l.kind == Kind::Board);
+        let private_day = self.private_plans.get(&hub).copied();
         let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
             return;
         };
@@ -1118,7 +1128,11 @@ impl Board {
             minute: minute_of(&text(value, "due_time")),
         });
         task.plan_day = Day::parse(&text(value, "plan_day"));
-        task.my_day = task.plan_day == Some(today);
+        task.my_day = if shared {
+            private_day == Some(today)
+        } else {
+            task.plan_day == Some(today)
+        };
         task.remind = value["remind_at_ms"]
             .as_i64()
             .and_then(|ms| (clock.at_of)(ms))
@@ -1290,7 +1304,102 @@ impl Board {
     }
 
     /// The hub's line went down: what is here stays, but nothing is changed until it is back.
+    /// Negotiate support by asking for the caller's private task plans.
+    pub fn may_plan_my_day(&self, task: u32) -> bool {
+        self.task(task)
+            .and_then(|task| self.list(task.list))
+            .is_some_and(|list| {
+                list.kind == Kind::Personal || (self.online && self.private_plan_ready)
+            })
+    }
+
+    pub fn query_private_plans(&mut self, id: String) {
+        self.private_plan_ready = false;
+        self.private_plan_pending.clear();
+        self.private_plans.clear();
+        let shared: Vec<u32> = self
+            .lists
+            .iter()
+            .filter(|list| list.kind == Kind::Board)
+            .map(|l| l.id)
+            .collect();
+        for task in self
+            .tasks
+            .iter_mut()
+            .filter(|task| shared.contains(&task.list))
+        {
+            task.my_day = false;
+        }
+        self.private_plan_query = Some(id.clone());
+        self.outbox
+            .push(json!({"t":"team","op":"plan_list","request_id":id}));
+    }
+
+    pub fn private_plan_changed(&mut self, message: &Value, today: Day) {
+        let id = text(message, "task_id");
+        if id.is_empty() {
+            return;
+        }
+        if let Some(day) = Day::parse(&text(message, "day")) {
+            self.private_plans.insert(id.clone(), day);
+        } else if message.get("day") == Some(&Value::Null) {
+            self.private_plans.remove(&id);
+        } else {
+            return;
+        }
+        let is_shared = self
+            .task_by_hub(&id)
+            .and_then(|task| self.task(task))
+            .and_then(|task| self.list(task.list))
+            .is_some_and(|list| list.kind == Kind::Board);
+        if is_shared && let Some(task) = self.tasks.iter_mut().find(|task| task.hub == id) {
+            task.my_day = self.private_plans.get(&id) == Some(&today);
+        }
+    }
+
+    pub fn private_plan_reply(&mut self, message: &Value, today: Day) {
+        let id = text(message, "request_id");
+        let ok = message["ok"] == true;
+        if message["op"] == "plan_list" && self.private_plan_query.as_deref() == Some(&id) {
+            self.private_plan_query = None;
+            if ok && let Some(plans) = message["result"].as_array() {
+                self.private_plan_ready = true;
+                self.private_plans.clear();
+                let shared: Vec<u32> = self
+                    .lists
+                    .iter()
+                    .filter(|list| list.kind == Kind::Board)
+                    .map(|l| l.id)
+                    .collect();
+                for task in self
+                    .tasks
+                    .iter_mut()
+                    .filter(|task| shared.contains(&task.list))
+                {
+                    task.my_day = false;
+                }
+                for plan in plans {
+                    self.private_plan_changed(plan, today);
+                }
+            }
+        } else if message["op"] == "plan_set"
+            && let Some(task_id) = self.private_plan_pending.remove(&id)
+        {
+            if ok && message["result"]["task_id"].as_str() == Some(&task_id) {
+                self.private_plan_changed(&message["result"], today);
+            } else {
+                let day = self.private_plans.get(&task_id).copied();
+                if let Some(task) = self.tasks.iter_mut().find(|task| task.hub == task_id) {
+                    task.my_day = day == Some(today);
+                }
+            }
+        }
+    }
+
     pub fn hub_gone(&mut self) {
+        self.private_plan_ready = false;
+        self.private_plan_query = None;
+        self.private_plan_pending.clear();
         self.online = false;
     }
 
@@ -1312,7 +1421,15 @@ impl Board {
         if self.today != Some(clock.today) {
             self.today = Some(clock.today);
             for task in &mut self.tasks {
-                task.my_day = task.plan_day == Some(clock.today);
+                task.my_day = if self
+                    .lists
+                    .iter()
+                    .any(|l| l.id == task.list && l.kind == Kind::Board)
+                {
+                    self.private_plans.get(&task.hub) == Some(&clock.today)
+                } else {
+                    task.plan_day == Some(clock.today)
+                };
             }
         }
         let lists: Vec<u32> = self.lists.iter().map(|l| l.id).collect();
@@ -1342,8 +1459,13 @@ impl Board {
         }
         let tasks: Vec<u32> = self.tasks.iter().map(|t| t.id).collect();
         let mut undo = Vec::new();
+        let mut private_writes = Vec::new();
         for id in tasks {
             let writable = self.task_writable(id);
+            let shared = self
+                .task(id)
+                .and_then(|t| self.list(t.list))
+                .is_some_and(|l| l.kind == Kind::Board);
             let list_hub = self
                 .task(id)
                 .and_then(|t| self.list(t.list))
@@ -1358,7 +1480,31 @@ impl Board {
             for sub in task.subtasks.iter_mut().filter(|s| s.id.is_empty()) {
                 sub.id = new_id();
             }
-            if task.my_day {
+            if shared {
+                if let Some(previous) = self.told_tasks.get(&id)
+                    && text(previous, "list_id") != list_hub
+                    && self.lists.iter().any(|list| {
+                        list.hub == text(previous, "list_id") && list.kind == Kind::Personal
+                    })
+                {
+                    // Moving a personal task into a team must not publish its personal plan.
+                    task.plan_day = None;
+                    task.my_day = self.private_plans.get(&task.hub) == Some(&clock.today);
+                }
+                let current = self.private_plans.get(&task.hub) == Some(&clock.today);
+                if task.my_day != current {
+                    let already = self.private_plan_pending.values().any(|id| id == &task.hub);
+                    if self.private_plan_ready && !already {
+                        let request = new_id();
+                        self.private_plan_pending
+                            .insert(request.clone(), task.hub.clone());
+                        private_writes
+                            .push(json!({"t":"team","op":"plan_set","request_id":request,
+                            "task_id":task.hub,"day":task.my_day.then(|| clock.today.key())}));
+                    }
+                    task.my_day = current;
+                }
+            } else if task.my_day {
                 task.plan_day = Some(clock.today);
             } else if task.plan_day == Some(clock.today) {
                 task.plan_day = None;
@@ -1402,6 +1548,7 @@ impl Board {
             }
             self.comments.remove(&id);
         }
+        out.extend(private_writes);
         out
     }
 
@@ -1917,6 +2064,63 @@ mod tests {
     }
 
     #[test]
+    fn shared_my_day_uses_private_messages_never_a_shared_task_write() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let task = board.task_by_hub("t1").unwrap();
+        assert!(!board.task(task).unwrap().my_day); // Legacy shared plan is not the user's plan.
+        board.task_mut(task).unwrap().my_day = true;
+        assert!(board.changes(10, &clock(), &mut fresh_ids()).is_empty());
+        assert!(!board.may_plan_my_day(task));
+        board.query_private_plans("read".to_string());
+        assert_eq!(board.outbox[0]["op"], "plan_list");
+        board.private_plan_reply(
+            &json!({"t":"team_result","op":"plan_list","request_id":"wrong","ok":true,"result":[]}),
+            today(),
+        );
+        assert!(!board.may_plan_my_day(task));
+        board.private_plan_reply(
+            &json!({"t":"team_result","op":"plan_list","request_id":"read","ok":true,"result":[]}),
+            today(),
+        );
+        assert!(board.may_plan_my_day(task));
+        board.task_mut(task).unwrap().my_day = true;
+        let writes = board.changes(11, &clock(), &mut fresh_ids());
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0]["op"], "plan_set");
+        assert_eq!(writes[0]["task_id"], "t1");
+        assert_eq!(writes[0]["day"], today().key());
+        assert!(!board.task(task).unwrap().my_day);
+        board.private_plan_reply(
+            &json!({"op":"plan_set","request_id":writes[0]["request_id"],"ok":true,
+            "result":{"task_id":"t1","day":today().key()}}),
+            today(),
+        );
+        assert!(board.task(task).unwrap().my_day);
+        assert!(board.changes(12, &clock(), &mut fresh_ids()).is_empty());
+        board.query_private_plans("reconnect".to_string());
+        assert!(!board.task(task).unwrap().my_day);
+    }
+
+    #[test]
+    fn moving_a_personal_task_into_a_team_does_not_publish_its_plan() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let personal = board.first_list().unwrap();
+        let team = board.lists.iter().find(|l| l.hub == "l2").unwrap().id;
+        let task = board.add("Private plan", personal, 0, None, true).unwrap();
+        assert_eq!(
+            board.changes(10, &clock(), &mut fresh_ids())[0]["task"]["plan_day"],
+            today().key()
+        );
+        board.task_mut(task).unwrap().list = team;
+        let moved = board.changes(11, &clock(), &mut fresh_ids());
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0]["task"]["list_id"], "l2");
+        assert_eq!(moved[0]["task"]["plan_day"], Value::Null);
+    }
+
+    #[test]
     fn the_hub_s_tasks_come_in_whole() {
         let mut board = Board::empty();
         board.hub_welcome(&welcome(), &clock());
@@ -1934,7 +2138,7 @@ mod tests {
                 minute: Some(10 * 60 + 30)
             })
         );
-        assert!(t.my_day && t.pinned);
+        assert!(!t.my_day && t.pinned);
         assert_eq!(
             t.remind,
             Some(Remind {

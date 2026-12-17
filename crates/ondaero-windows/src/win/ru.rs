@@ -175,6 +175,10 @@ const LINES: &[(&str, &str)] = &[
     ("All tasks", "Все задачи"),
     ("Create view", "Создать представление"),
     ("My lists", "Мои списки"),
+    (
+        "Private My day is not available for this workspace yet",
+        "Личный план на день пока недоступен для этого пространства",
+    ),
     ("New workspace", "Новое пространство"),
     (
         "Workspace name, then Enter",
