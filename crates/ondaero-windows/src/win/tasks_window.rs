@@ -470,6 +470,17 @@ impl TasksWindow {
         std::mem::replace(&mut self.board, Board::empty())
     }
 
+    /// The hub's task `hub` shown: its list, the task open on the right.
+    pub fn show_hub_task(&mut self, hub: &str) {
+        if let Some(id) = self.board.task_by_hub(hub) {
+            self.close_over(false);
+            if let Some(list) = self.board.task(id).map(|t| t.list) {
+                self.go(View::List(list));
+            }
+            self.open_task(id, Some(Hit::Row(id)));
+        }
+    }
+
     pub fn board_mut(&mut self) -> &mut Board {
         &mut self.board
     }

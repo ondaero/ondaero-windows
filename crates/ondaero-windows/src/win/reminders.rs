@@ -178,6 +178,11 @@ impl App {
                     self.reminders_saved();
                 }
             }
+            Ask::Open(id) => {
+                let hub = self.reminders.todo.value.shared_id(id).map(str::to_owned);
+                self.open_task_window(hub.as_deref());
+            }
+            Ask::All => self.open_task_window(None),
         }
     }
 

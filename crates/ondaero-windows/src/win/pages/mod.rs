@@ -119,7 +119,7 @@ impl Kind {
             Kind::Music => "Music",
             Kind::Notifications => "Notifications",
             Kind::Timer => "Timer",
-            Kind::Reminders => "Reminders",
+            Kind::Reminders => "Tasks",
             Kind::Shelf => "Shelf",
             Kind::Calendar => "Calendar",
             Kind::Apps => "Apps",

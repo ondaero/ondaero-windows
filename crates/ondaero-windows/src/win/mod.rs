@@ -3067,6 +3067,16 @@ impl App {
         }
     }
 
+    /// The Tasks window opened from the island; with `hub`, that task open in it (in its list).
+    pub(super) fn open_task_window(&mut self, hub: Option<&str>) {
+        self.open_tasks();
+        if let (Some(hub), Some(window)) = (hub, &mut self.tasks_window) {
+            window.show_hub_task(hub);
+        }
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
     fn tasks_window_path(&self) -> PathBuf {
         self.settings_path.with_file_name("tasks-window")
     }

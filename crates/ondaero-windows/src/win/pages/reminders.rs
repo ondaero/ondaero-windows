@@ -90,6 +90,10 @@ pub enum Ask {
     Rename(u64),
     /// A reminder's ×.
     Remove(u64),
+    /// A task's ↗: opened in the Tasks window, all of it.
+    Open(u64),
+    /// The header's ↗: the Tasks window.
+    All,
 }
 
 /// The parts a tick moves: the dot, the strike, the ring's colour, the title's, and how long each takes.
@@ -509,11 +513,11 @@ impl RemindersPage {
         }
     }
 
-    /// "Reminders" at the left, the count of those open and + at the right.
+    /// "Tasks" at the left, the count of those open, the Tasks window and + at the right.
     fn draw_header(&self, cx: &Cx, header: Rect) {
         let orange = if cx.glass { GLASS_ORANGE } else { ORANGE };
         let (_, middle) = header.middle();
-        if let Some(title) = cx.line("Reminders", Style::RemindersTitle) {
+        if let Some(title) = cx.line("Tasks", Style::RemindersTitle) {
             let _ = title.draw(
                 cx.context,
                 header.x,
@@ -535,8 +539,16 @@ impl RemindersPage {
             ADD_ICON,
             Action::Reminders(Ask::New),
         );
+        // Beside it, the Tasks window: lists, dates, files and comments, the same tasks.
+        let all = Rect::new(
+            add.x - size - cx.px(HEADER_SPACING),
+            add.y,
+            size,
+            size,
+        );
+        cx.round_button(all, "isle-open-symbolic", ADD_ICON, Action::Reminders(Ask::All));
         if let Some(count) = cx.line(&self.items.len().to_string(), Style::RemindersCount) {
-            let right = header.right() - size - cx.px(HEADER_SPACING + COUNT_PADDING);
+            let right = all.x - cx.px(HEADER_SPACING + COUNT_PADDING);
             let _ = count.draw(
                 cx.context,
                 right - count.width,
@@ -626,8 +638,7 @@ impl RemindersPage {
             - cx.px(RING
                 + ROW_SPACING
                 + CONTENT_SPACING
-                + REMOVE_ICON
-                + 2.0 * REMOVE_PADDING
+                + 2.0 * (REMOVE_ICON + 2.0 * REMOVE_PADDING)
                 + CONTENT_END))
         .max(1.0)
     }
@@ -770,6 +781,34 @@ impl RemindersPage {
                 );
             }
             target_in(cx, remove, list, Action::Reminders(Ask::Remove(item.id)));
+            // ↗ before it, shown with it: the task opened in the Tasks window.
+            let open = Rect::new(remove.x - size, remove.y, size, size);
+            if shown > 0.0 {
+                let dim = Cx {
+                    alpha: cx.alpha * shown,
+                    ..*cx
+                };
+                let hover = cx.hovered(open);
+                let lit = cx.hover(open, super::HOVER);
+                if lit > 0.0 {
+                    dim.pill(open, size / 2.0, dim.white(if cx.glass { 0.16 } else { 0.1 } * lit));
+                }
+                let icon = cx.px(REMOVE_ICON);
+                dim.icon(
+                    "isle-open-symbolic",
+                    open.x + (size - icon) / 2.0,
+                    open.y + (size - icon) / 2.0,
+                    icon,
+                    if hover {
+                        1.0
+                    } else if cx.glass {
+                        0.67
+                    } else {
+                        0.5
+                    },
+                );
+            }
+            target_in(cx, open, list, Action::Reminders(Ask::Open(item.id)));
             // The hairline, from the title to the row's end.
             cx.pill(
                 Rect::new(
