@@ -34,6 +34,7 @@ mod joining;
 mod lyrics;
 mod media;
 mod mixer;
+mod nav;
 mod notifications;
 mod osd;
 mod pages;
@@ -2604,6 +2605,25 @@ impl App {
         }
         if let Some(shell) = &mut self.shell {
             shell.mode = mode;
+        }
+        // One navigation for both halves: the one shown collapsed as the other was.
+        let collapsed = match mode {
+            Mode::Settings => self.tasks_window.as_ref().map(TasksWindow::collapsed),
+            Mode::Tasks => self.settings_window.as_ref().map(SettingsWindow::collapsed),
+        };
+        if let Some(collapsed) = collapsed {
+            match mode {
+                Mode::Settings => {
+                    if let Some(window) = &mut self.settings_window {
+                        window.set_collapsed(collapsed);
+                    }
+                }
+                Mode::Tasks => {
+                    if let Some(window) = &mut self.tasks_window {
+                        window.set_collapsed(collapsed);
+                    }
+                }
+            }
         }
         if let Some(window) = &self.settings_window {
             window.set_shown(mode == Mode::Settings);

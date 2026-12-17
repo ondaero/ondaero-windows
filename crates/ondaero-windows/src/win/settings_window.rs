@@ -39,22 +39,16 @@ use windows_numerics::Vector2;
 
 use super::graphics::Graphics;
 use super::icons::Icons;
+use super::nav::{self, PAGE_LEFT, PAGE_TOP};
 use super::pages::{Action, Cx, Rect};
 use super::paint::{self, Text, color};
 use super::text::Texts;
 use crate::panel::{self, Control, Key, SECTIONS, Section, Tiles, Value};
 use crate::settings::{Look, Settings, Shape};
 
-/// Its measures, in pixels at 96 DPI, compact as GNOME's preferences are: the list of sections, its items and the gap
-/// between them; the page's room (from the list, its right, its top, and its widest); a group's rows in one card.
-const NAV_WIDTH: f64 = 208.0;
-const NAV_ITEM: f64 = 34.0;
-/// Tasks' item above the sections, and the line under it.
-const TASKS_ROOM: f64 = NAV_ITEM + 13.0;
-const NAV_GAP: f64 = 2.0;
-const PAGE_LEFT: f64 = 20.0;
+/// Its measures, in pixels at 96 DPI, compact as GNOME's preferences are: the page's room at its right (the list of
+/// sections, its left and top are the navigation's, `nav.rs`, which Tasks draws too); a group's rows in one card.
 const PAGE_RIGHT: f64 = 24.0;
-const PAGE_TOP: f64 = 16.0;
 /// The scroll bar: how wide at rest and under the pointer, how far from the window's edge, how near the edge the
 /// pointer takes it, and how much of the page stays in view when a click beside the thumb turns a page.
 const BAR_THIN: f64 = 2.0;
@@ -73,7 +67,7 @@ struct Bar {
 const MOST_PAGE: f64 = 760.0;
 const ROW: f64 = 54.0;
 const ROW_PADDING: f64 = 14.0;
-const CARD_RADIUS: f64 = 6.0;
+const CARD_RADIUS: f64 = nav::CARD_RADIUS;
 /// Below the page's title, the first group's heading; a heading to its card; and the room after a card.
 const TITLE_ROOM: f64 = 44.0;
 const HEADING_ROOM: f64 = 30.0;
@@ -216,7 +210,9 @@ pub(super) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Palette {
 /// What the pointer or the keyboard is on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spot {
-    /// Ondaero's Tasks, above the sections: the same window shows them instead.
+    /// The navigation's collapse button.
+    Collapse,
+    /// Ondaero's Tasks, at the navigation's foot: the same window shows them instead.
     Tasks,
     Section(usize),
     Row(Key),
@@ -259,6 +255,8 @@ pub struct SettingsWindow {
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
     section: usize,
+    /// The navigation shows its icons alone (as Tasks' does, the two sharing it).
+    collapsed: bool,
     hover: Option<Spot>,
     /// What a press began on: a click is what it is let go on, if the same.
     pressed: Option<Spot>,
@@ -292,18 +290,17 @@ pub struct SettingsWindow {
     hovers: RefCell<crate::motion::Hovers>,
 }
 
-/// Each section's icon in the list, in colour (Windows 11's Settings has one of its own for each); in high contrast,
-/// its line icon in the text's colour.
-fn section_icon(section: Section) -> (&'static str, &'static str) {
+/// Each section's line icon in the navigation, as Tasks' views and lists have theirs (in the accent when chosen).
+fn section_icon(section: Section) -> &'static str {
     match section {
-        Section::Island => ("isle-nav-island", "isle-display-symbolic"),
-        Section::Pages => ("isle-nav-pages", "isle-apps"),
-        Section::Calendar => ("isle-nav-calendar", "isle-calendar"),
-        Section::Alerts => ("isle-nav-alerts", "isle-bell"),
-        Section::Usage => ("isle-nav-usage", "isle-gauge"),
-        Section::Assistant => ("isle-nav-assistant", "isle-sparkle-symbolic"),
-        Section::Devices => ("isle-nav-devices", "isle-laptop-symbolic"),
-        Section::About => ("isle-nav-about", "isle-info-symbolic"),
+        Section::Island => "isle-display-symbolic",
+        Section::Pages => "isle-apps",
+        Section::Calendar => "isle-calendar",
+        Section::Alerts => "isle-bell",
+        Section::Usage => "isle-gauge",
+        Section::Assistant => "isle-sparkle-symbolic",
+        Section::Devices => "isle-laptop-symbolic",
+        Section::About => "isle-info-symbolic",
     }
 }
 
@@ -513,6 +510,7 @@ impl SettingsWindow {
             visual,
             surface,
             section: 0,
+            collapsed: false,
             hover: None,
             pressed: None,
             focus: Some(Spot::Section(0)),
@@ -551,7 +549,7 @@ impl SettingsWindow {
     /// without Mica for apps) its own colour.
     pub fn theme(&mut self) {
         let contrast = high_contrast();
-        let dark = i32::from(dark_mode() && !contrast);
+        let dark = i32::from(nav::dark() && !contrast);
         unsafe {
             let _ = DwmSetWindowAttribute(
                 self.hwnd,
@@ -595,27 +593,39 @@ impl SettingsWindow {
         Ok(())
     }
 
+    /// Whether the navigation shows its icons alone: collapsed, or the window too narrow for it (as Tasks').
+    fn mini(&self) -> bool {
+        self.collapsed || self.narrow()
+    }
+
+    fn narrow(&self) -> bool {
+        f64::from(self.size.0) < nav::NARROW * self.scale()
+    }
+
+    pub fn collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    /// The navigation collapsed or not, as Tasks' was.
+    pub fn set_collapsed(&mut self, collapsed: bool) {
+        self.collapsed = collapsed;
+    }
+
     /// Where each part is, in the window's pixels, for drawing, clicks and keys alike.
     fn layout(&self, settings: &Settings) -> Layout {
         let s = self.scale();
         let width = f64::from(self.size.0);
-        let left = (NAV_WIDTH + PAGE_LEFT) * s;
+        let nav_width = nav::width(self.mini(), s);
+        let left = nav_width + PAGE_LEFT * s;
         let right = (width - PAGE_RIGHT * s)
             .min(left + MOST_PAGE * s)
             .max(left + 200.0 * s);
-        let sections: Vec<(f64, f64)> = SECTIONS
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                (
-                    8.0 * s,
-                    (PAGE_TOP + TITLE_ROOM + TASKS_ROOM + i as f64 * (NAV_ITEM + NAV_GAP)) * s,
-                )
-            })
-            .collect();
+        // The sections down the navigation, as Tasks' views and lists; Tasks at its foot, as Settings at Tasks'.
+        let mut column = nav::Column::new(nav_width, nav::FIRST * s, s);
+        let sections: Vec<[f64; 4]> = SECTIONS.iter().map(|_| column.item()).collect();
+        let (foot_line, tasks) = nav::foot(nav_width, f64::from(self.size.1), s);
         let section = SECTIONS[self.section.min(SECTIONS.len() - 1)];
         let mut y = (PAGE_TOP + TITLE_ROOM) * s - self.scroll;
-        let tasks = (8.0 * s, (PAGE_TOP + TITLE_ROOM) * s);
         let mut groups = Vec::new();
         for group in panel::groups(section, settings) {
             let heading = y;
@@ -649,7 +659,9 @@ impl SettingsWindow {
         Layout {
             left,
             right,
+            nav_width,
             tasks,
+            foot_line,
             sections,
             groups,
             about,
@@ -718,18 +730,17 @@ impl SettingsWindow {
         // Rows come and go, and the window changes size: the page never scrolled past its end.
         let most = self.most_scroll(&self.layout(settings));
         self.scroll = self.scroll.clamp(0.0, most);
-        let dark = dark_mode();
+        let dark = nav::dark();
         let ui = palette(dark, accent());
+        let nav_fonts = nav::Fonts::new(graphics, s)?;
+        let mini = self.mini();
+        let narrow = self.narrow();
+        let pressed = self.pressed;
         let layout = self.layout(settings);
         let section = SECTIONS[self.section.min(SECTIONS.len() - 1)];
         let text = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
-        let (nav_font, title_font, heading_font, row_font, sub_font) = (
-            text(14.0, 400.0)?,
-            text(22.0, 600.0)?,
-            text(13.0, 600.0)?,
-            text(14.0, 400.0)?,
-            text(12.0, 400.0)?,
-        );
+        let (heading_font, row_font, sub_font) =
+            (text(13.0, 600.0)?, text(14.0, 400.0)?, text(12.0, 400.0)?);
         let (tile_font, tile_clock) = (text(12.0, 400.0)?, text(9.5, 600.0)?);
         let (icons, texts, targets, hovers) =
             (&self.icons, &self.texts, &self.targets, &self.hovers);
@@ -751,103 +762,82 @@ impl SettingsWindow {
                     ui.background,
                 );
             }
-            // Above the list, Isle and its version, as Windows' Settings has the account there.
-            if let Ok(name) = Text::new(graphics, "Ondaero", &heading_font, 0.0) {
-                let _ = name.draw(context, 22.0 * s, PAGE_TOP * s, ui.text);
-                if let Ok(version) = Text::new(
-                    graphics,
+            // The navigation, drawn as Tasks draws its own (`nav.rs`): the header with the collapse button and
+            // the version, the sections, and Tasks at the foot.
+            let ink = nav::Ink {
+                c: context,
+                g: graphics,
+                icons,
+                ui,
+                s,
+                f: &nav_fonts,
+            };
+            let state = |spot: Spot, selected: bool| nav::State {
+                selected,
+                hover: hover == Some(spot),
+                pressed: pressed == Some(spot),
+                focus: focus == Some(spot),
+            };
+            let height = f64::from(size.1);
+            ink.rail(layout.nav_width, height, false);
+            if narrow {
+                // Too narrow to open: no button to open it with.
+                ink.header(layout.nav_width, true, "", "", nav::State::default());
+            } else {
+                ink.header(
+                    layout.nav_width,
+                    mini,
+                    "Settings",
                     concat!("Version ", env!("CARGO_PKG_VERSION")),
-                    &sub_font,
-                    0.0,
-                ) {
-                    let _ =
-                        version.draw(context, 22.0 * s, PAGE_TOP * s + name.height, ui.secondary);
-                }
+                    state(Spot::Collapse, false),
+                );
             }
-            // Tasks, Ondaero's other half in this window, above the sections and a line under it.
-            {
-                let (x, y) = layout.tasks;
-                let (w, h) = ((NAV_WIDTH - 16.0) * s, NAV_ITEM * s);
-                if hover == Some(Spot::Tasks) {
-                    let _ = paint::pill(context, x, y, w, h, 4.0 * s, ui.nav_hover);
-                }
-                let glyph = 20.0 * s;
-                let (gx, gy) = (x + 12.0 * s, y + (h - glyph) / 2.0);
-                if high_contrast() {
-                    let ink = [f64::from(ui.text.r), f64::from(ui.text.g), f64::from(ui.text.b)];
-                    icons.draw_colored(context, "isle-tasks", gx, gy, glyph, 1.0, ink);
-                } else {
-                    icons.draw(context, "isle-nav-tasks", gx, gy, glyph, 1.0);
-                }
-                if let Ok(label) = Text::new(graphics, "Tasks", &nav_font, 0.0) {
-                    let _ = label.draw(context, x + 44.0 * s, y + (h - label.height) / 2.0, ui.text);
-                }
-                if focus == Some(Spot::Tasks) {
-                    ring(context, [x, y, w, h], 4.0 * s, &ui, s);
-                }
-                let line = y + h + 6.0 * s;
-                let _ = paint::pill(context, x + 8.0 * s, line, w - 16.0 * s, s, 0.0, ui.separator);
+            let body = nav::body(layout.nav_width, height, s);
+            unsafe {
+                context.PushAxisAlignedClip(
+                    &windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
+                        left: body[0] as f32,
+                        top: body[1] as f32,
+                        right: (body[0] + body[2]) as f32,
+                        bottom: (body[1] + body[3]) as f32,
+                    },
+                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
             }
-            // The sections, the chosen one lit with the accent's mark beside it.
-            for (i, (&(x, y), section)) in layout.sections.iter().zip(SECTIONS).enumerate() {
-                let w = (NAV_WIDTH - 16.0) * s;
-                let h = NAV_ITEM * s;
-                if i == selected || hover == Some(Spot::Section(i)) {
-                    let fill = if i == selected {
-                        ui.nav_on
-                    } else {
-                        ui.nav_hover
-                    };
-                    let _ = paint::pill(context, x, y, w, h, 4.0 * s, fill);
-                }
-                if i == selected {
-                    let _ = paint::pill(
-                        context,
-                        x,
-                        y + h / 2.0 - 8.0 * s,
-                        3.0 * s,
-                        16.0 * s,
-                        1.5 * s,
-                        ui.accent,
-                    );
-                }
-                // Its icon in its own colour, then its name (Windows 11's Settings list).
-                let (colour, line) = section_icon(section);
-                let glyph = 20.0 * s;
-                let (gx, gy) = (x + 12.0 * s, y + (h - glyph) / 2.0);
-                if high_contrast() {
-                    icons.draw_colored(
-                        context,
-                        line,
-                        gx,
-                        gy,
-                        glyph,
-                        1.0,
-                        [
-                            f64::from(ui.text.r),
-                            f64::from(ui.text.g),
-                            f64::from(ui.text.b),
-                        ],
-                    );
-                } else {
-                    icons.draw(context, colour, gx, gy, glyph, 1.0);
-                }
-                if let Ok(label) = Text::new(graphics, section.name(), &nav_font, 0.0) {
-                    let ink = if high_contrast() && i == selected {
-                        ui.on_accent
-                    } else {
-                        ui.text
-                    };
-                    let _ = label.draw(context, x + 44.0 * s, y + (h - label.height) / 2.0, ink);
-                }
-                if focus == Some(Spot::Section(i)) {
-                    ring(context, [x, y, w, h], 4.0 * s, &ui, s);
-                }
+            for (i, (r, section)) in layout.sections.iter().zip(SECTIONS).enumerate() {
+                ink.item(
+                    *r,
+                    nav::Item {
+                        icon: section_icon(section),
+                        words: section.name(),
+                        count: None,
+                        depth: 0,
+                    },
+                    mini,
+                    state(Spot::Section(i), i == selected),
+                );
             }
-            // The page: its title, then its groups of rows.
-            if let Ok(title) = Text::new(graphics, section.name(), &title_font, 0.0) {
-                let _ = title.draw(context, layout.left, PAGE_TOP * s - scroll, ui.text);
-            }
+            unsafe { context.PopAxisAlignedClip() };
+            ink.separator(layout.foot_line);
+            ink.item(
+                layout.tasks,
+                nav::Item {
+                    icon: "isle-tasks",
+                    words: "Tasks",
+                    count: None,
+                    depth: 0,
+                },
+                mini,
+                state(Spot::Tasks, false),
+            );
+            // The page: its title as Tasks' pages have theirs, then its groups of rows.
+            ink.title(
+                layout.left,
+                scroll,
+                section.name(),
+                "",
+                layout.right - layout.left,
+            );
             for (heading, y, rows) in &layout.groups {
                 if let Ok(heading) = Text::new(graphics, heading, &heading_font, 0.0) {
                     let _ = heading.draw(context, layout.left, *y, ui.text);
@@ -1202,6 +1192,13 @@ impl SettingsWindow {
                 Asked::Nothing
             }
             Spot::Tasks => Asked::Tasks,
+            Spot::Collapse => {
+                if !self.narrow() {
+                    self.collapsed = !self.collapsed;
+                }
+                self.focus = Some(Spot::Collapse);
+                Asked::Nothing
+            }
             Spot::Section(i) => {
                 if i != self.section {
                     self.section = i;
@@ -1352,8 +1349,12 @@ impl SettingsWindow {
         let asked =
             match virtual_key {
                 k if k == VK_TAB.0 => {
-                    // The list of sections is one stop (its arrows move within it), as Windows' own.
-                    let all: Vec<Spot> = std::iter::once(Spot::Section(self.section))
+                    // The navigation first, as Tasks': its collapse button, the list of sections as one stop (its
+                    // arrows move within it, as Windows' own), and Tasks at its foot; then the page.
+                    let collapse = (!self.narrow()).then_some(Spot::Collapse);
+                    let all: Vec<Spot> = collapse
+                        .into_iter()
+                        .chain([Spot::Section(self.section), Spot::Tasks])
                         .chain(stops.iter().copied())
                         .collect();
                     let now = self
@@ -1693,14 +1694,17 @@ impl SettingsWindow {
     fn spot(&self, x: f64, y: f64, settings: &Settings) -> Option<Spot> {
         let s = self.scale();
         let layout = self.layout(settings);
-        let (tx, ty) = layout.tasks;
-        if x >= tx && x <= tx + (NAV_WIDTH - 16.0) * s && y >= ty && y <= ty + NAV_ITEM * s {
+        if !self.narrow() && nav::hit(&[nav::collapse_button(s)], x, y).is_some() {
+            return Some(Spot::Collapse);
+        }
+        if nav::hit(&[layout.tasks], x, y).is_some() {
             return Some(Spot::Tasks);
         }
-        for (i, &(sx, sy)) in layout.sections.iter().enumerate() {
-            if x >= sx && x <= sx + (NAV_WIDTH - 16.0) * s && y >= sy && y <= sy + NAV_ITEM * s {
-                return Some(Spot::Section(i));
-            }
+        let body = nav::body(layout.nav_width, f64::from(self.size.1), s);
+        if nav::hit(&[body], x, y).is_some()
+            && let Some(i) = nav::hit(&layout.sections, x, y)
+        {
+            return Some(Spot::Section(i));
         }
         for (_, _, rows) in &layout.groups {
             for (row, ry) in rows {
@@ -1941,9 +1945,11 @@ type GroupAt = (&'static str, f64, Vec<(panel::Row, f64)>);
 struct Layout {
     left: f64,
     right: f64,
-    /// Tasks' item, above the sections.
-    tasks: (f64, f64),
-    sections: Vec<(f64, f64)>,
+    /// The navigation's width; Tasks' item at its foot and the line over it; each section's item.
+    nav_width: f64,
+    tasks: [f64; 4],
+    foot_line: [f64; 4],
+    sections: Vec<[f64; 4]>,
     groups: Vec<GroupAt>,
     /// The About page's lines: where each goes, its words, and its link.
     about: Vec<(f64, &'static str, Option<&'static str>)>,
