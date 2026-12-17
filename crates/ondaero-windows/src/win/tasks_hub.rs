@@ -33,7 +33,7 @@ fn ms_of(at: At) -> Option<i64> {
     super::calendar::ms_at_wall(calendar::wall(at.day, at.minute / 60, at.minute % 60, 0, 0))
 }
 
-fn today() -> calendar::Day {
+pub(super) fn today() -> calendar::Day {
     calendar::civil(super::calendar::now_wall()).0
 }
 
@@ -102,6 +102,8 @@ impl App {
                 }
             }
             "offline" => board.hub_gone(),
+            // Left (or taken off) the hub: only this computer's own tasks stay.
+            "removed" => board.hub_left(clock.today),
             "team_result" => board.private_plan_reply(message, clock.today),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_invites_changed" | "assistant_chat_result" => {}
@@ -154,8 +156,52 @@ impl App {
             window.hub_chat_message(message);
             window.lists_heard(refused.as_deref());
         }
+        // Moving this computer's tasks waited for the hub's lists.
+        if message["t"] == "welcome" && self.local_move {
+            self.local_move_now();
+        }
         self.tasks_tell();
         self.draw_tasks();
+    }
+
+    /// The planner as it is (the open window's, else the app's own).
+    pub(super) fn planner_now(&self) -> Option<&Board> {
+        match &self.tasks_window {
+            Some(window) => Some(window.board()),
+            None => self.planner.as_ref(),
+        }
+    }
+
+    /// This computer's tasks moved to the hub (asked on the Devices page): now if the hub's lists are here, else
+    /// once they come.
+    pub(super) fn local_move_now(&mut self) {
+        self.local_move = true;
+        if self.planner_mut().move_local().is_some() {
+            self.local_move = false;
+            self.tasks_tell();
+            self.draw_tasks();
+        }
+    }
+
+    /// This computer's tasks kept beside the hub's, in a list of their own.
+    pub(super) fn local_keep(&mut self) {
+        self.local_move = false;
+        self.planner_mut().keep_local();
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// This computer's own tasks written to their file if they changed (removed once there are none).
+    fn local_save(&mut self) {
+        let file = self.planner_mut().local_file(today());
+        if file == self.local_saved {
+            return;
+        }
+        if let Some(dir) = super::sync::dir()
+            && crate::local_tasks::save(&dir, file.as_ref()).is_ok()
+        {
+            self.local_saved = file;
+        }
     }
 
     /// What the planner has for the hub, sent; what it asks of files, done on threads.
@@ -175,6 +221,7 @@ impl App {
         for ask in asks {
             files(ask);
         }
+        self.local_save();
     }
 }
 

@@ -1906,6 +1906,13 @@ const LINES: &[(&str, &str)] = &[
         "Это сочетание занято другим приложением \u{2022} нажмите другое, Esc — отмена",
     ),
     ("Press keys\u{2026}", "Нажмите клавиши\u{2026}"),
+    // Tasks on this computer, without a hub.
+    (
+        "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Devices.",
+        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите хаб в Настройки \u{2192} Устройства.",
+    ),
+    ("This computer", "Этот компьютер"),
+    ("On this device", "На этом устройстве"),
 ];
 
 #[cfg(test)]

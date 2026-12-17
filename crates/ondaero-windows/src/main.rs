@@ -49,6 +49,8 @@ mod layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod line;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod local_tasks;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod look;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod lyrics;

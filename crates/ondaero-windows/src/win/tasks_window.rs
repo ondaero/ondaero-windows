@@ -773,6 +773,10 @@ impl TasksWindow {
         }
     }
 
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
     pub fn board_mut(&mut self) -> &mut Board {
         &mut self.board
     }
@@ -1337,7 +1341,9 @@ impl TasksWindow {
             column.room(12.0 * s);
             note(
                 &mut column,
-                if self.board.lists.is_empty() {
+                if self.board.only_local() {
+                    "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Devices."
+                } else if self.board.lists.is_empty() {
                     "Not connected to the hub yet. Your tasks show here once this computer reaches it."
                 } else {
                     "Not connected to the hub. Changes made now are sent once it is back."

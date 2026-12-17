@@ -276,6 +276,10 @@ struct App {
     shell: Option<Shell>,
     /// The hub's tasks as the Tasks window shows them, kept here while it is closed (the window has them while open).
     planner: Option<crate::planner::Board>,
+    /// This computer's own tasks as last written to `tasks-local.json` (none: no file), and whether moving them to
+    /// the hub was asked for and waits for the hub's lists.
+    local_saved: Option<crate::local_tasks::LocalFile>,
+    local_move: bool,
     /// Sent to every window when Explorer starts again, its taskbar new and empty.
     taskbar_created: u32,
     /// Whether the pointer is being watched for leaving (it must be asked for again each time it comes back).
@@ -523,6 +527,18 @@ unsafe fn start() -> windows::core::Result<App> {
     let calendar = calendar::Service::start(hwnd, &dir);
     let phonecall = phonecall::Service::start(hwnd);
     let sync = sync::Service::start(hwnd, &dir);
+    // This computer's own tasks (with no hub, at least an empty list to write in), and what its file holds now.
+    let (planner, local_saved) = {
+        let today = tasks_hub::today();
+        let mut board = crate::planner::Board::empty();
+        board.take_local(
+            crate::local_tasks::load(&dir).as_ref(),
+            crate::line::Hub::load(&dir).is_none(),
+            today,
+        );
+        let saved = board.local_file(today);
+        (board, saved)
+    };
     let apps = apps::Service::start(hwnd, &dir);
     let devices = devices::Service::start(hwnd, &dir);
     let usage = usage::Service::start(hwnd, &dir);
@@ -575,7 +591,9 @@ unsafe fn start() -> windows::core::Result<App> {
         settings_window: None,
         tasks_window: None,
         shell: None,
-        planner: Some(crate::planner::Board::empty()),
+        planner: Some(planner),
+        local_saved,
+        local_move: false,
         shortcuts_paused: false,
         session_locked: false,
         keys_open: false,
