@@ -2742,7 +2742,7 @@ impl App {
 
     /// Ondaero's window closed: where it was kept, the tasks given back to the island, then gone.
     fn close_main(&mut self) {
-        // Welcome closed: answered for good, as "Use on this device only" (C1); a hub can still be connected from
+        // Welcome closed: answered for good, as "Only on this device" (C1); a hub can still be connected from
         // Settings → Devices.
         if self.welcome_shown() {
             self.welcome_closed();

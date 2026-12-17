@@ -736,19 +736,25 @@ impl Pen<'_> {
         let x = r[0] + 72.0 * s;
         let right = r[0] + r[2] - 44.0 * s;
         let most = (right - x).max(1.0);
+        // The badge, a pill at the right of the title: the title is cut short before it rather than it left out.
+        let (pad, badge_gap) = (8.0 * s, 10.0 * s);
+        let badge = card
+            .badge
+            .as_ref()
+            .and_then(|badge| Text::new(self.g, badge, &self.f.small, 0.0).ok());
+        let title_most = badge.as_ref().map_or(most, |words| {
+            (most - words.width - 2.0 * pad - badge_gap).max(most / 2.0)
+        });
         if let (Ok(title), Ok(line)) = (
-            Text::fitted(self.g, &card.title, &self.f.card, 0.0, most),
+            Text::fitted(self.g, &card.title, &self.f.card, 0.0, title_most),
             Text::fitted(self.g, &card.line, &self.f.small, 0.0, most),
         ) {
             let gap = 2.0 * s;
             let top = mid - (title.height + gap + line.height) / 2.0;
             let _ = title.draw(c, x, top, ui.text);
             let _ = line.draw(c, x, top + title.height + gap, ui.secondary);
-            if let Some(badge) = &card.badge
-                && let Ok(words) = Text::new(self.g, badge, &self.f.small, 0.0)
-            {
-                let pad = 8.0 * s;
-                let bx = x + title.width.min(most) + 10.0 * s;
+            if let Some(words) = badge {
+                let bx = x + title.width.min(title_most) + badge_gap;
                 let w = words.width + 2.0 * pad;
                 if bx + w <= right {
                     let h = words.height + 4.0 * s;

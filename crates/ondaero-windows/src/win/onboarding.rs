@@ -61,6 +61,17 @@ pub(super) fn press(act: Act) {
             note(|n| n.flow.go(Step::Find));
             search();
         }
+        Act::Cloud => {
+            if onboarding::CLOUD_READY {
+                // TODO(cloud): before CLOUD_READY turns true, joining.rs must reach CLOUD_HUB with its certificate
+                // checked against the system's roots: today every call there pins a hub's fingerprint (or trusts
+                // the first one seen), and the join proof and the saved hub configuration are bound to it.
+                note(|n| n.flow.cloud());
+            } else {
+                note(|n| n.flow.go(Step::Cloud));
+            }
+        }
+        Act::SelfHost => note(|n| n.flow.go(Step::SelfHost)),
         Act::NewHub => note(|n| n.flow.go(Step::NewHub)),
         Act::Guide => unsafe {
             let _ = ShellExecuteW(
@@ -439,7 +450,7 @@ impl App {
         self.open_main(Mode::Welcome);
     }
 
-    /// Welcome left by closing the window: answered for good, as "Use on this device only" is (C1). A join under
+    /// Welcome left by closing the window: answered for good, as "Only on this device" is (C1). A join under
     /// way goes on: its Done opens the window again.
     pub(super) fn welcome_closed(&mut self) {
         self.onboarding_done();

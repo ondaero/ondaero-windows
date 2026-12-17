@@ -5,7 +5,7 @@
 //! one column in the middle of the window. Only sums here: win/welcome_window.rs draws them and takes the pointer and
 //! the keys, win/onboarding.rs does what is pressed.
 
-use crate::onboarding::{Act, CodeKind, Entry, Step, check_words, fingerprint_words};
+use crate::onboarding::{Act, CLOUD_READY, CodeKind, Entry, Step, check_words, fingerprint_words};
 use crate::panel::{HUB_COMMAND, HubNote};
 
 /// The column's widest, the room kept round it, in pixels at 96 DPI.
@@ -201,27 +201,58 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 card(
                     Act::Local,
                     "isle-laptop-symbolic",
-                    "Use on this device only",
-                    "Everything stays here. You can connect a hub later.",
+                    "Only on this device",
+                    "Everything stays here. You can connect later.",
                 ),
-                card(
-                    Act::Join,
-                    "isle-link",
-                    "Join a hub",
-                    "Sign in to a hub you or your family already use.",
-                ),
-                card(
-                    Act::NewHub,
-                    "isle-home",
-                    "Set up a new hub",
-                    "Run Ondaero Hub on a home server, a Raspberry Pi or a NAS.",
-                ),
+                Part::Card(Card {
+                    act: Act::Cloud,
+                    icon: "isle-globe",
+                    title: "Ondaero account".into(),
+                    line: "Sign in with e-mail. Sync without your own server.".into(),
+                    badge: (!CLOUD_READY).then(|| "Soon".to_owned()),
+                }),
+                Part::Card(Card {
+                    act: Act::SelfHost,
+                    icon: "isle-home",
+                    title: "Your own server".into(),
+                    line: "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.".into(),
+                    badge: Some("Self-host".into()),
+                }),
             ]);
             if state.stale {
                 parts.push(Part::Error(
                     "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices".into(),
                 ));
             }
+        }
+        Step::Cloud => {
+            screen.header = Some("Ondaero account".into());
+            parts.push(note(
+                "Ondaero\u{2019}s cloud is being prepared. Until then, use Ondaero on this device or connect your \
+                 own server \u{2014} your tasks can move to the account later.",
+            ));
+            screen.secondary = Some((Act::SelfHost, "Your own server".into()));
+            screen.primary = Some((Act::Local, "Use on this device".into()));
+        }
+        Step::SelfHost => {
+            screen.header = Some("Your own server".into());
+            parts.extend([
+                note(
+                    "Ondaero Hub runs on your own computer, Raspberry Pi or NAS. Your data never leaves it.",
+                ),
+                card(
+                    Act::Join,
+                    "isle-link",
+                    "Connect to my server",
+                    "The hub is already running at home or at work.",
+                ),
+                card(
+                    Act::NewHub,
+                    "isle-plus-symbolic",
+                    "Install a new server",
+                    "Step-by-step guide: Docker, Raspberry Pi or NAS.",
+                ),
+            ]);
         }
         Step::NewHub => {
             screen.header = Some("Set up a new hub".into());
@@ -757,8 +788,30 @@ mod tests {
             screen.parts[2],
             Part::Subtitle("Your tasks and notes on every device.".into())
         );
-        assert_eq!(acts(&screen), [Act::Local, Act::Join, Act::NewHub]);
+        assert_eq!(acts(&screen), [Act::Local, Act::Cloud, Act::SelfHost]);
         assert_eq!((screen.primary, screen.secondary), (None, None));
+        // The cloud says "Soon" until it is open; your own server says it is self-hosted; this device, nothing.
+        let badges: Vec<Option<&str>> = screen
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Card(card) => Some(card.badge.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(badges, [None, Some("Soon"), Some("Self-host")]);
+        let titles: Vec<&str> = screen
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Card(card) => Some(card.title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            titles,
+            ["Only on this device", "Ondaero account", "Your own server"]
+        );
         // Opened from Settings: a way back there.
         let mut note = HubNote::default();
         note.flow.open_from_settings();
@@ -767,6 +820,76 @@ mod tests {
         assert_eq!(screen.stops()[0], Stop::Back);
         // Not shown: no screen.
         assert!(super::screen(&HubNote::default()).is_none());
+    }
+
+    #[test]
+    fn the_ondaero_account_says_it_is_coming_and_offers_the_other_two_ways() {
+        let mut note = welcome();
+        note.flow.go(Step::Cloud);
+        let screen = screen(&note).unwrap();
+        assert_eq!(screen.header.as_deref(), Some("Ondaero account"));
+        assert_eq!(screen.back, Some(Act::Back));
+        assert!(
+            matches!(&screen.parts[..], [Part::Note(words)] if words.starts_with("Ondaero\u{2019}s cloud is being prepared."))
+        );
+        // Your own server at the left, this device (as Welcome's first card) at the right.
+        assert_eq!(
+            screen.secondary,
+            Some((Act::SelfHost, "Your own server".into()))
+        );
+        assert_eq!(
+            screen.primary,
+            Some((Act::Local, "Use on this device".into()))
+        );
+        assert_eq!(acts(&screen), [Act::Back, Act::SelfHost, Act::Local]);
+        let placed = place(&screen, (1180.0, 760.0), 1.0, 0.0, &measure);
+        let [left, _, column, _] = placed.column;
+        assert_eq!(placed.secondary.unwrap()[0], left);
+        let primary = placed.primary.unwrap();
+        assert_eq!(primary[0] + primary[2], left + column);
+    }
+
+    #[test]
+    fn your_own_server_connects_to_one_running_or_installs_a_new_one() {
+        let mut note = welcome();
+        note.flow.go(Step::SelfHost);
+        let screen = screen(&note).unwrap();
+        assert_eq!(screen.header.as_deref(), Some("Your own server"));
+        assert_eq!(
+            screen.parts[0],
+            Part::Note(
+                "Ondaero Hub runs on your own computer, Raspberry Pi or NAS. Your data never leaves it."
+                    .into()
+            )
+        );
+        let cards: Vec<(&str, &str, Act)> = screen
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Card(card) => Some((card.title.as_str(), card.line.as_str(), card.act)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cards,
+            [
+                (
+                    "Connect to my server",
+                    "The hub is already running at home or at work.",
+                    Act::Join
+                ),
+                (
+                    "Install a new server",
+                    "Step-by-step guide: Docker, Raspberry Pi or NAS.",
+                    Act::NewHub
+                ),
+            ]
+        );
+        assert_eq!(acts(&screen), [Act::Back, Act::Join, Act::NewHub]);
+        assert!(screen.primary.is_none() && screen.secondary.is_none());
+        // Both cards fit the column, one under the other.
+        let placed = place(&screen, (600.0, 440.0), 1.0, 0.0, &measure);
+        assert!(placed.parts[2][1] >= placed.parts[1][1] + CARD);
     }
 
     #[test]

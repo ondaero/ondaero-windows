@@ -2130,6 +2130,42 @@ const LINES: &[(&str, &str)] = &[
     ("8 letters and digits", "8 букв и цифр"),
     ("The code holds 15 minutes", "Код действует 15 минут"),
     // The Welcome screens (welcome.rs).
+    // Welcome v2: three ways to start (welcome-v2-spec.md). The "Self-host" badge stays as it is.
+    ("Only on this device", "Только на этом устройстве"),
+    (
+        "Everything stays here. You can connect later.",
+        "Всё останется здесь. Подключиться можно позже.",
+    ),
+    ("Ondaero account", "Аккаунт Ondaero"),
+    (
+        "Sign in with e-mail. Sync without your own server.",
+        "Вход по e-mail. Синхронизация без своего сервера.",
+    ),
+    ("Soon", "Скоро"),
+    ("Your own server", "Свой сервер"),
+    (
+        "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
+        "Self-host: Ondaero Hub дома, на Raspberry Pi или NAS.",
+    ),
+    (
+        "Ondaero\u{2019}s cloud is being prepared. Until then, use Ondaero on this device or connect your own server \u{2014} your tasks can move to the account later.",
+        "Облако Ondaero ещё готовится. А пока пользуйтесь Ondaero на этом устройстве или подключите свой сервер \u{2014} задачи можно будет перенести в аккаунт позже.",
+    ),
+    ("Use on this device", "Использовать на этом устройстве"),
+    (
+        "Ondaero Hub runs on your own computer, Raspberry Pi or NAS. Your data never leaves it.",
+        "Ondaero Hub работает на вашем компьютере, Raspberry Pi или NAS. Данные не покидают его.",
+    ),
+    ("Connect to my server", "Подключиться к своему серверу"),
+    (
+        "The hub is already running at home or at work.",
+        "Хаб уже работает дома или на работе.",
+    ),
+    ("Install a new server", "Установить новый сервер"),
+    (
+        "Step-by-step guide: Docker, Raspberry Pi or NAS.",
+        "Пошаговая инструкция: Docker, Raspberry Pi или NAS.",
+    ),
     (
         "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices",
         "Мешает старая настройка хаба. Удалите её в Настройки \u{2192} Устройства",
@@ -2435,10 +2471,63 @@ mod tests {
             "New hub \u{2014} needs setup",
             "Waiting for approval",
             "Open Tasks",
+            // Welcome v2.
+            "Only on this device",
+            "Everything stays here. You can connect later.",
+            "Ondaero account",
+            "Sign in with e-mail. Sync without your own server.",
+            "Soon",
+            "Your own server",
+            "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
+            "Use on this device",
+            "Connect to my server",
+            "The hub is already running at home or at work.",
+            "Install a new server",
+            "Step-by-step guide: Docker, Raspberry Pi or NAS.",
         ] {
             assert!(lines().contains_key(words), "\"{words}\" has no Russian");
         }
     }
+    #[test]
+    fn welcome_v2_s_screens_are_all_in_russian() {
+        use crate::onboarding::Step;
+        use crate::welcome::{Part, Screen, screen};
+        for step in [Step::Welcome, Step::Cloud, Step::SelfHost] {
+            let mut note = crate::panel::HubNote::default();
+            note.flow.open();
+            note.flow.go(step);
+            let Screen {
+                header,
+                parts,
+                primary,
+                secondary,
+                ..
+            } = screen(&note).unwrap();
+            let mut said: Vec<String> = header.into_iter().collect();
+            for part in parts {
+                match part {
+                    Part::Title(words) | Part::Subtitle(words) | Part::Note(words) => {
+                        said.push(words);
+                    }
+                    Part::Card(card) => {
+                        said.extend([card.title, card.line]);
+                        // "Self-host" is the same in both.
+                        said.extend(card.badge.filter(|badge| badge != "Self-host"));
+                    }
+                    _ => {}
+                }
+            }
+            said.extend(primary.map(|(_, words)| words));
+            said.extend(secondary.map(|(_, words)| words));
+            for words in said.iter().filter(|words| !words.is_empty()) {
+                assert!(
+                    lines().contains_key(words.as_str()),
+                    "\"{words}\" has no Russian"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_settings_language_lines_are_translated() {
         for words in [

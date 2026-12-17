@@ -382,7 +382,8 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::InviteQr | Key::PersonQr => symbolic("isle-smartphone-symbolic"),
         Key::Do(act) => symbolic(match act {
             Act::Local | Act::Keep => "isle-laptop-symbolic",
-            Act::NewHub | Act::Guide => "isle-home",
+            Act::NewHub | Act::Guide | Act::SelfHost => "isle-home",
+            Act::Cloud => "isle-globe",
             Act::CopyCommand | Act::CopyLink => "isle-clipboard",
             Act::Search | Act::Hub(_) | Act::UseAddress | Act::Join => "isle-wifi-symbolic",
             Act::Move | Act::Finish | Act::Allow | Act::Next => "isle-check-symbolic",

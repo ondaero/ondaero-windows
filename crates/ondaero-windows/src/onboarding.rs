@@ -10,11 +10,22 @@ use serde_json::Value;
 /// The hub's TLS port, the default of an address typed or a link.
 const PORT: u16 = 47801;
 
+/// Ondaero's cloud hub (welcome-v2-spec.md, card 2): where an Ondaero account signs in, on the usual HTTPS port.
+pub const CLOUD_HUB: &str = "hub.ondaero.com";
+pub const CLOUD_PORT: u16 = 443;
+/// Whether the cloud is open yet. Until it is, the "Ondaero account" card says "Soon" and opens a screen that says
+/// so; once it is, the card goes straight to signing in by e-mail at `CLOUD_HUB` (`Flow::cloud`).
+pub const CLOUD_READY: bool = false;
+
 /// Where the onboarding stands: one decision per screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// Three choices: this device only, join a hub, set up a new hub.
+    /// Three ways to start: only on this device, an Ondaero account, your own server.
     Welcome,
+    /// The Ondaero account while the cloud isn't open: it is being prepared; this device or your own server meanwhile.
+    Cloud,
+    /// Your own server: connect to one already running, or install a new one.
+    SelfHost,
     /// How a new hub is started (the three steps and the command), then on to finding it.
     NewHub,
     /// The hubs on this network, an address typed, or a link pasted.
@@ -64,7 +75,13 @@ pub enum Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     Local,
+    /// Welcome's "Ondaero account" card.
+    Cloud,
+    /// Welcome's "Your own server" card, and the Ondaero account screen's button to it.
+    SelfHost,
+    /// "Connect to my server": on to finding it.
     Join,
+    /// "Install a new server": the guide.
     NewHub,
     CopyCommand,
     Guide,
@@ -267,6 +284,18 @@ impl FoundHub {
             setup: said["setup"].as_bool() == Some(true),
             email_signin: said["email_signin"].as_bool() == Some(true),
         })
+    }
+
+    /// Ondaero's cloud hub (`CLOUD_HUB`): no fingerprint to pin, e-mail sign-in.
+    pub fn cloud() -> Self {
+        Self {
+            name: "Ondaero account".into(),
+            hosts: vec![CLOUD_HUB.to_owned()],
+            port: CLOUD_PORT,
+            fingerprint: String::new(),
+            setup: false,
+            email_signin: true,
+        }
     }
 
     /// Where it is, as shown: the host, with the port only if it isn't the usual one.
@@ -538,6 +567,13 @@ impl Flow {
         step
     }
 
+    /// The Ondaero account once the cloud is open: straight to a code by e-mail from `CLOUD_HUB`, with no hub to find,
+    /// type or compare (its certificate is a public one, checked against the system's roots, not pinned).
+    pub fn cloud(&mut self) {
+        self.hub = Some(FoundHub::cloud());
+        self.go(Step::Email);
+    }
+
     /// The code step, for a code from another device or an invite.
     pub fn code(&mut self, kind: CodeKind) {
         self.code_kind = kind;
@@ -789,6 +825,52 @@ mod tests {
         flow.back();
         flow.back();
         assert_eq!(flow.step, Some(Step::Welcome));
+        flow.back();
+        assert_eq!(flow.step, Some(Step::Welcome));
+    }
+
+    #[test]
+    fn welcome_s_three_ways_lead_to_their_screens_and_back() {
+        let mut flow = Flow::default();
+        flow.open();
+        // Your own server: connect to it (Find) or install one (the guide); Back returns to the choice of the two.
+        flow.go(Step::SelfHost);
+        assert!(flow.can_go_back());
+        flow.go(Step::Find);
+        flow.back();
+        assert_eq!(flow.step, Some(Step::SelfHost));
+        flow.go(Step::NewHub);
+        flow.go(Step::Find);
+        flow.back();
+        flow.back();
+        assert_eq!(flow.step, Some(Step::SelfHost));
+        flow.back();
+        assert_eq!(flow.step, Some(Step::Welcome));
+        // The Ondaero account while the cloud is prepared: on to your own server from there, and back to it.
+        flow.go(Step::Cloud);
+        flow.go(Step::SelfHost);
+        flow.back();
+        assert_eq!(flow.step, Some(Step::Cloud));
+        flow.back();
+        assert_eq!(flow.step, Some(Step::Welcome));
+    }
+
+    #[test]
+    fn the_cloud_once_open_signs_in_by_e_mail_with_no_hub_step() {
+        let mut flow = Flow::default();
+        flow.open();
+        flow.cloud();
+        assert_eq!(flow.step, Some(Step::Email));
+        let hub = flow.hub.clone().unwrap();
+        assert_eq!(
+            (
+                hub.address(),
+                hub.fingerprint.as_str(),
+                hub.email_signin,
+                hub.setup
+            ),
+            ("hub.ondaero.com:443".to_owned(), "", true, false)
+        );
         flow.back();
         assert_eq!(flow.step, Some(Step::Welcome));
     }
