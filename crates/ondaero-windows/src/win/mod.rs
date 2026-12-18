@@ -3482,7 +3482,8 @@ impl App {
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-                window.wheel(delta, message == WM_MOUSEHWHEEL)
+                let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                window.wheel(delta, message == WM_MOUSEHWHEEL, shift)
             }
             windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
                 if lparam.0 & 0xFFFF == 1 && window.wants_text_cursor() =>

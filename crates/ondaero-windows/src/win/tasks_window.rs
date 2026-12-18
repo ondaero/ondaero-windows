@@ -56,10 +56,36 @@ const QUICK: f64 = 54.0;
 const PAD: f64 = 26.0;
 const RADIUS: f64 = 12.0;
 
-fn board_grid(width: f64, scale: f64, count: usize) -> (usize, f64) {
-    let gap = 16.0 * scale;
-    let columns = (((width + gap) / (260.0 * scale + gap)).floor() as usize).clamp(1, count.max(1));
-    (columns, (width + gap) / columns as f64 - gap)
+#[derive(Clone, Copy, Default)]
+struct BoardStrip {
+    pitch: f64,
+    limit: f64,
+    track: f64,
+    thumb: f64,
+}
+
+impl BoardStrip {
+    fn new(width: f64, s: f64, count: usize) -> Self {
+        let gap = 16. * s;
+        let count = count.max(1) as f64;
+        let visible = ((width + gap) / (264. * s + gap)).floor().clamp(1., count);
+        let pitch = ((width + gap) / visible).min(396. * s);
+        let total = count * pitch - gap;
+        let track = (width - 84. * s).max(1.);
+        Self {
+            pitch,
+            limit: if visible == count {
+                0.
+            } else {
+                (total - width).max(0.)
+            },
+            track,
+            thumb: (track * width / total).max(32. * s).min(track),
+        }
+    }
+    fn travel(self) -> f64 {
+        (self.track - self.thumb).max(1.)
+    }
 }
 
 /// Something on screen a click or a key can reach.
@@ -119,6 +145,9 @@ enum Hit {
     QuickDay(i64),
     QuickColumn(usize),
     AddColumn,
+    Pan(bool),
+    Track,
+    Thumb,
     /// A board's column, where a card can be dropped.
     Column(usize),
     /// A column's ⋯ on its header, under the pointer: its menu.
@@ -190,7 +219,10 @@ enum Hit {
 impl Hit {
     /// Whether Tab stops on it.
     fn stops(self) -> bool {
-        !matches!(self, Hit::Scrim | Hit::Column(_) | Hit::CalSlot(..))
+        !matches!(
+            self,
+            Hit::Scrim | Hit::Track | Hit::Thumb | Hit::Column(_) | Hit::CalSlot(..)
+        )
     }
 }
 
@@ -386,6 +418,9 @@ pub struct TasksWindow {
     focus: Option<Hit>,
     ringed: bool,
     scroll: f64,
+    pan: Cell<f64>,
+    strip: Cell<BoardStrip>,
+    pan_start: f64,
     menu_scroll: f64,
     /// How far the open task is scrolled, and how far it can be.
     panel_scroll: f64,
@@ -688,6 +723,9 @@ impl TasksWindow {
             focus: None,
             ringed: false,
             scroll: 0.0,
+            pan: Cell::new(0.),
+            strip: Cell::default(),
+            pan_start: 0.,
             menu_scroll: 0.0,
             panel_scroll: 0.0,
             most_panel: Cell::new(0.0),
@@ -1104,6 +1142,7 @@ impl TasksWindow {
             small: font(12.0, 400.0)?,
             tiny: font(11.0, 600.0)?,
         };
+        self.strip.set(BoardStrip::default());
         self.targets.borrow_mut().clear();
         self.modal_from.set(0);
         let now = now();
@@ -1264,7 +1303,7 @@ impl TasksWindow {
                 self.view == View::List(list.id),
                 depth,
                 if lit && actions {
-                    None
+                    Some(0) // Keep the same trailing space for the menu as for the count.
                 } else {
                     count(View::List(list.id))
                 },
@@ -1325,6 +1364,11 @@ impl TasksWindow {
         let label =
             |column: &mut nav::Column, name: &str, open: bool, hit: Hit, action: Option<Hit>| {
                 let mut r = column.label();
+                let team = !mini && matches!(hit, Hit::Workspace(_));
+                if team {
+                    r[0] += 8. * s;
+                    r[2] -= 8. * s;
+                }
                 let action = action.filter(|_| !mini);
                 if action.is_some() {
                     r[2] -= 30.0 * s;
@@ -1352,7 +1396,7 @@ impl TasksWindow {
                         &p.f.nav.head,
                         r[0] + 26.0 * s,
                         r,
-                        ui.text,
+                        if team { ui.text } else { ui.secondary },
                         r[2] - 29.0 * s,
                     );
                     p.ring_if(hit, r, nav::RADIUS * s);
@@ -1612,6 +1656,10 @@ impl TasksWindow {
                     }
                 }
             }
+        }
+        if self.board.files.ready || self.board.hub_chat() {
+            let y = column.room(18. * s);
+            p.fill([16. * s, y + 8. * s, w - 32. * s, s], 0., ui.stroke);
         }
         if self.board.files.ready {
             item(
@@ -2025,6 +2073,13 @@ impl TasksWindow {
                         Hit::MakeBoard,
                         false,
                     );
+                } else if look == BoardLook::Columns && self.board.columns_editable(id) {
+                    tool(
+                        "Add column",
+                        "isle-plus-symbolic",
+                        Hit::AddColumn,
+                        self.edit == Some(Edit::Column),
+                    );
                 }
                 let filter = filter_name(&self.filter);
                 tool(
@@ -2070,9 +2125,35 @@ impl TasksWindow {
         if quick {
             top += (QUICK + 10.0) * s;
         }
+        if let Some(id) = self.board_shown()
+            && self.look(id) == BoardLook::Columns
+            && let Some(list) = self.board.list(id)
+        {
+            let strip = BoardStrip::new(width, s, list.columns.len());
+            self.strip.set(strip);
+            self.pan.set(self.pan.get().min(strip.limit));
+            if self.edit == Some(Edit::Column) {
+                p.field(
+                    [x, top, width.min(396. * s), 36. * s],
+                    &self.text,
+                    "Column name, then Enter",
+                    true,
+                );
+                p.symbols([x, top + 40. * s, width.min(396. * s), 34. * s]);
+                top += 82. * s;
+            }
+            if strip.limit > 0. {
+                self.draw_pan(p, x, top, width);
+                top += 40. * s;
+            }
+        }
         let bottom = h;
         let area = [left, top, right - left, bottom - top];
-        p.clip(area);
+        if self.strip.get().pitch > 0. {
+            p.clip([x, top, width, (bottom - top).max(0.)]);
+        } else {
+            p.clip(area);
+        }
         let used = match self.view {
             View::MyDay | View::All | View::Custom(_) => {
                 self.draw_grouped(p, x, top - self.scroll, width)
@@ -2512,19 +2593,55 @@ impl TasksWindow {
     }
 
     /// A board as columns of cards, an "Add task" under each and "Add column" after them.
-    fn draw_columns(&self, p: &Painter, id: u32, x: f64, top: f64, _bottom: f64) -> f64 {
+    fn draw_pan(&self, p: &Painter, x: f64, y: f64, width: f64) {
+        let s = p.s;
+        let strip = self.strip.get();
+        let offset = self.pan.get();
+        for (right, icon, enabled) in [
+            (false, "isle-chevron-left-symbolic", offset > 0.),
+            (true, "isle-chevron-right-symbolic", offset < strip.limit),
+        ] {
+            let r = [
+                if right { x + width - 32. * s } else { x },
+                y,
+                32. * s,
+                32. * s,
+            ];
+            if enabled {
+                p.fill(r, 8. * s, p.ui.control);
+                p.button_icon(r, icon, Hit::Pan(right));
+            } else {
+                p.icon(icon, r[0] + 7. * s, y + 7. * s, 18. * s, p.ui.secondary);
+            }
+        }
+        let start = x + 42. * s;
+        let tx = start + strip.travel() * offset / strip.limit;
+        p.fill(
+            [start, y + 14. * s, strip.track, 4. * s],
+            2. * s,
+            p.ui.stroke,
+        );
+        p.hit([start, y, strip.track, 32. * s], Hit::Track);
+        let active = p.lit(Hit::Thumb) || self.pressed == Some(Hit::Thumb);
+        p.fill(
+            [tx, y + 13. * s, strip.thumb, 6. * s],
+            3. * s,
+            if active { p.ui.accent } else { p.ui.secondary },
+        );
+        p.hit([tx, y, strip.thumb, 32. * s], Hit::Thumb);
+    }
+
+    fn draw_columns(&self, p: &Painter, id: u32, x: f64, top: f64, bottom: f64) -> f64 {
         let s = p.s;
         let ui = p.ui;
         let today = p.now.day;
         let Some(list) = self.board.list(id) else {
             return 0.0;
         };
-        let (left, right) = self.middle();
-        let width = right - left - 2. * PAD * s;
-        let (across, column_width) = board_grid(width, s, list.columns.len());
-        let card_h = 76.0 * s;
-        let gap = 16. * s;
-        let mut line_top = top - self.scroll;
+        let strip = self.strip.get();
+        let column_width = strip.pitch - 16. * s;
+        let card_h = 76. * s;
+
         let mut most: f64 = 0.;
         // A single display column keeps the list usable without writing to the hub.
         let preview = [planner::Column {
@@ -2537,19 +2654,20 @@ impl TasksWindow {
             &list.columns[..]
         };
         let editable = self.board.columns_editable(id) && !list.columns.is_empty();
-        for (i, column) in columns.iter().enumerate() {
-            if i > 0 && i % across == 0 {
-                line_top += most + gap;
-                most = 0.;
+        let mut grouped = vec![Vec::new(); columns.len()];
+        for task in self.board.tasks_in(View::List(id), today) {
+            if self.visible_task(task, today)
+                && let Some(rows) = grouped.get_mut(task.column)
+            {
+                rows.push(task);
             }
-            let top = line_top;
-            let cx = x + (i % across) as f64 * (column_width + gap);
-            let mut cards: Vec<&planner::Task> = self
-                .board
-                .tasks_in(View::List(id), today)
-                .into_iter()
-                .filter(|t| t.column == i && self.visible_task(t, today))
-                .collect();
+        }
+        for (i, column) in columns.iter().enumerate() {
+            let cx = x + i as f64 * strip.pitch - self.pan.get();
+            if cx + column_width <= x || cx >= self.middle().1 - PAD * s {
+                continue;
+            }
+            let cards = &mut grouped[i];
             cards.sort_by_key(|t| t.done);
             let header = if self.edit == Some(Edit::RenameColumn(i)) {
                 80. * s
@@ -2557,6 +2675,8 @@ impl TasksWindow {
                 44. * s
             };
             let height = header + cards.len() as f64 * (card_h + 8. * s) + 48. * s;
+            // Short columns stay at the top when their taller neighbour scrolls.
+            let top = top - self.scroll.min((height + 16. * s - (bottom - top)).max(0.));
             let col = [cx, top, column_width, height];
             let dropping = self.dragging.is_some() && inside(col, self.pointer.0, self.pointer.1);
             p.fill(col, 16. * s, if dropping { ui.nav_on } else { ui.card });
@@ -2627,7 +2747,7 @@ impl TasksWindow {
                 p.symbols([cx + 6. * s, top + 42. * s, column_width - 12. * s, 34. * s]);
             }
             let mut y = top + header;
-            for task in cards {
+            for &task in cards.iter() {
                 let r = [cx + 12.0 * s, y, column_width - 24.0 * s, card_h];
                 let hit = Hit::Row(task.id);
                 let open = self.side == Side::Task(task.id);
@@ -2731,39 +2851,7 @@ impl TasksWindow {
             p.ring_if(hit, add, RADIUS * s);
             most = most.max(height);
         }
-        let after = line_top + most + gap;
-        if !editable {
-            return after + self.scroll - top;
-        }
-        let add = [x, after, width, 42. * s];
-        if self.edit == Some(Edit::Column) {
-            p.field(add, &self.text, "Column name, then Enter", true);
-            p.symbols([x, after + 46. * s, width.min(360. * s), 34. * s]);
-            return after + self.scroll - top + 88. * s;
-        } else {
-            if p.lit(Hit::AddColumn) {
-                p.fill(add, RADIUS * s, ui.nav_hover);
-            }
-            p.stroke(add, RADIUS * s, ui.stroke);
-            p.icon(
-                "isle-plus-symbolic",
-                add[0] + 12.0 * s,
-                add[1] + 12.0 * s,
-                16.0 * s,
-                ui.secondary,
-            );
-            p.text_mid(
-                "Add column",
-                &p.f.body,
-                add[0] + 38.0 * s,
-                add,
-                ui.secondary,
-                add[2] - 50.0 * s,
-            );
-        }
-        p.hit(add, Hit::AddColumn);
-        p.ring_if(Hit::AddColumn, add, RADIUS * s);
-        after + self.scroll - top + add[3]
+        most
     }
 
     /// The calendar: a grid of days and hours; all-day tasks as solid chips above it, timed ones as blocks in it.
@@ -4252,6 +4340,22 @@ impl TasksWindow {
         if y + height > h - 8.0 * s {
             y = (pop.under[1] - height - 4.0 * s).max(8.0 * s);
         }
+        // Open navigation menus beside the rail, leaving the team names visible.
+        let sidebar = matches!(
+            pop.kind,
+            PopKind::Spaces | PopKind::Workspace(_) | PopKind::ListMenu(_)
+        );
+        if sidebar {
+            let rail = if self.menu_over && self.narrow() {
+                nav::WIDTH * s
+            } else {
+                self.menu_width()
+            };
+            if rail + width + 16. * s <= w {
+                x = rail + 8. * s;
+                y = (pop.under[1] - 6. * s).clamp(8. * s, (h - height - 8. * s).max(8. * s));
+            }
+        }
         let box_ = [x, y, width, height];
         p.fill(
             [x + 2.0 * s, y + 4.0 * s, width, height],
@@ -4274,13 +4378,25 @@ impl TasksWindow {
             );
             iy += 30.0 * s;
         }
+        let space_actions = if matches!(pop.kind, PopKind::Spaces) {
+            self.spaces_actions()
+        } else {
+            Vec::new()
+        };
         for (i, (name, detail, on)) in items.iter().enumerate() {
             let r = [x + 4.0 * s, iy, width - 8.0 * s, item_h];
             let hit = Hit::Pop(i);
-            if p.lit(hit) {
-                p.fill(r, 4.0 * s, ui.nav_hover);
+            if p.lit(hit) || p.focus == Some(hit) {
+                p.fill(r, 7.0 * s, ui.nav_hover);
             }
-            if *on {
+            if let Some((_, action)) = space_actions.get(i) {
+                let icon = match action {
+                    Hit::NewWorkspace => "isle-plus-symbolic",
+                    Hit::RefreshInvites => "isle-invite",
+                    _ => "isle-mail",
+                };
+                p.icon(icon, r[0] + 8. * s, r[1] + 9. * s, 16. * s, ui.secondary);
+            } else if *on {
                 p.icon(
                     "isle-check-symbolic",
                     r[0] + 8.0 * s,
@@ -4301,7 +4417,7 @@ impl TasksWindow {
                 p.text_right(detail, &p.f.small, r[0] + r[2] - 10.0 * s, r, ui.accent);
             }
             p.hit(r, hit);
-            p.ring_if(hit, r, 4.0 * s);
+            p.ring_if(hit, r, 7.0 * s);
             iy += item_h;
         }
     }
@@ -5290,17 +5406,29 @@ impl TasksWindow {
     pub fn pointer(&mut self, x: i32, y: i32, held: bool) -> bool {
         let (x, y) = (f64::from(x), f64::from(y));
         self.pointer = (x, y);
+        if held && self.pressed == Some(Hit::Thumb) {
+            let strip = self.strip.get();
+            return self
+                .pan_to(self.pan_start + (x - self.press_at.0) * strip.limit / strip.travel());
+        }
         if held
             && self.dragging.is_none()
             && let Some(Hit::Row(id)) = self.pressed
-            && self.board_shown().is_some()
-            && self.look(self.board_shown().unwrap_or(0)) == BoardLook::Columns
+            && self.board.task_writable(id)
+            && self.strip.get().pitch > 0.
             && ((x - self.press_at.0).powi(2) + (y - self.press_at.1).powi(2)).sqrt()
                 > 6.0 * self.scale()
         {
             self.dragging = Some(id);
         }
         if self.dragging.is_some() {
+            let (left, right) = self.middle();
+            let edge = (PAD + 24.) * self.scale();
+            if x >= left && x <= right && (x < left + edge || x > right - edge) {
+                self.pan_to(
+                    self.pan.get() + if x < left + edge { -14. } else { 14. } * self.scale(),
+                );
+            }
             return true;
         }
         let hover = self.hit_at(x, y);
@@ -5317,6 +5445,7 @@ impl TasksWindow {
         let (x, y) = (f64::from(x), f64::from(y));
         self.pressed = self.hit_at(x, y);
         self.press_at = (x, y);
+        self.pan_start = self.pan.get();
         self.ringed = false;
     }
 
@@ -5445,7 +5574,30 @@ impl TasksWindow {
         }
     }
 
-    pub fn wheel(&mut self, delta: i32, sideways: bool) -> bool {
+    fn pan_to(&mut self, offset: f64) -> bool {
+        let prev = self.pan.replace(offset.clamp(0., self.strip.get().limit));
+        if prev == self.pan.get() {
+            return false;
+        }
+        self.row_click = None;
+        self.hover = None;
+        if matches!(
+            self.focus,
+            Some(Hit::Row(_) | Hit::Check(_) | Hit::QuickColumn(_) | Hit::ColumnMenu(_))
+        ) && self.edit.is_none()
+            && self.side == Side::Nothing
+        {
+            self.focus = None;
+        }
+        true
+    }
+
+    fn pan_column(&mut self, right: bool) -> bool {
+        let step = self.strip.get().pitch;
+        self.pan_to(self.pan.get() + if right { step } else { -step })
+    }
+
+    pub fn wheel(&mut self, delta: i32, sideways: bool, shift: bool) -> bool {
         let step = f64::from(delta) / 120.0 * 48.0 * self.scale();
         if self.over == Some(Over::HubChat) {
             let before = self.hub_chat_scroll;
@@ -5468,7 +5620,7 @@ impl TasksWindow {
             self.menu_scroll = (self.menu_scroll - step).clamp(0.0, self.most_menu.get());
             return before != self.menu_scroll;
         }
-        let _ = sideways;
+
         if let Side::Task(_) = self.side
             && (self.full_task()
                 || self.board_dialog()
@@ -5477,6 +5629,21 @@ impl TasksWindow {
             let before = self.panel_scroll;
             self.panel_scroll = (self.panel_scroll - step).clamp(0.0, self.most_panel.get());
             return before != self.panel_scroll;
+        }
+        if self.strip.get().limit > 0.
+            && !self.menu_over
+            && (sideways
+                || shift
+                || self.most_scroll.get() <= 0.
+                || matches!(
+                    self.hit_at(self.pointer.0, self.pointer.1),
+                    Some(Hit::Track | Hit::Thumb | Hit::Pan(_))
+                ))
+        {
+            return self.pan_to(self.pan.get() + if sideways { step } else { -step * 2. });
+        }
+        if sideways {
+            return false;
         }
         let before = self.scroll;
         self.scroll = (self.scroll - step).clamp(0.0, self.most_scroll.get());
@@ -5497,6 +5664,7 @@ impl TasksWindow {
         self.assignee = None;
         self.pages = [0; 2];
         self.view = view;
+        self.pan.set(0.);
         self.scroll = 0.0;
         self.filter = Filter::Everything;
         if self.side == Side::Suggestions && view != View::MyDay {
@@ -6050,6 +6218,8 @@ impl TasksWindow {
                 if let Some(list) = self.board_shown()
                     && self.board.add_column(list, &self.text)
                 {
+                    self.pan.set(f64::MAX);
+                    self.scroll = 0.;
                     self.edit = None;
                     self.text.clear();
                 }
@@ -6954,6 +7124,17 @@ impl TasksWindow {
             Hit::Quick => self.start_edit(Edit::Quick, String::new()),
             Hit::QuickDay(n) => self.start_edit(Edit::QuickDay(n), String::new()),
             Hit::QuickColumn(i) => self.start_edit(Edit::QuickColumn(i), String::new()),
+            Hit::Pan(right) => {
+                self.pan_column(right);
+            }
+            Hit::Track => {
+                let r = self.rect_of(hit);
+                let strip = self.strip.get();
+                self.pan_to(
+                    (self.press_at.0 - r[0] - strip.thumb * 0.5) * strip.limit / strip.travel(),
+                );
+            }
+            Hit::Thumb => {}
             Hit::AddColumn => match self.view {
                 View::List(_) if self.board_shown().is_some() => {
                     self.start_edit(Edit::Column, String::new());
@@ -7022,6 +7203,7 @@ impl TasksWindow {
             Hit::Look(look) => {
                 if let View::List(list) = self.view {
                     self.board.choose_layout(list, look);
+                    self.pan.set(0.);
                     self.dragging = None;
                     self.scroll = 0.0;
                     if look == BoardLook::Calendar {
@@ -7590,11 +7772,39 @@ impl TasksWindow {
                 self.row_step(k == VK_DOWN.0);
                 true
             }
+            k if (k == VK_LEFT.0 || k == VK_RIGHT.0)
+                && !control
+                && self.over.is_none()
+                && self.side == Side::Nothing
+                && !self.menu_over
+                && self.strip.get().limit > 0. =>
+            {
+                let right = k == VK_RIGHT.0;
+                self.pan_column(right);
+                self.focus = Some(Hit::Pan(if self.pan.get() <= 0. {
+                    true
+                } else if self.pan.get() >= self.strip.get().limit {
+                    false
+                } else {
+                    right
+                }));
+                true
+            }
             k if (k == VK_LEFT.0 || k == VK_RIGHT.0) && control => {
                 if let Some(Hit::Row(id)) = self.focus
                     && self.board_shown().is_some()
                 {
                     self.board.shift(id, k == VK_RIGHT.0);
+                    if let Some(task) = self.board.task(id) {
+                        let strip = self.strip.get();
+                        let start = task.column as f64 * strip.pitch;
+                        let (left, right) = self.middle();
+                        let last = start + strip.pitch
+                            - 16. * self.scale()
+                            - (right - left - 2. * PAD * self.scale());
+                        self.pan_to(self.pan.get().max(last).min(start));
+                        self.focus = Some(Hit::Row(id));
+                    }
                 }
                 true
             }
@@ -8325,6 +8535,69 @@ mod layout_tests {
         assert_eq!(w.look(personal), BoardLook::Columns);
         w.activate(Hit::Look(BoardLook::Rows), true);
         assert!(w.board_shown().is_none());
+        w.go(View::List(id));
+        let original = w.board.clone();
+        for i in 0..8 {
+            assert!(w.board.add_column(id, &format!("Column {i}")));
+        }
+        w.activate(Hit::Look(BoardLook::Columns), true);
+        for width in [760, 1024, 1440] {
+            w.size = (width, 800);
+            w.pan.set(0.);
+            w.draw(&g, false)?;
+            let strip = w.strip.get();
+            assert!(strip.limit > 0.);
+            let first = w.rect_of(Hit::Column(0));
+            assert!(first[2] > 0.);
+            w.pointer(first[0] as i32 + 10, first[1] as i32 + 20, false);
+            assert!(w.wheel(120, true, false));
+            assert!(w.wheel(-120, false, true));
+            w.draw(&g, false)?;
+            let thumb = w.rect_of(Hit::Thumb);
+            let (x, y) = (thumb[0] as i32 + 2, thumb[1] as i32 + 2);
+            w.press(x, y);
+            w.pointer(width as i32, y, true);
+            w.release(width as i32, y);
+            w.draw(&g, false)?;
+            assert_eq!(w.pan.get(), strip.limit);
+            let last = w.rect_of(Hit::Column(7));
+            assert_eq!(last[1], first[1]);
+            assert!((last[2] - first[2]).abs() < 0.01);
+            assert!(w.key(VK_LEFT.0, false, false));
+            assert!(w.pan.get() < strip.limit);
+        }
+        // A tall column can scroll while a shorter neighbour remains reachable.
+        for i in 0..15 {
+            w.board
+                .add(&format!("Card {i}"), id, 0, None, false)
+                .unwrap();
+        }
+        w.pan.set(0.);
+        w.draw(&g, false)?;
+        let second_col = w.rect_of(Hit::Column(1));
+        assert!(w.wheel(-120, false, false));
+        w.draw(&g, false)?;
+        assert_eq!(w.pan.get(), 0.);
+        assert_eq!(w.rect_of(Hit::Column(1)), second_col);
+        assert!(w.wheel(120, false, false));
+        w.draw(&g, false)?;
+        let row = w.rect_of(Hit::Row(first));
+        assert!(row[2] > 0.);
+        let (rx, ry) = (
+            (row[0] + row[2] * 0.5) as i32,
+            (row[1] + row[3] * 0.5) as i32,
+        );
+        w.press(rx, ry);
+        let (dx, dy) = (
+            (second_col[0] + second_col[2] * 0.5) as i32,
+            (second_col[1] + 20.) as i32,
+        );
+        w.pointer(dx, dy, true);
+        w.release(dx, dy);
+        assert_eq!(w.board.task(first).unwrap().column, 1);
+        w.toast = None;
+        w.board = original;
+        w.size = (1440, 900);
         w.go(View::MyDay);
         // A Windows emoji arrives as two WM_CHAR units. Replace only the selected character.
         w.start_edit(Edit::NewWorkspace, "AБC".into());
@@ -8519,6 +8792,7 @@ mod layout_tests {
         w.activate(Hit::SpaceHead, true);
         w.activate(Hit::SpacesMenu, true);
         w.draw(&g, false)?;
+        assert!(w.rect_of(Hit::Pop(0))[0] >= w.menu_width());
         assert_eq!(
             w.spaces_actions().iter().map(|a| a.1).collect::<Vec<_>>(),
             [
@@ -8803,16 +9077,21 @@ mod layout_tests {
     }
 
     #[test]
-    fn board_reflows_within_available_width() {
+    fn board_keeps_one_row_and_reaches_the_last_column() {
         for scale in [1., 1.25, 1.5, 2.] {
             for space in [240., 320., 535., 536., 820., 1060., 1800.] {
                 let width = space * scale;
-                let (count, card) = board_grid(width, scale, 3);
-                assert!((1..=3).contains(&count));
-                assert!(card >= width.min(260. * scale));
-                assert!(
-                    (count as f64 * card + (count - 1) as f64 * 16. * scale - width).abs() < 0.01
-                );
+                for n in [1, 3, 6, 30] {
+                    let strip = BoardStrip::new(width, scale, n);
+                    let card = strip.pitch - 16. * scale;
+                    assert!(card >= width.min(264. * scale) - 0.01 && card <= 380. * scale + 0.01);
+                    let end = n as f64 * strip.pitch - 16. * scale - strip.limit;
+                    assert!(end <= width + 0.01);
+                    if strip.limit > 0. {
+                        assert!((end - width).abs() < 0.01);
+                        assert!(strip.thumb < strip.track);
+                    }
+                }
             }
         }
     }

@@ -434,7 +434,7 @@ impl Ink<'_> {
         self.icon(item.icon, gx, r[1] + (r[3] - size) / 2.0, size, glyph);
         if !mini {
             let count = item.count.filter(|n| *n > 0);
-            let right = if count.is_some() { 36.0 } else { 10.0 } * s;
+            let right = if item.count.is_some() { 36.0 } else { 10.0 } * s;
             let x = r[0] + WORDS * s + indent;
             self.words(item.words, &self.f.body, x, r, ink, r[0] + r[2] - right - x);
             if let Some(n) = count {
