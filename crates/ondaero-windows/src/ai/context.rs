@@ -291,7 +291,7 @@ fn list(text: &mut String, heading: &str, items: impl Iterator<Item = String>) {
 }
 
 /// A title on one line, cut to a sane length, its quotes softened.
-fn title_of(text: &str) -> String {
+pub(crate) fn title_of(text: &str) -> String {
     let line = one_line(text);
     match line.char_indices().nth(MAX_TITLE_CHARS) {
         Some((cut, _)) => format!("{}\u{2026}", &line[..cut]),

@@ -411,17 +411,26 @@ impl App {
             volume,
             do_not_disturb: super::super::notifications::do_not_disturb(),
         };
+        // With the Tasks window's planner, its tasks (and their spaces, lists and people) in place of the island's
+        // to-do list, which holds the same tasks of the hub.
+        let tasks = self
+            .planner_now()
+            .filter(|board| crate::ai::tasks::ready(board))
+            .map(crate::ai::tasks::describe);
         let (todo, timed) = self.reminders.lists();
         let page = &self.island.calendar;
         let agenda = context::agenda(
-            todo.items(),
+            if tasks.is_some() { &[] } else { todo.items() },
             page.own.events(),
             &page.system,
             timed.items(),
             super::super::calendar::now_wall(),
             utc_offset_ms(),
         );
-        format!("{}\n{agenda}", context::facts(&facts))
+        match tasks {
+            Some(tasks) => format!("{}\n{agenda}\n{tasks}", context::facts(&facts)),
+            None => format!("{}\n{agenda}", context::facts(&facts)),
+        }
     }
 }
 

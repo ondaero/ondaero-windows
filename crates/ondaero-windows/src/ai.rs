@@ -16,6 +16,7 @@ pub mod events;
 pub mod lookup;
 pub mod models;
 pub mod share;
+pub mod tasks;
 
 /// Where a Windows user's folders are, and the PATH.
 #[derive(Debug, Clone, Default)]
@@ -350,7 +351,7 @@ pub fn signed_in(provider: Provider, home: &Path, var: impl Fn(&str) -> Option<S
 
 /// The action kinds the island itself runs, on its own thread (its pages, its lists, the sound, the user's files
 /// opened): each tells whether it worked.
-pub const ACTIONS: [&str; 18] = [
+pub const ACTIONS: [&str; 27] = [
     "open_url",
     "media",
     "focus",
@@ -360,6 +361,15 @@ pub const ACTIONS: [&str; 18] = [
     "add_task",
     "done_task",
     "remove_task",
+    "update_task",
+    "move_task",
+    "reopen_task",
+    "comment_task",
+    "add_list",
+    "update_list",
+    "remove_list",
+    "add_space",
+    "invite",
     "add_event",
     "remove_event",
     "remind",
@@ -614,7 +624,24 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
          - media {{command: play_pause | next | previous}}: the music playing; asked to play music with no song \
          named, just press play, never ask which\n\
          - focus {{command: start | stop}}: Isle's focus (pomodoro) timer\n\
-         - add_task {{text}}: a to-do; done_task {{id}} ticks one off, remove_task {{id}} deletes it\n\
+         - add_task {{text}}: a to-do; done_task {{id}} ticks one off, remove_task {{id}} deletes it. When \
+         what Ondaero knows has \"Ondaero's tasks\", these work on them, with [T<n>] ids, and so do the rest:\n\
+         - add_task {{title, list, column, due: YYYY-MM-DD | today | tomorrow, time: HH:MM, assignees: [names], \
+         tags, note, important, my_day, subtasks: [titles]}}: all but title optional; without a list, the user's \
+         own first list; a board's column by its name\n\
+         - update_task {{id, any of title, list, column, due (\"\" clears it), time, assignees, tags, note, \
+         important, my_day, done, subtasks (added)}}; move_task {{id, list, column}} moves one; reopen_task {{id}}; \
+         comment_task {{id, text}}\n\
+         - add_list {{name, space, columns: [names]}}: a list in the user's own space, or a board in a shared \
+         one (with its columns); update_list {{list, name, columns}}: columns given are the board's whole set, \
+         in order (cards keep a column of the same name); remove_list {{list}} deletes it with all its tasks: only \
+         when clearly asked\n\
+         - add_space {{name}}: a new shared space (team) with a first board, which shows once the hub made it\n\
+         - invite {{space, email or person, role: editor | viewer}}: into a space the user owns; person is \
+         someone already in another of their spaces\n\
+         Lists are named by their [L<n>], spaces by name, people by name (\"me\" for the user). The user acts \
+         with their own rights: say plainly what a viewer may not do. To do several steps (a space, then its \
+         board, then tasks), send the first with done false and go on once you see what was made.\n\
          - add_event {{date: YYYY-MM-DD, text}}: a calendar event; put its time in the text, e.g. \"Dinner 8:00 pm\"\n\
          - remind {{minutes, text}}: a reminder shown that many minutes from now (a week at most); cancel_reminder \
          {{id}} cancels one\n\

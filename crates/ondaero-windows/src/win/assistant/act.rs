@@ -372,6 +372,20 @@ impl App {
                     Err(_) => failed("Windows did not lock"),
                 }
             }
+            kind if crate::ai::tasks::KINDS.contains(&kind)
+                && self.planner_now().is_some_and(crate::ai::tasks::ready) =>
+            {
+                let today = super::super::tasks_hub::today();
+                let mut new_id = super::super::tasks_hub::new_id;
+                let outcome =
+                    crate::ai::tasks::act(self.planner_mut(), action, today, now_ms(), &mut new_id);
+                self.tasks_tell();
+                self.draw_tasks();
+                match outcome {
+                    Ok(said) => done(said),
+                    Err(why) => failed(why),
+                }
+            }
             "add_task" => match self.todo_add(&text("text")) {
                 Ok(id) => done(format!("added as [#{id}]")),
                 Err(why) => failed(why),
