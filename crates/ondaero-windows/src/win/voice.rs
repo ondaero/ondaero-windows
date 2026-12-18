@@ -91,6 +91,74 @@ struct Para {
     h: f64,
     /// Where `code` runs lie (UTF-16 start and length), for their shading.
     code: Vec<(u32, u32)>,
+    /// Its words as laid out (what is copied of it).
+    words: String,
+}
+
+/// Words picked out of a message with the pointer: which of the laid out texts, its words then, and the two ends
+/// (UTF-16 units).
+#[derive(Debug, Clone, PartialEq)]
+struct Pick {
+    para: usize,
+    words: String,
+    anchor: u32,
+    caret: u32,
+}
+
+/// Where a text whose words can be picked was drawn last, on the island's window: which, its corner and size, and
+/// what of it shows (the conversation scrolls under its edges).
+#[derive(Debug, Clone, Copy)]
+struct Spot {
+    para: usize,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    shows: Rect,
+}
+
+/// The shade of words picked or selected.
+fn picked_ink(alpha: f64) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: 0.29,
+        g: 0.56,
+        b: 1.0,
+        a: (0.45 * alpha) as f32,
+    }
+}
+
+/// The boxes UTF-16 units `start..end` take in `layout`, a box a line.
+fn boxes(layout: &IDWriteTextLayout1, start: u32, end: u32) -> Vec<DWRITE_HIT_TEST_METRICS> {
+    if end <= start {
+        return Vec::new();
+    }
+    let mut count = 0u32;
+    let mut found = vec![DWRITE_HIT_TEST_METRICS::default(); 8];
+    let mut asked = unsafe {
+        layout.HitTestTextRange(start, end - start, 0.0, 0.0, Some(&mut found), &mut count)
+    };
+    if asked.is_err() && count as usize > found.len() {
+        found.resize(count as usize, DWRITE_HIT_TEST_METRICS::default());
+        asked = unsafe {
+            layout.HitTestTextRange(start, end - start, 0.0, 0.0, Some(&mut found), &mut count)
+        };
+    }
+    if asked.is_err() {
+        return Vec::new();
+    }
+    found.truncate(count as usize);
+    found
+}
+
+/// The UTF-16 unit a point (from the layout's corner) is nearest the start of.
+fn unit_at(layout: &IDWriteTextLayout1, x: f64, y: f64) -> u32 {
+    let mut trailing = windows::core::BOOL::default();
+    let mut inside = windows::core::BOOL::default();
+    let mut hit = DWRITE_HIT_TEST_METRICS::default();
+    unsafe { layout.HitTestPoint(x as f32, y as f32, &mut trailing, &mut inside, &mut hit) }
+        .map_or(0, |()| {
+            hit.textPosition + if trailing.as_bool() { hit.length } else { 0 }
+        })
 }
 
 /// One of the view's text styles: size (CSS px), weight, letter-spacing.
@@ -216,6 +284,12 @@ pub struct VoiceView {
     chat_at: Option<Instant>,
     text_at: Option<Instant>,
     send: Cell<Option<(bool, Option<Instant>)>>,
+    /// Words picked out of the conversation or the answer (Ctrl+C copies them), while the pointer still picks, and
+    /// the last press on words (when, where, how many in a row) for double and triple clicks.
+    pick: Option<Pick>,
+    picking: bool,
+    presses: Option<(Instant, f64, f64, u32)>,
+    spots: RefCell<Vec<Spot>>,
 }
 
 impl VoiceView {
@@ -262,6 +336,160 @@ impl VoiceView {
             chat_at: None,
             text_at: None,
             send: Cell::new(None),
+            pick: None,
+            picking: false,
+            presses: None,
+            spots: RefCell::default(),
+        }
+    }
+
+    /// A press at (`x`, `y`) on the island's window: on the words of a message or of the answer, picking them
+    /// starts there (a double click picks a word, a triple the whole message). Whether it was on such words.
+    pub fn press_words(&mut self, x: f64, y: f64) -> bool {
+        let Some((spot, unit)) = self.words_at(x, y) else {
+            self.drop_pick();
+            return false;
+        };
+        let clicks = match self.presses {
+            Some((at, px, py, n))
+                if at.elapsed().as_millis()
+                    <= u128::from(unsafe {
+                        windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
+                    })
+                    && (px - x).abs() <= 4.0
+                    && (py - y).abs() <= 4.0 =>
+            {
+                n + 1
+            }
+            _ => 1,
+        };
+        self.presses = Some((Instant::now(), x, y, clicks));
+        let words = self.laid.borrow().paras[spot.para].words.clone();
+        let (anchor, caret) = match clicks {
+            1 => (unit, unit),
+            2 => {
+                let word = crate::edit::word_at(&words, crate::edit::byte_at(&words, unit));
+                (
+                    crate::edit::utf16_at(&words, word.start),
+                    crate::edit::utf16_at(&words, word.end),
+                )
+            }
+            _ => (0, words.encode_utf16().count() as u32),
+        };
+        self.pick = Some(Pick {
+            para: spot.para,
+            words,
+            anchor,
+            caret,
+        });
+        self.picking = clicks == 1;
+        true
+    }
+
+    /// The pointer moved while picking: the end of what is picked follows it, in the message picking began in.
+    pub fn drag_words(&mut self, x: f64, y: f64) -> bool {
+        if !self.picking {
+            return false;
+        }
+        let Some(pick) = &mut self.pick else {
+            return false;
+        };
+        let spots = self.spots.borrow();
+        let Some(spot) = spots.iter().find(|s| s.para == pick.para) else {
+            return true;
+        };
+        let laid = self.laid.borrow();
+        if let Some(p) = laid.paras.get(spot.para).filter(|p| p.words == pick.words) {
+            // Above the message, from its start; below it, to its end.
+            pick.caret = if y < spot.y {
+                0
+            } else if y > spot.y + spot.h {
+                pick.words.encode_utf16().count() as u32
+            } else {
+                unit_at(&p.layout, x - spot.x, y - spot.y)
+            };
+        }
+        true
+    }
+
+    /// The press ends: whether words are picked (the click was for them, not for what is under them).
+    pub fn release_words(&mut self) -> bool {
+        std::mem::take(&mut self.picking) && self.picked().is_some()
+    }
+
+    /// Whether the pointer is picking words now.
+    pub fn picking(&self) -> bool {
+        self.picking
+    }
+
+    /// The words picked, if any are.
+    pub fn picked(&self) -> Option<String> {
+        let pick = self.pick.as_ref()?;
+        let units: Vec<u16> = pick.words.encode_utf16().collect();
+        let (a, b) = (
+            pick.anchor.min(pick.caret) as usize,
+            (pick.anchor.max(pick.caret) as usize).min(units.len()),
+        );
+        (a < b).then(|| String::from_utf16_lossy(&units[a..b]))
+    }
+
+    pub fn drop_pick(&mut self) {
+        self.pick = None;
+        self.picking = false;
+    }
+
+    /// The message (or answer) whose words are at (`x`, `y`), and the UTF-16 unit there.
+    fn words_at(&self, x: f64, y: f64) -> Option<(Spot, u32)> {
+        let spots = self.spots.borrow();
+        let laid = self.laid.borrow();
+        spots.iter().rev().find_map(|spot| {
+            let on = x >= spot.x - 2.0
+                && x <= spot.x + spot.w + 2.0
+                && y >= spot.y
+                && y <= spot.y + spot.h
+                && spot.shows.contains(x, y);
+            let p = laid.paras.get(spot.para)?;
+            on.then(|| (*spot, unit_at(&p.layout, x - spot.x, y - spot.y)))
+        })
+    }
+
+    /// Text `i` drawn at (`x`, `y`), showing within `shows`: its words can be picked there, and what is picked of
+    /// them is shaded (drawn before the words).
+    fn pickable(&self, cx: &Cx, laid: &Laid, i: usize, x: f64, y: f64, shows: Rect) {
+        let Some(p) = laid.paras.get(i) else {
+            return;
+        };
+        if let Some(pick) = self
+            .pick
+            .as_ref()
+            .filter(|k| k.para == i && k.words == p.words)
+        {
+            for b in boxes(
+                &p.layout,
+                pick.anchor.min(pick.caret),
+                pick.anchor.max(pick.caret),
+            ) {
+                cx.pill(
+                    Rect::new(
+                        x + f64::from(b.left),
+                        y + f64::from(b.top),
+                        f64::from(b.width).max(cx.scale * 3.0),
+                        f64::from(b.height),
+                    ),
+                    0.0,
+                    picked_ink(cx.alpha),
+                );
+            }
+        }
+        if cx.live {
+            self.spots.borrow_mut().push(Spot {
+                para: i,
+                x,
+                y: y + cx.shift,
+                w: p.w,
+                h: p.h,
+                shows: Rect::new(shows.x, shows.y + cx.shift, shows.w, shows.h),
+            });
         }
     }
 
@@ -628,6 +856,7 @@ impl VoiceView {
                 w,
                 h: f64::from(metrics.height),
                 code,
+                words: text,
             })
         }
     }
@@ -912,6 +1141,9 @@ impl VoiceView {
 
     /// Draws the view in the island's `body` (its outline's box below its top inset).
     pub fn draw(&self, cx: &Cx, outline: &Outline, inset: f64) {
+        if cx.live {
+            self.spots.borrow_mut().clear();
+        }
         let scale = cx.scale;
         let px = |v: f64| v * scale;
         let laid = self.lay_out(cx.graphics, scale, cx.glass);
@@ -1160,6 +1392,7 @@ impl VoiceView {
                 } else {
                     cx.white(1.0)
                 };
+                self.pickable(cx, laid, i, x, y, Rect::new(x, y, p.w, p.h));
                 draw_code_shading(cx, p, x, y);
                 let glowing = self.answer.as_ref().filter(|_| self.reveal.lit());
                 if let Some((_, words)) = glowing {
@@ -1379,6 +1612,27 @@ impl VoiceView {
                 cx.context,
                 Rect::new(text_x, field.y, room, field.h),
                 || {
+                    // What is selected, shaded under the words.
+                    if self.entry.has_selection() {
+                        let words = &self.entry.text;
+                        let at = |b: usize| crate::edit::utf16_at(words, b.min(words.len()));
+                        let (a, b) = (
+                            at(self.entry.caret.min(self.entry.anchor)),
+                            at(self.entry.caret.max(self.entry.anchor)),
+                        );
+                        for m in boxes(&text.layout, a, b) {
+                            cx.pill(
+                                Rect::new(
+                                    text_x - shift + f64::from(m.left),
+                                    ty + f64::from(m.top),
+                                    f64::from(m.width),
+                                    f64::from(m.height),
+                                ),
+                                0.0,
+                                picked_ink(cx.alpha),
+                            );
+                        }
+                    }
                     draw_para(cx.context, &text, text_x - shift, ty, cx.white(1.0));
                 },
             );
@@ -1533,6 +1787,14 @@ impl VoiceView {
                         );
                         let flat = cx.white(if cx.glass { 0.15 } else { 0.12 });
                         cx.pill(bubble, px(15.0), flat);
+                        self.pickable(
+                            cx,
+                            laid,
+                            i,
+                            bubble.x + px(12.0),
+                            bubble.y + px(6.0),
+                            viewport,
+                        );
                         draw_para(
                             cx.context,
                             p,
@@ -1553,12 +1815,14 @@ impl VoiceView {
                             );
                         }
                         let tx = x + px(CHAT_FACE + 8.0);
+                        self.pickable(cx, laid, i, tx, y, viewport);
                         draw_code_shading(cx, p, tx, y);
                         draw_para(cx.context, p, tx, y, cx.white(0.9));
                     }
                     ChatRow::Command(i, _) => {
                         let p = &laid.paras[i];
                         let tx = x + px(CHAT_FACE + 8.0);
+                        self.pickable(cx, laid, i, tx, y, viewport);
                         draw_code_shading(cx, p, tx, y);
                         draw_para(
                             cx.context,

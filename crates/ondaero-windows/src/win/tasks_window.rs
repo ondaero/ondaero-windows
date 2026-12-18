@@ -334,6 +334,8 @@ pub struct TasksWindow {
     team_request: Option<(String, &'static str, Instant)>,
     team_invites: Vec<(String, String)>,
     text: String,
+    /// The caret and what is selected in `text`, with what Ctrl+Z brings back.
+    caret: crate::typing::Caret,
     /// Words under a field that was asked of in vain ("Type a title first").
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
@@ -631,6 +633,7 @@ impl TasksWindow {
             team_request: None,
             team_invites: Vec::new(),
             text: String::new(),
+            caret: crate::typing::Caret::default(),
             error: None,
             toast: None,
             undos: planner::Undos::default(),
@@ -1001,6 +1004,7 @@ impl TasksWindow {
                 lang: lang(),
                 twelve,
                 now,
+                typing: self.caret.shown(&self.text),
             };
             let (w, h) = (f64::from(size.0), f64::from(size.1));
             p.fill([0.0, 0.0, w, h], 0.0, ui.background);
@@ -2975,7 +2979,7 @@ impl TasksWindow {
         y += 26. * s;
         let active = self.edit == Some(Edit::Note);
         let note = if active {
-            format!("{}▏", self.text)
+            self.text.clone()
         } else if task.note.is_empty() {
             tr("Add a note")
         } else {
@@ -2999,7 +3003,11 @@ impl TasksWindow {
                 ui.stroke
             },
         );
-        if let Some(layout) = layout {
+        if let Some(layout) = &layout {
+            if active {
+                let (caret, anchor) = p.typing_in(&note, true);
+                p.selection(layout, &note, caret, anchor, x + 16. * s, y + 16. * s);
+            }
             let _ = layout.draw(
                 p.c,
                 x + 16. * s,
@@ -3009,6 +3017,29 @@ impl TasksWindow {
                 } else {
                     ui.text
                 },
+            );
+        }
+        if active {
+            // The caret, where it is in the note (on the first line while it is empty).
+            let (caret, _) = p.typing_in(&note, true);
+            let (cx, top, line) = match &layout {
+                // After a line break: the start of the new line, under the one before.
+                Some(t) if note[..caret].ends_with('\n') => {
+                    let (_, top) = super::field::point_of(t, &note, caret - 1);
+                    let line = super::field::line_at(t, &note, caret - 1);
+                    (0.0, top + line, line)
+                }
+                Some(t) if !note.is_empty() => {
+                    let (cx, top) = super::field::point_of(t, &note, caret);
+                    (cx, top, super::field::line_at(t, &note, caret))
+                }
+                _ => (0.0, 0.0, 0.0),
+            };
+            let line = if line > 0.0 { line } else { 20. * s };
+            p.fill(
+                [x + 16. * s + cx, y + 16. * s + top, 1.5 * s, line],
+                0.0,
+                ui.text,
             );
         }
         p.hit(nr, Hit::Note);
@@ -6473,30 +6504,59 @@ impl TasksWindow {
         }
     }
 
+    /// A letter typed, at the caret in place of what is selected. Backspace, Ctrl+V and the rest come as keys
+    /// (`key`): their characters aren't typed.
     pub fn typed(&mut self, c: char) {
-        if c == '\u{8}' {
-            self.text.pop();
-        } else if c == '\u{16}' {
-            if let Some(words) = super::field::clipboard(self.hwnd) {
-                self.text.push_str(words.lines().next().unwrap_or(""));
-            }
-        } else if !c.is_control()
-            && self.text.chars().count()
-                < if matches!(self.edit, Some(Edit::InviteEmail(_))) {
-                    254
-                } else {
-                    200
-                }
-        {
-            self.text.push(c);
-        } else {
+        if c.is_control() {
             return;
         }
+        self.caret.sync(&self.text, &format!("{:?}", self.edit));
+        let lines = self.edit == Some(Edit::Note);
+        let most = self.most();
+        if self.caret.insert(
+            &mut self.text,
+            c.encode_utf8(&mut [0; 4]),
+            lines,
+            most,
+            true,
+        ) {
+            self.retyped();
+        }
+    }
+
+    /// The words typed changed.
+    fn retyped(&mut self) {
         self.error = None;
         if self.edit == Some(Edit::Search) {
             self.focus = Some(Hit::SearchField);
         } else if let Some(Edit::InviteEmail(id)) = self.edit {
             self.focus = Some(Hit::InviteEmail(id));
+        }
+    }
+
+    /// How many characters the field being typed in takes.
+    fn most(&self) -> usize {
+        match self.edit {
+            Some(Edit::Note) => 4000,
+            Some(Edit::Comment) => 1000,
+            Some(Edit::InviteEmail(_)) => 254,
+            _ => 200,
+        }
+    }
+
+    /// A key for the field being typed in (`typing::Caret`): whether it took it.
+    fn field_key(&mut self, key: u16) -> bool {
+        self.caret.sync(&self.text, &format!("{:?}", self.edit));
+        let lines = self.edit == Some(Edit::Note);
+        let most = self.most();
+        match super::field::press_in(self.hwnd, &mut self.caret, &mut self.text, key, lines, most) {
+            Some(changed) => {
+                if changed {
+                    self.retyped();
+                }
+                true
+            }
+            None => false,
         }
     }
 
@@ -6555,9 +6615,16 @@ impl TasksWindow {
             }
         }
         if self.edit.is_some() {
+            if self.field_key(key) {
+                return true;
+            }
             if key == VK_RETURN.0 {
                 if self.edit == Some(Edit::Note) && shift {
-                    self.text.push('\n');
+                    self.caret.sync(&self.text, &format!("{:?}", self.edit));
+                    let most = self.most();
+                    if self.caret.insert(&mut self.text, "\n", true, most, false) {
+                        self.retyped();
+                    }
                 } else {
                     self.commit();
                 }
@@ -6841,6 +6908,8 @@ struct Painter<'a> {
     lang: Lang,
     twelve: bool,
     now: At,
+    /// The caret and the other end of what is selected in the words typed (`TasksWindow::text`).
+    typing: (usize, usize),
 }
 
 impl Painter<'_> {
@@ -7163,20 +7232,57 @@ impl Painter<'_> {
                     ui.text,
                 );
             }
-        } else {
-            // The end of what is typed stays in view.
+        } else if let Ok(t) = Text::new(self.g, text, &self.f.body, 0.0) {
+            let (caret, anchor) = self.typing_in(text, active);
+            // The caret stays in view.
             let most = r[2] - 24.0 * s;
-            let wide = Text::new(self.g, text, &self.f.body, 0.0).map_or(0.0, |t| t.width);
-            if let Ok(t) = Text::new(self.g, text, &self.f.body, 0.0) {
-                let shift = (wide - most).max(0.0);
-                self.clip_inner([r[0] + 6.0 * s, r[1], r[2] - 12.0 * s, r[3]], || {
-                    let _ = t.draw(self.c, x - shift, r[1] + (r[3] - t.height) / 2.0, ui.text);
-                });
-                if active {
-                    let cx = x - shift + wide + 1.0 * s;
-                    self.fill([cx, r[1] + 8.0 * s, 1.5 * s, r[3] - 16.0 * s], 0.0, ui.text);
-                }
+            let at = super::field::point_of(&t, text, caret).0;
+            let shift = (at - most).max(0.0);
+            let top = r[1] + (r[3] - t.height) / 2.0;
+            self.clip_inner([r[0] + 6.0 * s, r[1], r[2] - 12.0 * s, r[3]], || {
+                self.selection(&t, text, caret, anchor, x - shift, top);
+                let _ = t.draw(self.c, x - shift, top, ui.text);
+            });
+            if active {
+                let cx = x - shift + at + 0.5 * s;
+                self.fill([cx, r[1] + 8.0 * s, 1.5 * s, r[3] - 16.0 * s], 0.0, ui.text);
             }
+        }
+    }
+
+    /// The caret and the other end of what is selected in `text`, the words typed while `active` (at their end
+    /// otherwise).
+    fn typing_in(&self, text: &str, active: bool) -> (usize, usize) {
+        let (caret, anchor) = self.typing;
+        let fits = |at: usize| at <= text.len() && text.is_char_boundary(at);
+        if active && fits(caret) && fits(anchor) {
+            (caret, anchor)
+        } else {
+            (text.len(), text.len())
+        }
+    }
+
+    /// What is selected of `words` (laid out as `t`, drawn at `x`, `y`) shaded, as Windows' fields shade it.
+    fn selection(&self, t: &Text, words: &str, caret: usize, anchor: usize, x: f64, y: f64) {
+        if caret == anchor {
+            return;
+        }
+        let ink = D2D1_COLOR_F {
+            a: 0.35,
+            ..self.ui.accent
+        };
+        for b in super::field::parts(t, words, caret.min(anchor)..caret.max(anchor)) {
+            let (left, top) = (x + f64::from(b.left), y + f64::from(b.top));
+            self.fill(
+                [
+                    left,
+                    top,
+                    f64::from(b.width).max(2.0 * self.s),
+                    f64::from(b.height),
+                ],
+                0.0,
+                ink,
+            );
         }
     }
 
@@ -7248,6 +7354,19 @@ mod layout_tests {
         b.task_mut(first).unwrap().hub = "first".into();
         b.task_mut(second).unwrap().hub = "second".into();
         let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        // A Windows emoji arrives as two WM_CHAR units. Replace only the selected character.
+        w.start_edit(Edit::NewWorkspace, "AБC".into());
+        w.caret.sync(&w.text, &format!("{:?}", w.edit));
+        w.caret.place(&w.text, "A".len(), false);
+        w.caret.place(&w.text, "AБ".len(), true);
+        for unit in "🚀".encode_utf16() {
+            w.typed_unit(unit);
+        }
+        assert_eq!(w.text, "A🚀C");
+        w.typed_unit('!' as u16);
+        assert_eq!(w.text, "A🚀!C");
+        w.finish_edit(false);
+
         w.show_hub_task("second");
         assert_eq!(w.view, View::List(id));
         assert_eq!(w.side, Side::Task(second));

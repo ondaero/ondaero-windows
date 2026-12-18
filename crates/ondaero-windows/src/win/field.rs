@@ -496,7 +496,7 @@ impl Field {
 
 /// Where in `text` (laid out from `words`) the caret at byte `at` is: how far across, and its line's top. Wrapped,
 /// never past the line's width: a caret after whitespace hanging at a line's end shows at the end of that line.
-fn point_of(text: &Text, words: &str, at: usize) -> (f64, f64) {
+pub(super) fn point_of(text: &Text, words: &str, at: usize) -> (f64, f64) {
     let (x, y) = hanging_point_of(text, words, at);
     let most = f64::from(unsafe { text.layout.GetMaxWidth() });
     (x.min(most), y)
@@ -526,7 +526,11 @@ fn hanging_point_of(text: &Text, words: &str, at: usize) -> (f64, f64) {
 }
 
 /// The boxes `range` of `words` takes in `text` (one, but for words running right to left among others).
-fn parts(text: &Text, words: &str, range: std::ops::Range<usize>) -> Vec<DWRITE_HIT_TEST_METRICS> {
+pub(super) fn parts(
+    text: &Text,
+    words: &str,
+    range: std::ops::Range<usize>,
+) -> Vec<DWRITE_HIT_TEST_METRICS> {
     let start = edit::utf16_at(words, range.start);
     let end = edit::utf16_at(words, range.end);
     if end <= start {
@@ -551,6 +555,22 @@ fn parts(text: &Text, words: &str, range: std::ops::Range<usize>) -> Vec<DWRITE_
     }
     boxes.truncate(count);
     boxes
+}
+
+/// The height of the line the caret at byte `at` of `words` is on, in `text` (none for no words).
+pub(super) fn line_at(text: &Text, words: &str, at: usize) -> f64 {
+    let total = words.encode_utf16().count() as u32;
+    if total == 0 {
+        return 0.0;
+    }
+    let unit = edit::utf16_at(words, at).min(total - 1);
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    let mut hit = DWRITE_HIT_TEST_METRICS::default();
+    unsafe {
+        text.layout
+            .HitTestTextPosition(unit, false, &mut x, &mut y, &mut hit)
+    }
+    .map_or(0.0, |()| f64::from(hit.height))
 }
 
 /// Draws `draw` cut to `rect` across, and a pixel past it up and down (the caret's line).
@@ -682,6 +702,72 @@ pub(super) fn set_clipboard(hwnd: HWND, words: &str) {
         }
         let _ = CloseClipboard();
     }
+}
+
+/// The key a field kept with a `typing::Caret` takes for `vk`, and whether Ctrl and Shift are held: the arrows,
+/// Home, End, Backspace, Delete, Ctrl+A, Ctrl+C (and Ctrl+Insert), Ctrl+X (and Shift+Delete), Ctrl+V (and
+/// Shift+Insert, the clipboard read for it), Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z. Alt held, none.
+pub(super) fn typing_key(hwnd: HWND, vk: u16) -> Option<(crate::typing::Key, bool, bool)> {
+    use crate::typing::Key;
+    let (control, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+    if key_down(VK_MENU) {
+        return None;
+    }
+    let paste = || Key::Paste(clipboard(hwnd).unwrap_or_default());
+    let key = match VIRTUAL_KEY(vk) {
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        VK_BACK => Key::Back,
+        VK_DELETE => Key::Delete,
+        VK_INSERT if control && !shift => Key::Copy,
+        VK_INSERT if shift && !control => paste(),
+        _ if !control => return None,
+        VIRTUAL_KEY(0x41) => Key::All,
+        VIRTUAL_KEY(0x43) => Key::Copy,
+        VIRTUAL_KEY(0x58) => Key::Cut,
+        VIRTUAL_KEY(0x56) => paste(),
+        VIRTUAL_KEY(0x5A) if shift => Key::Redo,
+        VIRTUAL_KEY(0x5A) => Key::Undo,
+        VIRTUAL_KEY(0x59) => Key::Redo,
+        _ => return None,
+    };
+    Some((key, control, shift))
+}
+
+/// Ctrl+C or Ctrl+Insert (`Some(false)`), Ctrl+X or Shift+Delete (`Some(true)`, a cut), for `vk` with the keys
+/// held now: for a short field kept without a caret (a code, an address, an e-mail), whose words all go.
+pub(super) fn copy_key(vk: u16) -> Option<bool> {
+    let (control, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+    match VIRTUAL_KEY(vk) {
+        _ if key_down(VK_MENU) => None,
+        VIRTUAL_KEY(0x43) | VK_INSERT if control && !shift => Some(false),
+        VIRTUAL_KEY(0x58) if control => Some(true),
+        VK_DELETE if shift && !control => Some(true),
+        _ => None,
+    }
+}
+
+/// `vk` pressed in a field kept with `caret`, its words `text` (`lines`: a note's, with line breaks; at most `max`
+/// characters): `None` when the field doesn't take it, else whether its words changed. What Ctrl+C or Ctrl+X took
+/// goes on the clipboard.
+pub(super) fn press_in(
+    hwnd: HWND,
+    caret: &mut crate::typing::Caret,
+    text: &mut String,
+    vk: u16,
+    lines: bool,
+    max: usize,
+) -> Option<bool> {
+    let (key, control, shift) = typing_key(hwnd, vk)?;
+    let pressed = caret.press(text, key, control, shift, lines, max)?;
+    if let Some(words) = pressed.copy.filter(|w| !w.is_empty()) {
+        set_clipboard(hwnd, &words);
+    }
+    Some(pressed.changed)
 }
 
 /// What an input method composed, once it is done.

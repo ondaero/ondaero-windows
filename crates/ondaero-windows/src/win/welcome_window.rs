@@ -462,6 +462,22 @@ impl WelcomeWindow {
                     Asked::Nothing
                 }
                 k if k == VK_ESCAPE.0 => back_key(),
+                k if super::field::copy_key(k).is_some() => {
+                    // Ctrl+C and Ctrl+X: the field's words, all of them (a cut empties it).
+                    let cut = super::field::copy_key(k) == Some(true);
+                    let mut words = String::new();
+                    panel::note_hub(|note| {
+                        let text = note.texts.entry(entry).or_default();
+                        words.clone_from(text);
+                        if cut {
+                            text.clear();
+                        }
+                    });
+                    if !words.is_empty() {
+                        super::field::set_clipboard(self.hwnd, &words);
+                    }
+                    Asked::Nothing
+                }
                 0x56 if unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0 => {
                     let pasted = super::selection::clipboard_text();
                     super::onboarding::paste(entry, &pasted);

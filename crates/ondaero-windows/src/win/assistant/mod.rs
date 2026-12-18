@@ -1189,8 +1189,7 @@ impl App {
     /// A key while the field has the keys: whether it was the field's.
     pub(super) fn assistant_key(&mut self, message: u32, wparam: WPARAM) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
-            VK_RETURN, VK_RIGHT,
+            GetKeyState, VK_CONTROL, VK_ESCAPE, VK_INSERT, VK_RETURN,
         };
         use windows::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN};
         if self.island.state != State::Voice {
@@ -1202,6 +1201,17 @@ impl App {
             self.assistant_close();
             return true;
         }
+        let control = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
+        // Ctrl+C with words picked out of the conversation (and none selected in the field): those words.
+        if message == WM_KEYDOWN
+            && control
+            && (key == 0x43 || key == VK_INSERT.0)
+            && !self.island.voice.entry.has_selection()
+            && let Some(words) = self.island.voice.picked()
+        {
+            super::field::set_clipboard(self.island.hwnd, &words);
+            return true;
+        }
         if !self.island.voice.typing() {
             // An answer or an error on show, the island still holding the keys: a letter typed brings the field
             // back with it, as a click on the keyboard does (it was swallowed before).
@@ -1211,8 +1221,6 @@ impl App {
             }
             self.island.voice.start_typing("");
         }
-        let control = unsafe { GetKeyState(i32::from(VK_CONTROL.0)) } < 0;
-        let entry = &mut self.island.voice.entry;
         match message {
             WM_CHAR => {
                 let unit = key;
@@ -1227,28 +1235,28 @@ impl App {
                 };
                 let text = String::from_utf16_lossy(&units);
                 if text.chars().all(|c| !c.is_control()) {
-                    entry.insert(&text);
+                    self.island.voice.entry.insert(&text);
                 }
             }
-            WM_KEYDOWN => match key {
-                k if k == VK_RETURN.0 => {
+            WM_KEYDOWN => {
+                if key == VK_RETURN.0 {
                     self.assistant_send();
                     return true;
                 }
-                k if k == VK_BACK.0 => entry.backspace(control),
-                k if k == VK_DELETE.0 => entry.delete(),
-                k if k == VK_LEFT.0 => entry.left(),
-                k if k == VK_RIGHT.0 => entry.right(),
-                k if k == VK_HOME.0 => entry.home(),
-                k if k == VK_END.0 => entry.end(),
-                // Ctrl+V: the clipboard's text, on one line.
-                0x56 if control => {
-                    let pasted = super::selection::clipboard_text();
-                    let entry = &mut self.island.voice.entry;
-                    entry.insert(&pasted);
+                // The arrows, Home and End (with Shift and Ctrl), Backspace, Delete, Ctrl+A, Ctrl+C, Ctrl+X,
+                // Ctrl+V (on one line), Ctrl+Z and Ctrl+Y, as in Windows' own fields.
+                let Some((pressed, control, shift)) =
+                    super::field::typing_key(self.island.hwnd, key)
+                else {
+                    return false;
+                };
+                let Some(done) = self.island.voice.entry.press(pressed, control, shift) else {
+                    return false;
+                };
+                if let Some(words) = done.copy.filter(|w| !w.is_empty()) {
+                    super::field::set_clipboard(self.island.hwnd, &words);
                 }
-                _ => return false,
-            },
+            }
             _ => return false,
         }
         self.island.voice.typed();
