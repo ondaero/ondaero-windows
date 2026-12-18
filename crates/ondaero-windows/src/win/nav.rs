@@ -45,8 +45,6 @@ pub const PAGE_LEFT: f64 = 20.0;
 pub const PAGE_TOP: f64 = 16.0;
 pub const SUBTITLE_AT: f64 = 48.0;
 pub const CARD_RADIUS: f64 = 6.0;
-/// A row's hover and pressed fill: inset this much inside its card.
-pub const ROW_INSET: f64 = 3.0;
 
 /// The theme both halves draw in: 0 as Windows has it, 1 light, 2 dark (Tasks' own Theme preference).
 static THEME: AtomicU8 = AtomicU8::new(0);
@@ -494,36 +492,6 @@ impl Ink<'_> {
                 self.ui.secondary,
             );
         }
-    }
-
-    /// The card a group's rows sit in.
-    pub fn card(&self, r: [f64; 4]) {
-        let s = self.s;
-        self.fill(r, CARD_RADIUS * s, self.ui.card);
-        let _ = paint::outline_pill(self.c, r, CARD_RADIUS * s, self.ui.stroke, s);
-    }
-
-    /// The hairline between two rows of a card, at `y`.
-    pub fn divider(&self, x: f64, y: f64, width: f64) {
-        self.fill([x, y - self.s / 2.0, width, self.s], 0.0, self.ui.separator);
-    }
-
-    /// A row's own fill inside its card: under the pointer, pressed, or chosen (an open task).
-    pub fn row(&self, r: [f64; 4], state: State) {
-        let s = self.s;
-        let inner = [
-            r[0] + ROW_INSET * s,
-            r[1] + ROW_INSET * s,
-            r[2] - 2.0 * ROW_INSET * s,
-            r[3] - 2.0 * ROW_INSET * s,
-        ];
-        if state.selected || state.pressed {
-            self.fill(inner, RADIUS * s, self.ui.nav_on);
-        }
-        if state.hover || state.pressed {
-            self.fill(inner, RADIUS * s, self.ui.card_hover);
-        }
-        self.ring_if(r, CARD_RADIUS * s, state);
     }
 
     /// An empty page's picture and words, in the middle of `width` from (`x`, `y`); the height used.

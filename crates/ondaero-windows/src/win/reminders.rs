@@ -65,6 +65,7 @@ const AWAY_LOOK_MS: u32 = 1_000;
 const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 
 pub struct Service {
+    first_snapshot: bool,
     /// The Reminders page's list (todo.json), and the timed reminders (reminders.json), beside Settings.
     pub(super) todo: Kept<TodoList>,
     /// The tasks as the server last had them (todo-shared.json): what of the list is still to tell, across restarts.
@@ -135,6 +136,7 @@ impl Service {
             let _ = PostMessageW(Some(hwnd), MESSAGE, WPARAM(0), LPARAM(0));
         }
         Self {
+            first_snapshot: true,
             todo,
             shared,
             timed,
@@ -190,6 +192,7 @@ impl App {
     pub(super) fn reminders_message(&mut self, wparam: WPARAM, _lparam: LPARAM) {
         if wparam.0 != RANG {
             self.reminders_show();
+            self.device_tasks(false);
         }
         self.reminders_tick();
     }
@@ -475,7 +478,40 @@ impl App {
     }
 
     /// A shared task's reminder from the hub, shown as the island shows its own: a bell, the task's title.
+    pub(super) fn first_device_tasks(&mut self) {
+        if std::mem::take(&mut self.reminders.first_snapshot) {
+            self.device_tasks(true);
+        }
+    }
+
+    pub(super) fn device_tasks(&mut self, synced_only: bool) {
+        if locked() {
+            return;
+        }
+        let Some(board) = self.planner_now() else {
+            return;
+        };
+        let due: Vec<_> = board
+            .tasks
+            .iter()
+            .filter(|t| (!synced_only || !t.hub.is_empty()) && t.pc_reminder(&board.me.0))
+            .map(|t| (t.title.clone(), t.hub.clone(), t.id))
+            .collect();
+        for (title, hub, id) in due {
+            let key = if hub.is_empty() {
+                format!("local-{id}")
+            } else {
+                hub.clone()
+            };
+            self.task_notice(&title, &key, Some((hub, id)));
+        }
+    }
+
     pub(super) fn task_reminder(&mut self, title: &str, task_id: &str) {
+        self.task_notice(title, task_id, None);
+    }
+
+    fn task_notice(&mut self, title: &str, task_id: &str, target: Option<(String, u32)>) {
         let title: String = title
             .trim()
             .chars()
@@ -493,7 +529,7 @@ impl App {
             title_lines: 2,
             subtitle: "Reminder".to_owned(),
             tone: None,
-            action: None,
+            action: target.map(|(hub, id)| ("Open", super::pages::Action::DeviceTask(hub, id))),
             millis: REMINDER_MS,
             page: None,
             trail: super::osd::Trail::None,

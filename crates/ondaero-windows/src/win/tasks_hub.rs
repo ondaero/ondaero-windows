@@ -165,6 +165,9 @@ impl App {
         if message["t"] == "welcome" && self.local_move {
             self.local_move_now();
         }
+        if message["t"] == "welcome" {
+            self.first_device_tasks();
+        }
         self.tasks_tell();
         self.draw_tasks();
     }

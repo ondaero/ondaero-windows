@@ -1710,6 +1710,7 @@ impl App {
                 // Unlocked: a reminder that came due meanwhile shows now (WTS_SESSION_UNLOCK).
                 if message == WM_WTSSESSION_CHANGE && wparam.0 == 8 {
                     self.reminders_tick();
+                    self.device_tasks(false);
                 }
                 // Locked (WTS_SESSION_LOCK) or unlocked: Caps Lock looked at only at the desktop.
                 if message == WM_WTSSESSION_CHANGE && (1..=4).contains(&wparam.0) {
@@ -1932,6 +1933,17 @@ impl App {
             }
             Action::Notifications(ask) => self.notifications_ask(ask),
             Action::Reminders(ask) => self.reminders_ask(ask),
+            Action::DeviceTask(hub, id) => {
+                if hub.is_empty() {
+                    self.open_tasks();
+                    if let Some(window) = &mut self.tasks_window {
+                        window.show_task_id(id);
+                    }
+                    self.draw_tasks();
+                } else {
+                    self.open_task_window(Some(&hub));
+                }
+            }
             Action::Shelf(ask) => self.shelf_ask(ask),
             Action::Calendar(ask) => self.calendar_ask(ask),
             Action::Apps(ask) => self.apps_ask(ask),
@@ -2859,13 +2871,18 @@ impl App {
             (
                 std::mem::take(&mut window.wants_settings),
                 std::mem::take(&mut window.wants_tasks_page),
+                std::mem::take(&mut window.wants_devices),
             )
         });
-        if let Some((true, tasks_page)) = asked {
+        if let Some((true, tasks_page, devices)) = asked {
             self.show_mode(Mode::Settings);
             // The gear in Tasks opens Settings on its Tasks page.
-            if tasks_page && let Some(window) = &mut self.settings_window {
-                window.show_section(crate::panel::Section::Tasks);
+            if (tasks_page || devices) && let Some(window) = &mut self.settings_window {
+                window.show_section(if devices {
+                    crate::panel::Section::Devices
+                } else {
+                    crate::panel::Section::Tasks
+                });
                 self.draw_settings();
             }
         }

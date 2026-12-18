@@ -144,6 +144,25 @@ pub struct Task {
 }
 
 impl Task {
+    pub fn pc_reminder(&self, person: &str) -> bool {
+        !self.done
+            && self.tags.iter().any(|tag| tag == "ondaero-pc")
+            && (self.assignees.is_empty() || self.assignees.iter().any(|id| id == person))
+    }
+
+    pub fn toggle_device(&mut self, tag: &str) -> bool {
+        let remove = self.tags.iter().any(|t| t == tag);
+        self.tags
+            .retain(|t| t != "ondaero-pc" && t != "ondaero-phone");
+        if !remove {
+            if self.tags.len() >= 20 {
+                return false;
+            }
+            self.tags.push(tag.to_owned());
+        }
+        true
+    }
+
     fn new(id: u32, title: &str, list: u32) -> Self {
         Self {
             id,
@@ -774,6 +793,84 @@ impl Board {
             my_day,
             ..Task::new(id, title, list)
         });
+        Some(id)
+    }
+
+    /// Parse only a trailing schedule so titles such as "Tomorrow is Friday"
+    /// and arbitrary numbers in a title are left alone.
+    pub fn quick_add(
+        &mut self,
+        input: &str,
+        list: u32,
+        column: usize,
+        day: Option<Day>,
+        my_day: bool,
+        today: Day,
+    ) -> Option<u32> {
+        let mut title = input.trim();
+        let mut device = None;
+        let mut tags = Vec::new();
+        while let Some((rest, word)) = title.rsplit_once(char::is_whitespace) {
+            match word.to_lowercase().as_str() {
+                "@pc" | "@пк" => {
+                    device.get_or_insert("ondaero-pc");
+                }
+                "@phone" | "@телефон" => {
+                    device.get_or_insert("ondaero-phone");
+                }
+                _ if word.starts_with('#')
+                    && word.len() > 1
+                    && word.chars().count() <= 33
+                    && tags.len() < 19 =>
+                {
+                    let tag = word[1..].to_string();
+                    if !tags.contains(&tag) {
+                        tags.push(tag);
+                    }
+                }
+                _ => break,
+            }
+            title = rest.trim_end();
+        }
+        tags.reverse();
+        let time = title
+            .rsplit_once(char::is_whitespace)
+            .and_then(|(rest, word)| {
+                let (h, m) = word.split_once(':')?;
+                if h.len() > 2
+                    || m.len() != 2
+                    || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit())
+                {
+                    return None;
+                }
+                let (hour, minute) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+                (hour < 24 && minute < 60).then_some((rest.trim_end(), hour * 60 + minute))
+            });
+        let mut due = day.map(|day| Due { day, minute: None });
+        if let Some((rest, word)) = time
+            .map_or(title, |(text, _)| text)
+            .rsplit_once(char::is_whitespace)
+        {
+            let date = match word.to_lowercase().as_str() {
+                "сегодня" | "today" => Some(today),
+                "завтра" | "tomorrow" => Some(today.add(1)),
+                _ => None,
+            };
+            if let Some(day) = date {
+                due = Some(Due {
+                    day,
+                    minute: time.map(|(_, m)| m),
+                });
+                title = rest.trim_end();
+            }
+        }
+        let id = self.add(title, list, column, due, my_day)?;
+        let task = self.task_mut(id)?;
+        task.tags = tags;
+        if let Some(tag) = device {
+            task.tags.retain(|t| t != tag);
+            task.toggle_device(tag);
+        }
         Some(id)
     }
 
@@ -2640,6 +2737,28 @@ mod tests {
     fn today() -> Day {
         // A Thursday.
         Day::new(2026, 12, 17).unwrap()
+    }
+
+    #[test]
+    fn quick_device_task() {
+        let mut board = Board::demo(today());
+        let id = board
+            .quick_add("Отчёт завтра 9:30 #work @ПК", WORK, 0, None, false, today())
+            .unwrap();
+        let task = board.task_mut(id).unwrap();
+        assert_eq!(task.title, "Отчёт");
+        assert_eq!(task.due.unwrap().day, today().add(1));
+        assert_eq!(task.due.unwrap().minute, Some(570));
+        assert!(task.pc_reminder("me"));
+        task.done = true;
+        assert!(!task.pc_reminder("me"));
+        task.done = false;
+        task.assignees.push("other".into());
+        assert!(!task.pc_reminder("me"));
+        task.toggle_device("ondaero-phone");
+        assert_eq!(task.tags, ["work", "ondaero-phone"]);
+        task.toggle_device("ondaero-phone");
+        assert_eq!(task.tags, ["work"]);
     }
 
     #[test]
