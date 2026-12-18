@@ -111,7 +111,7 @@ fn unix_now() -> u64 {
 }
 
 /// A transfer going on a thread of its own, telling the island how far it is: at most every TICK, and its end.
-struct Reporter {
+pub(super) struct Reporter {
     key: u64,
     way: &'static str,
     name: String,
@@ -124,7 +124,7 @@ struct Reporter {
 const TICK: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl Reporter {
-    fn new(way: &'static str, name: &str, peer: &str) -> Self {
+    pub(super) fn new(way: &'static str, name: &str, peer: &str) -> Self {
         let _ = NEXT_TRANSFER.compare_exchange(
             0,
             now_ms().max(1) as u64,
@@ -142,7 +142,7 @@ impl Reporter {
         }
     }
 
-    fn tell(&self, state: &str, done: u64, size: u64, path: &str) {
+    pub(super) fn tell(&self, state: &str, done: u64, size: u64, path: &str) {
         let seconds = self.started.elapsed().as_secs_f64();
         let rate = if seconds > 0.3 {
             done as f64 / seconds
@@ -156,7 +156,7 @@ impl Reporter {
         );
     }
 
-    fn progress(&self, done: u64, size: u64) {
+    pub(super) fn progress(&self, done: u64, size: u64) {
         let now = std::time::Instant::now();
         if self.told.get().is_some_and(|told| now - told < TICK) && done < size {
             return;

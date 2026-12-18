@@ -31,7 +31,7 @@ use self::os::{Carried, Picture, Saved};
 use self::previews::{Previews, What};
 use super::App;
 use super::alert::{Alert, Lead};
-use super::pages::shelf::{Ask, Tab};
+use super::pages::shelf::{Ask, Peer, Sending, Tab, To};
 use super::pages::{Action, Kind};
 use super::with_app;
 use crate::layout::State;
@@ -68,6 +68,12 @@ const COLOR_WAIT: Duration = Duration::from_millis(400);
 /// size at least, sharp on a display at 200% (thumbnails.js's PIXELS).
 const PREVIEW: f64 = 52.0;
 const ICON: f64 = 46.0;
+/// What became of sending a file is said this long in the hint.
+const SAID_MS: u64 = 6000;
+/// A drag that opens the island meets names under it at once: they take a file only after this long, so one thrown
+/// at the island lands on the shelf. Held over "More", the names turn this often.
+const AIM_AFTER: Duration = Duration::from_millis(500);
+const TURN_EVERY: Duration = Duration::from_millis(900);
 /// The save alerts show this long (NOTIFICATION_DURATION).
 const ALERT_MS: u32 = 4000;
 
@@ -95,6 +101,8 @@ pub struct Service {
     dragging_out: bool,
     /// When a drag came in (its files' colours are waited on for a while).
     drag_since: Option<Instant>,
+    /// When the drag came over "More" (or last turned the names there).
+    turn_since: Option<Instant>,
     /// The last click on a tile, for a double click.
     last_click: Option<(String, Instant)>,
     /// A file that just landed, waiting a moment for its colour.
@@ -141,6 +149,7 @@ impl Service {
             drag_path: None,
             dragging_out: false,
             drag_since: None,
+            turn_since: None,
             last_click: None,
             landing: None,
             active: false,
@@ -255,18 +264,22 @@ impl App {
                     .iter()
                     .find(|item| item.uri == uri)
                     .map_or_else(|| file_name(&uri).to_owned(), |item| item.name.clone());
-                let peers = self.sync_peers();
-                self.island.shelf.sending = Some(super::pages::shelf::Sending { uri, name, peers });
+                let peers = self.shelf_peers();
+                self.island.shelf.send(Some(Sending { uri, name, peers }));
                 self.shelf_redraw();
             }
             Ask::SendTo(to) => {
                 if let Some(sending) = self.island.shelf.sending.take() {
-                    self.sync_send_file(&sending.uri, &to);
+                    self.shelf_send(path_from_uri(&sending.uri).into_iter().collect(), &to);
                 }
                 self.shelf_redraw();
             }
+            Ask::SendMore => {
+                self.island.shelf.more_names();
+                self.shelf_redraw();
+            }
             Ask::SendCancel => {
-                self.island.shelf.sending = None;
+                self.island.shelf.send(None);
                 self.shelf_redraw();
             }
             Ask::ClearTransfers => self.clear_transfers(),
@@ -279,6 +292,111 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Who a file can be sent to now: the person's devices online, then the people they share a space or a board with.
+    fn shelf_peers(&self) -> Vec<Peer> {
+        let mut peers: Vec<Peer> = self
+            .sync_peers()
+            .into_iter()
+            .map(|(id, name, icon)| Peer {
+                to: To::Device(id),
+                name,
+                icon,
+            })
+            .collect();
+        if let Some(board) = self.planner_now()
+            && board.online
+            && board.files.ready
+        {
+            peers.extend(board.file_people().into_iter().map(|(id, name)| Peer {
+                to: To::Person(id),
+                name,
+                icon: "isle-people",
+            }));
+        }
+        peers
+    }
+
+    /// The files at `paths` sent to `to`: to a device at once, to a person as offers they answer. Whether they went
+    /// on their way; if not, the hint says why.
+    fn shelf_send(&mut self, paths: Vec<String>, to: &To) -> bool {
+        let peer = self.shelf_peers().into_iter().find(|peer| peer.to == *to);
+        let most = matches!(to, To::Person(_)).then_some(crate::people_files::MOST);
+        let why = match &peer {
+            _ if paths.is_empty() => Some("The file is no longer there"),
+            None => Some("Not there any more: try again"),
+            Some(_) => rules::unsendable(&paths, most),
+        };
+        if let Some(why) = why {
+            self.shelf_say(why);
+            return false;
+        }
+        let name = peer.map(|peer| peer.name).unwrap_or_default();
+        match to {
+            To::Device(id) => {
+                for path in &paths {
+                    self.sync_send_file(&uri_from_path(path), id);
+                }
+            }
+            To::Person(id) => {
+                for path in paths {
+                    self.planner_mut()
+                        .offer_file(id.clone(), name.clone(), path.into(), true);
+                }
+                self.tasks_tell();
+                self.draw_tasks();
+                let words = super::ru::tr("Sending to {name}\u{2026}").replace("{name}", &name);
+                self.shelf_say(&words);
+            }
+        }
+        true
+    }
+
+    /// How an offer made from the Shelf went: in its hint while it is on show, else on the island.
+    pub(super) fn shelf_offered(&mut self, file: &str, person: &str, why: Option<&'static str>) {
+        let title = match why {
+            None => super::ru::tr("Offered to {name}: waiting for a yes"),
+            Some(_) => super::ru::tr("Not sent to {name}"),
+        }
+        .replace("{name}", person);
+        if self.shelf.active {
+            let words = why.map_or_else(
+                || title.clone(),
+                |why| format!("{title}. {}", super::ru::tr(why)),
+            );
+            self.shelf_say(&words);
+            if why.is_none() {
+                return;
+            }
+        }
+        self.shelf_tell(Alert {
+            key: "people-file-sent",
+            id: format!("{person}/{file}"),
+            lead: Lead::Icon(if why.is_none() {
+                "isle-send-symbolic"
+            } else {
+                "isle-warning-symbolic"
+            }),
+            title,
+            subtitle: why.map_or_else(|| file.to_owned(), |why| super::ru::tr(why).into_owned()),
+            tone: Some(if why.is_none() {
+                crate::look::GREEN
+            } else {
+                crate::look::RED
+            }),
+            action: Some(("Show", Action::PeopleFiles)),
+            millis: 6000,
+            ..Default::default()
+        });
+    }
+
+    /// `words` in the Files tab's hint for a few seconds.
+    fn shelf_say(&mut self, words: &str) {
+        self.island
+            .shelf
+            .set_share_error(Some(words.to_owned()), SAID_MS);
+        self.shelf_redraw();
     }
 
     /// Its MESSAGE came: work done off the island's thread.
@@ -744,26 +862,69 @@ impl App {
         for uri in uris.iter().take(3) {
             self.shelf_preview(uri);
         }
+        let targets = if uris.is_empty() {
+            Vec::new()
+        } else {
+            self.shelf_peers()
+        };
+        self.island.shelf.set_targets(targets);
         self.island.shelf.set_dragged(uris);
         self.shelf_drag_colors();
         self.shelf_drag_over(at)
     }
 
     /// The drag moves over the island: over it once it is open, where a drop lands; whether it may.
-    pub(super) fn shelf_drag_over(&mut self, _at: (i32, i32)) -> DROPEFFECT {
+    pub(super) fn shelf_drag_over(&mut self, at: (i32, i32)) -> DROPEFFECT {
         if !self.island.shelf.dropping() {
             return DROPEFFECT_NONE;
         }
         let over = self.island.state == State::Open;
         let before = (self.island.shelf.refusal(), self.island.shelf.over());
         self.island.shelf.set_over(over);
-        if before != (self.island.shelf.refusal(), self.island.shelf.over()) {
+        let aimed = self.shelf_aim(at);
+        let mut changed = self.island.shelf.set_aimed(aimed.clone());
+        if aimed != Some(Ask::SendMore) {
+            self.shelf.turn_since = None;
+        } else if self
+            .shelf
+            .turn_since
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            >= TURN_EVERY
+        {
+            self.shelf.turn_since = Some(Instant::now());
+            self.island.shelf.more_names();
+            changed = true;
+        }
+        if changed || before != (self.island.shelf.refusal(), self.island.shelf.over()) {
             self.shelf_redraw();
+        }
+        if matches!(aimed, Some(Ask::SendTo(_))) {
+            return DROPEFFECT_COPY;
         }
         if over && self.island.shelf.refusal().is_none() {
             DROPEFFECT_COPY
         } else {
             DROPEFFECT_NONE
+        }
+    }
+
+    /// What a drag at the screen's point `at` is over, among the names it can be let go on.
+    fn shelf_aim(&self, (x, y): (i32, i32)) -> Option<Ask> {
+        let settled = self
+            .shelf
+            .drag_since
+            .is_some_and(|since| since.elapsed() >= AIM_AFTER);
+        if !settled || self.island.state != State::Open {
+            return None;
+        }
+        let mut at = POINT { x, y };
+        unsafe {
+            let _ = ScreenToClient(self.island.hwnd, &mut at);
+        }
+        match self.island.hit(at.x, at.y) {
+            Some(Action::Shelf(ask @ (Ask::SendTo(_) | Ask::SendMore))) => Some(ask),
+            _ => None,
         }
     }
 
@@ -773,6 +934,8 @@ impl App {
             return;
         }
         self.island.shelf.set_over(false);
+        self.island.shelf.set_aimed(None);
+        self.shelf.turn_since = None;
         unsafe {
             SetTimer(Some(self.island.hwnd), WATCH, WATCH_MS, None);
         }
@@ -781,7 +944,7 @@ impl App {
 
     /// Files let go over the island: on the shelf unless they can't all land (shelf.js's `endDrop`); the light
     /// waits for them, then flares.
-    pub(super) fn shelf_drop(&mut self, what: Carried) -> DROPEFFECT {
+    pub(super) fn shelf_drop(&mut self, what: Carried, at: (i32, i32)) -> DROPEFFECT {
         unsafe {
             let _ = KillTimer(Some(self.island.hwnd), WATCH);
         }
@@ -792,6 +955,23 @@ impl App {
             Carried::Files(paths) => paths,
             Carried::Online | Carried::Nothing => Vec::new(),
         };
+        // Let go on a name: sent there, and not kept on the shelf.
+        if !paths.is_empty()
+            && let Some(Ask::SendTo(to)) = self.shelf_aim(at)
+        {
+            self.island.shelf.set_dropping(false);
+            self.shelf.drag_since = None;
+            self.shelf.turn_since = None;
+            let sent = self.shelf_send(paths, &to);
+            self.shelf_sync();
+            self.tracking = false;
+            self.leave_later();
+            return if sent {
+                DROPEFFECT_COPY
+            } else {
+                DROPEFFECT_NONE
+            };
+        }
         let uris: Vec<String> = paths.iter().map(|path| uri_from_path(path)).collect();
         self.island.shelf.set_dragged(uris.clone());
         let over = self.island.state == State::Open;
@@ -918,5 +1098,205 @@ fn saved_alert(result: Saved) -> Alert {
             trail: crate::win::osd::Trail::None,
             ..Default::default()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::POINTL;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    };
+
+    use super::*;
+
+    /// The app's own loop, for `ms`.
+    fn run_for(ms: u64) {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            unsafe {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            with_app(|app| {
+                if app.island.moving() || app.island.animating() {
+                    app.frame_all();
+                }
+            });
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    /// Where on the screen the open island asks for what `wanted` picks.
+    fn find(wanted: impl Fn(&Action) -> bool) -> Option<POINTL> {
+        with_app(|app| {
+            let shape = app.island.shape_box()?;
+            for y in (shape.top..shape.bottom).step_by(4) {
+                for x in (shape.left..shape.right).step_by(4) {
+                    if app.island.hit(x, y).is_some_and(|action| wanted(&action)) {
+                        let mut at = POINT { x, y };
+                        unsafe {
+                            let _ = ClientToScreen(app.island.hwnd, &mut at);
+                        }
+                        return Some(POINTL { x: at.x, y: at.y });
+                    }
+                }
+            }
+            None
+        })?
+    }
+
+    fn olga(action: &Action) -> bool {
+        *action == Action::Shelf(Ask::SendTo(To::Person("u2".into())))
+    }
+
+    /// Windows' own calls of a drag of `path` onto the island: held over it for `held` ms, then over what `on` picks
+    /// (else beside every name), and let go. What Windows is told.
+    fn drop_on(path: &Path, held: u64, on: Option<fn(&Action) -> bool>) -> DROPEFFECT {
+        let none = MODIFIERKEYS_FLAGS(0);
+        let data = os::shell_data(&path.to_string_lossy()).unwrap();
+        let (target, beside) = with_app(|app| {
+            let shape = app.island.shape_box().unwrap();
+            let mut at = POINT {
+                x: (shape.left + shape.right) / 2,
+                y: shape.top + 2,
+            };
+            unsafe {
+                let _ = ClientToScreen(app.island.hwnd, &mut at);
+            }
+            (
+                app.shelf._target.clone().unwrap(),
+                POINTL { x: at.x, y: at.y },
+            )
+        })
+        .unwrap();
+        let mut effect = DROPEFFECT_COPY;
+        unsafe {
+            target.DragEnter(&data, none, beside, &mut effect).unwrap();
+            let until = Instant::now() + Duration::from_millis(held);
+            while Instant::now() < until {
+                run_for(40);
+                target.DragOver(none, beside, &mut effect).unwrap();
+            }
+            let at = on.map_or(beside, |on| find(on).expect("no such name on the island"));
+            effect = DROPEFFECT_COPY;
+            target.DragOver(none, at, &mut effect).unwrap();
+            run_for(200);
+            effect = DROPEFFECT_COPY;
+            target.Drop(&data, none, at, &mut effect).unwrap();
+        }
+        run_for(1500);
+        effect
+    }
+
+    fn offered() -> Vec<String> {
+        with_app(|app| {
+            let files = &app.planner_now().unwrap().files;
+            files
+                .items
+                .iter()
+                .filter(|item| !item.incoming && item.person == "u2")
+                .map(|item| item.name.clone())
+                .collect()
+        })
+        .unwrap()
+    }
+
+    fn kept() -> Vec<String> {
+        with_app(|app| {
+            let items = app.shelf.shelf.items();
+            items.iter().map(|item| item.name.clone()).collect()
+        })
+        .unwrap()
+    }
+
+    /// The whole app against a test hub (as `tasks_hub`'s test), its data in `ONDAERO_TEST_HOME`: nothing of the
+    /// person's own is read or written, and their pointer is not moved.
+    #[test]
+    #[ignore = "needs a desktop and a test hub: ONDAERO_TEST_HOME, ONDAERO_TEST_CLOUD, ONDAERO_TEST_TOKEN"]
+    fn a_file_let_go_on_a_person_is_offered_to_them() {
+        let home = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = super::super::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false}"#,
+        )
+        .unwrap();
+        let cloud = std::env::var("ONDAERO_TEST_CLOUD").unwrap();
+        let cloud = crate::cloud::Endpoint::parse(&cloud).unwrap();
+        cloud.hub("", "", "").save(&dir).unwrap();
+        let token = std::env::var("ONDAERO_TEST_TOKEN").unwrap();
+        assert!(super::super::secret::keep(&dir, &token));
+        let file = |name: &str| {
+            let path = home.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        unsafe {
+            super::super::RoInitialize(super::super::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = super::super::start().unwrap();
+            super::super::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let people = || {
+            with_app(|app| app.shelf_peers())
+                .unwrap()
+                .iter()
+                .any(|peer| peer.to == To::Person("u2".into()))
+        };
+        for _ in 0..50 {
+            if people() {
+                break;
+            }
+            run_for(200);
+        }
+        assert!(people(), "the hub told of no one");
+
+        // What an earlier run left at the hub.
+        let before = offered().len();
+
+        // Thrown at the island, or let go beside the names: on the shelf, sent to no one.
+        assert_eq!(drop_on(&file("quick.txt"), 0, None), DROPEFFECT_COPY);
+        assert_eq!(drop_on(&file("beside.txt"), 1200, None), DROPEFFECT_COPY);
+        assert_eq!(kept(), ["beside.txt", "quick.txt"]);
+        assert_eq!(offered().len(), before);
+        // On a person: offered to them, and not kept.
+        assert_eq!(
+            drop_on(&file("План.txt"), 1200, Some(olga)),
+            DROPEFFECT_COPY
+        );
+        assert_eq!(offered().len(), before + 1);
+        assert_eq!(offered()[0], "План.txt");
+        assert_eq!(kept().len(), 2);
+        // A folder is not sent.
+        let folder = home.join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(drop_on(&folder, 1200, Some(olga)), DROPEFFECT_NONE);
+        assert_eq!(offered().len(), before + 1);
+        // A full shelf takes no more, and a person still does.
+        for name in ["3.txt", "4.txt", "5.txt", "6.txt"] {
+            assert_eq!(drop_on(&file(name), 0, None), DROPEFFECT_COPY);
+        }
+        assert_eq!(drop_on(&file("7.txt"), 1200, None), DROPEFFECT_NONE);
+        assert_eq!(kept().len(), 6);
+        assert_eq!(drop_on(&file("8.txt"), 1200, Some(olga)), DROPEFFECT_COPY);
+        assert_eq!(offered().len(), before + 2);
+        // The send button on a file already there.
+        let uri = uri_from_path(&home.join("beside.txt").to_string_lossy());
+        with_app(|app| {
+            app.shelf_ask(Ask::Send(uri));
+            app.shelf_ask(Ask::SendTo(To::Person("u2".into())));
+        });
+        run_for(1500);
+        assert_eq!(offered().len(), before + 3);
+        with_app(super::super::App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
     }
 }

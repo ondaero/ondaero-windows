@@ -146,6 +146,15 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
+    (
+        "{} of {} \u{b7} click to copy, \u{2193} to save, or drag out",
+        "{} из {} \u{b7} щёлкните, чтобы скопировать, \u{2193} \u{2014} сохранить, или перетащите",
+    ),
+    (
+        "{} of {} \u{b7} click to copy, or drag into any app",
+        "{} из {} \u{b7} щёлкните, чтобы скопировать, или перетащите",
+    ),
+    ("Only {} more fit", "Поместится ещё только {}"),
     ("Certificate {}", "Сертификат {}"),
     ("{} \u{2022} Certificate {}", "{} \u{2022} Сертификат {}"),
     (
@@ -983,6 +992,143 @@ const LINES: &[(&str, &str)] = &[
     ("Calendar", "Календарь"),
     ("Clipboard", "Буфер обмена"),
     ("Files", "Файлы"),
+    ("Who gets the file?", "Кому отправить файл?"),
+    ("You take no files from", "Вы не принимаете файлы от"),
+    (
+        "Accept a file that can run a program?",
+        "Принять файл, который может запустить программу?",
+    ),
+    ("Take no more files?", "Больше не принимать файлы?"),
+    ("Send a file", "Отправить файл"),
+    ("Blocked people", "Заблокированные"),
+    (
+        "Up to 25 MB each. The file is handed over only after the person accepts it; an offer waits for 24 hours.",
+        "До 25 МБ каждый. Файл передаётся, только когда человек его примет; предложение ждёт ответа 24 часа.",
+    ),
+    ("Allow again", "Разрешить снова"),
+    (
+        "Nothing sent or received yet.",
+        "Пока ничего не отправлено и не получено.",
+    ),
+    (
+        "Sending to {name}\u{2026}",
+        "Отправляю, кому: {name}\u{2026}",
+    ),
+    (
+        "Files go to people you share a space or a board with. Invite someone first.",
+        "Файлы можно отправлять тем, с кем у вас общее пространство или доска. Сначала пригласите кого-нибудь.",
+    ),
+    ("from {name}", "от: {name}"),
+    (
+        "Release to send to {name}",
+        "Отпустите, чтобы отправить: {name}",
+    ),
+    (
+        "Drop it on a name to send it",
+        "Отпустите файл на имени, чтобы отправить",
+    ),
+    (
+        "Drop it on a name to send it, or beside to keep it here",
+        "Отпустите на имени, чтобы отправить, или рядом, чтобы оставить здесь",
+    ),
+    ("More\u{2026}", "Ещё\u{2026}"),
+    (
+        "Full \u{b7} remove a file first",
+        "Полка заполнена \u{b7} сначала уберите файл",
+    ),
+    (
+        "Full \u{b7} remove a file to add another",
+        "Полка заполнена \u{b7} уберите файл, чтобы добавить другой",
+    ),
+    (
+        "Added \u{b7} click to copy, or drag it into any app",
+        "Добавлено \u{b7} щёлкните, чтобы скопировать, или перетащите",
+    ),
+    ("No one to send it to now", "Сейчас отправить некому"),
+    (
+        "Offered to {name}: waiting for a yes",
+        "Предложено: {name}. Ждём согласия",
+    ),
+    ("Not sent to {name}", "Не отправлено: {name}"),
+    ("Six files at a time", "Не больше шести файлов за раз"),
+    (
+        "A folder can\u{2019}t be sent: zip it first",
+        "Папку отправить нельзя: сначала сожмите её в ZIP",
+    ),
+    (
+        "A person gets files up to 25 MB",
+        "Человеку можно отправить файл до 25 МБ",
+    ),
+    ("The file is no longer there", "Этого файла больше нет"),
+    (
+        "Not there any more: try again",
+        "Получатель уже недоступен. Попробуйте ещё раз",
+    ),
+    ("to {name}", "кому: {name}"),
+    ("Receiving\u{2026}", "Получаю\u{2026}"),
+    ("Take back", "Отозвать"),
+    ("Download", "Скачать"),
+    (
+        "This file can run a program",
+        "Этот файл может запустить программу",
+    ),
+    ("Accept", "Принять"),
+    ("Block sender", "Заблокировать"),
+    (
+        "\u{201C}{file}\u{201D} from {name} may harm this computer when opened. Accept it only if you expected it.",
+        "«{file}» (отправитель: {name}) может навредить компьютеру, если его открыть. Принимайте, только если ждали его.",
+    ),
+    (
+        "Everything {name} has offered is declined, and they cannot offer you files until you allow it again.",
+        "Все файлы, которые предлагает {name}, будут отклонены, а новые не придут, пока вы снова не разрешите.",
+    ),
+    ("Accept anyway", "Всё равно принять"),
+    (
+        "{name} wants to send you a file",
+        "{name} хочет отправить вам файл",
+    ),
+    (
+        "The file arrived damaged and was not saved. Try downloading it again.",
+        "Файл пришёл повреждённым и не сохранён. Попробуйте скачать его ещё раз.",
+    ),
+    ("Waiting for an answer", "Ждёт ответа"),
+    ("Accepted, not downloaded yet", "Принят, ещё не скачан"),
+    (
+        "Accepted on another of your devices",
+        "Принят на другом вашем устройстве",
+    ),
+    ("Accepted, being downloaded", "Принят, скачивается"),
+    ("Received", "Получен"),
+    ("Declined", "Отклонён"),
+    (
+        "Taken back or no longer available",
+        "Отозван или больше недоступен",
+    ),
+    ("Not answered in time", "Срок ожидания истёк"),
+    (
+        "This person does not take files from you.",
+        "Этот человек не принимает от вас файлы.",
+    ),
+    (
+        "You share no space or board with this person any more.",
+        "У вас с этим человеком больше нет общего пространства или доски.",
+    ),
+    (
+        "The file is larger than 25 MB, or the account has no room left for it.",
+        "Файл больше 25 МБ, или в аккаунте не осталось для него места.",
+    ),
+    (
+        "Too many files are waiting. Try again later.",
+        "Слишком много файлов ждут ответа. Попробуйте позже.",
+    ),
+    (
+        "This file was answered already or is no longer available.",
+        "На этот файл уже ответили, или он больше недоступен.",
+    ),
+    (
+        "The hub did not do it. Try again later.",
+        "Хаб этого не сделал. Попробуйте позже.",
+    ),
     ("Shelf", "Полка"),
     ("Devices", "Устройства"),
     ("Mixer", "Микшер"),
@@ -1759,10 +1905,6 @@ const LINES: &[(&str, &str)] = &[
     ("System sounds", "Системные звуки"),
     ("Sound", "Звук"),
     ("Reply", "Ответить"),
-    (
-        "No other devices are online now",
-        "Других устройств сейчас нет в сети",
-    ),
     ("Unknown number", "Неизвестный номер"),
     ("missed call", "пропущенный звонок"),
     ("call", "звонок"),
@@ -2941,6 +3083,106 @@ mod tests {
                     "\"{words}\" has no Russian"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_shelf_s_hints_are_in_russian() {
+        use crate::shelf::{HintState, Refusal, files_hint};
+        for count in [1, 6] {
+            for (dropping, over, refusal) in [
+                (false, false, None),
+                (true, false, None),
+                (true, true, None),
+                (true, true, Some(Refusal::Local)),
+                (true, true, Some(Refusal::Room)),
+            ] {
+                for (saves, added) in [(false, false), (true, false), (false, true)] {
+                    let (words, _) = files_hint(&HintState {
+                        count,
+                        saves,
+                        dropping,
+                        over,
+                        refusal,
+                        added,
+                        share_error: None,
+                    });
+                    assert!(translated(&words), "\"{words}\" has no Russian");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn files_between_people_are_in_russian() {
+        use crate::people_files::{Book, Item, not_answered, not_sent};
+        let mut book = Book::default();
+        let mut said: Vec<&str> = [0, 403, 404, 413, 429, 500].map(not_sent).to_vec();
+        said.extend([0, 409, 500].map(not_answered));
+        book.put(&serde_json::json!({"id": "a", "incoming": true, "status": "accepted"}));
+        for status in [
+            "offered",
+            "accepted",
+            "done",
+            "declined",
+            "cancelled",
+            "expired",
+        ] {
+            for incoming in [true, false] {
+                let item = Item::of(
+                    &serde_json::json!({"id": "a", "incoming": incoming, "status": status}),
+                );
+                said.extend(book.words(&item.unwrap()));
+            }
+        }
+        // Every line the Files window's own code draws.
+        for line in include_str!("files_view.rs").lines() {
+            let line = line.trim().trim_end_matches(',');
+            if let Some(words) = line.strip_prefix('"').and_then(|l| l.strip_suffix('"'))
+                && words.contains(' ')
+            {
+                said.push(Box::leak(
+                    words
+                        .replace("\\u{201C}", "\u{201C}")
+                        .replace("\\u{201D}", "\u{201D}")
+                        .replace("\\u{2026}", "\u{2026}")
+                        .into_boxed_str(),
+                ));
+            }
+        }
+        said.extend([
+            "Accept",
+            "Decline",
+            "Block sender",
+            "Take back",
+            "Download",
+            "Allow again",
+            "Who gets the file?",
+            "You take no files from",
+            "Accept a file that can run a program?",
+            "Take no more files?",
+            "Accept anyway",
+            "from {name}",
+            "to {name}",
+            "Receiving\u{2026}",
+            "Sending to {name}\u{2026}",
+            "{name} wants to send you a file",
+            "Release to send to {name}",
+            "Drop it on a name to send it",
+            "Drop it on a name to send it, or beside to keep it here",
+            "More\u{2026}",
+            "No one to send it to now",
+            "Offered to {name}: waiting for a yes",
+            "Not sent to {name}",
+            "Six files at a time",
+            "A folder can\u{2019}t be sent: zip it first",
+            "A person gets files up to 25 MB",
+            "The file is no longer there",
+            "Not there any more: try again",
+            "The file arrived damaged and was not saved. Try downloading it again.",
+        ]);
+        for words in said {
+            assert!(translated(words), "\"{words}\" has no Russian");
         }
     }
 

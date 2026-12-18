@@ -777,6 +777,10 @@ const ADB_WAIT: Duration = Duration::from_secs(5);
 
 /// scrcpy's adb (or one on PATH): phones with USB or wireless debugging on tell their battery through it.
 pub(crate) fn find_adb() -> Option<PathBuf> {
+    // A test never reaches for the person's phone.
+    if cfg!(test) {
+        return None;
+    }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let adb = dir.join("adb.exe");

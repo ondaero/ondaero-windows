@@ -23,6 +23,11 @@ pub fn local() -> PathBuf {
 }
 
 fn known(folder: &GUID) -> PathBuf {
+    // A test that runs the whole app keeps off the person's own data.
+    #[cfg(test)]
+    if let Some(home) = std::env::var_os("ONDAERO_TEST_HOME") {
+        return PathBuf::from(home).join(format!("{:x}", folder.data1));
+    }
     unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) }
         .ok()
         .and_then(|path| {

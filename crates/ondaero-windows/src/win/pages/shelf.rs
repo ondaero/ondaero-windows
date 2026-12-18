@@ -129,20 +129,37 @@ pub enum Ask {
     Phone(PhoneAsk),
     /// The send button on a file: the devices to send it to.
     Send(String),
-    /// One of those devices, by its id at the server.
-    SendTo(String),
+    /// One of those devices or people.
+    SendTo(To),
+    /// The next of them, when they don't all fit.
+    SendMore,
     /// The devices' strip closed.
     SendCancel,
     /// The finished transfers off the Transfers tab.
     ClearTransfers,
 }
 
-/// A file on its way to another device: which, and the devices online to choose from (id, name, icon).
+/// Who a file can be sent to: one of the person's own devices, by its id at the server, or someone they share a
+/// space or a board with, who is asked first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum To {
+    Device(String),
+    Person(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Peer {
+    pub to: To,
+    pub name: String,
+    pub icon: &'static str,
+}
+
+/// A file to be sent: which, and the devices online and the people to choose from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sending {
     pub uri: String,
     pub name: String,
-    pub peers: Vec<(String, String, &'static str)>,
+    pub peers: Vec<Peer>,
 }
 
 /// A preview's pixels until first drawn, then also the bitmap made of them on the island's device (the pixels kept:
@@ -231,6 +248,11 @@ pub struct ShelfPage {
     phone: phone::PhoneView,
     /// A file being sent: the devices' strip over the files.
     pub sending: Option<Sending>,
+    /// Who a file on its way in can be let go on, and the one it is over now.
+    targets: Vec<Peer>,
+    aimed: Option<Ask>,
+    /// The page of names shown, when they don't all fit.
+    names_page: usize,
     /// The Transfers tab's, the newest first.
     pub transfers: Vec<crate::transfers::Transfer>,
     /// Why sharing couldn't start, said in the Files tab's hint until then.
@@ -266,6 +288,9 @@ impl Default for ShelfPage {
             clips: clips::ClipsView::default(),
             phone: phone::PhoneView::default(),
             sending: None,
+            targets: Vec::new(),
+            aimed: None,
+            names_page: 0,
             transfers: Vec::new(),
             share_error: None,
             tab: Tab::Clipboard,
@@ -493,6 +518,11 @@ impl ShelfPage {
         rules::refusal(&shelf, self.dragged.as_deref())
     }
 
+    /// Whether letting go now does nothing: the files can't land, and are over no one to send them to.
+    fn refused(&self) -> bool {
+        !matches!(self.aimed, Some(Ask::SendTo(_))) && self.refusal().is_some()
+    }
+
     pub fn dropping(&self) -> bool {
         self.dropping
     }
@@ -505,7 +535,12 @@ impl ShelfPage {
     /// A file is on its way to the island, or not any more (shelf.js's `set dropping`).
     pub fn set_dropping(&mut self, dropping: bool) {
         self.dropping = dropping;
-        if !dropping {
+        if dropping {
+            self.sending = None;
+            self.names_page = 0;
+        } else {
+            self.targets = Vec::new();
+            self.aimed = None;
             self.over = false;
             self.dragged = None;
             let (mut light, now) = self.light();
@@ -523,7 +558,7 @@ impl ShelfPage {
     pub fn set_over(&mut self, over: bool) {
         self.over = over && self.dropping;
         if self.dropping {
-            let refused = self.refusal().is_some();
+            let refused = self.refused();
             let over = self.over;
             let (mut light, now) = self.light();
             light.approach(over, refused, now);
@@ -534,11 +569,34 @@ impl ShelfPage {
     pub fn set_dragged(&mut self, uris: Vec<String>) {
         if self.dropping {
             self.dragged = Some(uris);
-            let refused = self.refusal().is_some();
+            let refused = self.refused();
             let over = self.over;
             let (mut light, now) = self.light();
             light.approach(over, refused, now);
         }
+    }
+
+    /// Who the files on their way can be let go on.
+    pub fn set_targets(&mut self, targets: Vec<Peer>) {
+        self.targets = targets;
+    }
+
+    /// What the file is over: someone to send it to, or the button for more of them. Whether that changed.
+    pub fn set_aimed(&mut self, aimed: Option<Ask>) -> bool {
+        let changed = self.aimed != aimed;
+        self.aimed = aimed;
+        changed
+    }
+
+    /// The strip of names opened for a file, from its first page.
+    pub fn send(&mut self, sending: Option<Sending>) {
+        self.sending = sending;
+        self.names_page = 0;
+    }
+
+    /// The next page of names.
+    pub fn more_names(&mut self) {
+        self.names_page += 1;
     }
 
     /// The drag's files, as read.
@@ -592,6 +650,7 @@ impl ShelfPage {
         light.off(now);
         drop(light);
         self.added_until = None;
+        self.sending = None;
     }
 
     /// Whether something on it is moving now and needs frames: the light, a landing's flash, a tile arriving, a
@@ -865,7 +924,9 @@ impl ShelfPage {
                 .filter(|(_, until)| *until > cx.now)
                 .map(|(why, _)| why.as_str()),
         });
-        if words.is_empty() || right - left <= 0.0 {
+        // The names say what letting go does.
+        let names = self.dropping && !self.targets.is_empty() && self.refusal().is_none();
+        if words.is_empty() || names || right - left <= 0.0 {
             return;
         }
         let (style, ink) = if lit {
@@ -1072,6 +1133,10 @@ impl ShelfPage {
     /// The Files tab: the drop zone behind, then a tile per file, or the empty shelf's words.
     fn draw_files(&self, cx: &Cx, view: Rect) {
         self.draw_zone(cx, view);
+        if self.dropping && !self.targets.is_empty() {
+            self.draw_targets(cx, view);
+            return;
+        }
         if self.items.is_empty() {
             self.draw_empty(cx, view);
             return;
@@ -1117,8 +1182,31 @@ impl ShelfPage {
             x += cx.px(TILE_WIDTH + TILE_SPACING);
         }
         if let Some(sending) = &self.sending {
-            draw_sending(cx, view, sending);
+            draw_sending(cx, view, sending, self.names_page);
         }
+    }
+
+    /// While a file comes in: the people and devices it can be let go on; anywhere beside them it stays here.
+    fn draw_targets(&self, cx: &Cx, view: Rect) {
+        let aimed = match &self.aimed {
+            Some(Ask::SendTo(to)) => self.targets.iter().find(|peer| peer.to == *to),
+            _ => None,
+        };
+        let title = match aimed {
+            Some(peer) => {
+                super::super::ru::tr("Release to send to {name}").replace("{name}", &peer.name)
+            }
+            None if self.refusal().is_some() => "Drop it on a name to send it".to_owned(),
+            None => "Drop it on a name to send it, or beside to keep it here".to_owned(),
+        };
+        draw_names(
+            cx,
+            view,
+            &title,
+            &self.targets,
+            self.names_page,
+            self.aimed.as_ref(),
+        );
     }
 
     /// One file's tile: its preview with "Copied" over it, × and ↓ over its corners, its name under it.
@@ -1380,7 +1468,7 @@ impl ShelfPage {
         if !zone && landed <= 0.0 {
             return;
         }
-        let refused = self.refusal().is_some();
+        let refused = self.refused();
         let level = self.light.borrow().motion().1;
         let t = if refused { 0.0 } else { level.min(1.0) };
         let from = if self.dropping { ZONE_NEAR } else { ZONE_IDLE };
@@ -1474,13 +1562,17 @@ fn segment_checked(cx: &Cx, rect: Rect) {
     }
 }
 
-/// A small round button over a tile's corner (`.isle-shelf-remove`): grey, lighter under the pointer, its icon
-/// 10 px, all at `opacity`.
-/// The devices' strip over the files: the file's name, a pill for each device online, and × to close it.
-fn draw_sending(cx: &Cx, view: Rect, sending: &Sending) {
+/// The strip over the files: the file's name, a pill for each device online and each person, and × to close it.
+fn draw_sending(cx: &Cx, view: Rect, sending: &Sending, page: usize) {
     // The files dimmed behind it, the whole strip taking clicks (none reach a tile under it).
     cx.pill(view, cx.px(TILE_RADIUS), cx.rgba([0.0, 0.0, 0.0], 0.82));
     cx.target(view, Action::Shelf(Ask::SendCancel));
+    let title = format!(
+        "{} \u{201C}{}\u{201D}",
+        super::super::ru::tr("Send"),
+        sending.name
+    );
+    draw_names(cx, view, &title, &sending.peers, page, None);
     let close = Rect::new(
         view.right() - cx.px(30.0),
         view.y + cx.px(8.0),
@@ -1489,16 +1581,34 @@ fn draw_sending(cx: &Cx, view: Rect, sending: &Sending) {
     );
     disc_button(cx, close, "isle-close-symbolic", 1.0);
     cx.target(close, Action::Shelf(Ask::SendCancel));
-    let title = format!(
-        "{} \u{201C}{}\u{201D}",
-        super::super::ru::tr("Send"),
-        sending.name
-    );
-    let title = cx.fitted(&title, Style::RowTitle, view.w - cx.px(90.0));
-    let pill_h = cx.px(34.0);
-    let gap = cx.px(12.0);
+}
+
+/// `title` over a pill for each of `peers`, in rows that stay within `view`, with a button for the rest; `aimed`
+/// lit (the pointer tells nothing of itself during a drag).
+fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aimed: Option<&Ask>) {
+    let title = cx.fitted(title, Style::RowTitle, view.w - cx.px(90.0));
+    let pill_h = cx.px(30.0);
+    let gap = cx.px(8.0);
+    let spacing = cx.px(6.0);
+    let icon = cx.px(16.0);
+    let pad = cx.px(12.0);
+    let inner = cx.px(7.0);
+    let names: Vec<_> = peers
+        .iter()
+        .map(|peer| cx.fitted(&peer.name, Style::RowBody, cx.px(130.0)))
+        .collect();
+    let widths: Vec<f64> = names
+        .iter()
+        .map(|name| pad * 2.0 + icon + inner + name.as_ref().map_or(0.0, |n| n.width))
+        .collect();
+    let more = cx.line("More\u{2026}", Style::RowBody);
+    let more_w = pad * 2.0 + more.as_ref().map_or(0.0, |m| m.width);
+    let pages = rules::name_pages(&widths, view.w - cx.px(20.0), spacing, more_w);
+    let shown = pages.get(page % pages.len().max(1));
+    let rows = shown.map_or(1, Vec::len) as f64;
     let title_h = title.as_ref().map_or(0.0, |t| t.height);
-    let top = view.y + (view.h - title_h - gap - pill_h) / 2.0;
+    let height = title_h + gap + rows * pill_h + (rows - 1.0) * spacing;
+    let top = view.y + (view.h - height) / 2.0;
     if let Some(title) = &title {
         let _ = title.draw(
             cx.context,
@@ -1507,52 +1617,71 @@ fn draw_sending(cx: &Cx, view: Rect, sending: &Sending) {
             cx.white(1.0),
         );
     }
-    let row_y = top + title_h + gap;
-    if sending.peers.is_empty() {
-        if let Some(words) = cx.line("No other devices are online now", Style::RowBody) {
+    let mut y = top + title_h + gap;
+    let Some(shown) = shown else {
+        if let Some(words) = cx.line("No one to send it to now", Style::RowBody) {
             let _ = words.draw(
                 cx.context,
                 view.x + (view.w - words.width) / 2.0,
-                row_y + (pill_h - words.height) / 2.0,
+                y + (pill_h - words.height) / 2.0,
                 cx.white(0.55),
             );
         }
         return;
-    }
-    let icon = cx.px(16.0);
-    let pad = cx.px(14.0);
-    let inner = cx.px(8.0);
-    let spacing = cx.px(8.0);
-    let names: Vec<_> = sending
-        .peers
-        .iter()
-        .map(|(_, name, _)| cx.fitted(name, Style::RowBody, cx.px(150.0)))
-        .collect();
-    let widths: Vec<f64> = names
-        .iter()
-        .map(|name| pad * 2.0 + icon + inner + name.as_ref().map_or(0.0, |n| n.width))
-        .collect();
-    let total = widths.iter().sum::<f64>() + spacing * (widths.len().saturating_sub(1)) as f64;
-    let mut x = view.x + ((view.w - total) / 2.0).max(cx.px(10.0));
+    };
     let accent = crate::look::accent();
-    for (((id, _, glyph), name), width) in sending.peers.iter().zip(&names).zip(&widths) {
-        let pill = Rect::new(x, row_y, *width, pill_h);
-        let lit = cx.hover(pill, super::HOVER);
-        cx.pill(pill, pill_h / 2.0, cx.rgba(accent, 0.28 + 0.5 * lit));
-        cx.icon(glyph, x + pad, row_y + (pill_h - icon) / 2.0, icon, 1.0);
-        if let Some(name) = name {
-            let _ = name.draw(
-                cx.context,
-                x + pad + icon + inner,
-                row_y + (pill_h - name.height) / 2.0,
-                cx.white(1.0),
+    let pill = |rect: Rect, ask: Ask| {
+        let lit = if aimed == Some(&ask) {
+            1.0
+        } else {
+            cx.hover(rect, super::HOVER)
+        };
+        cx.pill(rect, pill_h / 2.0, cx.rgba(accent, 0.28 + 0.5 * lit));
+        cx.target(rect, Action::Shelf(ask));
+    };
+    for (index, row) in shown.iter().enumerate() {
+        let turns = pages.len() > 1 && index + 1 == shown.len();
+        let total = row.iter().map(|at| widths[*at]).sum::<f64>()
+            + spacing * (row.len() - 1) as f64
+            + if turns { spacing + more_w } else { 0.0 };
+        let mut x = view.x + ((view.w - total) / 2.0).max(0.0);
+        for at in row {
+            let rect = Rect::new(x, y, widths[*at], pill_h);
+            pill(rect, Ask::SendTo(peers[*at].to.clone()));
+            cx.icon(
+                peers[*at].icon,
+                x + pad,
+                y + (pill_h - icon) / 2.0,
+                icon,
+                1.0,
             );
+            if let Some(name) = &names[*at] {
+                let _ = name.draw(
+                    cx.context,
+                    x + pad + icon + inner,
+                    y + (pill_h - name.height) / 2.0,
+                    cx.white(1.0),
+                );
+            }
+            x += widths[*at] + spacing;
         }
-        cx.target(pill, Action::Shelf(Ask::SendTo(id.clone())));
-        x += width + spacing;
+        if turns {
+            pill(Rect::new(x, y, more_w, pill_h), Ask::SendMore);
+            if let Some(more) = &more {
+                let _ = more.draw(
+                    cx.context,
+                    x + pad,
+                    y + (pill_h - more.height) / 2.0,
+                    cx.white(1.0),
+                );
+            }
+        }
+        y += pill_h + spacing;
     }
 }
 
+/// A small round button over a tile's corner (`.isle-shelf-remove`): grey, lighter under the pointer, its icon
+/// 10 px, all at `opacity`.
 fn disc_button(cx: &Cx, rect: Rect, icon: &'static str, opacity: f64) {
     let grey = |hover: bool| {
         let [r, g, b]: [u8; 3] = if hover {

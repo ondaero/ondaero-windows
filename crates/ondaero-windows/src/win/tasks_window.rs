@@ -73,6 +73,9 @@ enum Hit {
     ResetFilters,
     InviteBoard(u32),
     HubChat,
+    /// Files to and from people: the menu's line, and what its window offers.
+    Files,
+    FilesPress(files_view::Press),
     HubChatField,
     HubChatSend,
     HubChatCopy,
@@ -282,6 +285,7 @@ enum Dialog {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Over {
     Team(u32),
+    Files,
     HubChat,
     Pop,
     Picker,
@@ -301,10 +305,14 @@ enum Side {
 #[path = "hub_chat.rs"]
 mod hosted_chat;
 
+#[path = "files_view.rs"]
+mod files_view;
+
 pub struct TasksWindow {
     hub_chat: hosted_chat::Chat,
     hub_chat_scroll: f64,
     hub_chat_limit: Cell<f64>,
+    files: files_view::State,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
     pub wants_settings: bool,
@@ -617,6 +625,7 @@ impl TasksWindow {
             hub_chat: hosted_chat::Chat::default(),
             hub_chat_scroll: 0.0,
             hub_chat_limit: Cell::new(0.0),
+            files: files_view::State::default(),
             hwnd,
             wants_settings: false,
             wants_tasks_page: false,
@@ -1149,6 +1158,7 @@ impl TasksWindow {
                     Over::Search => self.draw_search(&p),
                     Over::HubChat => self.draw_hub_chat(&p),
                     Over::Feed => self.draw_feed(&p),
+                    Over::Files => self.draw_files(&p),
                 }
             }
             if let Some(id) = self.dragging
@@ -1602,6 +1612,17 @@ impl TasksWindow {
                     }
                 }
             }
+        }
+        if self.board.files.ready {
+            item(
+                &mut column,
+                "isle-send-symbolic",
+                "Files",
+                Hit::Files,
+                false,
+                0,
+                Some(self.board.files.waiting()).filter(|waiting| *waiting > 0),
+            );
         }
         if self.board.hub_chat() {
             item(
@@ -4549,6 +4570,17 @@ impl TasksWindow {
             } else {
                 tr(member_role(&m.role))
             };
+            let mut line = line;
+            if !adding && self.board.files.ready && m.person != self.board.me.0 {
+                // The person's own send button, at the row's end.
+                p.button_icon(
+                    [x + w - 32. * s, y + 4. * s, 32. * s, 32. * s],
+                    "isle-send-symbolic",
+                    Hit::FilesPress(files_view::Press::To(crate::people_files::key(&m.person))),
+                );
+                line[2] -= 38. * s;
+            }
+            let w = line[2];
             let right = (p.measure(&label, &p.f.small) + 8. * s).min(w * 0.44);
             p.icon(
                 if chosen {
@@ -5420,6 +5452,9 @@ impl TasksWindow {
             self.hub_chat_scroll = (before - step).clamp(0.0, self.hub_chat_limit.get());
             return before != self.hub_chat_scroll;
         }
+        if self.over == Some(Over::Files) {
+            return self.files_wheel(step);
+        }
         if self.over.is_some() {
             return false;
         }
@@ -5567,6 +5602,7 @@ impl TasksWindow {
             }),
             Some(Over::Search) => Some(Hit::Search),
             Some(Over::HubChat) => Some(Hit::HubChat),
+            Some(Over::Files) => Some(Hit::Files),
             Some(Over::Feed) => Some(Hit::Bell),
             _ => self.focus,
         };
@@ -6904,6 +6940,8 @@ impl TasksWindow {
                 self.text.clear();
                 self.focus = Some(Hit::SearchField);
             }
+            Hit::Files => self.open_files(),
+            Hit::FilesPress(press) => self.files_press(press, keyboard),
             Hit::Bell => {
                 self.over = Some(Over::Feed);
                 self.focus = Some(Hit::FeedClear);
@@ -7469,6 +7507,11 @@ impl TasksWindow {
                 return false;
             }
             return true;
+        }
+        // A long list of people or files goes by with the arrows; Tab stops on what is in sight.
+        if self.over == Some(Over::Files) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.files_wheel(if key == VK_UP.0 { step } else { -step });
         }
         if control && key == VK_F.0 && self.over.is_none() {
             self.activate(Hit::Search, true);
@@ -8588,6 +8631,73 @@ mod layout_tests {
                 assert!(w.text.is_empty() && w.recipient.is_none());
             }
         }
+        // Files: an offer is answered by its own number, and one that can run a program only after a second yes.
+        use crate::people_files::key;
+        use files_view::{Page, Press};
+        assert!(!w.focusable().contains(&Hit::Files));
+        let offer = |id: &str, name: &str, risky: bool| {
+            json!({"id": id, "incoming": true, "from": {"person_id": "3", "name": "Olga"}, "place": "Studio",
+                "name": name, "size": 48_000, "executable": risky, "status": "offered"})
+        };
+        w.board.files.ready = true;
+        w.board.files.put(&offer("plain", "plan.pdf", false));
+        w.board.files.put(&offer("risky", "setup.exe", true));
+        w.board.asks.clear();
+        for (width, height) in [(600, 402), (1280, 800)] {
+            g.resize(&w.surface, width, height)?;
+            w.size = (width, height);
+            w.draw(&g, false)?;
+            w.activate(Hit::Files, true);
+            w.draw(&g, false)?;
+            assert!(
+                w.focusable()
+                    .contains(&Hit::FilesPress(Press::Take(key("risky"))))
+            );
+            let inside = |r: [f64; 4]| r[0] >= 0. && r[0] + r[2] <= f64::from(width);
+            assert!(
+                w.targets
+                    .borrow()
+                    .iter()
+                    .skip(w.modal_from.get())
+                    .all(|(r, _)| inside(*r))
+            );
+            w.activate(Hit::FilesPress(Press::Show(Page::People)), true);
+            w.draw(&g, false)?;
+            assert!(
+                w.focusable()
+                    .contains(&Hit::FilesPress(Press::To(key("0"))))
+            );
+            w.close_over(true);
+        }
+        w.board.asks.clear();
+        w.activate(Hit::Files, true);
+        w.activate(Hit::FilesPress(Press::Take(key("risky"))), true);
+        assert_eq!(w.files.page, Page::Risk(key("risky")));
+        assert_eq!(w.board.asks, [Ask::Blocks]);
+        w.draw(&g, false)?;
+        w.activate(Hit::FilesPress(Press::Sure), true);
+        assert!(matches!(&w.board.asks[1], Ask::Take { item } if item.id == "risky"));
+        w.activate(Hit::FilesPress(Press::Take(key("risky"))), true);
+        assert_eq!(w.board.asks.len(), 2);
+        w.activate(Hit::FilesPress(Press::Decline(key("plain"))), true);
+        assert!(matches!(&w.board.asks[2], Ask::Answer { id, .. } if id == "plain"));
+        w.draw(&g, false)?;
+        w.activate(Hit::FilesPress(Press::Show(Page::People)), true);
+        w.draw(&g, false)?;
+        assert!(
+            !w.focusable()
+                .contains(&Hit::FilesPress(Press::To(key("9"))))
+        );
+        while w.key(VK_DOWN.0, false, false) {}
+        w.draw(&g, false)?;
+        assert!(
+            w.focusable()
+                .contains(&Hit::FilesPress(Press::To(key("9"))))
+        );
+        w.close_over(true);
+        assert_eq!(w.focus, Some(Hit::Files));
+        w.board.asks.clear();
+
         w.activate(Hit::BoardTeam(id), true);
         w.activate(Hit::TeamTab(true), true);
         w.activate(Hit::InviteRole(true), true);

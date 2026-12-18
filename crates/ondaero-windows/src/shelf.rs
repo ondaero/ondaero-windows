@@ -24,6 +24,61 @@ pub fn refusal(shelf: &[String], dragged: Option<&[String]>) -> Option<Refusal> 
     (fresh > 0 && shelf.len() + fresh > CAPACITY).then_some(Refusal::Room)
 }
 
+/// Rows of names to send to, shown at once.
+const ROWS: usize = 2;
+
+/// Names `widths` wide, `spacing` apart, set in rows no wider than `room`, so many rows to a page; with more than one
+/// page, each leaves `more` at its end for the button that turns it. Each page its rows, each row its names' places.
+pub fn name_pages(widths: &[f64], room: f64, spacing: f64, more: f64) -> Vec<Vec<Vec<usize>>> {
+    let set = |kept: f64| {
+        let mut pages: Vec<Vec<Vec<usize>>> = Vec::new();
+        let (mut page, mut row): (Vec<Vec<usize>>, Vec<usize>) = (Vec::new(), Vec::new());
+        let mut used = 0.0;
+        for (at, width) in widths.iter().enumerate() {
+            let last = page.len() + 1 == ROWS;
+            let room = room - if last { kept } else { 0.0 };
+            if !row.is_empty() && used + spacing + width > room {
+                page.push(std::mem::take(&mut row));
+                used = 0.0;
+                if page.len() == ROWS {
+                    pages.push(std::mem::take(&mut page));
+                }
+            }
+            used += width + if row.is_empty() { 0.0 } else { spacing };
+            row.push(at);
+        }
+        if !row.is_empty() {
+            page.push(row);
+        }
+        if !page.is_empty() {
+            pages.push(page);
+        }
+        pages
+    };
+    let whole = set(0.0);
+    if whole.len() > 1 {
+        set(more + spacing)
+    } else {
+        whole
+    }
+}
+
+/// Why the files at `paths` can't be sent to someone, if they can't: a folder among them, one gone, one larger than
+/// `most` bytes, or too many at once.
+pub fn unsendable(paths: &[String], most: Option<u64>) -> Option<&'static str> {
+    if paths.len() > CAPACITY {
+        return Some("Six files at a time");
+    }
+    paths.iter().find_map(|path| match std::fs::metadata(path) {
+        Ok(file) if file.is_dir() => Some("A folder can\u{2019}t be sent: zip it first"),
+        Ok(file) if most.is_some_and(|most| file.len() > most) => {
+            Some("A person gets files up to 25 MB")
+        }
+        Ok(_) => None,
+        Err(_) => Some("The file is no longer there"),
+    })
+}
+
 /// What the Files tab's hint knows (shelf.js's `_updateFilesHint`).
 #[derive(Debug, Clone, Default)]
 pub struct HintState<'a> {
@@ -431,6 +486,48 @@ mod tests {
             .iter()
             .map(|name| format!("file:///C:/{name}"))
             .collect()
+    }
+
+    #[test]
+    fn names_to_send_to_never_leave_the_shelf() {
+        assert!(name_pages(&[], 100.0, 10.0, 20.0).is_empty());
+        assert_eq!(name_pages(&[40.0, 40.0], 100.0, 10.0, 20.0), [[[0, 1]]]);
+        assert_eq!(
+            name_pages(&[40.0; 4], 100.0, 10.0, 20.0),
+            [[[0, 1], [2, 3]]]
+        );
+        // More than fit: every page keeps room for the button, and every name is on one of them once.
+        let widths = [40.0; 11];
+        let pages = name_pages(&widths, 100.0, 10.0, 20.0);
+        assert_eq!(pages[0], [vec![0, 1], vec![2]]);
+        let all: Vec<usize> = pages.iter().flatten().flatten().copied().collect();
+        assert_eq!(all, (0..11).collect::<Vec<_>>());
+        // One wider than the shelf still gets a row of its own.
+        assert_eq!(name_pages(&[300.0, 40.0], 100.0, 10.0, 20.0)[0].len(), 2);
+    }
+
+    #[test]
+    fn folders_gone_and_large_files_are_not_sent() {
+        let dir = std::env::temp_dir().join(format!("ondaero-unsendable-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "hello").unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        assert_eq!(unsendable(&[text(&file)], Some(5)), None);
+        assert!(
+            unsendable(&[text(&file)], Some(4))
+                .unwrap()
+                .contains("25 MB")
+        );
+        assert_eq!(unsendable(&[text(&file)], None), None);
+        assert!(
+            unsendable(&[text(&file), text(&dir)], None)
+                .unwrap()
+                .contains("folder")
+        );
+        assert!(unsendable(&[text(&dir.join("gone"))], None).is_some());
+        assert!(unsendable(&vec![text(&file); CAPACITY + 1], None).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

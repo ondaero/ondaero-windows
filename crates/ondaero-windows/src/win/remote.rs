@@ -137,6 +137,69 @@ pub fn download(
     fetch(host, port, pin, token, "files", id, &folder, name, progress)
 }
 
+/// A person's file said yes to on this computer (`GET /v1/transfers/<id>/content`), saved in Downloads as `name`;
+/// removed again, with `Some(None)`, if it is not what its sender's hub took in (`sha256`).
+#[allow(clippy::too_many_arguments)] // suppress-ok: as `fetch`
+pub fn take_offer(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    id: &str,
+    name: &str,
+    sha256: &str,
+    progress: &dyn Fn(u64, u64),
+) -> Option<Option<PathBuf>> {
+    if !plain_id(id) {
+        return None;
+    }
+    let folder = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Downloads");
+    let at = format!("/v1/transfers/{id}/content");
+    let path = fetch_at(host, port, pin, token, &at, &folder, name, progress)?;
+    if file_is(&path, sha256) {
+        return Some(Some(path));
+    }
+    let _ = std::fs::remove_file(&path);
+    Some(None)
+}
+
+/// Whether the file's SHA-256 is `sha256` (hex).
+fn file_is(path: &Path, sha256: &str) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut sum = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => sum.update(&chunk[..read]),
+            Err(_) => return false,
+        }
+    }
+    let hex: String = sum
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    hex.eq_ignore_ascii_case(sha256)
+}
+
+/// A file offered to a person (`POST /v1/transfers`): the transfer, or the hub's status if it said no (0 if it was
+/// not reached).
+pub fn offer(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    to: &str,
+    path: &Path,
+) -> Result<serde_json::Value, u16> {
+    let at = format!("/v1/transfers?to={}", query_escaped(to));
+    put(host, port, pin, token, &at, path, &|_, _| {})
+}
+
 /// Whether `id` is one the hub gives (nothing that could leave its path).
 fn plain_id(id: &str) -> bool {
     !id.is_empty()
@@ -161,6 +224,30 @@ pub fn fetch(
     if !plain_id(id) {
         return None;
     }
+    fetch_at(
+        host,
+        port,
+        pin,
+        token,
+        &format!("/v1/{kind}/{id}"),
+        folder,
+        name,
+        progress,
+    )
+}
+
+/// The hub's `at` fetched into `folder` as `name` (a free name made from it); where it went.
+#[allow(clippy::too_many_arguments)] // suppress-ok: as `fetch`
+fn fetch_at(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    at: &str,
+    folder: &Path,
+    name: &str,
+    progress: &dyn Fn(u64, u64),
+) -> Option<PathBuf> {
     let _ = std::fs::create_dir_all(folder);
     let mut stream = line::open(host, port, pin, Duration::from_secs(5)).ok()?;
     stream
@@ -168,7 +255,7 @@ pub fn fetch(
         .set_read_timeout(Some(Duration::from_secs(60)))
         .ok()?;
     let request = format!(
-        "GET /v1/{kind}/{id} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
+        "GET {at} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
         line::authority(host, port)
     );
     stream.write_all(request.as_bytes()).ok()?;
@@ -364,8 +451,9 @@ fn put(
         .set_write_timeout(Some(Duration::from_secs(120)))
         .map_err(reached)?;
     let request = format!(
-        "POST {at}?name={} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+        "POST {at}{}name={} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
          Content-Type: {mime}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n",
+        if at.contains('?') { '&' } else { '?' },
         query_escaped(&name),
         line::authority(host, port)
     );

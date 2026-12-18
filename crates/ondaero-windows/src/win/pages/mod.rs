@@ -186,6 +186,8 @@ pub enum Action {
     Tab(Kind),
     /// The header's gear: Settings.
     Settings,
+    /// Files from people: the Tasks window's Files.
+    PeopleFiles,
     Capture,
     /// The alert on show: the page it is about.
     OpenAlert,

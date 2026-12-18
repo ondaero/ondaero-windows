@@ -362,6 +362,8 @@ pub struct Board {
     pub outbox: Vec<Value>,
     /// What the app is to do for the window (files).
     pub asks: Vec<Ask>,
+    /// Files to and from the people one shares a space or a board with.
+    pub files: crate::people_files::Book,
     /// Tasks deleted here whose delete is held back while it can be undone: not told to the hub yet.
     held: Vec<u32>,
     /// Lists deleted here, to be (or being) asked of the hub.
@@ -491,6 +493,45 @@ pub const WORK: u32 = 2;
 pub const SHOPPING: u32 = 3;
 
 impl Board {
+    /// Everyone one shares a space or a board with: id and name, each once, by name.
+    pub fn file_people(&self) -> Vec<(String, String)> {
+        let mut people: Vec<(String, String)> = Vec::new();
+        for member in &self.members {
+            if !member.person.is_empty()
+                && member.person != self.me.0
+                && !people.iter().any(|(id, _)| *id == member.person)
+            {
+                people.push((
+                    member.person.clone(),
+                    crate::people_files::plain(&member.name),
+                ));
+            }
+        }
+        people.sort_by_key(|(_, name)| name.to_lowercase());
+        people
+    }
+
+    /// The file at `path` to be offered to the person `to`, called `name`; `aloud` when the island is to say how it
+    /// went. Not one larger than a person may get.
+    pub fn offer_file(&mut self, to: String, name: String, path: std::path::PathBuf, aloud: bool) {
+        let book = &mut self.files;
+        book.trouble = None;
+        if std::fs::metadata(&path).is_ok_and(|file| file.len() > crate::people_files::MOST) {
+            book.trouble = Some(crate::people_files::not_sent(413));
+            return;
+        }
+        let file = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let number = book.number();
+        if aloud {
+            book.aloud.insert(number);
+        }
+        book.sending.push((number, file, name));
+        self.asks.push(Ask::Offer { number, to, path });
+    }
+
     /// Made-up tasks around `today`, for the tests.
     #[cfg(test)]
     pub fn demo(today: Day) -> Self {
@@ -1251,9 +1292,33 @@ pub enum Ask {
         path: std::path::PathBuf,
     },
     /// A file of a task fetched and opened.
-    Open { id: String, name: String },
+    Open {
+        id: String,
+        name: String,
+    },
     /// A file taken off its task.
-    Remove { id: String },
+    Remove {
+        id: String,
+    },
+    /// A file offered to a person; `number` is its row while it goes to the hub.
+    Offer {
+        number: u64,
+        to: String,
+        path: std::path::PathBuf,
+    },
+    /// An offer said yes to (if it still waits), fetched, checked and saved.
+    Take {
+        item: crate::people_files::Item,
+    },
+    Answer {
+        id: String,
+        answer: crate::people_files::Answer,
+    },
+    /// Who this person takes no files from, asked for.
+    Blocks,
+    Unblock {
+        person: String,
+    },
 }
 
 const WRITERS: [&str; 2] = ["owner", "editor"];
@@ -1332,6 +1397,7 @@ impl Board {
             private_plan_ready: false,
             outbox: Vec::new(),
             asks: Vec::new(),
+            files: crate::people_files::Book::default(),
             held: Vec::new(),
             list_deletes: Vec::new(),
         }
@@ -1453,6 +1519,7 @@ impl Board {
         self.online = true;
         self.comments_read.clear();
         self.team = TeamCapabilities::of(message);
+        self.files.welcome(message);
         self.email_invites = self.team.is_some_and(|team| team.team && team.invite_email);
         if self.me.0 != text(&message["me"], "person_id") {
             self.layouts.retain(|id, _| {

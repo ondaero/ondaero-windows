@@ -1932,6 +1932,10 @@ impl App {
             }
             Action::Music(ask) => self.music_ask(ask),
             Action::Settings => self.open_settings(),
+            Action::PeopleFiles => {
+                self.alert_done();
+                self.open_people_files();
+            }
             Action::Capture => {
                 self.escape_pressed();
                 if unsafe { SetTimer(Some(self.island.hwnd), CAPTURE_TIMER, 450, None) } == 0 {
@@ -3392,6 +3396,16 @@ impl App {
     /// Ondaero's window showing Tasks, opened from the island; with `hub`, that task open in it (in its list).
     pub(super) fn open_task_window(&mut self, hub: Option<&str>) {
         self.open_main_at(Mode::Tasks, hub);
+    }
+
+    /// Ondaero's window showing Tasks with its Files open (an offer's alert).
+    fn open_people_files(&mut self) {
+        self.open_main(Mode::Tasks);
+        if let Some(window) = &mut self.tasks_window {
+            window.open_files();
+        }
+        self.tasks_tell();
+        self.draw_tasks();
     }
 
     fn draw_tasks(&mut self) {

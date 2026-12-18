@@ -187,7 +187,8 @@ impl IDropTarget_Impl for Target_Impl {
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
         let what = data.as_ref().map(carried).unwrap_or(Carried::Nothing);
-        let effect_now = with_app(|app| app.shelf_drop(what)).unwrap_or(DROPEFFECT_NONE);
+        let (x, y) = (at.x, at.y);
+        let effect_now = with_app(|app| app.shelf_drop(what, (x, y))).unwrap_or(DROPEFFECT_NONE);
         answer(effect, effect_now);
         if let (Some(helper), Some(data)) = (&self.helper, data.as_ref()) {
             let _ = unsafe { helper.Drop(data, &point(at), effect_now) };
@@ -197,7 +198,7 @@ impl IDropTarget_Impl for Target_Impl {
 }
 
 /// Explorer's own data for the file at `path`: what any app takes a dragged or pasted file as.
-fn shell_data(path: &str) -> Option<IDataObject> {
+pub(super) fn shell_data(path: &str) -> Option<IDataObject> {
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
         item.BindToHandler(None, &BHID_DataObject).ok()

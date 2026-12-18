@@ -12,15 +12,26 @@ use serde_json::{Value, json};
 use super::App;
 use super::sync::{send, with_hub};
 use crate::calendar;
+use crate::people_files::{Item, not_answered, not_sent};
 use crate::planner::{Ask, At, Board, Clock};
 
 /// The local message a file thread sends back when the hub said no to it.
 pub const FILE_REFUSED: &str = "tasks_file_refused";
 
+/// The local message a file thread sends back about a file between people.
+pub const PEOPLE_FILE: &str = "people_file";
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// Who this person takes no files from, asked of the hub for the Files window.
+fn blocks(dir: &std::path::Path) {
+    if let Ok(answer) = people_request(dir, "GET", "/v1/transfer-blocks") {
+        super::sync::tell(json!({"t": PEOPLE_FILE, "people": answer["people"]}));
+    }
 }
 
 fn at_of(ms: i64) -> Option<At> {
@@ -99,6 +110,7 @@ impl App {
         }
         let board = self.planner_mut();
         let mut refused = None;
+        let mut offered = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -130,6 +142,8 @@ impl App {
             "comment" if op == "delete" => board.hub_comment_gone(&text("task_id"), &text("id")),
             "comment" => board.hub_comment(&message["comment"]),
             "comments" => board.hub_comments(&text("task_id"), &message["items"]),
+            "people_transfer" => board.files.put(&message["transfer"]),
+            PEOPLE_FILE => offered = people_file(board, message),
             FILE_REFUSED => {
                 let words = match message["status"].as_u64() {
                     Some(413) => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
@@ -158,6 +172,14 @@ impl App {
             }
             _ => return,
         }
+        if let Some((file, person)) = offered {
+            let why = self.planner_mut().files.trouble;
+            self.shelf_offered(&file, &person, why);
+        }
+        let offers = self.planner_mut().files.news();
+        for offer in &offers {
+            self.offer_came(offer);
+        }
         if let Some(window) = &mut self.tasks_window {
             window.hub_chat_message(message);
             window.lists_heard(refused.as_deref());
@@ -171,6 +193,35 @@ impl App {
         }
         self.tasks_tell();
         self.draw_tasks();
+    }
+
+    /// Someone offers a file: said on the island, and kept in Tasks' notifications. Nothing is taken before a yes.
+    fn offer_came(&mut self, offer: &Item) {
+        let title =
+            super::ru::tr("{name} wants to send you a file").replace("{name}", &offer.person_name);
+        let mut subtitle = format!(
+            "{} \u{b7} {}",
+            offer.name,
+            crate::transfers::size_text(offer.size)
+        );
+        if offer.executable {
+            subtitle = format!(
+                "{} \u{b7} {subtitle}",
+                super::ru::tr("This file can run a program")
+            );
+        }
+        self.planner_mut()
+            .note(format!("{title}: \u{201C}{}\u{201D}", offer.name), None);
+        self.post(super::alert::Alert {
+            key: "people-file",
+            id: offer.id.clone(),
+            lead: super::alert::Lead::Icon("isle-save-symbolic"),
+            title,
+            subtitle,
+            action: Some(("Show", super::pages::Action::PeopleFiles)),
+            millis: 12_000,
+            ..Default::default()
+        });
     }
 
     /// The planner as it is (the open window's, else the app's own).
@@ -234,7 +285,101 @@ impl App {
     }
 }
 
-/// A file put on a task, opened or taken off, on a thread of its own.
+/// How something asked of a file between people went, from its thread. Returns the file and the person of an offer made from the Shelf, which the island tells of.
+fn people_file(board: &mut Board, message: &Value) -> Option<(String, String)> {
+    let mut offered = None;
+    let book = &mut board.files;
+    let status = message["status"]
+        .as_u64()
+        .and_then(|status| u16::try_from(status).ok());
+    if let Some(number) = message["number"].as_u64() {
+        if let Some(at) = book.sending.iter().position(|(known, ..)| *known == number) {
+            let (_, file, person) = book.sending.remove(at);
+            offered = book.aloud.remove(&number).then_some((file, person));
+        }
+        book.trouble = status.map(not_sent);
+    } else if let Some(id) = message["id"].as_str() {
+        book.busy.remove(id);
+        book.trouble = if message["broken"] == true {
+            Some("The file arrived damaged and was not saved. Try downloading it again.")
+        } else {
+            status.map(not_answered)
+        };
+    } else if status.is_some() {
+        book.trouble = status.map(not_answered);
+    }
+    if message["transfer"].is_object() {
+        book.put(&message["transfer"]);
+    }
+    if message["people"].is_array() {
+        book.blocks(&message["people"]);
+    }
+    offered
+}
+
+type Line<'a> = (&'a str, u16, &'a std::sync::Arc<crate::line::Pin>, &'a str);
+
+/// One request about files between people: its answer, or the hub's status if it said no (0: not reached).
+fn people_ask((host, port, pin, token): Line, method: &str, path: &str) -> Result<Value, u16> {
+    let wait = std::time::Duration::from_secs(20);
+    match crate::line::request(host, port, pin, method, path, Some(token), None, wait) {
+        Ok((status, body)) if (200..300).contains(&status) => Ok(body),
+        Ok((status, _)) => Err(status),
+        Err(_) => Err(0),
+    }
+}
+
+fn people_request(dir: &std::path::Path, method: &str, path: &str) -> Result<Value, u16> {
+    with_hub(dir, |host, port, pin, token| {
+        match people_ask((host, port, pin, token), method, path) {
+            Err(0) => None,
+            answer => Some(answer),
+        }
+    })
+    .unwrap_or(Err(0))
+}
+
+/// `item` said yes to if it still waits, fetched into Downloads and checked; only then the hub hears it was received.
+fn take(dir: &std::path::Path, item: &Item) -> Value {
+    let path = |what: &str| format!("/v1/transfers/{}/{what}", item.id);
+    if item.waits()
+        && let Err(status) = people_request(dir, "POST", &path("accept"))
+    {
+        return json!({"t": PEOPLE_FILE, "id": item.id, "status": status});
+    }
+    let reporter = super::sync::Reporter::new("in", &item.name, &item.person_name);
+    reporter.tell("going", 0, item.size, "");
+    let saved = with_hub(dir, |host, port, pin, token| {
+        super::remote::take_offer(
+            host,
+            port,
+            pin,
+            token,
+            &item.id,
+            &item.name,
+            &item.sha256,
+            &|done, size| reporter.progress(done, size),
+        )
+    });
+    match saved {
+        Some(Some(file)) => {
+            reporter.tell("done", item.size, item.size, &file.to_string_lossy());
+            // The file is here: the hub only keeps its copy a day longer if it does not hear.
+            let _ = people_request(dir, "POST", &path("received"));
+            json!({"t": PEOPLE_FILE, "id": item.id})
+        }
+        Some(None) => {
+            reporter.tell("failed", item.size, item.size, "");
+            json!({"t": PEOPLE_FILE, "id": item.id, "broken": true})
+        }
+        None => {
+            reporter.tell("failed", 0, item.size, "");
+            json!({"t": PEOPLE_FILE, "id": item.id, "status": 0})
+        }
+    }
+}
+
+/// A file put on a task, opened or taken off, or one between people, on a thread of its own.
 fn files(ask: Ask) {
     let Some(dir) = super::sync::dir() else {
         return;
@@ -286,6 +431,39 @@ fn files(ask: Ask) {
                     }
                 }
             }
+            Ask::Offer { number, to, path } => {
+                let answer = with_hub(&dir, |host, port, pin, token| {
+                    match super::remote::offer(host, port, pin, token, &to, &path) {
+                        Err(0) => None,
+                        other => Some(other),
+                    }
+                });
+                super::sync::tell(match answer.unwrap_or(Err(0)) {
+                    Ok(transfer) => {
+                        json!({"t": PEOPLE_FILE, "number": number, "transfer": transfer})
+                    }
+                    Err(status) => json!({"t": PEOPLE_FILE, "number": number, "status": status}),
+                });
+            }
+            Ask::Take { item } => super::sync::tell(take(&dir, &item)),
+            Ask::Answer { id, answer } => {
+                let path = format!("/v1/transfers/{id}/{}", answer.path());
+                super::sync::tell(match people_request(&dir, "POST", &path) {
+                    Ok(_) => json!({"t": PEOPLE_FILE, "id": id}),
+                    Err(status) => json!({"t": PEOPLE_FILE, "id": id, "status": status}),
+                });
+                if answer == crate::people_files::Answer::Block {
+                    blocks(&dir);
+                }
+            }
+            Ask::Blocks => blocks(&dir),
+            Ask::Unblock { person } => {
+                let path = format!("/v1/transfer-blocks/{person}");
+                match people_request(&dir, "DELETE", &path) {
+                    Ok(_) | Err(404) => blocks(&dir),
+                    Err(status) => super::sync::tell(json!({"t": PEOPLE_FILE, "status": status})),
+                }
+            }
             Ask::Remove { id } => {
                 let done = with_hub(&dir, |host, port, pin, token| {
                     super::remote::detach(host, port, pin, token, &id)
@@ -295,4 +473,163 @@ fn files(ask: Ask) {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::people_files::{Answer, Book, Status};
+
+    #[test]
+    fn a_file_not_sent_says_why_and_leaves_its_row() {
+        let mut board = Board::empty();
+        board.files.sending = vec![
+            (0, "a".into(), "Olga".into()),
+            (1, "b".into(), "Olga".into()),
+        ];
+        people_file(
+            &mut board,
+            &json!({"t": PEOPLE_FILE, "number": 0, "status": 403}),
+        );
+        assert_eq!(board.files.sending.len(), 1);
+        assert_eq!(board.files.trouble, Some(not_sent(403)));
+        people_file(
+            &mut board,
+            &json!({"t": PEOPLE_FILE, "number": 1, "transfer": {"id": "t", "incoming": false, "status": "offered"}}),
+        );
+        assert!(board.files.sending.is_empty() && board.files.trouble.is_none());
+        assert_eq!(board.files.items[0].id, "t");
+    }
+
+    #[test]
+    fn an_answer_that_fails_can_be_tried_again() {
+        let mut board = Board::empty();
+        board.files.busy.insert("t".into());
+        people_file(
+            &mut board,
+            &json!({"t": PEOPLE_FILE, "id": "t", "broken": true}),
+        );
+        assert!(board.files.busy.is_empty());
+        assert!(board.files.trouble.unwrap().contains("damaged"));
+        people_file(
+            &mut board,
+            &json!({"t": PEOPLE_FILE, "people": [{"person_id": "o", "name": "Olga"}]}),
+        );
+        assert_eq!(board.files.blocked, [("o".to_owned(), "Olga".to_owned())]);
+    }
+
+    /// Against a test hub with two people who share a space: its address in `ONDAERO_TEST_CLOUD`, their devices'
+    /// tokens in `ONDAERO_TEST_TOKEN` and `ONDAERO_TEST_OTHER`, and `USERPROFILE` somewhere to download to.
+    #[test]
+    #[ignore = "needs a test hub: ONDAERO_TEST_CLOUD, ONDAERO_TEST_TOKEN, ONDAERO_TEST_OTHER"]
+    fn a_real_hub_passes_a_file_from_one_person_to_another() {
+        let var = |name: &str| std::env::var(name).unwrap();
+        let at = crate::cloud::Endpoint::parse(&var("ONDAERO_TEST_CLOUD")).unwrap();
+        let base = std::env::temp_dir().join(format!("ondaero-people-{}", std::process::id()));
+        let home = |token: &str, name: &str| {
+            let dir = base.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            at.hub("", "", "").save(&dir).unwrap();
+            assert!(super::super::secret::keep(&dir, &var(token)));
+            dir
+        };
+        let (mine, other) = (
+            home("ONDAERO_TEST_TOKEN", "a"),
+            home("ONDAERO_TEST_OTHER", "b"),
+        );
+        let list = |dir: &std::path::Path| {
+            let mut book = Book::default();
+            let found = people_request(dir, "GET", "/v1/transfers").unwrap();
+            for transfer in found["transfers"].as_array().unwrap() {
+                book.put(transfer);
+            }
+            book.items
+        };
+        let send = |name: &str, words: &str| {
+            let file = base.join(name);
+            std::fs::write(&file, words).unwrap();
+            with_hub(&mine, |host, port, pin, token| {
+                Some(super::super::remote::offer(
+                    host, port, pin, token, "u2", &file,
+                ))
+            })
+            .unwrap()
+        };
+        people_request(&other, "DELETE", "/v1/transfer-blocks/u1").ok();
+
+        let id = send("План & co.txt", "hello").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let item = list(&other).into_iter().find(|i| i.id == id).unwrap();
+        assert!(item.waits() && item.name == "План & co.txt" && item.person_name == "Test");
+        // A file that is not what the hub took in is not kept, and can be fetched again.
+        let wrong = Item {
+            sha256: "00".into(),
+            ..item.clone()
+        };
+        assert_eq!(take(&other, &wrong)["broken"], true);
+        let item = list(&other).into_iter().find(|i| i.id == id).unwrap();
+        assert_eq!(item.status, Status::Accepted);
+        let done = take(&other, &item);
+        assert!(
+            done["status"].is_null() && done["broken"].is_null(),
+            "{done}"
+        );
+        let saved = PathBuf::from(var("USERPROFILE"))
+            .join("Downloads")
+            .join("План & co.txt");
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "hello");
+        assert!(
+            std::fs::read_to_string(format!("{}:Zone.Identifier", saved.display()))
+                .unwrap()
+                .contains("ZoneId=3")
+        );
+        assert_eq!(
+            list(&mine).into_iter().find(|i| i.id == id).unwrap().status,
+            Status::Done
+        );
+        assert_eq!(
+            take(
+                &other,
+                &Item {
+                    status: Status::Offered,
+                    ..item
+                }
+            )["status"],
+            409
+        );
+
+        let id = send("b.txt", "x").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        people_request(
+            &other,
+            "POST",
+            &format!("/v1/transfers/{id}/{}", Answer::Block.path()),
+        )
+        .unwrap();
+        assert_eq!(send("c.txt", "x"), Err(403));
+        people_request(&other, "DELETE", "/v1/transfer-blocks/u1").unwrap();
+        let id = send("c.txt", "x").unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        people_request(
+            &mine,
+            "POST",
+            &format!("/v1/transfers/{id}/{}", Answer::Cancel.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            list(&other)
+                .into_iter()
+                .find(|i| i.id == id)
+                .unwrap()
+                .status,
+            Status::Cancelled
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
