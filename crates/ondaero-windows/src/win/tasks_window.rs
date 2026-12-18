@@ -76,6 +76,8 @@ enum Hit {
     CreateView,
     ListsHead,
     SpaceHead,
+    SpacesMenu,
+    WorkspaceMenu(usize),
     Workspace(usize),
     ManageSpace(usize),
     EmptyList(usize),
@@ -208,6 +210,8 @@ enum Edit {
 /// A small menu by what opened it.
 #[derive(Debug, Clone, PartialEq)]
 enum PopKind {
+    Spaces,
+    Workspace(String),
     Remind,
     Due,
     List,
@@ -802,7 +806,52 @@ impl TasksWindow {
         !ids.is_empty()
     }
 
-    /// What a list's menu offers it.
+    fn spaces_actions(&self) -> Vec<(&'static str, Hit)> {
+        let mut actions = Vec::new();
+        if self.board.teams() {
+            if self.creating_workspace.is_none() {
+                actions.push(("New workspace", Hit::NewWorkspace));
+            }
+            actions.push(("Incoming invitations", Hit::RefreshInvites));
+            if self.board.email_invites && self.team_request.is_none() {
+                actions.push(("Join by code", Hit::ClaimEmailInvite));
+            }
+        }
+        actions
+    }
+
+    // Resolve the ID again on menu selection: sync may have reordered or removed spaces.
+    fn workspace_actions(&self, id: &str) -> Vec<(&'static str, Hit)> {
+        let spaces = self.board.shared_spaces();
+        let Some(i) = spaces.iter().position(|s| s.id == id) else {
+            return Vec::new();
+        };
+        let space = spaces[i];
+        let anchor = self
+            .board
+            .lists
+            .iter()
+            .find(|l| l.space == id && l.kind == Kind::Board);
+        let mut actions = Vec::new();
+        let writable = self.board.teams() && !id.starts_with("board:");
+        if writable && matches!(space.role.as_str(), "owner" | "editor") {
+            actions.push((
+                "New list",
+                anchor.map_or(Hit::EmptyList(i), |l| Hit::NewTeamList(l.id)),
+            ));
+        }
+        actions.push(("Members", Hit::People(i)));
+        if writable && space.role == "owner" {
+            if let Some(list) = anchor {
+                actions.push(("Add people", Hit::AddPeople(list.id)));
+            }
+            if self.board.team.is_some_and(|v| v.space_manage) {
+                actions.push(("Manage workspace", Hit::ManageSpace(i)));
+            }
+        }
+        actions
+    }
+
     fn list_actions(&self, list: u32) -> Vec<ListAction> {
         let mut actions = Vec::new();
         if self.board.list_renamable(list) {
@@ -1115,8 +1164,18 @@ impl TasksWindow {
             p.hit(r, hit);
             r
         };
+        let today = p.now.day;
+        let count = |view| {
+            Some(
+                self.board
+                    .tasks_in(view, today)
+                    .iter()
+                    .filter(|t| !t.done)
+                    .count(),
+            )
+        };
         // A list's item, with its menu's ⋯ under the pointer (Tab reaches it when it doesn't show).
-        let list_item = |column: &mut nav::Column, list: &planner::List, count: Option<usize>| {
+        let list_item = |column: &mut nav::Column, list: &planner::List, name: &str, depth: u8| {
             let hit = Hit::Nav(View::List(list.id));
             let menu = Hit::ListMenu(list.id);
             let lit = p.lit(hit) || p.lit(menu) || p.focus == Some(menu);
@@ -1128,11 +1187,15 @@ impl TasksWindow {
                 } else {
                     list.icon
                 },
-                &list.name,
+                name,
                 hit,
                 self.view == View::List(list.id),
-                list.depth,
-                if lit && actions { None } else { count },
+                depth,
+                if lit && actions {
+                    None
+                } else {
+                    count(View::List(list.id))
+                },
             );
             if actions {
                 let m = [
@@ -1186,21 +1249,53 @@ impl TasksWindow {
                 column.room(used);
             }
         };
-        let label = |column: &mut nav::Column, name: &str, open: bool, hit: Hit| {
-            let r = column.label();
-            ink.label(r, name, Some(open), mini, state(hit, false));
-            p.hit(r, hit);
-        };
-        let today = p.now.day;
-        let count = |view| {
-            Some(
-                self.board
-                    .tasks_in(view, today)
-                    .iter()
-                    .filter(|t| !t.done)
-                    .count(),
-            )
-        };
+        // Keep navigation and actions separate, including their Tab stops.
+        let label =
+            |column: &mut nav::Column, name: &str, open: bool, hit: Hit, action: Option<Hit>| {
+                let mut r = column.label();
+                let action = action.filter(|_| !mini);
+                if action.is_some() {
+                    r[2] -= 30.0 * s;
+                }
+                if mini {
+                    ink.label(r, name, Some(open), true, state(hit, false));
+                } else {
+                    if p.lit(hit) {
+                        p.fill(r, nav::RADIUS * s, ui.nav_hover);
+                    }
+                    let chevron = if open {
+                        "isle-chevron-down-symbolic"
+                    } else {
+                        "isle-chevron-right-symbolic"
+                    };
+                    ink.icon(
+                        chevron,
+                        r[0] + 5.0 * s,
+                        r[1] + 6.0 * s,
+                        16.0 * s,
+                        ui.secondary,
+                    );
+                    ink.words(
+                        name,
+                        &p.f.nav.head,
+                        r[0] + 26.0 * s,
+                        r,
+                        ui.text,
+                        r[2] - 29.0 * s,
+                    );
+                    p.ring_if(hit, r, nav::RADIUS * s);
+                }
+                p.hit(r, hit);
+                if let Some(button) = action {
+                    let slot = [r[0] + r[2] + 2.0 * s, r[1], 28.0 * s, r[3]];
+                    if button == Hit::NewList {
+                        ink.button(slot, "isle-plus-symbolic", state(button, false));
+                    } else {
+                        ink.more(slot, state(button, false));
+                    }
+                    p.hit(slot, button);
+                }
+            };
         if !mini {
             let search = column.item();
             p.fill(
@@ -1274,7 +1369,13 @@ impl TasksWindow {
             None,
         );
         // My lists, then each space: a label each that folds its lists away.
-        label(&mut column, "My lists", self.lists_open, Hit::ListsHead);
+        label(
+            &mut column,
+            "My lists",
+            self.lists_open,
+            Hit::ListsHead,
+            Some(Hit::NewList),
+        );
         if self.lists_open {
             for list in self.board.lists.iter().filter(|l| l.kind == Kind::Personal) {
                 if self.edit == Some(Edit::RenameList(list.id)) && !mini {
@@ -1284,12 +1385,12 @@ impl TasksWindow {
                         "List name, then Enter",
                     );
                 } else {
-                    list_item(&mut column, list, count(View::List(list.id)));
+                    list_item(&mut column, list, &list.name, list.depth);
                 }
             }
             if self.edit == Some(Edit::NewList) && !mini {
                 field(&mut column, Edit::NewList, "List name, then Enter");
-            } else {
+            } else if mini {
                 item(
                     &mut column,
                     "isle-plus-symbolic",
@@ -1306,6 +1407,7 @@ impl TasksWindow {
             "Shared spaces",
             self.space_open,
             Hit::SpaceHead,
+            self.board.teams().then_some(Hit::SpacesMenu),
         );
         if self.space_open {
             if self.board.only_local() {
@@ -1334,7 +1436,7 @@ impl TasksWindow {
             } else if self.board.teams() {
                 if self.creating_workspace.is_some() {
                     note(&mut column, "Creating workspace…");
-                } else {
+                } else if mini || self.board.shared_spaces().is_empty() {
                     item(
                         &mut column,
                         "isle-plus-symbolic",
@@ -1351,36 +1453,11 @@ impl TasksWindow {
                 .as_ref()
                 .and_then(|(_, op, _)| mail_pending_label(op));
             if self.board.teams() {
-                item(
-                    &mut column,
-                    "isle-mail",
-                    "Incoming invitations",
-                    Hit::RefreshInvites,
-                    false,
-                    0,
-                    None,
-                );
                 if let Some(status) = pending_mail {
                     note(&mut column, status);
                 }
-                if self.board.email_invites && pending_mail.is_none() {
-                    if self.edit == Some(Edit::ClaimEmailInvite) && !mini {
-                        field(
-                            &mut column,
-                            Edit::ClaimEmailInvite,
-                            "Email invitation code, then Enter",
-                        );
-                    } else {
-                        item(
-                            &mut column,
-                            "isle-link",
-                            "Accept email invitation",
-                            Hit::ClaimEmailInvite,
-                            false,
-                            0,
-                            None,
-                        );
-                    }
+                if self.edit == Some(Edit::ClaimEmailInvite) && !mini {
+                    field(&mut column, Edit::ClaimEmailInvite, "Invitation code");
                 }
                 for (index, (_, invite)) in self.team_invites.iter().enumerate() {
                     item(
@@ -1397,50 +1474,55 @@ impl TasksWindow {
             // Each shared space, with its lists.
             for (idx, space) in self.board.shared_spaces().into_iter().enumerate() {
                 let open = !self.folded.contains(&space.id);
-                label(&mut column, &space.name, open, Hit::Workspace(idx));
+                label(
+                    &mut column,
+                    &space.name,
+                    open,
+                    Hit::Workspace(idx),
+                    Some(Hit::WorkspaceMenu(idx)),
+                );
                 if !open {
                     continue;
                 }
-                let people = self.people.as_ref() == Some(&space.id);
-                let members = self.board.members.iter().filter(|m| m.space == space.id);
-                item(
-                    &mut column,
-                    "isle-people",
-                    "Members",
-                    Hit::People(idx),
-                    people,
-                    0,
-                    Some(members.clone().count()),
-                );
-                if space.role == "owner"
-                    && !space.id.starts_with("board:")
-                    && self.board.teams()
-                    && self.board.team.is_some_and(|v| v.space_manage)
-                {
-                    item(
-                        &mut column,
-                        "isle-settings",
-                        "Manage workspace",
-                        Hit::ManageSpace(idx),
-                        false,
-                        0,
-                        None,
-                    );
-                }
-                if people && !mini {
-                    for m in members {
-                        note(
-                            &mut column,
-                            &format!("{} · {}", m.name, tr(member_role(&m.role))),
-                        );
-                    }
-                }
-                for list in self
+                let lists = self
                     .board
                     .lists
                     .iter()
-                    .filter(|l| l.space == space.id && l.kind == Kind::Board)
-                {
+                    .filter(|l| l.space == space.id && l.kind == Kind::Board);
+                let mut boards = lists.clone();
+                let anchor = boards.next();
+                let single = boards.next().is_none();
+                if let Some(list) = anchor {
+                    let edit = Edit::NewTeamList(list.id);
+                    if self.edit == Some(edit) && !mini {
+                        field(&mut column, edit, "List name, then Enter");
+                    }
+                } else {
+                    if self.people.as_ref() == Some(&space.id) && !mini {
+                        for m in self.board.members.iter().filter(|m| m.space == space.id) {
+                            note(
+                                &mut column,
+                                &format!("{} · {}", m.name, tr(member_role(&m.role))),
+                            );
+                        }
+                    }
+                    if self
+                        .workspace_actions(&space.id)
+                        .iter()
+                        .any(|(_, h)| *h == Hit::EmptyList(idx))
+                    {
+                        item(
+                            &mut column,
+                            "isle-plus-symbolic",
+                            "New list",
+                            Hit::EmptyList(idx),
+                            false,
+                            1,
+                            None,
+                        );
+                    }
+                }
+                for list in lists {
                     if self.edit == Some(Edit::RenameList(list.id)) && !mini {
                         field(
                             &mut column,
@@ -1448,62 +1530,14 @@ impl TasksWindow {
                             "List name, then Enter",
                         );
                     } else {
-                        list_item(&mut column, list, count(View::List(list.id)));
+                        // The server names the initial board after the space. Keep its real name for editing.
+                        let name = if single && list.name == space.name {
+                            "Main list"
+                        } else {
+                            &list.name
+                        };
+                        list_item(&mut column, list, name, list.depth.saturating_add(1));
                     }
-                }
-                let anchor = self
-                    .board
-                    .lists
-                    .iter()
-                    .find(|l| l.space == space.id && l.kind == Kind::Board);
-                if anchor.is_none()
-                    && self.board.teams()
-                    && !space.id.starts_with("board:")
-                    && matches!(space.role.as_str(), "owner" | "editor")
-                {
-                    item(
-                        &mut column,
-                        "isle-plus-symbolic",
-                        "New list",
-                        Hit::EmptyList(idx),
-                        false,
-                        0,
-                        None,
-                    );
-                }
-                if let Some(anchor) = anchor
-                    && self.board.teams()
-                    && !anchor.space.starts_with("board:")
-                    && self.board.writable(anchor.id)
-                {
-                    let edit = Edit::NewTeamList(anchor.id);
-                    if self.edit == Some(edit) && !mini {
-                        field(&mut column, edit, "List name, then Enter");
-                    } else {
-                        item(
-                            &mut column,
-                            "isle-plus-symbolic",
-                            "New list",
-                            Hit::NewTeamList(anchor.id),
-                            false,
-                            0,
-                            None,
-                        );
-                    }
-                }
-                if space.role == "owner"
-                    && self.board.teams()
-                    && let Some(anchor) = anchor
-                {
-                    item(
-                        &mut column,
-                        "isle-invite",
-                        "Add people",
-                        Hit::AddPeople(anchor.id),
-                        false,
-                        0,
-                        None,
-                    );
                 }
             }
         }
@@ -1603,7 +1637,11 @@ impl TasksWindow {
                         .map(|l| self.board.space_name(&l.space))
                         .unwrap_or_default();
                     let people = self.board.people_of(id).len();
-                    format!("{space} \u{2022} {} {people}", tr("People:"))
+                    if space == title || space.is_empty() {
+                        format!("{} {people}", tr("People:"))
+                    } else {
+                        format!("{space} • {} {people}", tr("People:"))
+                    }
                 }
                 _ => tr("My lists"),
             },
@@ -3578,6 +3616,17 @@ impl TasksWindow {
                 }
                 items
             }
+            PopKind::Spaces | PopKind::Workspace(_) => {
+                let actions = if let PopKind::Workspace(id) = kind {
+                    self.workspace_actions(id)
+                } else {
+                    self.spaces_actions()
+                };
+                actions
+                    .into_iter()
+                    .map(|(name, _)| (tr(name), String::new(), false))
+                    .collect()
+            }
             PopKind::ListMenu(id) => self
                 .list_actions(*id)
                 .into_iter()
@@ -3643,7 +3692,11 @@ impl TasksWindow {
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter"),
             PopKind::Assign => Some("Assigned to"),
-            PopKind::Row(_) | PopKind::ListMenu(_) | PopKind::ColumnMenu(_) => None,
+            PopKind::Spaces
+            | PopKind::Workspace(_)
+            | PopKind::Row(_)
+            | PopKind::ListMenu(_)
+            | PopKind::ColumnMenu(_) => None,
         };
         let width = items
             .iter()
@@ -3740,6 +3793,23 @@ impl TasksWindow {
         r
     }
 
+    fn open_team(&mut self, anchor: u32, board_only: bool, adding: bool) {
+        if let Some(list) = self.board.list(anchor)
+            && list.kind == Kind::Board
+        {
+            let space = list.space.clone();
+            self.finish_edit(true);
+            self.board_only = board_only;
+            self.inviting = Some(space);
+            self.recipient = None;
+            self.team_page = 0;
+            self.team_adding = adding;
+            self.read_only = board_only;
+            self.over = Some(Over::Team(anchor));
+            self.focus = Some(Hit::TeamTab(adding));
+        }
+    }
+
     fn draw_team(&self, p: &Painter, anchor: u32) {
         let s = p.s;
         let ui = p.ui;
@@ -3801,7 +3871,15 @@ impl TasksWindow {
         let owner = owner && (!self.board_only || self.board_capable());
         let adding = owner && self.team_adding;
         let half = (w - 8. * s) / 2.;
-        let members = self.board.people_of(anchor);
+        let members = if self.board_only {
+            self.board.people_of(anchor)
+        } else {
+            self.board
+                .members
+                .iter()
+                .filter(|m| m.space == space)
+                .collect()
+        };
         let count = format!("{} · {}", tr("Members"), members.len());
         p.pill_button(
             [x, y, if owner { half } else { w }, 34. * s],
@@ -4770,6 +4848,22 @@ impl TasksWindow {
                 self.open_pop(PopKind::Row(id), [x, y, 0.0, 0.0], Some(Hit::Row(id)));
                 true
             }
+            Hit::SpaceHead | Hit::SpacesMenu if self.board.teams() => {
+                self.open_pop(PopKind::Spaces, [x, y, 0.0, 0.0], Some(hit));
+                true
+            }
+            Hit::Workspace(i) | Hit::WorkspaceMenu(i) => {
+                if let Some(space) = self.board.shared_spaces().get(i) {
+                    self.open_pop(
+                        PopKind::Workspace(space.id.clone()),
+                        [x, y, 0.0, 0.0],
+                        Some(hit),
+                    );
+                    true
+                } else {
+                    false
+                }
+            }
             Hit::Nav(View::List(id)) | Hit::ListMenu(id) if !self.list_actions(id).is_empty() => {
                 self.open_pop(
                     PopKind::ListMenu(id),
@@ -4908,11 +5002,21 @@ impl TasksWindow {
         }
         self.error = None;
         self.focus = match was {
-            Some(Over::Team(id)) => Some(if self.view == View::List(id) {
-                Hit::BoardTeam(id)
-            } else {
-                Hit::AddPeople(id)
-            }),
+            Some(Over::Team(id)) => {
+                if self.board_only && self.view == View::List(id) {
+                    Some(Hit::BoardTeam(id))
+                } else {
+                    self.board
+                        .list(id)
+                        .and_then(|list| {
+                            self.board
+                                .shared_spaces()
+                                .iter()
+                                .position(|space| space.id == list.space)
+                        })
+                        .map(Hit::WorkspaceMenu)
+                }
+            }
             Some(Over::Pop) => from,
             Some(Over::Picker) => Some(if remind {
                 Hit::RemindButton
@@ -5793,6 +5897,16 @@ impl TasksWindow {
                     }
                 }
             }
+            PopKind::Spaces | PopKind::Workspace(_) => {
+                let actions = if let PopKind::Workspace(id) = &pop.kind {
+                    self.workspace_actions(id)
+                } else {
+                    self.spaces_actions()
+                };
+                if let Some((_, hit)) = actions.get(index) {
+                    self.activate(*hit, self.ringed);
+                }
+            }
             PopKind::ListMenu(id) => match self.list_actions(id).get(index) {
                 Some(ListAction::Rename) => {
                     let name = self
@@ -5931,6 +6045,19 @@ impl TasksWindow {
                 }
             }
             Hit::Nav(view) => self.go(view),
+            Hit::SpacesMenu if self.board.teams() => {
+                self.open_pop(PopKind::Spaces, self.rect_of(hit), Some(hit));
+            }
+            Hit::SpacesMenu => {}
+            Hit::WorkspaceMenu(i) => {
+                if let Some(space) = self.board.shared_spaces().get(i) {
+                    self.open_pop(
+                        PopKind::Workspace(space.id.clone()),
+                        self.rect_of(hit),
+                        Some(hit),
+                    );
+                }
+            }
             Hit::ListMenu(id) => {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::ListMenu(id), under, Some(hit));
@@ -5993,7 +6120,17 @@ impl TasksWindow {
                 if let Some(space) = self.board.shared_spaces().get(i) {
                     let id = space.id.clone();
                     if matches!(hit, Hit::People(_)) {
-                        self.people = (self.people.as_ref() != Some(&id)).then_some(id);
+                        if let Some(list) = self
+                            .board
+                            .lists
+                            .iter()
+                            .find(|l| l.space == id && l.kind == Kind::Board)
+                        {
+                            self.open_team(list.id, id.starts_with("board:"), false);
+                        } else {
+                            self.folded.remove(&id);
+                            self.people = (self.people.as_ref() != Some(&id)).then_some(id);
+                        }
                     } else if !self.folded.remove(&id) {
                         self.folded.insert(id);
                     }
@@ -6001,20 +6138,11 @@ impl TasksWindow {
                 }
             }
             Hit::AddPeople(anchor) | Hit::BoardTeam(anchor) => {
-                if let Some(list) = self.board.list(anchor)
-                    && list.kind == Kind::Board
-                {
-                    let space = list.space.clone();
-                    self.finish_edit(true);
-                    self.board_only = matches!(hit, Hit::BoardTeam(_));
-                    self.inviting = Some(space);
-                    self.recipient = None;
-                    self.team_page = 0;
-                    self.team_adding = matches!(hit, Hit::AddPeople(_));
-                    self.read_only = self.board_only;
-                    self.over = Some(Over::Team(anchor));
-                    self.focus = Some(Hit::TeamTab(self.team_adding));
-                }
+                self.open_team(
+                    anchor,
+                    matches!(hit, Hit::BoardTeam(_)),
+                    matches!(hit, Hit::AddPeople(_)),
+                );
             }
             Hit::TeamClose => self.close_over(keyboard),
             Hit::TeamPage(page) => self.team_page = page,
@@ -6055,6 +6183,7 @@ impl TasksWindow {
                 }
             }
             Hit::ClaimEmailInvite => {
+                self.space_open = true;
                 if self.board.teams() && self.board.email_invites && self.team_request.is_none() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
@@ -6077,6 +6206,7 @@ impl TasksWindow {
                 }
             }
             Hit::RefreshInvites => {
+                self.space_open = true;
                 self.request_team("invites_list", serde_json::json!({}));
             }
             Hit::AcceptInvite(index) => {
@@ -6085,6 +6215,7 @@ impl TasksWindow {
                 }
             }
             Hit::NewWorkspace => {
+                self.space_open = true;
                 if self.creating_workspace.is_none() && self.board.teams() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
@@ -6096,6 +6227,9 @@ impl TasksWindow {
                 }
             }
             Hit::NewTeamList(anchor) => {
+                if let Some(list) = self.board.list(anchor) {
+                    self.folded.remove(&list.space);
+                }
                 if self.collapsed && !self.narrow() {
                     self.collapsed = false;
                 }
@@ -6105,6 +6239,7 @@ impl TasksWindow {
                 self.start_edit(Edit::NewTeamList(anchor), String::new());
             }
             Hit::NewList => {
+                self.lists_open = true;
                 if self.collapsed && !self.narrow() {
                     self.collapsed = false;
                 }
@@ -6706,6 +6841,10 @@ impl TasksWindow {
                 Some(
                     hit @ (Hit::Row(_)
                     | Hit::Nav(View::List(_))
+                    | Hit::SpaceHead
+                    | Hit::SpacesMenu
+                    | Hit::Workspace(_)
+                    | Hit::WorkspaceMenu(_)
                     | Hit::ListMenu(_)
                     | Hit::ColumnMenu(_)),
                 ) => {

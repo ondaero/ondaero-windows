@@ -2283,6 +2283,7 @@ impl App {
     /// The time now, and the tick for the next minute (the next second while the clock shows seconds: only then is
     /// the island drawn each second).
     fn tick_clock(&mut self) {
+        self.update_recovery();
         let hours = hours(&self.settings);
         self.island.voice.twelve = hours.twelve;
         let _ = self

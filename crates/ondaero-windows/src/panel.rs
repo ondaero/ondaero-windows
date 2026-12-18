@@ -1080,13 +1080,15 @@ fn an_unusable_hub_configuration_can_be_forgotten_and_a_pinned_one_cannot() {
 #[test]
 fn without_a_hub_the_page_leads_back_to_welcome() {
     let mut note = HubNote::default();
-    assert_eq!(keys_of(&devices_groups(&note)), [Key::ConnectHub]);
+    let expected = [Key::Do(Act::ShowQr), Key::ConnectHub];
+    assert_eq!(keys_of(&devices_groups(&note)), expected);
     // Welcome open (in its own screens): the page stays as it is, with no onboarding rows.
     note.flow.open();
-    assert_eq!(keys_of(&devices_groups(&note)), [Key::ConnectHub]);
+    assert_eq!(keys_of(&devices_groups(&note)), expected);
     note.hub = Some("Joined".into());
     note.flow.close();
     assert!(!keys_of(&devices_groups(&note)).contains(&Key::ConnectHub));
+    assert!(!keys_of(&devices_groups(&note)).contains(&Key::Do(Act::ShowQr)));
     assert!(Settings::parse(r#"{"onboarding_done": true}"#).onboarding_done);
     assert!(!Settings::default().onboarding_done);
 }
@@ -1378,6 +1380,14 @@ pub(crate) fn devices_groups(note: &HubNote) -> Vec<Group> {
         }
         if note.stale {
             rows.push(forget_row(note));
+        }
+        if !note.stale && crate::cloud::ready() {
+            rows.push(Row {
+                key: Key::Do(Act::ShowQr),
+                title: "Sign in with your phone",
+                subtitle: "Scan the QR code in Ondaero on your phone",
+                control: Control::Button("Show QR"),
+            });
         }
         rows.push(Row {
             key: Key::ConnectHub,
@@ -3554,7 +3564,10 @@ mod tests {
         assert_eq!(&COLOR_NAMES[1..COLOR_NAMES.len() - 1], colors);
         // The second entry is Claude's Sonnet. Auto can resolve to a different
         // provider after discovery has run in another test in this process.
-        let settings = Settings { voice_provider: "claude".into(), ..Settings::default() };
+        let settings = Settings {
+            voice_provider: "claude".into(),
+            ..Settings::default()
+        };
         assert_eq!(value(Key::VoiceModel, &settings, false), Value::Chosen(1));
         assert_eq!(
             value(Key::VoiceShortcut, &settings, false),

@@ -36,6 +36,7 @@ pub enum Step {
     /// device of the account is to allow this one, the number to compare).
     Email,
     EmailCode,
+    PhoneQr,
     /// Connected; asked once whether this computer's tasks move to the hub.
     Done,
 }
@@ -94,10 +95,13 @@ pub enum Act {
     Hub(usize),
     SetUp,
     WithDevice,
+    ShowQr,
+    AcceptQr,
     WithEmail,
     Invited,
     SignIn,
     SendEmail,
+    EnterEmailCode,
     SignInEmail,
     Move,
     Keep,
@@ -220,10 +224,41 @@ impl Entry {
     /// hub); anything else is typed in letter by letter.
     pub fn paste(self, text: &mut String, pasted: &str) -> Option<JoinLink> {
         if self == Self::Code
+            && let Some(query) = pasted.trim().strip_prefix("ondaero://join?")
+            && query.split('&').any(|p| p == "v=3")
+        {
+            let get = |k: &str| {
+                query
+                    .split('&')
+                    .find_map(|p| p.strip_prefix(k).map(unescaped))
+            };
+            if get("u=").as_deref() == Some(crate::cloud::endpoint().origin().as_str())
+                && let Some(code) = get("c=")
+                && plain_code(&code).len() == 12
+            {
+                *text = grouped(&plain_code(&code));
+            } else {
+                text.clear();
+            }
+            return None;
+        }
+        if self == Self::Code && plain_code(pasted).len() == 12 {
+            text.clear();
+        }
+        if self == Self::Code
             && let Some(link) = parse_link(pasted)
         {
             *text = grouped(&link.code);
             return Some(link);
+        }
+        // A complete code replaces a partial or rejected one, even when pasted with separators.
+        if matches!(self, Self::EmailCode | Self::AccountCode) {
+            let clean = plain_code(pasted);
+            if clean.len() == self.most()
+                && (self != Self::AccountCode || clean.bytes().all(|c| c.is_ascii_digit()))
+            {
+                text.clear();
+            }
         }
         for c in pasted.trim().chars() {
             self.type_char(text, c);
@@ -543,10 +578,15 @@ pub struct Flow {
     /// An Ondaero account's device no other device let in: from when a new code lets it in without them (ms since
     /// 1970), whether that time has come (the way to it shown), and whether the next sign-in asks for it.
     pub recover_after_ms: Option<i64>,
+    pub recover_at: Option<String>,
     pub recover_open: bool,
     pub recovering: bool,
     /// Which sign-in is going on: a thread still waiting for an earlier one says nothing once this changed.
     pub attempt: u32,
+    // Only public display state. The PC secret never leaves the login worker.
+    pub qr_generation: u64,
+    pub qr_rows: Vec<String>,
+    pub qr_account: Option<String>,
 }
 
 impl Flow {
@@ -572,6 +612,9 @@ impl Flow {
 
     /// Nothing said any more: no progress, no problem, no number to compare.
     fn quiet(&mut self) {
+        self.qr_generation = 0;
+        self.qr_rows.clear();
+        self.qr_account = None;
         self.status = None;
         self.error = None;
         self.error_at = None;
@@ -592,6 +635,11 @@ impl Flow {
     /// One step back (none while the hub is being asked); Welcome is the first.
     pub fn back(&mut self) {
         if self.busy {
+            return;
+        }
+        if self.step == Some(Step::Email) && self.recovering {
+            self.recovering = false;
+            self.quiet();
             return;
         }
         if let Some(step) = self.back.pop() {
@@ -618,6 +666,7 @@ impl Flow {
         self.hub = Some(FoundHub::cloud());
         self.recovering = false;
         self.recover_after_ms = None;
+        self.recover_at = None;
         self.recover_open = false;
         self.go(Step::Email);
     }
@@ -701,6 +750,22 @@ impl Flow {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cloud_device_link_only_accepts_our_origin() {
+        let mut code = String::new();
+        let url = escaped(&crate::cloud::endpoint().origin());
+        Entry::Code.paste(
+            &mut code,
+            &format!("ondaero://join?v=3&u={url}&c=ABCDEFGHJKLM"),
+        );
+        assert_eq!(plain_code(&code), "ABCDEFGHJKLM");
+        Entry::Code.paste(
+            &mut code,
+            "ondaero://join?v=3&u=https%3A%2F%2Fother.test&c=ABCDEFGHJKLM",
+        );
+        assert!(code.is_empty());
+    }
 
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

@@ -390,7 +390,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             }
             Act::Deny | Act::DeleteAccount => "isle-trash",
             Act::InvitePerson | Act::CreateInvite => "isle-invite",
-            Act::WithEmail | Act::SendEmail => "isle-mail",
+            Act::WithEmail | Act::SendEmail | Act::EnterEmailCode => "isle-mail",
             Act::SaveProfile => "isle-people",
             Act::UseLink
             | Act::SetUp
@@ -401,6 +401,8 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             | Act::Recover
             | Act::Back
             | Act::Cancel
+            | Act::ShowQr
+            | Act::AcceptQr
             | Act::Advanced => "isle-link",
         }),
         Key::Entry(Entry::Address) => symbolic("isle-wifi-symbolic"),
