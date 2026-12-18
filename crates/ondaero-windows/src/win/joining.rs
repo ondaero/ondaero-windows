@@ -567,8 +567,7 @@ pub fn cloud_sign_in(
 
 /// A fresh invite code (only an owner gets one) and how many seconds it holds; with the link a phone scans.
 pub fn invite(dir: &Path, role: &str) -> Option<(String, String, u64)> {
-    // A self-hosted hub's: its link names the pinned certificate. An account's devices sign in by e-mail.
-    let hub = Hub::load(dir).filter(|hub| hub.trusted() && !hub.cloud())?;
+    let hub = Hub::load(dir).filter(Hub::trusted)?;
     let token = secret::token(dir);
     let pin = hub.pin();
     let body = json!({"role": role});
@@ -588,16 +587,40 @@ pub fn invite(dir: &Path, role: &str) -> Option<(String, String, u64)> {
             return None;
         }
         let code = said["code"].as_str()?.to_owned();
-        let link = format!(
-            "ondaero://join?v=2&c={}&fp={}&a={}&p={}&n={}",
-            line::normal(&code),
-            hub.fingerprint,
-            crate::onboarding::escaped(host),
-            hub.port,
-            crate::onboarding::escaped(&hub.name)
-        );
+        let link = if hub.cloud() {
+            cloud_link(&said, &code, &hub.name)?
+        } else {
+            // A self-hosted hub's names the pinned certificate and where this computer reaches it.
+            format!(
+                "ondaero://join?v=2&c={}&fp={}&a={}&p={}&n={}",
+                line::normal(&code),
+                hub.fingerprint,
+                crate::onboarding::escaped(host),
+                hub.port,
+                crate::onboarding::escaped(&hub.name)
+            )
+        };
         Some((code, link, said["expires_in"].as_u64().unwrap_or(600)))
     })
+}
+
+/// An account's invite link (docs/protocol.md): `ondaero://join?v=3&u=<its https address>&c=<code>&n=<name>`, the
+/// hub's own `link` where it gives one, else made from its `url`; none without an address.
+fn cloud_link(said: &Value, code: &str, name: &str) -> Option<String> {
+    if let Some(link) = said["link"]
+        .as_str()
+        .filter(|link| link.starts_with("ondaero://join?v=3&"))
+    {
+        return Some(link.to_owned());
+    }
+    let url = said["url"].as_str().filter(|url| !url.is_empty())?;
+    let name = said["name"].as_str().unwrap_or(name);
+    Some(format!(
+        "ondaero://join?v=3&u={}&c={}&n={}",
+        crate::onboarding::escaped(url),
+        line::normal(code),
+        crate::onboarding::escaped(name)
+    ))
 }
 
 /// The device `id` taken off the hub (this computer's own id: it leaves); whether the hub said so.
@@ -760,5 +783,32 @@ mod endpoint_tests {
             std::io::ErrorKind::AlreadyExists
         );
         assert_eq!(std::fs::read(&file).unwrap(), original);
+    }
+
+    #[test]
+    fn an_account_s_invite_link_names_its_https_address() {
+        // The hub's own, as it gives it.
+        let given = "ondaero://join?v=3&u=https%3A%2F%2Fhub.example.test&c=ABCDEFGHJKLM&n=Ondaero";
+        let said = json!({"code": "ABCD-EFGH-JKLM", "expires_in": 600, "url": "https://hub.example.test",
+                          "name": "Ondaero", "link": given});
+        assert_eq!(
+            cloud_link(&said, "ABCD-EFGH-JKLM", "Ondaero").as_deref(),
+            Some(given)
+        );
+        // Made from its address where it gives none (or another kind).
+        let said = json!({"code": "ABCD-EFGH-JKLM", "url": "https://hub.example.test", "name": "My hub",
+                          "link": "ondaero://join?v=2&c=X"});
+        assert_eq!(
+            cloud_link(&said, "ABCD-EFGH-JKLM", "Ondaero").as_deref(),
+            Some("ondaero://join?v=3&u=https%3A%2F%2Fhub.example.test&c=ABCDEFGHJKLM&n=My%20hub")
+        );
+        assert_eq!(
+            cloud_link(
+                &json!({"code": "ABCD-EFGH-JKLM"}),
+                "ABCD-EFGH-JKLM",
+                "Ondaero"
+            ),
+            None
+        );
     }
 }

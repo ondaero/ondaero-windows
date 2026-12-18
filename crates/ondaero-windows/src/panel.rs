@@ -1217,11 +1217,12 @@ fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
     assert_eq!(groups[0].title, "Ondaero account");
     assert_eq!(groups[0].rows[0].title, "Signed in as anna@example.test");
     assert!(keys.contains(&Key::SignOut) && !keys.contains(&Key::LeaveHub));
-    // The name and the e-mail (the sign-in, with a code to a new one) change here; no people to invite.
+    // The name and the e-mail (the sign-in, with a code to a new one) change here.
     assert!(keys.contains(&Key::Entry(Entry::ProfileName)));
     assert!(keys.contains(&Key::Entry(Entry::ProfileEmail)));
     assert!(!keys.contains(&Key::Entry(Entry::NewEmailCode)));
-    assert!(!keys.contains(&Key::Invite) && !keys.contains(&Key::Do(Act::InvitePerson)));
+    // A code for a new device (the account's link); no people to invite: they sign up themselves.
+    assert!(keys.contains(&Key::Invite) && !keys.contains(&Key::Do(Act::InvitePerson)));
     assert!(crate::questions::question(Key::SignOut).is_some());
     // The other device of the account can be removed.
     assert!(keys.contains(&Key::HubDevice(1)));
@@ -1632,9 +1633,9 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
             }],
         });
     }
-    // A code for a new device: a self-hosted hub's. An account's devices sign in with its e-mail, and one of these
-    // allows them.
-    if owner && !note.cloud {
+    // A code for a new device. An account's devices may sign in with its e-mail as well; its link is the account's
+    // (`v=3`, joining.rs).
+    if owner {
         let mut rows = vec![Row {
             key: Key::Invite,
             title: "Add a device",
