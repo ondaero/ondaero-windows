@@ -4,7 +4,9 @@
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW,
+};
 use windows::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
@@ -63,14 +65,14 @@ const CHOICES: &[(u32, Choice)] = &[
 pub struct Tray {
     hwnd: HWND,
     icon: HICON,
-    /// The main display's scale (as a DPI) the icon was made for.
-    made_for: u32,
+    /// The main display's scale (as a DPI), and whether the taskbar was light, the icon was made for.
+    made_for: (u32, bool),
 }
 
 impl Tray {
     pub fn new(hwnd: HWND) -> Self {
-        let made_for = (taskbar_scale() * 96.0) as u32;
-        let icon = logo_icon(f64::from(made_for) / 96.0);
+        let made_for = ((taskbar_scale() * 96.0) as u32, taskbar_light());
+        let icon = mark_icon(f64::from(made_for.0) / 96.0, made_for.1);
         let tray = Self {
             hwnd,
             icon,
@@ -91,15 +93,16 @@ impl Tray {
         }
     }
 
-    /// The main display's scale changed: the icon at its new size.
+    /// The main display's scale changed, or the taskbar turned light or dark: the icon at its new size, in the
+    /// taskbar's own contrast.
     pub fn refresh(&mut self) {
-        let now = (taskbar_scale() * 96.0) as u32;
+        let now = ((taskbar_scale() * 96.0) as u32, taskbar_light());
         if now == self.made_for {
             return;
         }
         self.made_for = now;
         let old = self.icon;
-        self.icon = logo_icon(f64::from(now) / 96.0);
+        self.icon = mark_icon(f64::from(now.0) / 96.0, now.1);
         let mut data = self.data();
         data.uFlags = NIF_ICON;
         unsafe {
@@ -223,18 +226,37 @@ fn taskbar_scale() -> f64 {
     f64::from(dpi.max(96)) / 96.0
 }
 
-/// Isle's logo (isle.exe's own icon, resource 1 of build.rs) as big as the notification area's icons at `scale`:
-/// the picture made for that size, or the next larger one made smaller, never a small one stretched.
-fn logo_icon(scale: f64) -> HICON {
+/// Ondaero's mark as big as the notification area's icons at `scale`, white on a dark taskbar (resource 2 of
+/// build.rs) and dark on a light one (3): the picture made for that size, or the next larger one made smaller, never a
+/// small one stretched.
+fn mark_icon(scale: f64, light: bool) -> HICON {
     let side = (16.0 * scale).round().clamp(16.0, 64.0) as i32;
-    // MAKEINTRESOURCE(1): a number where a name goes, never read as a pointer.
-    let name = PCWSTR(std::ptr::without_provenance(1));
+    // MAKEINTRESOURCE(2 or 3): a number where a name goes, never read as a pointer.
+    let name = PCWSTR(std::ptr::without_provenance(if light { 3 } else { 2 }));
     unsafe {
         let instance = GetModuleHandleW(None).ok().map(Into::into);
         LoadIconWithScaleDown(instance, name, side, side)
             .or_else(|_| LoadIconW(instance, name))
             .unwrap_or_default()
     }
+}
+
+/// Whether the taskbar is light (Settings → Personalization → Colors: Windows mode); dark when Windows doesn't say.
+fn taskbar_light() -> bool {
+    let mut light = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let found = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut size),
+        )
+    };
+    found.is_ok() && light != 0
 }
 
 /// Whether Isle starts when you sign in to Windows: its entry in your own Run list, and not turned off in Windows'

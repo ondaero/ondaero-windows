@@ -16,21 +16,37 @@ const RT_MANIFEST: u16 = 24;
 const LANGUAGE: u16 = 0x0409;
 const CODE_PAGE: u16 = 1200;
 
+/// The icon groups, by their resource numbers: the program's own (1), and the notification area's mark, white for
+/// a dark taskbar (2) and dark for a light one (3) (tray.rs).
+const ICONS: [(u16, &str); 3] = [
+    (1, "ondaero.ico"),
+    (2, "tray-dark.ico"),
+    (3, "tray-light.ico"),
+];
+
 fn main() {
-    let ico =
-        Path::new(env("CARGO_MANIFEST_DIR").as_str()).join("../../packaging/windows/ondaero.ico");
+    let packaging = Path::new(env("CARGO_MANIFEST_DIR").as_str()).join("../../packaging/windows");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/package.rs");
     println!("cargo:rerun-if-env-changed=ISLE_PUBLISHER");
-    println!("cargo:rerun-if-changed={}", ico.display());
+    for (_, file) in ICONS {
+        println!("cargo:rerun-if-changed={}", packaging.join(file).display());
+    }
     // On Linux only the platform-free parts are built (and tested): nothing to add.
     if env("CARGO_CFG_TARGET_OS") != "windows" {
         return;
     }
     let version = env("CARGO_PKG_VERSION");
-    let icon = std::fs::read(&ico).unwrap_or_else(|e| panic!("{}: {e}", ico.display()));
+    let icons: Vec<(u16, Vec<u8>)> = ICONS
+        .iter()
+        .map(|(group, file)| {
+            let ico = packaging.join(file);
+            let bytes = std::fs::read(&ico).unwrap_or_else(|e| panic!("{}: {e}", ico.display()));
+            (*group, bytes)
+        })
+        .collect();
     let res = PathBuf::from(env("OUT_DIR")).join("isle.res");
-    std::fs::write(&res, resources(&icon, &version)).expect("isle.res written");
+    std::fs::write(&res, resources(&icons, &version)).expect("isle.res written");
     println!("cargo:rustc-link-arg-bins={}", res.display());
     // Microsoft's linker makes no manifest of its own: the one here is the only one.
     if env("CARGO_CFG_TARGET_ENV") == "msvc" {
@@ -42,16 +58,21 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
-/// The .res file: an empty first entry (as every .res starts), then each icon, the group naming them (1, the
-/// program's icon), the version and the manifest (1, the one Windows reads as it starts the program).
-fn resources(ico: &[u8], version: &str) -> Vec<u8> {
+/// The .res file: an empty first entry (as every .res starts), then each .ico's images and the group naming them
+/// (1, the program's icon, first), the version and the manifest (1, the one Windows reads as it starts the program).
+fn resources(icos: &[(u16, Vec<u8>)], version: &str) -> Vec<u8> {
     let mut res = Vec::new();
     entry(&mut res, 0, 0, 0, 0, &[]);
-    let (images, group) = icons(ico);
-    for (id, image) in images.iter().enumerate() {
-        entry(&mut res, RT_ICON, id as u16 + 1, 0x1010, LANGUAGE, image);
+    // The images are numbered across every group, 1 on.
+    let mut next = 1;
+    for (group_id, ico) in icos {
+        let (images, group) = icons(ico, next);
+        for image in &images {
+            entry(&mut res, RT_ICON, next, 0x1010, LANGUAGE, image);
+            next += 1;
+        }
+        entry(&mut res, RT_GROUP_ICON, *group_id, 0x1030, LANGUAGE, &group);
     }
-    entry(&mut res, RT_GROUP_ICON, 1, 0x1030, LANGUAGE, &group);
     entry(
         &mut res,
         RT_VERSION,
@@ -96,9 +117,9 @@ fn pad(bytes: &mut Vec<u8>) {
     }
 }
 
-/// An .ico's images, and the group that lists them by their resource numbers (1 on): GRPICONDIR's entries are the
-/// file's, with the image's number in place of its place in the file.
-fn icons(ico: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
+/// An .ico's images, and the group that lists them by their resource numbers (`first` on): GRPICONDIR's entries are
+/// the file's, with the image's number in place of its place in the file.
+fn icons(ico: &[u8], first: u16) -> (Vec<Vec<u8>>, Vec<u8>) {
     let u16_at = |at: usize| u16::from_le_bytes([ico[at], ico[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes([ico[at], ico[at + 1], ico[at + 2], ico[at + 3]]);
     assert!(
@@ -118,7 +139,7 @@ fn icons(ico: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
         images.push(ico[offset..offset + size].to_vec());
         // Width, height, colours, reserved, planes, bits per pixel and size, as in the file; then its number.
         group.extend(&ico[at..at + 12]);
-        group.extend((i as u16 + 1).to_le_bytes());
+        group.extend((first + i as u16).to_le_bytes());
     }
     (images, group)
 }
