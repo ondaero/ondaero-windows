@@ -130,6 +130,7 @@ enum Hit {
     Suggest,
     SuggestAdd(u32),
     Look(BoardLook),
+    MakeBoard,
     FilterButton,
     ClearDone,
     CalToday,
@@ -1049,19 +1050,18 @@ impl TasksWindow {
             .iter()
             .find(|(id, _)| *id == list)
             .map(|(_, look)| *look)
-            .unwrap_or_default()
+            .unwrap_or_else(|| {
+                if self.board.list(list).is_some_and(|l| !l.columns.is_empty()) {
+                    BoardLook::Columns
+                } else {
+                    BoardLook::Rows
+                }
+            })
     }
 
     fn board_shown(&self) -> Option<u32> {
         match self.view {
-            View::List(id)
-                if self
-                    .board
-                    .list(id)
-                    .is_some_and(|l| l.kind == Kind::Board && !l.columns.is_empty()) =>
-            {
-                Some(id)
-            }
+            View::List(id) if self.look(id) != BoardLook::Rows => Some(id),
             _ => None,
         }
     }
@@ -1987,14 +1987,28 @@ impl TasksWindow {
                 }
                 tool("Add", "isle-plus-symbolic", Hit::CalAdd, false);
             }
-            View::List(id) if self.board_shown() == Some(id) => {
+            View::List(id) => {
                 let look = self.look(id);
                 for (l, name, icon) in [
-                    (BoardLook::Columns, "Board", "isle-board"),
                     (BoardLook::Rows, "List", "isle-list"),
+                    (BoardLook::Columns, "Board", "isle-board"),
                     (BoardLook::Calendar, "Calendar", "isle-calendar"),
                 ] {
                     tool(name, icon, Hit::Look(l), look == l);
+                }
+                if look == BoardLook::Columns
+                    && self.board.columns_editable(id)
+                    && self
+                        .board
+                        .list(id)
+                        .is_some_and(|list| list.columns.is_empty())
+                {
+                    tool(
+                        "Set up columns",
+                        "isle-plus-symbolic",
+                        Hit::MakeBoard,
+                        false,
+                    );
                 }
                 let filter = filter_name(&self.filter);
                 tool(
@@ -2031,12 +2045,6 @@ impl TasksWindow {
                     self.filter != Filter::Everything,
                 );
                 tool("Clear completed", "", Hit::ClearDone, false);
-                // A board with no columns is a plain list, until it is given one.
-                if let View::List(id) = self.view
-                    && self.board.columns_editable(id)
-                {
-                    tool("Add column", "isle-plus-symbolic", Hit::AddColumn, false);
-                }
             }
         }
         top = ty + TOOLS * s + 6.0 * s;
@@ -2502,8 +2510,18 @@ impl TasksWindow {
         let gap = 16. * s;
         let mut line_top = top - self.scroll;
         let mut most: f64 = 0.;
-        let editable = self.board.columns_editable(id);
-        for (i, column) in list.columns.iter().enumerate() {
+        // A single display column keeps the list usable without writing to the hub.
+        let preview = [planner::Column {
+            hub: String::new(),
+            name: tr("Tasks"),
+        }];
+        let columns = if list.columns.is_empty() {
+            &preview[..]
+        } else {
+            &list.columns[..]
+        };
+        let editable = self.board.columns_editable(id) && !list.columns.is_empty();
+        for (i, column) in columns.iter().enumerate() {
             if i > 0 && i % across == 0 {
                 line_top += most + gap;
                 most = 0.;
@@ -6951,10 +6969,21 @@ impl TasksWindow {
                 }
             }
             Hit::SuggestAdd(id) => self.change_my_day(id, Some(true)),
+            Hit::MakeBoard => {
+                if let View::List(list) = self.view
+                    && self.board.list(list).is_some_and(|l| l.columns.is_empty())
+                    && self.board.columns_editable(list)
+                {
+                    for label in ["To do", "In progress", "Done"] {
+                        self.board.add_column(list, &tr(label));
+                    }
+                }
+            }
             Hit::Look(look) => {
-                if let Some(list) = self.board_shown() {
+                if let View::List(list) = self.view {
                     self.looks.retain(|(id, _)| *id != list);
                     self.looks.push((list, look));
+                    self.dragging = None;
                     self.scroll = 0.0;
                     if look == BoardLook::Calendar {
                         self.cal_start = self.period_start(today);
@@ -8235,6 +8264,20 @@ mod layout_tests {
         b.task_mut(first).unwrap().hub = "first".into();
         b.task_mut(second).unwrap().hub = "second".into();
         let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        let personal = w.board.lists.iter().find(|l| l.hub == "p").unwrap().id;
+        w.go(View::List(personal));
+        assert_eq!(w.look(personal), BoardLook::Rows);
+        w.activate(Hit::Look(BoardLook::Columns), true);
+        assert_eq!(w.board_shown(), Some(personal));
+        w.draw(&g, false)?;
+        assert!(w.board.list(personal).unwrap().columns.is_empty());
+        w.go(View::List(id));
+        assert_eq!(w.look(id), BoardLook::Rows);
+        w.go(View::List(personal));
+        assert_eq!(w.look(personal), BoardLook::Columns);
+        w.activate(Hit::Look(BoardLook::Rows), true);
+        assert!(w.board_shown().is_none());
+        w.go(View::MyDay);
         // A Windows emoji arrives as two WM_CHAR units. Replace only the selected character.
         w.start_edit(Edit::NewWorkspace, "AБC".into());
         w.caret.sync(&w.text, &format!("{:?}", w.edit));

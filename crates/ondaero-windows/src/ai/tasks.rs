@@ -1260,7 +1260,7 @@ fn change(
 /// A board's columns made `wanted`, in that order: those of the same name kept (their tasks with them), new ones
 /// added, the others deleted (their tasks to the first column).
 fn set_columns(board: &mut Board, list: u32, wanted: &[String]) -> Result<(), String> {
-    if !board.columns_editable(list) {
+    if !board.columns_editable(list) || board.list(list).is_none_or(|l| l.kind != Kind::Board) {
         return Err("only a shared board's owners and editors change its columns".into());
     }
     let mut wanted: Vec<String> = wanted

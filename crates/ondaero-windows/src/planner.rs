@@ -942,7 +942,11 @@ impl Board {
 
     /// Whether this person may add, rename and delete `list`'s columns: a board's, and they its owner or editor.
     pub fn columns_editable(&self, list: u32) -> bool {
-        self.list(list).is_some_and(|l| l.kind == Kind::Board) && self.writable(list)
+        self.writable(list)
+            && self.list(list).is_some_and(|l| {
+                l.kind == Kind::Board
+                    || (self.board_columns() && !l.hub.is_empty() && l.space != LOCAL_SPACE)
+            })
     }
 
     /// A column after the board's last; whether it was added.
@@ -3602,6 +3606,22 @@ mod tests {
             .iter()
             .map(|c| c.name.clone())
             .collect()
+    }
+
+    #[test]
+    fn personal_columns_are_sent_without_changing_workspace_kind() {
+        let mut board = Board::empty();
+        board.hub_welcome(&columns_welcome(), &clock());
+        let personal = board
+            .lists
+            .iter()
+            .find(|l| l.kind == Kind::Personal && !l.hub.is_empty())
+            .unwrap()
+            .id;
+        assert!(board.add_column(personal, "Plan"));
+        assert_eq!(board.list(personal).unwrap().kind, Kind::Personal);
+        assert!(!board.changes(10, &clock(), &mut fresh_ids()).is_empty());
+        assert!(board.changes(11, &clock(), &mut fresh_ids()).is_empty());
     }
 
     #[test]
