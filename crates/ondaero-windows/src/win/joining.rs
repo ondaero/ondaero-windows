@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::secret;
+use crate::cloud;
 use crate::line::{self, Hub, Pin};
 use crate::onboarding::FoundHub;
 
@@ -516,9 +517,53 @@ pub fn email_code(hub: &FoundHub, email: &str) -> Result<(), Problem> {
     Err(last)
 }
 
+/// An Ondaero account's code mailed to `email`, the cloud hub asked first what it is (whether new accounts are made).
+pub fn cloud_code(email: &str) -> Result<cloud::Info, cloud::Problem> {
+    let at = cloud::endpoint();
+    let info = cloud::info(&at)?;
+    cloud::ask_code(&at, email)?;
+    Ok(info)
+}
+
+/// This computer signs in to the Ondaero account of `email` with its e-mailed `code` (`recover`: without another
+/// device's yes). The first device of an account comes in at once; another waits for one of the account's devices,
+/// `pending` told the number they show, until it answers, the request runs out or `stop` says nobody waits. Kept
+/// as `keep` keeps a self-hosted hub's, its kind of TLS and the account with it; whether the account was made now.
+pub fn cloud_sign_in(
+    dir: &Path,
+    email: &str,
+    code: &str,
+    recover: bool,
+    pending: &dyn Fn(&cloud::Pending),
+    stop: &dyn Fn() -> bool,
+) -> Result<(Hub, bool), cloud::Problem> {
+    let _serial = JOINING.lock().map_err(|_| cloud::Problem::NotReached)?;
+    if installed_pairing_exists(dir) {
+        return Err(cloud::Problem::AlreadyPaired);
+    }
+    let at = cloud::endpoint();
+    let info = cloud::info(&at)?;
+    let approved = match cloud::sign_in(&at, &info.binding, email, code, &this_device(), recover)? {
+        cloud::SignedIn::Approved(approved) => approved,
+        cloud::SignedIn::Pending(asked) => {
+            pending(&asked);
+            cloud::wait(&at, &asked, Duration::from_secs(25), stop)?
+        }
+    };
+    let hub = at.hub(&approved.name, &approved.role, &email.trim().to_lowercase());
+    let device = Some(approved.device_id.as_str()).filter(|id| !id.is_empty());
+    keep_hub(dir, hub, &at.pin(), &approved.token, device)
+        .map(|hub| (hub, approved.created))
+        .map_err(|problem| match problem {
+            Problem::AlreadyPaired => cloud::Problem::AlreadyPaired,
+            _ => cloud::Problem::NotReached,
+        })
+}
+
 /// A fresh invite code (only an owner gets one) and how many seconds it holds; with the link a phone scans.
 pub fn invite(dir: &Path, role: &str) -> Option<(String, String, u64)> {
-    let hub = Hub::load(dir).filter(Hub::pinned)?;
+    // A self-hosted hub's: its link names the pinned certificate. An account's devices sign in by e-mail.
+    let hub = Hub::load(dir).filter(|hub| hub.trusted() && !hub.cloud())?;
     let token = secret::token(dir);
     let pin = hub.pin();
     let body = json!({"role": role});

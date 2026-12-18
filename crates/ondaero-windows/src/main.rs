@@ -29,6 +29,8 @@ mod clips;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod clock;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod cloud;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod desk;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod devices;
