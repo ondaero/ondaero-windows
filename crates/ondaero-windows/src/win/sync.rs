@@ -576,7 +576,7 @@ impl App {
             note.hub = hub.as_ref().map(|hub| hub.name.clone());
             note.stale = stale;
             note.role = hub.as_ref().map(|hub| hub.role.clone()).unwrap_or_default();
-            note.cloud = hub.as_ref().is_some_and(Hub::cloud);
+            note.cloud = hub.as_ref().is_some_and(Hub::cloud) || note.said_account;
             note.account = hub
                 .as_ref()
                 .map(|hub| hub.email.clone())

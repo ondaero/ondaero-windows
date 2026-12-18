@@ -959,6 +959,8 @@ pub struct HubNote {
     /// person picked for a device let in, no codes for devices (they sign in by e-mail).
     pub cloud: bool,
     pub account: String,
+    /// The hub's `welcome` said it is an account's (`team_capabilities.account`), whatever `hub.json` says.
+    pub said_account: bool,
 }
 
 impl HubNote {

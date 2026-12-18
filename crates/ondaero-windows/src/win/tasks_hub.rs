@@ -85,9 +85,14 @@ impl App {
             let ready = message["t"] == "welcome" && team.is_some_and(|team| team.invite_email);
             let admin =
                 message["t"] == "welcome" && team.is_some() && message["you"]["role"] == "owner";
+            let account = message["t"] == "welcome"
+                && crate::planner::TeamCapabilities::of(message).is_some_and(|team| team.account);
             if crate::panel::note_hub(|note| {
                 note.email_invites = ready;
                 note.mail_admin = admin;
+                // An account's hub by its own word, as well as by hub.json (sync_note).
+                note.said_account = account;
+                note.cloud |= account;
             }) {
                 self.draw_settings();
             }

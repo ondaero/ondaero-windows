@@ -429,6 +429,8 @@ pub struct TeamCapabilities {
     pub list_delete: bool,
     /// The hub keeps boards' columns (a list's `columns`, a task's `column_id`).
     pub board_columns: bool,
+    /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
+    pub account: bool,
 }
 
 impl TeamCapabilities {
@@ -443,6 +445,7 @@ impl TeamCapabilities {
             assistant_chat: on("assistant_chat"),
             list_delete: on("list_delete"),
             board_columns: on("board_columns"),
+            account: on("account"),
         })
     }
 }
@@ -3543,6 +3546,14 @@ mod tests {
         let welcome = columns_welcome();
         assert!(TeamCapabilities::of(&welcome).unwrap().board_columns);
         assert!(!TeamCapabilities::of(&team_welcome()).unwrap().board_columns);
+    }
+
+    #[test]
+    fn an_account_s_hub_says_so_in_its_welcome() {
+        let mut welcome = team_welcome();
+        assert!(!TeamCapabilities::of(&welcome).unwrap().account);
+        welcome["team_capabilities"]["account"] = json!(true);
+        assert!(TeamCapabilities::of(&welcome).unwrap().account);
     }
 
     // This computer's own tasks (onboarding-spec.md, C9)
