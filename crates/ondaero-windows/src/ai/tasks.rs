@@ -298,19 +298,73 @@ fn column_of(board: &Board, list: u32, value: &Value) -> Result<usize, String> {
         })
 }
 
+/// Whether `name` (as the user said it) is this person.
+fn is_me(name: &str) -> bool {
+    ["me", "я", "мне", "меня", "myself"].contains(&name.trim().to_lowercase().as_str())
+}
+
+/// Whether member `m` is who the user named `name`: the whole name, or how it starts.
+fn named(m: &crate::planner::Member, name: &str) -> bool {
+    same(&m.name, name)
+        || m.name
+            .to_lowercase()
+            .starts_with(&name.trim().to_lowercase())
+}
+
+/// Where a new task goes when no list is named: the first list of the space named (a team), else a list the
+/// people it is for all share with the user (a team's board before anything of the user's own), else the user's
+/// own first list.
+fn default_list(board: &Board, action: &Value) -> Result<u32, String> {
+    if let Some(space) = action.get("space").filter(|v| !v.is_null()) {
+        let space = space_of(board, space)?;
+        return board
+            .lists
+            .iter()
+            .filter(|l| l.space == space && board.writable(l.id))
+            .min_by_key(|l| (l.kind != Kind::Board, l.id))
+            .map(|l| l.id)
+            .ok_or_else(|| "you may not add tasks in that space".to_owned());
+    }
+    let others: Vec<String> = names(&action["assignees"])
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| !is_me(n))
+        .collect();
+    if others.is_empty() {
+        return board
+            .first_list()
+            .ok_or_else(|| "there is no list you may add to".to_owned());
+    }
+    let own = board.own_space();
+    board
+        .lists
+        .iter()
+        .filter(|l| board.writable(l.id))
+        .filter(|l| {
+            let may = board.assignable(l.id);
+            others.iter().all(|n| may.iter().any(|m| named(m, n)))
+        })
+        .min_by_key(|l| (Some(&l.space) == own.as_ref(), l.kind != Kind::Board, l.id))
+        .map(|l| l.id)
+        .ok_or_else(|| {
+            format!(
+                "no list you may write to is shared with {}: invite them into a space first (invite)",
+                others.join(", ")
+            )
+        })
+}
+
 /// People who may have a task of `list`, by their names ("me" is this person).
 fn people_of(board: &Board, list: u32, wanted: &[String]) -> Result<Vec<String>, String> {
     let may = board.assignable(list);
     let mut ids = Vec::new();
     for name in wanted {
-        let id = if ["me", "я", "мне", "myself"].contains(&name.to_lowercase().as_str()) {
+        let id = if is_me(name) {
             Some(board.me.0.clone()).filter(|id| may.iter().any(|m| m.person == *id))
         } else {
             let found: Vec<&str> = may
                 .iter()
-                .filter(|m| {
-                    same(&m.name, name) || m.name.to_lowercase().starts_with(&name.to_lowercase())
-                })
+                .filter(|m| named(m, name))
                 .map(|m| m.person.as_str())
                 .collect();
             match found.as_slice() {
@@ -394,9 +448,7 @@ pub fn act(
                 .ok_or("a task needs a title")?;
             let list = match action.get("list") {
                 Some(value) if !value.is_null() => list_of(board, value)?,
-                _ => board
-                    .first_list()
-                    .ok_or("there is no list you may add to")?,
+                _ => default_list(board, action)?,
             };
             if !board.writable(list) {
                 return Err("you may only read that list".into());
@@ -1092,5 +1144,43 @@ mod tests {
         assert!(!text.contains("Old"));
         assert!(ready(&board));
         assert!(!ready(&Board::empty()));
+    }
+
+    #[test]
+    fn a_task_for_someone_lands_where_they_see_it() {
+        let mut board = board();
+        // Bob is only in the team: no list named, it goes on the team's board, his, with its notes.
+        let said = act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Review the release", "assignees": ["Bob"],
+            "note": "Check the notes\nthen the installer"}),
+        );
+        assert_eq!(said, Ok("added as [T1]".into()));
+        let task = board.task(1).unwrap();
+        assert_eq!(
+            (task.list, task.assignees.as_slice()),
+            (102, ["bob".to_owned()].as_slice())
+        );
+        assert_eq!(task.note, "Check the notes\nthen the installer");
+        // For the team, by its name.
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Plan", "space": "ondaero"}),
+        )
+        .unwrap();
+        assert_eq!(board.task(2).unwrap().list, 102);
+        // For the user alone: their own list.
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Mine", "assignees": ["me"]}),
+        )
+        .unwrap();
+        assert_eq!(board.task(3).unwrap().list, 101);
+        // Someone sharing no list: told to invite them.
+        let said = act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "X", "assignees": ["Zed"]}),
+        );
+        assert!(said.is_err_and(|why| why.contains("invite")));
     }
 }

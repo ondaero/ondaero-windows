@@ -384,87 +384,102 @@ pub fn elapsed(seconds: f64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// The field a request is typed in: its words and where the caret is (a byte offset on a character's boundary).
+/// The field a request is typed in: its words, where the caret is and the other end of what is selected (byte
+/// offsets on characters' boundaries), as Windows' own fields edit them (`typing::Caret`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entry {
     pub text: String,
     pub caret: usize,
+    pub anchor: usize,
+    keys: crate::typing::Caret,
 }
+
+/// The most a request takes, in characters.
+const ENTRY_MOST: usize = 20_000;
 
 impl Entry {
     pub fn with(text: &str) -> Self {
         Self {
             text: text.to_owned(),
             caret: text.len(),
+            anchor: text.len(),
+            keys: crate::typing::Caret::default(),
         }
     }
 
-    /// Typed or pasted words at the caret (one line: line breaks become spaces).
+    /// The caret kept with the words, as this field last left them.
+    fn ready(&mut self) {
+        self.keys.sync(&self.text, "entry");
+        self.keys.caret = crate::edit::snap(&self.text, self.caret.min(self.text.len()));
+        self.keys.anchor = crate::edit::snap(&self.text, self.anchor.min(self.text.len()));
+    }
+
+    fn settle(&mut self) {
+        self.caret = self.keys.caret;
+        self.anchor = self.keys.anchor;
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.caret != self.anchor
+    }
+
+    /// A key for the field (Ctrl and Shift as held): `None` when it isn't the field's.
+    pub fn press(
+        &mut self,
+        key: crate::typing::Key,
+        control: bool,
+        shift: bool,
+    ) -> Option<crate::typing::Pressed> {
+        self.ready();
+        let mut text = std::mem::take(&mut self.text);
+        let pressed = self
+            .keys
+            .press(&mut text, key, control, shift, false, ENTRY_MOST);
+        self.text = text;
+        self.settle();
+        pressed
+    }
+
+    /// Typed or pasted words at the caret, in place of what is selected (one line: line breaks become spaces).
     pub fn insert(&mut self, words: &str) {
-        let words: String = words
-            .chars()
-            .map(|c| {
-                if c == '\r' || c == '\n' || c == '\t' {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .filter(|c| !c.is_control())
-            .collect();
-        self.text.insert_str(self.caret, &words);
-        self.caret += words.len();
+        self.ready();
+        let mut text = std::mem::take(&mut self.text);
+        let letter = words.chars().count() == 1;
+        self.keys
+            .insert(&mut text, words, false, ENTRY_MOST, letter);
+        self.text = text;
+        self.settle();
     }
 
-    fn before(&self) -> usize {
-        self.text[..self.caret]
-            .char_indices()
-            .next_back()
-            .map_or(0, |(at, _)| at)
+    #[cfg(test)]
+    fn key(&mut self, key: crate::typing::Key, control: bool) {
+        let _ = self.press(key, control, false);
     }
 
-    fn after(&self) -> usize {
-        self.text[self.caret..]
-            .chars()
-            .next()
-            .map_or(self.caret, |c| self.caret + c.len_utf8())
-    }
-
-    /// The character before the caret, or with `word` the word before it.
+    /// The character before the caret, or with `word` the word before it (what is selected, if anything is).
+    #[cfg(test)]
     pub fn backspace(&mut self, word: bool) {
-        let from = if word {
-            // After the space before the word: a space may be more than a byte (a no-break or ideographic one).
-            let head = self.text[..self.caret].trim_end();
-            head.char_indices()
-                .rev()
-                .find(|(_, c)| c.is_whitespace())
-                .map_or(0, |(at, c)| at + c.len_utf8())
-        } else {
-            self.before()
-        };
-        self.text.replace_range(from..self.caret, "");
-        self.caret = from;
+        self.key(crate::typing::Key::Back, word);
     }
 
+    #[cfg(test)]
     pub fn delete(&mut self) {
-        let to = self.after();
-        self.text.replace_range(self.caret..to, "");
+        self.key(crate::typing::Key::Delete, false);
     }
 
+    #[cfg(test)]
     pub fn left(&mut self) {
-        self.caret = self.before();
+        self.key(crate::typing::Key::Left, false);
     }
 
-    pub fn right(&mut self) {
-        self.caret = self.after();
-    }
-
+    #[cfg(test)]
     pub fn home(&mut self) {
-        self.caret = 0;
+        self.key(crate::typing::Key::Home, false);
     }
 
+    #[cfg(test)]
     pub fn end(&mut self) {
-        self.caret = self.text.len();
+        self.key(crate::typing::Key::End, false);
     }
 
     /// Its words, ready to send; `None` while blank.

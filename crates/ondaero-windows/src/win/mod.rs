@@ -986,11 +986,24 @@ impl App {
                 self.slide_to(point(lparam).0, false);
                 done
             }
+            WM_CAPTURECHANGED if self.island.voice.picking() => {
+                self.island.voice.release_words();
+                self.redraw();
+                done
+            }
             WM_CAPTURECHANGED if self.slide.is_some() => {
                 // Taken away mid-drag (the screen locked): the song stays where it was.
                 self.slide = None;
                 self.island.music.scrub = None;
                 self.redraw();
+                done
+            }
+            // Picking the assistant's words: the end of what is picked follows the pointer.
+            WM_MOUSEMOVE if self.island.voice.picking() => {
+                let (x, y) = point(lparam);
+                if self.island.voice.drag_words(f64::from(x), f64::from(y)) {
+                    self.redraw();
+                }
                 done
             }
             WM_MOUSEMOVE => {
@@ -1129,6 +1142,15 @@ impl App {
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = point(lparam);
+                // On the assistant's words (a message, the answer): picking them starts, held off the island too.
+                if self.island.state == State::Voice
+                    && self.island.voice.press_words(f64::from(x), f64::from(y))
+                {
+                    unsafe {
+                        SetCapture(self.island.hwnd);
+                    }
+                    self.redraw();
+                }
                 self.shelf_press(x, y);
                 // A click is a press and its release on the same target, as Windows' own buttons have it.
                 self.pressed = self.island.target_at(x, y);
@@ -1171,6 +1193,19 @@ impl App {
                 done
             }
             WM_LBUTTONUP => {
+                if self.island.voice.picking() {
+                    // Taken before the capture goes (its going would end the picking first).
+                    let picked = self.island.voice.release_words();
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    if picked {
+                        // The press was for the words, not for what is under them.
+                        self.pressed = None;
+                        self.redraw();
+                        return done;
+                    }
+                }
                 self.shelf_release();
                 let (x, y) = point(lparam);
                 let pressed = self.pressed.take();

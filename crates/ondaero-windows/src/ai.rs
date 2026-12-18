@@ -627,8 +627,10 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
          - add_task {{text}}: a to-do; done_task {{id}} ticks one off, remove_task {{id}} deletes it. When \
          what Ondaero knows has \"Ondaero's tasks\", these work on them, with [T<n>] ids, and so do the rest:\n\
          - add_task {{title, list, column, due: YYYY-MM-DD | today | tomorrow, time: HH:MM, assignees: [names], \
-         tags, note, important, my_day, subtasks: [titles]}}: all but title optional; without a list, the user's \
-         own first list; a board's column by its name\n\
+         tags, note, important, my_day, subtasks: [titles], space}}: all but title optional; note is the task's \
+         notes (several lines are fine). Without a list it goes to the space named (a team: its first board), else \
+         to a list shared with the people it is assigned to, so a task for someone (\"give Anna…\", \"for the \
+         team…\") lands where they see it; else the user's own first list. A board's column by its name\n\
          - update_task {{id, any of title, list, column, due (\"\" clears it), time, assignees, tags, note, \
          important, my_day, done, subtasks (added)}}; move_task {{id, list, column}} moves one; reopen_task {{id}}; \
          comment_task {{id, text}}\n\
