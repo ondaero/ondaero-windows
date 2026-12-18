@@ -5,12 +5,19 @@
 use serde_json::Value;
 
 use crate::calendar::Day;
-use crate::planner::{Board, Due, Kind, Subtask};
+use crate::planner::{At, Board, Due, Kind, Remind, Repeat, Subtask, Task};
 
 /// The actions on tasks the assistant may list. `add_task`, `done_task` and `remove_task` are the island's to-do
 /// list's while the planner has no list to write to.
-pub const KINDS: [&str; 12] = [
+pub const KINDS: [&str; 19] = [
+    "find_tasks",
+    "show_task",
+    "open_task",
+    "open_list",
     "add_task",
+    "duplicate_task",
+    "subtask",
+    "clear_done",
     "update_task",
     "move_task",
     "done_task",
@@ -23,6 +30,17 @@ pub const KINDS: [&str; 12] = [
     "add_space",
     "invite",
 ];
+
+/// The actions that take `ids` (several tasks at once) in place of one `id`.
+const MANY: [&str; 5] = [
+    "update_task",
+    "move_task",
+    "done_task",
+    "reopen_task",
+    "remove_task",
+];
+/// At most this many tasks `find_tasks` tells.
+const MAX_FOUND: usize = 60;
 
 /// At most this many open tasks are told; the rest are counted.
 const MAX_TASKS: usize = 200;
@@ -114,54 +132,7 @@ pub fn describe(board: &Board) -> String {
         text.push_str("Open tasks:\n");
     }
     for task in open.iter().take(MAX_TASKS) {
-        let mut line = format!("- [T{}] {}", task.id, title(&task.title));
-        if let Some(list) = board.list(task.list) {
-            line.push_str(&format!(" — [L{}] {}", list.id, title(&list.name)));
-            if let Some(column) = list.columns.get(task.column).or(list.columns.first()) {
-                line.push_str(&format!(" / {}", title(&column.name)));
-            }
-        }
-        if let Some(due) = task.due {
-            line.push_str(&format!("; due {}", due.day.key()));
-            if let Some(minute) = due.minute {
-                line.push_str(&format!(" {:02}:{:02}", minute / 60, minute % 60));
-            }
-        }
-        let people: Vec<String> = task
-            .assignees
-            .iter()
-            .map(|id| board.person_name(id))
-            .filter(|name| !name.is_empty())
-            .map(|name| title(&name))
-            .collect();
-        if !people.is_empty() {
-            line.push_str(&format!("; assigned to {}", people.join(", ")));
-        }
-        if !task.tags.is_empty() {
-            line.push_str(&format!(
-                "; tags {}",
-                task.tags
-                    .iter()
-                    .map(|t| title(t))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
-        if task.pinned {
-            line.push_str("; important");
-        }
-        if task.my_day {
-            line.push_str("; in My day");
-        }
-        let subtasks = task.subtasks.len();
-        if subtasks > 0 {
-            let done = task.subtasks.iter().filter(|s| s.done).count();
-            line.push_str(&format!("; subtasks {done}/{subtasks} done"));
-        }
-        if !task.note.trim().is_empty() {
-            line.push_str("; has a note");
-        }
-        text.push_str(&line);
+        text.push_str(&task_line(board, task));
         text.push('\n');
     }
     if open.len() > MAX_TASKS {
@@ -178,6 +149,87 @@ pub fn describe(board: &Board) -> String {
         text.push_str("Shared spaces and invitations need a hub that is connected now.\n");
     }
     text
+}
+
+/// A task on one line, as the AI is told it: where it is, when it is due, who has it and the rest.
+fn task_line(board: &Board, task: &crate::planner::Task) -> String {
+    let mut line = format!("- [T{}] {}", task.id, title(&task.title));
+    if let Some(list) = board.list(task.list) {
+        line.push_str(&format!(" — [L{}] {}", list.id, title(&list.name)));
+        if let Some(column) = list.columns.get(task.column).or(list.columns.first()) {
+            line.push_str(&format!(" / {}", title(&column.name)));
+        }
+    }
+    if let Some(due) = task.due {
+        line.push_str(&format!("; due {}", due.day.key()));
+        if let Some(minute) = due.minute {
+            line.push_str(&format!(" {:02}:{:02}", minute / 60, minute % 60));
+        }
+    }
+    let people: Vec<String> = task
+        .assignees
+        .iter()
+        .map(|id| board.person_name(id))
+        .filter(|name| !name.is_empty())
+        .map(|name| title(&name))
+        .collect();
+    if !people.is_empty() {
+        line.push_str(&format!("; assigned to {}", people.join(", ")));
+    }
+    if !task.tags.is_empty() {
+        line.push_str(&format!(
+            "; tags {}",
+            task.tags
+                .iter()
+                .map(|t| title(t))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if task.pinned {
+        line.push_str("; important");
+    }
+    if task.my_day {
+        line.push_str("; in My day");
+    }
+    let subtasks = task.subtasks.len();
+    if subtasks > 0 {
+        let done = task.subtasks.iter().filter(|s| s.done).count();
+        line.push_str(&format!("; subtasks {done}/{subtasks} done"));
+    }
+    if !task.note.trim().is_empty() {
+        line.push_str("; has a note");
+    }
+    if let Some(remind) = task.remind {
+        line.push_str(&format!("; reminder {}", at_text(remind.at)));
+        if remind.repeat != Repeat::Never {
+            line.push_str(&format!(" {}", repeat_text(remind.repeat)));
+        }
+    }
+    if task.done {
+        line.push_str("; done");
+    }
+    line
+}
+
+/// A moment as the AI reads and writes it: "YYYY-MM-DD HH:MM".
+fn at_text(at: At) -> String {
+    format!(
+        "{} {:02}:{:02}",
+        at.day.key(),
+        at.minute / 60,
+        at.minute % 60
+    )
+}
+
+fn repeat_text(repeat: Repeat) -> &'static str {
+    match repeat {
+        Repeat::Never => "never",
+        Repeat::Daily => "daily",
+        Repeat::Weekly => "weekly",
+        Repeat::Monthly => "monthly",
+        Repeat::Yearly => "yearly",
+    }
 }
 
 /// A name on one line, as the AI is told it (`ai::context`'s titles).
@@ -440,7 +492,366 @@ pub fn act(
     now_ms: i64,
     new_id: &mut dyn FnMut() -> String,
 ) -> Result<String, String> {
+    let kind = action["type"].as_str().unwrap_or_default();
+    // Several tasks at once: the same done to each, what worked told with what did not.
+    if let Some(ids) = action["ids"].as_array().filter(|_| MANY.contains(&kind)) {
+        let (mut said, mut failed) = (Vec::new(), Vec::new());
+        for id in ids.iter().take(MAX_TASKS) {
+            let mut one = action.clone();
+            if let Some(fields) = one.as_object_mut() {
+                fields.remove("ids");
+                fields.insert("id".into(), id.clone());
+            }
+            match act_one(board, &one, today, now_ms, new_id) {
+                Ok(done) => said.push(done),
+                Err(why) => failed.push(format!("{id}: {why}")),
+            }
+        }
+        return match (said.is_empty(), failed.is_empty()) {
+            (true, true) => Err("ids is empty".into()),
+            (true, false) => Err(failed.join("; ")),
+            (false, true) => Ok(said.join(", ")),
+            (false, false) => Ok(format!(
+                "{}; not done: {}",
+                said.join(", "),
+                failed.join("; ")
+            )),
+        };
+    }
+    act_one(board, action, today, now_ms, new_id)
+}
+
+/// A task by its `id` (or `task`) that may only be read.
+fn task_seen(board: &Board, action: &Value) -> Result<u32, String> {
+    number(&action["id"], 'T')
+        .or_else(|| number(&action["task"], 'T'))
+        .filter(|id| board.task(*id).is_some())
+        .ok_or_else(|| "id must be a [T<n>] from what Ondaero knows or find_tasks found".to_owned())
+}
+
+/// What `open_task` and `open_list` open in the Tasks window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Task(u32),
+    List(u32),
+}
+
+/// The task or list an `open_task` or `open_list` names.
+pub fn shown(board: &Board, action: &Value) -> Result<Shown, String> {
+    if action["type"] == "open_list" {
+        let value = action
+            .get("list")
+            .or(action.get("id"))
+            .unwrap_or(&Value::Null);
+        list_of(board, value).map(Shown::List)
+    } else {
+        task_seen(board, action).map(Shown::Task)
+    }
+}
+
+/// When a found task may be due.
+enum When {
+    Any,
+    Never,
+    Before(Day),
+    Between(Day, Day),
+}
+
+fn when_of(text: &str, today: Day) -> Result<When, String> {
+    let text = text.trim().to_lowercase();
+    let day = |t: &str| match t.trim() {
+        "today" | "сегодня" => Ok(today),
+        "tomorrow" | "завтра" => Ok(today.add(1)),
+        "yesterday" | "вчера" => Ok(today.add(-1)),
+        other => Day::parse(other).ok_or_else(|| format!("\"{other}\" is not a day: YYYY-MM-DD")),
+    };
+    Ok(match text.as_str() {
+        "" | "any" | "all" => When::Any,
+        "none" | "no" | "never" => When::Never,
+        "overdue" | "late" | "просрочено" => When::Before(today),
+        "week" | "next7" | "неделя" => When::Between(today, today.add(6)),
+        range if range.contains("..") => {
+            let (from, to) = range.split_once("..").unwrap_or_default();
+            When::Between(day(from)?, day(to)?)
+        }
+        one => {
+            let d = day(one)?;
+            When::Between(d, d)
+        }
+    })
+}
+
+/// The tasks `find_tasks` asks for: by words (in the title, note, tags and subtasks), list, space, person, tag,
+/// due date, done or not, importance and My day.
+fn find(board: &Board, action: &Value, today: Day) -> Result<String, String> {
+    let words = text_of(action, "query").to_lowercase();
+    let list = match action.get("list").filter(|v| !v.is_null()) {
+        Some(value) => Some(list_of(board, value)?),
+        None => None,
+    };
+    let space = match action.get("space").filter(|v| !v.is_null()) {
+        Some(value) => Some(space_of(board, value)?),
+        None => None,
+    };
+    let person = text_of(action, "person");
+    let person: Option<Option<String>> = if person.is_empty() {
+        None
+    } else if ["nobody", "none", "unassigned", "никто", "никому"]
+        .contains(&person.to_lowercase().as_str())
+    {
+        Some(None)
+    } else if is_me(&person) {
+        Some(Some(board.me.0.clone()))
+    } else {
+        let mut ids: Vec<&str> = board
+            .members
+            .iter()
+            .filter(|m| named(m, &person))
+            .map(|m| m.person.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        match ids.as_slice() {
+            [one] => Some(Some((*one).to_owned())),
+            [] => return Err(format!("nobody named \"{person}\" shares a space with you")),
+            _ => {
+                return Err(format!(
+                    "several people could be \"{person}\": give the whole name"
+                ));
+            }
+        }
+    };
+    let tag = text_of(action, "tag")
+        .trim_start_matches('#')
+        .to_lowercase();
+    let done = match &action["done"] {
+        Value::Bool(done) => Some(*done),
+        Value::String(any) if ["any", "all"].contains(&any.as_str()) => None,
+        _ => Some(false),
+    };
+    let when = when_of(action["due"].as_str().unwrap_or_default(), today)?;
+    let important = action["important"].as_bool();
+    let my_day = action["my_day"].as_bool();
+    let mut found: Vec<&Task> = board
+        .tasks
+        .iter()
+        .filter(|t| done.is_none_or(|done| t.done == done))
+        .filter(|t| list.is_none_or(|l| t.list == l))
+        .filter(|t| {
+            space
+                .as_ref()
+                .is_none_or(|s| board.list(t.list).is_some_and(|l| l.space == *s))
+        })
+        .filter(|t| match &person {
+            None => true,
+            Some(None) => t.assignees.is_empty(),
+            Some(Some(id)) => t.assignees.contains(id),
+        })
+        .filter(|t| tag.is_empty() || t.tags.iter().any(|x| x.to_lowercase() == tag))
+        .filter(|t| important.is_none_or(|i| t.pinned == i))
+        .filter(|t| my_day.is_none_or(|m| t.my_day == m))
+        .filter(|t| match when {
+            When::Any => true,
+            When::Never => t.due.is_none(),
+            When::Before(day) => t.due.is_some_and(|d| d.day < day),
+            When::Between(from, to) => t.due.is_some_and(|d| d.day >= from && d.day <= to),
+        })
+        .filter(|t| {
+            words.is_empty()
+                || t.title.to_lowercase().contains(&words)
+                || t.note.to_lowercase().contains(&words)
+                || t.tags.iter().any(|x| x.to_lowercase().contains(&words))
+                || t.subtasks
+                    .iter()
+                    .any(|x| x.title.to_lowercase().contains(&words))
+        })
+        .collect();
+    if found.is_empty() {
+        return Ok("no task matches".into());
+    }
+    found.sort_by_key(|t| (t.due.is_none(), t.due, t.id));
+    let mut text = format!("{} found:\n", found.len());
+    for task in found.iter().take(MAX_FOUND) {
+        text.push_str(&task_line(board, task));
+        text.push('\n');
+    }
+    if found.len() > MAX_FOUND {
+        text.push_str(&format!(
+            "…and {} more: ask more narrowly\n",
+            found.len() - MAX_FOUND
+        ));
+    }
+    Ok(text)
+}
+
+/// All of one task, as `show_task` tells it: its line, the whole note, each subtask, the comments and files.
+fn show(board: &Board, id: u32) -> String {
+    let Some(task) = board.task(id) else {
+        return "no such task".into();
+    };
+    let mut text = task_line(board, task);
+    text.push('\n');
+    if !board.task_writable(id) {
+        text.push_str("You may only read it.\n");
+    }
+    if !task.note.trim().is_empty() {
+        let note: String = task.note.chars().take(4000).collect();
+        text.push_str(&format!("Note:\n{note}\n"));
+    }
+    if !task.subtasks.is_empty() {
+        text.push_str("Subtasks:\n");
+        for (n, sub) in task.subtasks.iter().enumerate() {
+            let mark = if sub.done { "x" } else { " " };
+            text.push_str(&format!("{}. [{mark}] {}\n", n + 1, title(&sub.title)));
+        }
+    }
+    if let Some(comments) = board.comments.get(&id).filter(|c| !c.is_empty()) {
+        text.push_str(&format!("Comments ({}):\n", comments.len()));
+        for comment in comments.iter().rev().take(20).rev() {
+            text.push_str(&format!(
+                "- {}: {}\n",
+                title(&comment.by_name),
+                title(&comment.text)
+            ));
+        }
+    }
+    if !task.attachments.is_empty() {
+        let files: Vec<String> = task.attachments.iter().map(|a| title(&a.name)).collect();
+        text.push_str(&format!("Files: {}\n", files.join(", ")));
+    }
+    text
+}
+
+/// One subtask of `task` by its number (1 the first) or its title.
+fn subtask_of(task: &Task, value: &Value) -> Result<usize, String> {
+    if let Some(n) = value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|t| t.trim().parse().ok()))
+    {
+        return usize::try_from(n)
+            .ok()
+            .filter(|n| (1..=task.subtasks.len()).contains(n))
+            .map(|n| n - 1)
+            .ok_or_else(|| format!("the task has {} subtasks", task.subtasks.len()));
+    }
+    let wanted = value.as_str().unwrap_or_default().trim().to_lowercase();
+    let found: Vec<usize> = task
+        .subtasks
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.title.to_lowercase().contains(&wanted) && !wanted.is_empty())
+        .map(|(n, _)| n)
+        .collect();
+    match found.as_slice() {
+        [one] => Ok(*one),
+        [] => Err("no such subtask: give its number from show_task".into()),
+        _ => Err("several subtasks match: give its number from show_task".into()),
+    }
+}
+
+fn act_one(
+    board: &mut Board,
+    action: &Value,
+    today: Day,
+    now_ms: i64,
+    new_id: &mut dyn FnMut() -> String,
+) -> Result<String, String> {
     match action["type"].as_str().unwrap_or_default() {
+        "find_tasks" => find(board, action, today),
+        "show_task" => Ok(show(board, task_seen(board, action)?)),
+        // The island opens the window (`shown`); here only whether there is such a task or list.
+        "open_task" | "open_list" => shown(board, action).map(|_| "opened in Tasks".to_owned()),
+        "duplicate_task" => {
+            let from = task_seen(board, action)?;
+            let task = board.task(from).ok_or("no such task")?.clone();
+            let list = match action.get("list").filter(|v| !v.is_null()) {
+                Some(value) => list_of(board, value)?,
+                None => task.list,
+            };
+            if !board.writable(list) {
+                return Err("you may only read that list".into());
+            }
+            let name = Some(text_of(action, "title"))
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| task.title.clone());
+            let column = if list == task.list { task.column } else { 0 };
+            let id = board
+                .add(&name, list, column, task.due, false)
+                .ok_or("the copy could not be added")?;
+            // Its people only where they may have it.
+            let may = board.assignable(list);
+            let people: Vec<String> = task
+                .assignees
+                .iter()
+                .filter(|p| may.iter().any(|m| m.person == **p))
+                .cloned()
+                .collect();
+            let copy = board.task_mut(id).ok_or("no such task")?;
+            copy.note = task.note;
+            copy.tags = task.tags;
+            copy.pinned = task.pinned;
+            copy.remind = task.remind;
+            copy.assignees = people;
+            copy.subtasks = task
+                .subtasks
+                .iter()
+                .map(|s| Subtask {
+                    id: new_id(),
+                    title: s.title.clone(),
+                    done: false,
+                })
+                .collect();
+            Ok(format!("copied as [T{id}]"))
+        }
+        "subtask" => {
+            let id = task_of(board, action)?;
+            let task = board.task_mut(id).ok_or("no such task")?;
+            let which = action
+                .get("subtask")
+                .or(action.get("number"))
+                .unwrap_or(&Value::Null);
+            if which.is_null() {
+                return Err("subtask must be its number from show_task, or its title".into());
+            }
+            let n = subtask_of(task, which)?;
+            if action["remove"] == true {
+                let gone = task.subtasks.remove(n);
+                return Ok(format!(
+                    "subtask \"{}\" of [T{id}] deleted",
+                    title(&gone.title)
+                ));
+            }
+            let renamed = text_of(action, "title");
+            if !renamed.is_empty() {
+                task.subtasks[n].title = renamed.chars().take(200).collect();
+            }
+            if let Some(done) = action["done"].as_bool() {
+                task.subtasks[n].done = done;
+            }
+            let sub = &task.subtasks[n];
+            Ok(format!(
+                "subtask {} of [T{id}]: \"{}\"{}",
+                n + 1,
+                title(&sub.title),
+                if sub.done { ", done" } else { ", open" }
+            ))
+        }
+        "clear_done" => {
+            let list = list_of(board, action.get("list").unwrap_or(&Value::Null))?;
+            if !board.writable(list) {
+                return Err("you may only read that list".into());
+            }
+            let done: Vec<u32> = board
+                .tasks
+                .iter()
+                .filter(|t| t.list == list && t.done)
+                .map(|t| t.id)
+                .collect();
+            for id in &done {
+                board.delete(*id);
+            }
+            Ok(format!("{} done tasks deleted", done.len()))
+        }
         "add_task" => {
             let title = [text_of(action, "title"), text_of(action, "text")]
                 .into_iter()
@@ -640,6 +1051,69 @@ fn task_of(board: &Board, action: &Value) -> Result<u32, String> {
     Ok(id)
 }
 
+/// A reminder from `remind` ("YYYY-MM-DD HH:MM", "today 18:00", "tomorrow 9:00"; "" or null clears it) and
+/// `repeat` (never, daily, weekly, monthly, yearly); `None` when not given.
+fn remind_of(
+    action: &Value,
+    today: Day,
+    had: Option<Remind>,
+) -> Result<Option<Option<Remind>>, String> {
+    let repeat = match action["repeat"].as_str().map(|r| r.trim().to_lowercase()) {
+        None => None,
+        Some(r) => Some(match r.as_str() {
+            "" | "never" | "none" | "no" => Repeat::Never,
+            "daily" | "day" | "every day" => Repeat::Daily,
+            "weekly" | "week" | "every week" => Repeat::Weekly,
+            "monthly" | "month" | "every month" => Repeat::Monthly,
+            "yearly" | "year" | "every year" => Repeat::Yearly,
+            other => {
+                return Err(format!(
+                    "repeat \"{other}\": never, daily, weekly, monthly or yearly"
+                ));
+            }
+        }),
+    };
+    let at = match action.get("remind") {
+        None => None,
+        Some(Value::Null) => return Ok(Some(None)),
+        Some(Value::String(text)) if text.trim().is_empty() => return Ok(Some(None)),
+        Some(Value::String(text)) => {
+            let text = text.trim().to_lowercase();
+            let (day, time) = text.split_once(' ').unwrap_or((text.as_str(), "09:00"));
+            let day = match day {
+                "today" | "сегодня" => today,
+                "tomorrow" | "завтра" => today.add(1),
+                other => Day::parse(other).ok_or("remind must be YYYY-MM-DD HH:MM")?,
+            };
+            let (h, m) = time
+                .trim()
+                .split_once(':')
+                .ok_or("remind must be YYYY-MM-DD HH:MM")?;
+            let (h, m): (u32, u32) = (
+                h.parse().map_err(|_| "remind must be YYYY-MM-DD HH:MM")?,
+                m.parse().map_err(|_| "remind must be YYYY-MM-DD HH:MM")?,
+            );
+            if h > 23 || m > 59 {
+                return Err("remind must be YYYY-MM-DD HH:MM".into());
+            }
+            Some(At::new(day, h, m))
+        }
+        Some(_) => return Err("remind must be YYYY-MM-DD HH:MM".into()),
+    };
+    Ok(match (at, repeat) {
+        (Some(at), repeat) => Some(Some(Remind {
+            at,
+            repeat: repeat.or(had.map(|r| r.repeat)).unwrap_or_default(),
+        })),
+        // A repeat alone: the reminder there is repeats so.
+        (None, Some(repeat)) => {
+            let had = had.ok_or("a repeat needs a reminder: give remind too")?;
+            Some(Some(Remind { repeat, ..had }))
+        }
+        (None, None) => None,
+    })
+}
+
 /// A task's fields as `action` gives them: its list and column, title, note, due date, people, tags, My day,
 /// importance and new subtasks. `new`: the task was just added (its list, column and date are set).
 fn change(
@@ -683,6 +1157,37 @@ fn change(
         let people = people_of(board, list, &wanted)?;
         board.task_mut(id).ok_or("no such task")?.assignees = people;
     }
+    // People added to those it has, or taken off it.
+    if let Some(wanted) = names(&action["assign"]) {
+        let people = people_of(board, list, &wanted)?;
+        let task = board.task_mut(id).ok_or("no such task")?;
+        for person in people {
+            if !task.assignees.contains(&person) {
+                task.assignees.push(person);
+            }
+        }
+    }
+    if let Some(wanted) = names(&action["unassign"]) {
+        let gone: Vec<String> = board
+            .members
+            .iter()
+            .filter(|m| {
+                wanted
+                    .iter()
+                    .any(|n| (is_me(n) && m.person == board.me.0) || named(m, n))
+            })
+            .map(|m| m.person.clone())
+            .collect();
+        board
+            .task_mut(id)
+            .ok_or("no such task")?
+            .assignees
+            .retain(|p| !gone.contains(p));
+    }
+    let had = board.task(id).ok_or("no such task")?.remind;
+    if let Some(remind) = remind_of(action, today, had)? {
+        board.task_mut(id).ok_or("no such task")?.remind = remind;
+    }
     if let Some(my_day) = action["my_day"].as_bool()
         && !new
     {
@@ -694,6 +1199,28 @@ fn change(
     let task = board.task_mut(id).ok_or("no such task")?;
     if let Some(note) = action["note"].as_str() {
         task.note = note.chars().take(MAX_NOTE).collect();
+    }
+    // Words added under the note there is.
+    let more = text_of(action, "note_append");
+    if !more.is_empty() {
+        let note = if task.note.trim().is_empty() {
+            more
+        } else {
+            format!("{}\n{more}", task.note.trim_end())
+        };
+        task.note = note.chars().take(MAX_NOTE).collect();
+    }
+    if let Some(gone) = names(&action["remove_tags"]) {
+        task.tags
+            .retain(|t| !gone.iter().any(|g| same(g.trim_start_matches('#'), t)));
+    }
+    if let Some(more) = names(&action["add_tags"]) {
+        for tag in more {
+            let tag: String = tag.trim_start_matches('#').chars().take(32).collect();
+            if !tag.is_empty() && !task.tags.iter().any(|t| same(t, &tag)) && task.tags.len() < 20 {
+                task.tags.push(tag);
+            }
+        }
     }
     if let Some(tags) = names(&action["tags"]) {
         let mut kept: Vec<String> = Vec::new();
@@ -1182,5 +1709,197 @@ mod tests {
             json!({"type": "add_task", "title": "X", "assignees": ["Zed"]}),
         );
         assert!(said.is_err_and(|why| why.contains("invite")));
+    }
+
+    #[test]
+    fn tasks_are_found_by_person_date_words_and_done() {
+        let mut board = board();
+        for action in [
+            json!({"type": "add_task", "title": "Ship it", "list": "L102", "assignees": ["Bob"], "due": "today"}),
+            json!({"type": "add_task", "title": "Old bug", "list": "L102", "due": "2026-12-01", "note": "the login page"}),
+            json!({"type": "add_task", "title": "Mine", "tags": ["home"]}),
+        ] {
+            act_on(&mut board, action).unwrap();
+        }
+        act_on(&mut board, json!({"type": "done_task", "id": "T3"})).unwrap();
+        let found = |board: &Board, q: Value| act_on(&mut board.clone(), q).unwrap();
+        let bob = found(&board, json!({"type": "find_tasks", "person": "bob"}));
+        assert!(bob.starts_with("1 found") && bob.contains("[T1]"), "{bob}");
+        let late = found(&board, json!({"type": "find_tasks", "due": "overdue"}));
+        assert!(late.contains("[T2]") && !late.contains("[T1]"), "{late}");
+        assert!(found(&board, json!({"type": "find_tasks", "query": "login"})).contains("[T2]"));
+        // Done ones only when asked for.
+        assert_eq!(
+            found(&board, json!({"type": "find_tasks", "tag": "home"})),
+            "no task matches"
+        );
+        let done = found(&board, json!({"type": "find_tasks", "done": true}));
+        assert!(done.contains("[T3]") && done.contains("; done"), "{done}");
+        assert!(
+            found(
+                &board,
+                json!({"type": "find_tasks", "person": "nobody", "done": "any"})
+            )
+            .contains("[T3]")
+        );
+        assert!(act_on(&mut board, json!({"type": "find_tasks", "person": "Zed"})).is_err());
+    }
+
+    #[test]
+    fn one_task_is_told_whole_and_its_subtasks_change_one_by_one() {
+        let mut board = board();
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Release", "list": "L102", "note": "Line one\nLine two",
+            "subtasks": ["Build", "Sign", "Upload"], "remind": "2026-12-19 10:30", "repeat": "weekly"}),
+        )
+        .unwrap();
+        let task = board.task(1).unwrap();
+        assert_eq!(
+            task.remind,
+            Some(Remind {
+                at: At::new(
+                    Day {
+                        year: 2026,
+                        month: 12,
+                        day: 19
+                    },
+                    10,
+                    30
+                ),
+                repeat: Repeat::Weekly
+            })
+        );
+        act_on(
+            &mut board,
+            json!({"type": "subtask", "id": 1, "subtask": 2, "done": true}),
+        )
+        .unwrap();
+        act_on(
+            &mut board,
+            json!({"type": "subtask", "id": 1, "subtask": "upload", "title": "Publish"}),
+        )
+        .unwrap();
+        act_on(
+            &mut board,
+            json!({"type": "subtask", "id": 1, "subtask": "build", "remove": true}),
+        )
+        .unwrap();
+        let shown = act_on(&mut board, json!({"type": "show_task", "id": "T1"})).unwrap();
+        assert!(shown.contains("Line one\nLine two"), "{shown}");
+        assert!(
+            shown.contains("1. [x] Sign") && shown.contains("2. [ ] Publish"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("reminder 2026-12-19 10:30 weekly"),
+            "{shown}"
+        );
+        assert!(
+            act_on(
+                &mut board,
+                json!({"type": "subtask", "id": 1, "subtask": 9})
+            )
+            .is_err()
+        );
+        // The repeat alone changes the reminder there is; "" clears it.
+        act_on(
+            &mut board,
+            json!({"type": "update_task", "id": 1, "repeat": "daily"}),
+        )
+        .unwrap();
+        assert_eq!(
+            board.task(1).unwrap().remind.map(|r| r.repeat),
+            Some(Repeat::Daily)
+        );
+        act_on(
+            &mut board,
+            json!({"type": "update_task", "id": 1, "remind": ""}),
+        )
+        .unwrap();
+        assert_eq!(board.task(1).unwrap().remind, None);
+        assert!(
+            act_on(
+                &mut board,
+                json!({"type": "update_task", "id": 1, "repeat": "weekly"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn people_tags_and_notes_are_added_to_and_taken_from() {
+        let mut board = board();
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Docs", "list": "L102", "tags": ["a", "b"], "note": "First"}),
+        )
+        .unwrap();
+        act_on(
+            &mut board,
+            json!({"type": "update_task", "id": 1, "assign": ["Bob", "me"], "add_tags": ["#c", "A"],
+            "remove_tags": ["b"], "note_append": "Second"}),
+        )
+        .unwrap();
+        let task = board.task(1).unwrap();
+        assert_eq!(task.assignees, ["bob", "ana"]);
+        assert_eq!(task.tags, ["a", "c"]);
+        assert_eq!(task.note, "First\nSecond");
+        act_on(
+            &mut board,
+            json!({"type": "update_task", "id": 1, "unassign": ["bob"]}),
+        )
+        .unwrap();
+        assert_eq!(board.task(1).unwrap().assignees, ["ana"]);
+    }
+
+    #[test]
+    fn several_tasks_at_once_a_copy_and_done_ones_cleared() {
+        let mut board = board();
+        for title in ["One", "Two", "Three"] {
+            act_on(
+                &mut board,
+                json!({"type": "add_task", "title": title, "list": "L102", "subtasks": ["x"]}),
+            )
+            .unwrap();
+        }
+        let said = act_on(
+            &mut board,
+            json!({"type": "done_task", "ids": ["T1", 2, "T99"]}),
+        )
+        .unwrap();
+        assert!(
+            said.contains("[T1] done") && said.contains("[T2] done") && said.contains("not done"),
+            "{said}"
+        );
+        act_on(
+            &mut board,
+            json!({"type": "subtask", "id": 3, "subtask": 1, "done": true}),
+        )
+        .unwrap();
+        let copied = act_on(
+            &mut board,
+            json!({"type": "duplicate_task", "id": 3, "list": "L101"}),
+        )
+        .unwrap();
+        assert_eq!(copied, "copied as [T4]");
+        let copy = board.task(4).unwrap();
+        assert_eq!(
+            (copy.list, copy.title.as_str(), copy.subtasks[0].done),
+            (101, "Three", false)
+        );
+        assert_eq!(
+            act_on(&mut board, json!({"type": "clear_done", "list": "Dev"})),
+            Ok("2 done tasks deleted".into())
+        );
+        assert!(board.task(1).is_none() && board.task(3).is_some());
+        assert_eq!(
+            shown(&board, &json!({"type": "open_list", "list": "Dev"})),
+            Ok(Shown::List(102))
+        );
+        assert_eq!(
+            shown(&board, &json!({"type": "open_task", "id": "T3"})),
+            Ok(Shown::Task(3))
+        );
     }
 }

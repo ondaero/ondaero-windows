@@ -379,6 +379,21 @@ impl App {
                 let mut new_id = super::super::tasks_hub::new_id;
                 let outcome =
                     crate::ai::tasks::act(self.planner_mut(), action, today, now_ms(), &mut new_id);
+                // A task or a list to show: Ondaero's window opens on it.
+                if outcome.is_ok()
+                    && matches!(kind, "open_task" | "open_list")
+                    && let Some(shown) = self
+                        .planner_now()
+                        .and_then(|board| crate::ai::tasks::shown(board, action).ok())
+                {
+                    self.open_tasks();
+                    if let Some(window) = &mut self.tasks_window {
+                        match shown {
+                            crate::ai::tasks::Shown::Task(id) => window.show_task_id(id),
+                            crate::ai::tasks::Shown::List(id) => window.show_list(id),
+                        }
+                    }
+                }
                 self.tasks_tell();
                 self.draw_tasks();
                 match outcome {

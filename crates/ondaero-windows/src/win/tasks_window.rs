@@ -921,6 +921,15 @@ impl TasksWindow {
         }
     }
 
+    /// A list shown, as when picked in the menu.
+    pub fn show_list(&mut self, id: u32) {
+        if self.board.list(id).is_some() {
+            self.close_over(false);
+            self.close_side(false);
+            self.go(View::List(id));
+        }
+    }
+
     pub fn board(&self) -> &Board {
         &self.board
     }
@@ -6688,7 +6697,7 @@ impl TasksWindow {
     /// How many characters the field being typed in takes.
     fn most(&self) -> usize {
         match self.edit {
-            Some(Edit::Note) => 4000,
+            Some(Edit::Note) => 60_000,
             Some(Edit::Comment) => 1000,
             Some(Edit::InviteEmail(_)) => 254,
             _ => 200,
