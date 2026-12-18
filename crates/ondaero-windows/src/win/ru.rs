@@ -297,6 +297,15 @@ const LINES: &[(&str, &str)] = &[
         "Личный план на день пока недоступен для этого пространства",
     ),
     ("Shared spaces", "Общие пространства"),
+    ("Workspace unavailable", "Пространство недоступно"),
+    (
+        "Members have access to every list and board in this workspace.",
+        "Участники получат доступ ко всем спискам и доскам этого пространства.",
+    ),
+    (
+        "No contacts from other spaces. Email invitations are disabled on this hub.",
+        "В других пространствах пока нет контактов. Приглашения по почте на этом хабе отключены.",
+    ),
     ("Members", "Участники"),
     ("Owner", "Владелец"),
     ("Can edit", "Редактор"),
@@ -484,6 +493,30 @@ const LINES: &[(&str, &str)] = &[
         "This computer already has a hub configuration; it was not changed",
         "На этом компьютере уже настроен хаб. Настройки не изменены.",
     ),
+    ("Manage workspace", "Управление пространством"),
+    ("Delete workspace", "Удалить пространство"),
+    (
+        "Everyone loses the lists, tasks, comments and files. This cannot be undone.",
+        "У всех участников исчезнут списки, задачи, комментарии и файлы. Отменить нельзя.",
+    ),
+    (
+        "Type the exact workspace name to delete it",
+        "Введите точное название пространства",
+    ),
+    ("Workspace deleted", "Пространство удалено"),
+    ("Workspace renamed", "Пространство переименовано"),
+    (
+        "Deletion failed. Check the workspace and try again.",
+        "Удаление не выполнено. Проверьте пространство и повторите.",
+    ),
+    (
+        "The workspace name does not match",
+        "Название пространства не совпадает",
+    ),
+    ("Try again later", "Повторите позже"),
+    ("Lists", "Списки"),
+    ("Workspace name", "Название пространства"),
+    ("List name", "Название списка"),
     ("New workspace", "Новое пространство"),
     (
         "Workspace name, then Enter",
@@ -492,6 +525,22 @@ const LINES: &[(&str, &str)] = &[
     ("Creating workspace…", "Создание пространства…"),
     ("Workspace created", "Пространство создано"),
     ("Workspace invitations", "Приглашения в пространства"),
+    (
+        "Only this board. Use an existing account on this hub.",
+        "Только эта доска. Укажите аккаунт на этом хабе.",
+    ),
+    (
+        "Update the hub to invite people to this board.",
+        "Обновите хаб, чтобы приглашать на эту доску.",
+    ),
+    (
+        "If the account exists, the invitation appears in the app.",
+        "Если аккаунт существует, приглашение появится в приложении.",
+    ),
+    ("Accept board invitation", "Принять приглашение на доску"),
+    ("No pending invitations.", "Нет новых приглашений."),
+    ("Incoming invitations", "Входящие приглашения"),
+    ("Board invitation accepted.", "Доступ к доске открыт."),
     ("Accept invitation", "Принять приглашение"),
     ("Connect to your hub first", "Сначала подключитесь к хабу"),
     (

@@ -34,7 +34,7 @@ use super::graphics::Graphics;
 use super::icons::Icons;
 use super::nav;
 use super::paint::{self, Format, Text, color};
-use super::settings_window::{Palette, accent, high_contrast, palette, ring};
+use super::settings_window::{Palette, high_contrast, ring};
 use crate::calendar::{self, Day};
 use crate::planner::{
     self, Ask, At, Board, BoardLook, Due, Filter, Kind, Lang, REPEATS, Remind, Repeat, Subtask,
@@ -44,36 +44,6 @@ use crate::planner::{
 /// The window as it first opens, and no smaller (pixels at 96 DPI).
 pub const SIZE: (f64, f64) = (1180.0, 760.0);
 pub const LEAST: (f64, f64) = (520.0, 460.0);
-
-// Ondaero Web surfaces, kept local to Tasks. System high contrast takes priority.
-fn task_colors(dark: bool) -> Palette {
-    let mut ui = palette(dark, accent());
-    if high_contrast() {
-        return ui;
-    }
-    let ink = |hex: u32| {
-        color(
-            ((hex >> 16) & 255) as f64 / 255.,
-            ((hex >> 8) & 255) as f64 / 255.,
-            (hex & 255) as f64 / 255.,
-            1.,
-        )
-    };
-    let pair = |night, day| ink(if dark { night } else { day });
-    ui.background = pair(0x101116, 0xf7f8fa);
-    ui.card = pair(0x17181e, 0xffffff);
-    ui.control = pair(0x20212a, 0xf0f2f8);
-    ui.text = pair(0xf5f5f7, 0x1b1b1b);
-    ui.secondary = pair(0xa1a3b1, 0x616161);
-    ui.accent = pair(0x8993ff, 0x505aca);
-    ui.on_accent = pair(0x101116, 0xffffff);
-    ui.stroke = pair(0x30313a, 0xdfe1ea);
-    ui.separator = ui.stroke;
-    ui.nav_on = pair(0x25283e, 0xe2e6fa);
-    ui.nav_hover = pair(0x1d1e27, 0xe9ebf4);
-    ui.card_hover = pair(0x262832, 0xeef1fb);
-    ui
-}
 
 const PANEL: f64 = 380.0;
 /// The middle never narrower than this beside the open task (else the task comes over it); the menu's measures
@@ -107,9 +77,17 @@ enum Hit {
     ListsHead,
     SpaceHead,
     Workspace(usize),
+    ManageSpace(usize),
+    EmptyList(usize),
+    PreviewSpace,
+    Symbol(usize),
     People(usize),
     AddPeople(u32),
-    InviteRole,
+    TeamClose,
+    TeamPage(usize),
+    TeamTab(bool),
+    BoardTeam(u32),
+    InviteRole(bool),
     PickPerson(usize),
     SendInvite,
     ConnectHub,
@@ -271,6 +249,9 @@ struct Picker {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Dialog {
+    ManageSpace,
+    DeleteSpace,
+    EmptyList,
     /// A list and its tasks, for everyone in its space: the one delete that asks first (it can't be undone).
     DeleteList(u32),
     CreateView,
@@ -284,6 +265,7 @@ enum Dialog {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Over {
+    Team(u32),
     HubChat,
     Pop,
     Picker,
@@ -326,8 +308,11 @@ pub struct TasksWindow {
     space_open: bool,
     folded: std::collections::HashSet<String>,
     people: Option<String>,
+    board_only: bool,
     inviting: Option<String>,
     recipient: Option<String>,
+    team_page: usize,
+    team_adding: bool,
     read_only: bool,
     pub wants_devices: bool,
     side: Side,
@@ -343,6 +328,9 @@ pub struct TasksWindow {
     edit: Option<Edit>,
     /// The workspace being created, by its request's id, and since when.
     creating_workspace: Option<(String, Instant)>,
+    high_surrogate: Option<u16>,
+    deleting_column: Option<String>,
+    managed_space: serde_json::Value,
     team_request: Option<(String, &'static str, Instant)>,
     team_invites: Vec<(String, String)>,
     text: String,
@@ -435,6 +423,8 @@ fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
     x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
 }
 
+const SYMBOLS: [&str; 8] = ["🚀 ", "📌 ", "🎨 ", "💻 ", "📦 ", "💡 ", "🔥 ", "✅ "];
+
 fn tr(words: &str) -> String {
     super::ru::tr(words).into_owned()
 }
@@ -446,6 +436,13 @@ const TEAM_WAIT: Duration = Duration::from_secs(45);
 pub const TEAM_TIMER: usize = 98;
 /// When the newest delete can no longer be undone (its delete then goes to the hub).
 pub const UNDO_TIMER: usize = 97;
+
+fn team_pages(count: usize, space: f64, requested: usize) -> (usize, usize, usize) {
+    let reserve = if count as f64 * 42. > space { 36. } else { 0. };
+    let per = (((space - reserve) / 42.).floor() as usize).max(1);
+    let pages = count.div_ceil(per).max(1);
+    (requested.min(pages - 1), pages, per)
+}
 
 fn candidates<'a>(board: &'a Board, space: &str) -> Vec<&'a planner::Member> {
     let mut seen = std::collections::HashSet::from([board.me.0.as_str()]);
@@ -459,7 +456,9 @@ fn candidates<'a>(board: &'a Board, space: &str) -> Vec<&'a planner::Member> {
     board
         .members
         .iter()
-        .filter(|m| !m.person.is_empty() && seen.insert(m.person.as_str()))
+        .filter(|m| {
+            !m.space.starts_with("board:") && !m.person.is_empty() && seen.insert(m.person.as_str())
+        })
         .collect()
 }
 
@@ -536,7 +535,7 @@ fn invite_email_form_rejects_names_ids_and_malformed_addresses() {
 
 fn mail_pending_label(op: &str) -> Option<&'static str> {
     match op {
-        "invite_create" => Some("Sending invitation…"),
+        "board_invite_create" | "invite_create" => Some("Sending invitation…"),
         "invite_email" => Some("Waiting for the hub to queue the invitation…"),
         "invite_email_claim" => Some("Checking the invitation code…"),
         _ => None,
@@ -608,8 +607,11 @@ impl TasksWindow {
             space_open: true,
             folded: Default::default(),
             people: None,
+            board_only: false,
             inviting: None,
             recipient: None,
+            team_page: 0,
+            team_adding: false,
             read_only: false,
             wants_devices: false,
             side: Side::Nothing,
@@ -623,6 +625,9 @@ impl TasksWindow {
             dialog_pick: 0,
             edit: None,
             creating_workspace: None,
+            high_surrogate: None,
+            deleting_column: None,
+            managed_space: serde_json::Value::Null,
             team_request: None,
             team_invites: Vec::new(),
             text: String::new(),
@@ -965,7 +970,7 @@ impl TasksWindow {
     pub fn draw(&self, graphics: &Graphics, twelve: bool) -> Result<()> {
         let s = self.scale();
         let dark = self.theme_dark.unwrap_or_else(|| self.dark());
-        let ui = task_colors(dark);
+        let ui = nav::window_colors(dark);
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         let fonts = Fonts {
             nav: nav::Fonts::new(graphics, s)?,
@@ -1022,6 +1027,7 @@ impl TasksWindow {
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
                 match over {
+                    Over::Team(anchor) => self.draw_team(&p, anchor),
                     Over::Pop => self.draw_pop(&p),
                     Over::Picker => self.draw_picker(&p),
                     Over::Dialog => self.draw_dialog(&p),
@@ -1069,14 +1075,6 @@ impl TasksWindow {
             pressed: self.pressed == Some(hit),
             focus: p.focus == Some(hit),
         };
-        let rail = if high_contrast() {
-            ui.background
-        } else if ui.background.r < 0.5 {
-            color(0.043, 0.047, 0.063, 1.0)
-        } else {
-            color(0.937, 0.941, 0.961, 1.0)
-        };
-        p.fill([0., 0., w, h], 0., rail);
         ink.rail(w, h, false);
         // The collapse button, and whose tasks these are, as the hub knows them.
         ink.header(
@@ -1121,7 +1119,11 @@ impl TasksWindow {
             let actions = !mini && !self.list_actions(list.id).is_empty();
             let r = item(
                 column,
-                list.icon,
+                if list.kind == Kind::Board {
+                    "isle-board"
+                } else {
+                    list.icon
+                },
                 &list.name,
                 hit,
                 self.view == View::List(list.id),
@@ -1147,6 +1149,12 @@ impl TasksWindow {
         let field = |column: &mut nav::Column, edit: Edit, hint: &str| {
             let r = column.item();
             p.field(r, &self.text, hint, true);
+            if matches!(
+                edit,
+                Edit::NewList | Edit::NewWorkspace | Edit::NewTeamList(_) | Edit::RenameList(_)
+            ) {
+                p.symbols(column.item());
+            }
             if let Some((failed, words)) = self.error
                 && failed == edit
             {
@@ -1222,7 +1230,7 @@ impl TasksWindow {
         }
         for (view, icon, name) in [
             (View::MyDay, "isle-sun-symbolic", "My day"),
-            (View::Next7, "isle-clock-symbolic", "Next 7 days"),
+            (View::Next7, "isle-week", "Next 7 days"),
             (View::All, "isle-tasks", "All tasks"),
             (View::Calendar, "isle-calendar", "Calendar"),
         ] {
@@ -1299,7 +1307,7 @@ impl TasksWindow {
             if self.board.only_local() {
                 item(
                     &mut column,
-                    "isle-nav-devices",
+                    "isle-devices",
                     "Connect a hub",
                     Hit::ConnectHub,
                     false,
@@ -1341,8 +1349,8 @@ impl TasksWindow {
             if self.board.teams() {
                 item(
                     &mut column,
-                    "isle-bell",
-                    "Workspace invitations",
+                    "isle-mail",
+                    "Incoming invitations",
                     Hit::RefreshInvites,
                     false,
                     0,
@@ -1393,13 +1401,28 @@ impl TasksWindow {
                 let members = self.board.members.iter().filter(|m| m.space == space.id);
                 item(
                     &mut column,
-                    "isle-apps",
+                    "isle-people",
                     "Members",
                     Hit::People(idx),
                     people,
                     0,
                     Some(members.clone().count()),
                 );
+                if space.role == "owner"
+                    && !space.id.starts_with("board:")
+                    && self.board.teams()
+                    && self.board.team.is_some_and(|v| v.space_manage)
+                {
+                    item(
+                        &mut column,
+                        "isle-settings",
+                        "Manage workspace",
+                        Hit::ManageSpace(idx),
+                        false,
+                        0,
+                        None,
+                    );
+                }
                 if people && !mini {
                     for m in members {
                         note(
@@ -1429,8 +1452,24 @@ impl TasksWindow {
                     .lists
                     .iter()
                     .find(|l| l.space == space.id && l.kind == Kind::Board);
+                if anchor.is_none()
+                    && self.board.teams()
+                    && !space.id.starts_with("board:")
+                    && matches!(space.role.as_str(), "owner" | "editor")
+                {
+                    item(
+                        &mut column,
+                        "isle-plus-symbolic",
+                        "New list",
+                        Hit::EmptyList(idx),
+                        false,
+                        0,
+                        None,
+                    );
+                }
                 if let Some(anchor) = anchor
                     && self.board.teams()
+                    && !anchor.space.starts_with("board:")
                     && self.board.writable(anchor.id)
                 {
                     let edit = Edit::NewTeamList(anchor.id);
@@ -1452,85 +1491,22 @@ impl TasksWindow {
                     && self.board.teams()
                     && let Some(anchor) = anchor
                 {
-                    let active = self.inviting.as_ref() == Some(&space.id);
                     item(
                         &mut column,
-                        "isle-plus-symbolic",
+                        "isle-invite",
                         "Add people",
                         Hit::AddPeople(anchor.id),
-                        active,
+                        false,
                         0,
                         None,
                     );
-                    if active && !mini && pending_mail.is_none() {
-                        let known = candidates(&self.board, &space.id);
-                        if self.board.email_invites || !known.is_empty() {
-                            item(
-                                &mut column,
-                                "isle-link",
-                                if self.read_only {
-                                    "Access · View only"
-                                } else {
-                                    "Access · Can edit"
-                                },
-                                Hit::InviteRole,
-                                false,
-                                1,
-                                None,
-                            );
-                        }
-                        if self.board.email_invites {
-                            let edit = Edit::InviteEmail(anchor.id);
-                            if self.edit == Some(edit) {
-                                field(&mut column, edit, "Email address, then Enter");
-                            } else {
-                                item(
-                                    &mut column,
-                                    "isle-plus-symbolic",
-                                    "Invite by email",
-                                    Hit::InviteEmail(anchor.id),
-                                    false,
-                                    1,
-                                    None,
-                                );
-                            }
-                        } else {
-                            note(&mut column, "Email invites are not available on this hub");
-                        }
-                        if !known.is_empty() {
-                            note(&mut column, "From other spaces");
-                            for (i, m) in known.iter().enumerate() {
-                                let chosen = self.recipient.as_ref() == Some(&m.person);
-                                item(
-                                    &mut column,
-                                    "isle-apps",
-                                    &m.name,
-                                    Hit::PickPerson(i),
-                                    chosen,
-                                    1,
-                                    None,
-                                );
-                                if chosen {
-                                    item(
-                                        &mut column,
-                                        "isle-check-symbolic",
-                                        "Send invitation",
-                                        Hit::SendInvite,
-                                        false,
-                                        1,
-                                        None,
-                                    );
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
         if self.board.hub_chat() {
             item(
                 &mut column,
-                "isle-bell",
+                "isle-chat",
                 "Hub chat",
                 Hit::HubChat,
                 false,
@@ -1647,6 +1623,11 @@ impl TasksWindow {
             p.pill_button(r, icon, label, hit, on);
             tx += width + 8.0 * s;
         };
+        if let View::List(id) = self.view
+            && self.board.list(id).is_some_and(|l| l.kind == Kind::Board)
+        {
+            tool("Members", "isle-people", Hit::BoardTeam(id), false);
+        }
         match self.view {
             View::MyDay => tool(
                 "Suggestions",
@@ -1666,8 +1647,8 @@ impl TasksWindow {
             View::List(id) if self.board_shown() == Some(id) => {
                 let look = self.look(id);
                 for (l, name, icon) in [
-                    (BoardLook::Columns, "Board", "isle-apps"),
-                    (BoardLook::Rows, "List", "isle-tasks"),
+                    (BoardLook::Columns, "Board", "isle-board"),
+                    (BoardLook::Rows, "List", "isle-list"),
                     (BoardLook::Calendar, "Calendar", "isle-calendar"),
                 ] {
                     tool(name, icon, Hit::Look(l), look == l);
@@ -1675,7 +1656,7 @@ impl TasksWindow {
                 let filter = filter_name(&self.filter);
                 tool(
                     &filter,
-                    "isle-search",
+                    "isle-filter",
                     Hit::FilterButton,
                     self.filter != Filter::Everything,
                 );
@@ -1689,7 +1670,11 @@ impl TasksWindow {
                     ] {
                         tool(
                             label,
-                            "",
+                            if pc {
+                                "isle-laptop-symbolic"
+                            } else {
+                                "isle-smartphone-symbolic"
+                            },
                             Hit::DeviceFilter(pc),
                             self.filter == Filter::Tag(tag.into()),
                         );
@@ -1698,7 +1683,7 @@ impl TasksWindow {
                 let filter = filter_name(&self.filter);
                 tool(
                     &filter,
-                    "isle-search",
+                    "isle-filter",
                     Hit::FilterButton,
                     self.filter != Filter::Everything,
                 );
@@ -2168,7 +2153,12 @@ impl TasksWindow {
                 .filter(|t| t.column == i && planner::passes(&self.filter, t, today))
                 .collect();
             cards.sort_by_key(|t| t.done);
-            let height = 44. * s + cards.len() as f64 * (card_h + 8. * s) + 48. * s;
+            let header = if self.edit == Some(Edit::RenameColumn(i)) {
+                80. * s
+            } else {
+                44. * s
+            };
+            let height = header + cards.len() as f64 * (card_h + 8. * s) + 48. * s;
             let col = [cx, top, column_width, height];
             let dropping = self.dragging.is_some() && inside(col, self.pointer.0, self.pointer.1);
             p.fill(col, 16. * s, if dropping { ui.nav_on } else { ui.card });
@@ -2235,7 +2225,10 @@ impl TasksWindow {
                     p.ring_if(menu, m, 4.0 * s);
                 }
             }
-            let mut y = top + 44.0 * s;
+            if self.edit == Some(Edit::RenameColumn(i)) {
+                p.symbols([cx + 6. * s, top + 42. * s, column_width - 12. * s, 34. * s]);
+            }
+            let mut y = top + header;
             for task in cards {
                 let r = [cx + 12.0 * s, y, column_width - 24.0 * s, card_h];
                 let hit = Hit::Row(task.id);
@@ -2336,6 +2329,8 @@ impl TasksWindow {
         let add = [x, after, width, 42. * s];
         if self.edit == Some(Edit::Column) {
             p.field(add, &self.text, "Column name, then Enter", true);
+            p.symbols([x, after + 46. * s, width.min(360. * s), 34. * s]);
+            return after + self.scroll - top + 88. * s;
         } else {
             if p.lit(Hit::AddColumn) {
                 p.fill(add, RADIUS * s, ui.nav_hover);
@@ -3714,6 +3709,269 @@ impl TasksWindow {
         r
     }
 
+    fn draw_team(&self, p: &Painter, anchor: u32) {
+        let s = p.s;
+        let ui = p.ui;
+        let r = self.modal(p, 490. * s, 538. * s, false);
+        let x = r[0] + 20. * s;
+        let w = r[2] - 40. * s;
+        let mut y = r[1] + 16. * s;
+        let bottom = r[1] + r[3] - 16. * s;
+        p.button_icon(
+            [x + w - 32. * s, y, 32. * s, 32. * s],
+            "isle-close-symbolic",
+            Hit::TeamClose,
+        );
+        let Some(space) = self
+            .inviting
+            .as_deref()
+            .filter(|id| self.board.list(anchor).is_some_and(|l| l.space == *id))
+        else {
+            p.text(
+                "Workspace unavailable",
+                &p.f.body,
+                x,
+                y,
+                ui.secondary,
+                w - 40. * s,
+            );
+            return;
+        };
+        p.icon("isle-people", x, y + 5. * s, 22. * s, ui.accent);
+        let workspace_name = self.board.space_name(space);
+        p.text_mid(
+            if self.board_only {
+                &self.board.list(anchor).unwrap().name
+            } else {
+                &workspace_name
+            },
+            &p.f.head,
+            x + 32. * s,
+            [x, y, w, 32. * s],
+            ui.text,
+            w - 72. * s,
+        );
+        y += 38. * s;
+        y += p.wrapped(
+            if !self.board_only {
+                "Members have access to every list and board in this workspace."
+            } else if self.board_capable() {
+                "Only this board. Use an existing account on this hub."
+            } else {
+                "Update the hub to invite people to this board."
+            },
+            &p.f.small,
+            x,
+            y,
+            w,
+            ui.secondary,
+        ) + 14. * s;
+        let owner = self.board.role(space) == "owner" && self.board.teams();
+        let owner = owner && (!self.board_only || self.board_capable());
+        let adding = owner && self.team_adding;
+        let half = (w - 8. * s) / 2.;
+        let members = self.board.people_of(anchor);
+        let count = format!("{} · {}", tr("Members"), members.len());
+        p.pill_button(
+            [x, y, if owner { half } else { w }, 34. * s],
+            "isle-people",
+            &count,
+            Hit::TeamTab(false),
+            !adding,
+        );
+        if owner {
+            p.pill_button(
+                [x + half + 8. * s, y, half, 34. * s],
+                "isle-invite",
+                "Add people",
+                Hit::TeamTab(true),
+                adding,
+            );
+        }
+        y += 46. * s;
+        let mut end = bottom;
+        let contacts = candidates(&self.board, space);
+        if adding {
+            if self.team_request.is_some() {
+                p.wrapped("Waiting for the hub…", &p.f.body, x, y, w, ui.secondary);
+                return;
+            }
+            if !self.can_address() && contacts.is_empty() {
+                y += p.wrapped(
+                    "No contacts from other spaces. Email invitations are disabled on this hub.",
+                    &p.f.body,
+                    x,
+                    y,
+                    w,
+                    ui.secondary,
+                ) + 16. * s;
+                p.pill_button(
+                    [x, y, w, 36. * s],
+                    "isle-devices",
+                    "Devices",
+                    Hit::ConnectHub,
+                    false,
+                );
+                return;
+            }
+            for (i, label) in ["Can edit", "View only"].iter().enumerate() {
+                p.pill_button(
+                    [x + i as f64 * (half + 8. * s), y, half, 32. * s],
+                    "",
+                    label,
+                    Hit::InviteRole(i == 1),
+                    self.read_only == (i == 1),
+                );
+            }
+            y += 44. * s;
+            if self.can_address() {
+                let active = self.edit == Some(Edit::InviteEmail(anchor));
+                let field = [x, y, w, 38. * s];
+                p.field(
+                    field,
+                    if active { &self.text } else { "" },
+                    "Email address, then Enter",
+                    active,
+                );
+                p.hit(field, Hit::InviteEmail(anchor));
+                p.ring_if(Hit::InviteEmail(anchor), field, 8. * s);
+                y += 46. * s;
+                if let Some((Edit::InviteEmail(_), err)) = self.error {
+                    y += p.wrapped(err, &p.f.small, x, y, w, ui.accent_error()) + 4. * s;
+                }
+            }
+            if let Some(recipient) = self
+                .recipient
+                .as_ref()
+                .and_then(|id| {
+                    contacts
+                        .iter()
+                        .find(|m| &m.person == id)
+                        .map(|m| m.name.as_str())
+                })
+                .or_else(|| {
+                    self.edit
+                        .filter(|e| *e == Edit::InviteEmail(anchor) && !self.text.trim().is_empty())
+                        .map(|_| self.text.trim())
+                })
+            {
+                end -= 68. * s;
+                p.text(recipient, &p.f.small, x, end + 4. * s, ui.secondary, w);
+                p.pill_button(
+                    [x, end + 30. * s, w, 38. * s],
+                    "isle-send-symbolic",
+                    "Send invitation",
+                    Hit::SendInvite,
+                    true,
+                );
+            }
+            if contacts.is_empty()
+                || (self.edit == Some(Edit::InviteEmail(anchor)) && !self.text.is_empty())
+            {
+                return;
+            }
+            if end - y < 102. * s {
+                // Keep contact paging above the confirmation button on a short window.
+                let count = contacts.len();
+                let index = self.team_page.min(count - 1);
+                let contact = contacts[index];
+                let line = [x + 38. * s, y, w - 76. * s, 36. * s];
+                if index > 0 {
+                    p.button_icon(
+                        [x, y, 34. * s, 36. * s],
+                        "isle-chevron-left-symbolic",
+                        Hit::TeamPage(index - 1),
+                    );
+                }
+                if index + 1 < count {
+                    p.button_icon(
+                        [x + w - 34. * s, y, 34. * s, 36. * s],
+                        "isle-chevron-right-symbolic",
+                        Hit::TeamPage(index + 1),
+                    );
+                }
+                p.pill_button(
+                    line,
+                    "isle-people",
+                    &contact.name,
+                    Hit::PickPerson(index),
+                    self.recipient.as_ref() == Some(&contact.person),
+                );
+                return;
+            }
+            p.text("From other spaces", &p.f.small, x, y, ui.secondary, w);
+            y += 24. * s;
+        }
+        let rows = if adding { contacts } else { members };
+        let (page, pages, per) = team_pages(rows.len(), (end - y) / s, self.team_page);
+        let start = page * per;
+        for (i, m) in rows.iter().enumerate().skip(start).take(per) {
+            let line = [x, y, w, 40. * s];
+            let chosen = adding && self.recipient.as_ref() == Some(&m.person);
+            let hit = Hit::PickPerson(i);
+            if adding {
+                if chosen || p.lit(hit) {
+                    p.fill(line, 8. * s, if chosen { ui.nav_on } else { ui.nav_hover });
+                }
+                p.hit(line, hit);
+                p.ring_if(hit, line, 8. * s);
+            }
+            let label = if adding {
+                self.board.space_name(&m.space)
+            } else {
+                tr(member_role(&m.role))
+            };
+            let right = (p.measure(&label, &p.f.small) + 8. * s).min(w * 0.44);
+            p.icon(
+                if chosen {
+                    "isle-check-symbolic"
+                } else {
+                    "isle-people"
+                },
+                x + 6. * s,
+                y + 11. * s,
+                18. * s,
+                if chosen { ui.accent } else { ui.secondary },
+            );
+            p.text_mid(
+                &m.name,
+                &p.f.body,
+                x + 34. * s,
+                line,
+                ui.text,
+                w - 44. * s - right,
+            );
+            p.text_mid(&label, &p.f.small, x + w - right, line, ui.secondary, right);
+            y += 42. * s;
+        }
+        if pages > 1 {
+            let row = [x, end - 32. * s, w, 32. * s];
+            if page > 0 {
+                p.button_icon(
+                    [x, row[1], 36. * s, row[3]],
+                    "isle-chevron-left-symbolic",
+                    Hit::TeamPage(page - 1),
+                );
+            }
+            if page + 1 < pages {
+                p.button_icon(
+                    [x + w - 36. * s, row[1], 36. * s, row[3]],
+                    "isle-chevron-right-symbolic",
+                    Hit::TeamPage(page + 1),
+                );
+            }
+            let n = format!("{} / {}", page + 1, pages);
+            p.text_mid(
+                &n,
+                &p.f.small,
+                x + (w - p.measure(&n, &p.f.small)) / 2.,
+                row,
+                ui.secondary,
+                w,
+            );
+        }
+    }
+
     fn draw_picker(&self, p: &Painter) {
         let s = p.s;
         let ui = p.ui;
@@ -3845,6 +4103,27 @@ impl TasksWindow {
             return;
         };
         let (title, line, yes): (String, String, &str) = match dialog {
+            Dialog::ManageSpace => (tr("Manage workspace"), tr("Workspace name"), "Save"),
+            Dialog::EmptyList => (tr("New list"), tr("List name"), "Add"),
+            Dialog::DeleteSpace => {
+                let v = &self.managed_space;
+                (
+                    tr("Delete workspace"),
+                    format!(
+                        "{} {} · {} {}\n{}\n{}\n{}",
+                        tr("Lists"),
+                        v["lists"],
+                        tr("Tasks"),
+                        v["tasks"],
+                        tr(
+                            "Everyone loses the lists, tasks, comments and files. This cannot be undone."
+                        ),
+                        tr("Type the exact workspace name to delete it"),
+                        v["name"].as_str().unwrap_or_default()
+                    ),
+                    "Delete",
+                )
+            }
             Dialog::DeleteList(id) => {
                 let name = self
                     .board
@@ -3910,8 +4189,12 @@ impl TasksWindow {
             ),
         };
         let height = match dialog {
+            Dialog::DeleteSpace => 390.0,
+            Dialog::ManageSpace => 300.0,
+            Dialog::EmptyList => 245.0,
             Dialog::CreateView => 330.0,
-            Dialog::NewTask(_) | Dialog::NewColumn(_) => 230.0,
+            Dialog::NewTask(_) => 230.0,
+            Dialog::NewColumn(_) => 270.0,
             _ => 190.0,
         } * s;
         let r = self.modal(p, 440.0 * s, height, false);
@@ -3986,6 +4269,29 @@ impl TasksWindow {
                     inner,
                 );
             }
+            Dialog::ManageSpace | Dialog::EmptyList | Dialog::DeleteSpace => {
+                let f = [x, y, inner, 36. * s];
+                p.field(f, &self.text, "", self.edit == Some(Edit::Dialog));
+                p.hit(f, Hit::DialogField);
+                y += 40. * s;
+                if dialog != Dialog::DeleteSpace {
+                    p.symbols([x, y, inner, 36. * s]);
+                    y += 38. * s;
+                }
+                if dialog == Dialog::ManageSpace {
+                    p.pill_button(
+                        [x, y, inner, 34. * s],
+                        "isle-trash",
+                        "Delete workspace",
+                        Hit::PreviewSpace,
+                        false,
+                    );
+                    y += 38. * s;
+                }
+                if let Some((Edit::Dialog, words)) = self.error {
+                    p.text(words, &p.f.small, x, y, ui.accent_error(), inner);
+                }
+            }
             Dialog::NewColumn(_) => {
                 let f = [x, y, inner, 36.0 * s];
                 p.field(
@@ -3994,6 +4300,7 @@ impl TasksWindow {
                     "Column name",
                     self.edit == Some(Edit::Dialog),
                 );
+                p.symbols([x, y + 64. * s, inner, 34. * s]);
                 p.hit(f, Hit::DialogField);
                 if let Some((Edit::Dialog, words)) = self.error {
                     p.text(words, &p.f.small, x, y + 40.0 * s, ui.accent_error(), inner);
@@ -4554,14 +4861,27 @@ impl TasksWindow {
         let from = self.pop.take().and_then(|p| p.from);
         let remind = self.picker.is_some_and(|p| p.remind);
         let was = self.over.take();
+        if matches!(was, Some(Over::Team(_))) {
+            self.inviting = None;
+            self.recipient = None;
+            if matches!(self.edit, Some(Edit::InviteEmail(_))) {
+                self.finish_edit(false);
+            }
+        }
         self.picker = None;
         self.dialog = None;
         if matches!(self.edit, Some(Edit::Search | Edit::Dialog | Edit::HubChat)) {
             self.edit = None;
             self.text.clear();
+            self.high_surrogate = None;
         }
         self.error = None;
         self.focus = match was {
+            Some(Over::Team(id)) => Some(if self.view == View::List(id) {
+                Hit::BoardTeam(id)
+            } else {
+                Hit::AddPeople(id)
+            }),
             Some(Over::Pop) => from,
             Some(Over::Picker) => Some(if remind {
                 Hit::RemindButton
@@ -4632,6 +4952,45 @@ impl TasksWindow {
         }
     }
 
+    fn board_capable(&self) -> bool {
+        self.board.team.is_some_and(|t| t.board_invites)
+    }
+    fn can_address(&self) -> bool {
+        if self.board_only {
+            self.board_capable()
+        } else {
+            self.board.email_invites
+        }
+    }
+    fn send_team_invite(&mut self, mut args: serde_json::Value) -> bool {
+        let Some(Over::Team(anchor)) = self.over else {
+            return false;
+        };
+        let Some(list) = self.board.list(anchor) else {
+            return false;
+        };
+        if self.inviting.as_ref() != Some(&list.space) || self.board.role(&list.space) != "owner" {
+            return false;
+        }
+        args["role"] = serde_json::json!(if self.read_only { "viewer" } else { "editor" });
+        if self.board_only {
+            if !self.board_capable() || list.hub.is_empty() {
+                return false;
+            }
+            args["list_id"] = serde_json::json!(list.hub);
+            self.request_team("board_invite_create", args)
+        } else {
+            args["space_id"] = serde_json::json!(list.space);
+            self.request_team(
+                if args["email"].is_string() {
+                    "invite_email"
+                } else {
+                    "invite_create"
+                },
+                args,
+            )
+        }
+    }
     fn request_team(&mut self, op: &'static str, mut fields: serde_json::Value) -> bool {
         if !self.board.teams() || self.team_request.is_some() {
             return false;
@@ -4672,7 +5031,7 @@ impl TasksWindow {
         {
             let op = self.team_request.take().map(|(_, op, _)| op);
             let note = match op {
-                Some("invite_email" | "invite_create") => {
+                Some("invite_email" | "invite_create" | "board_invite_create") => {
                     "No reply from the hub. Check the invitation before sending it again."
                 }
                 _ => "No reply from the hub. Try again later.",
@@ -4729,6 +5088,9 @@ impl TasksWindow {
             self.team_request = None;
             let note = if message["ok"] != true {
                 match (op, message["error"].as_str()) {
+                    ("space_delete", _) => {
+                        Some("Deletion failed. Check the workspace and try again.")
+                    }
                     ("invite_email", Some("mail_unavailable")) => {
                         Some("Email invites are not available on this hub")
                     }
@@ -4745,6 +5107,23 @@ impl TasksWindow {
                 }
             } else {
                 match op {
+                    "space_preview" => {
+                        let v = &message["result"];
+                        if self.dialog == Some(Dialog::ManageSpace)
+                            && v["space_id"] == self.managed_space["space_id"]
+                            && v["revision"].is_string()
+                        {
+                            self.managed_space = v.clone();
+                            self.dialog = Some(Dialog::DeleteSpace);
+                            self.text.clear();
+                            self.error = None;
+                            self.edit = Some(Edit::Dialog);
+                            self.focus = Some(Hit::DialogField);
+                        }
+                        None
+                    }
+                    "space_delete" => Some("Workspace deleted"),
+                    "space_rename" => Some("Workspace renamed"),
                     "invites_list" => {
                         self.team_invites = message["result"]
                             .as_array()
@@ -4754,15 +5133,22 @@ impl TasksWindow {
                                 Some((
                                     invite["id"].as_str()?.to_owned(),
                                     format!(
-                                        "{}: {}",
-                                        super::ru::tr("Accept invitation"),
+                                        "{} · {} · {}",
+                                        super::ru::tr(if invite["list_id"].is_string() {
+                                            "Accept board invitation"
+                                        } else {
+                                            "Accept invitation"
+                                        }),
+                                        super::ru::tr(member_role(
+                                            invite["role"].as_str().unwrap_or("")
+                                        )),
                                         invite["space_name"].as_str()?
                                     ),
                                 ))
                             })
                             .collect();
                         if self.team_invites.is_empty() {
-                            Some("No pending workspace invitations.")
+                            Some("No pending invitations.")
                         } else {
                             None
                         }
@@ -4774,7 +5160,12 @@ impl TasksWindow {
                     {
                         Some("Invitation sent.")
                     }
-                    "invite_create" => Some("The hub did not confirm the invitation."),
+                    "board_invite_create" if message["result"]["status"] == "processed" => {
+                        Some("If the account exists, the invitation appears in the app.")
+                    }
+                    "board_invite_create" | "invite_create" => {
+                        Some("The hub did not confirm the invitation.")
+                    }
                     "invite_email" if message["result"]["status"] == "queued" => {
                         Some("Email invitation queued for delivery.")
                     }
@@ -4790,7 +5181,16 @@ impl TasksWindow {
                     "invite_accept" => {
                         self.team_invites.clear();
                         self.request_team("invites_list", serde_json::json!({}));
-                        Some("Workspace invitation accepted.")
+                        Some(
+                            if message["result"]["space_id"]
+                                .as_str()
+                                .is_some_and(|s| s.starts_with("board:"))
+                            {
+                                "Board invitation accepted."
+                            } else {
+                                "Workspace invitation accepted."
+                            },
+                        )
                     }
                     _ => None,
                 }
@@ -4935,19 +5335,19 @@ impl TasksWindow {
             Edit::InviteEmail(anchor) => {
                 let address = self.text.trim().to_owned();
                 let space = self.board.list(anchor).map(|l| l.space.clone());
-                if !self.board.email_invites {
+                if !self.can_address() {
                     self.error = Some((edit, "Email invites are not available on this hub"));
                 } else if !email_looks_valid(&address) {
                     self.error = Some((edit, "Enter your teammate's email address"));
                 } else if let Some(space) = space
+                    && self.inviting.as_ref() == Some(&space)
+                    && self.over == Some(Over::Team(anchor))
                     && self.board.role(&space) == "owner"
-                    && self.request_team(
-                        "invite_email",
-                        serde_json::json!({"space_id":space,"email":address,"role":if self.read_only {"viewer"} else {"editor"}}),
-                    )
+                    && self.send_team_invite(serde_json::json!({"email":address}))
                 {
                     self.edit = None;
                     self.text.clear();
+                    self.close_over(false);
                 } else {
                     self.error = Some((edit, "An invitation cannot be sent right now"));
                 }
@@ -5068,6 +5468,39 @@ impl TasksWindow {
             return;
         };
         match dialog {
+            Dialog::EmptyList | Dialog::ManageSpace | Dialog::DeleteSpace => {
+                let space = self.managed_space["space_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let name = self.text.trim().to_owned();
+                if name.is_empty() {
+                    self.error = Some((Edit::Dialog, "Type a name first"));
+                    return;
+                }
+                if dialog == Dialog::EmptyList {
+                    if let Some(id) = self.board.add_to_space(&space, &name) {
+                        self.close_over(false);
+                        self.go(View::List(id));
+                    } else {
+                        self.error =
+                            Some((Edit::Dialog, "This list cannot be added to this workspace"));
+                    }
+                    return;
+                }
+                if self.board.role(&space) != "owner" || !self.board.teams() {
+                    self.error = Some((Edit::Dialog, "Connect to your hub first"));
+                    return;
+                }
+                let deleting = dialog == Dialog::DeleteSpace;
+                if deleting && self.managed_space["name"] != self.text {
+                    self.error = Some((Edit::Dialog, "The workspace name does not match"));
+                    return;
+                }
+                if self.request_team(if deleting{"space_delete"}else{"space_rename"},serde_json::json!({"space_id":space,"name":name,"revision":self.managed_space["revision"]})){
+                    self.close_over(false);
+                }else{self.error=Some((Edit::Dialog,"Try again later"));}
+            }
             Dialog::DeleteList(id) => {
                 let name = self
                     .board
@@ -5099,7 +5532,20 @@ impl TasksWindow {
                 self.go(View::Custom(id));
                 self.toast = Some(tr("View created"));
             }
-            Dialog::DeleteColumn(list, column) => self.delete_column(list, column),
+            Dialog::DeleteColumn(list, column) => {
+                if let Some(id) = self.deleting_column.take()
+                    && self
+                        .board
+                        .list(list)
+                        .and_then(|l| l.columns.get(column))
+                        .is_some_and(|c| c.hub == id)
+                {
+                    self.delete_column(list, column);
+                } else {
+                    self.close_over(false);
+                    self.toast = Some(tr("Deletion failed. Check the workspace and try again."));
+                }
+            }
             Dialog::NewColumn(list) => {
                 if self.board.add_column(list, &self.text) {
                     self.close_over(false);
@@ -5301,12 +5747,17 @@ impl TasksWindow {
                                 .unwrap_or_default();
                             self.start_edit(Edit::RenameColumn(column), name);
                         }
-                        1 if self.board.tasks_in_column(list, column) > 0 => {
+                        1 => {
+                            self.deleting_column = self
+                                .board
+                                .list(list)
+                                .and_then(|l| l.columns.get(column))
+                                .map(|c| c.hub.clone());
                             self.dialog = Some(Dialog::DeleteColumn(list, column));
                             self.over = Some(Over::Dialog);
                             self.focus = Some(Hit::DialogNo);
                         }
-                        1 => self.delete_column(list, column),
+
                         _ => {}
                     }
                 }
@@ -5462,8 +5913,50 @@ impl TasksWindow {
             Hit::ListsHead => self.lists_open = !self.lists_open,
             Hit::SpaceHead => self.space_open = !self.space_open,
             Hit::ConnectHub => {
+                if matches!(self.over, Some(Over::Team(_))) {
+                    self.close_over(false);
+                }
                 self.wants_settings = true;
                 self.wants_devices = true;
+            }
+            Hit::Symbol(i) => {
+                if let Some(prefix) = SYMBOLS.get(i) {
+                    let old = SYMBOLS.iter().find(|s| self.text.starts_with(**s)).copied();
+                    if let Some(s) = old {
+                        self.text.drain(..s.len());
+                    }
+                    if old != Some(*prefix) {
+                        self.text.insert_str(0, prefix);
+                    }
+                    self.error = None;
+                    self.focus = None;
+                }
+            }
+            Hit::ManageSpace(i) | Hit::EmptyList(i) => {
+                if let Some(space) = self.board.shared_spaces().get(i) {
+                    let empty = matches!(hit, Hit::EmptyList(_));
+                    self.managed_space = serde_json::json!({"space_id":space.id});
+                    let name = if empty {
+                        String::new()
+                    } else {
+                        space.name.clone()
+                    };
+                    self.start_edit(Edit::Dialog, name);
+                    self.dialog = Some(if empty {
+                        Dialog::EmptyList
+                    } else {
+                        Dialog::ManageSpace
+                    });
+                    self.over = Some(Over::Dialog);
+                    self.focus = Some(Hit::DialogField);
+                }
+            }
+            Hit::PreviewSpace => {
+                if self.dialog == Some(Dialog::ManageSpace)
+                    && !self.request_team("space_preview", self.managed_space.clone())
+                {
+                    self.error = Some((Edit::Dialog, "Try again later"));
+                }
             }
             Hit::Workspace(i) | Hit::People(i) => {
                 if let Some(space) = self.board.shared_spaces().get(i) {
@@ -5476,42 +5969,57 @@ impl TasksWindow {
                     self.collapsed = false;
                 }
             }
-            Hit::AddPeople(anchor) => {
-                if let Some(list) = self.board.list(anchor) {
+            Hit::AddPeople(anchor) | Hit::BoardTeam(anchor) => {
+                if let Some(list) = self.board.list(anchor)
+                    && list.kind == Kind::Board
+                {
                     let space = list.space.clone();
                     self.finish_edit(true);
-                    self.collapsed = false;
-                    self.inviting = (self.inviting.as_ref() != Some(&space)).then_some(space);
+                    self.board_only = matches!(hit, Hit::BoardTeam(_));
+                    self.inviting = Some(space);
                     self.recipient = None;
-                    self.read_only = false;
+                    self.team_page = 0;
+                    self.team_adding = matches!(hit, Hit::AddPeople(_));
+                    self.read_only = self.board_only;
+                    self.over = Some(Over::Team(anchor));
+                    self.focus = Some(Hit::TeamTab(self.team_adding));
                 }
             }
-            Hit::InviteRole => self.read_only = !self.read_only,
+            Hit::TeamClose => self.close_over(keyboard),
+            Hit::TeamPage(page) => self.team_page = page,
+            Hit::TeamTab(add) => {
+                if self.team_adding != add {
+                    self.finish_edit(false);
+                    self.recipient = None;
+                    self.team_page = 0;
+                    self.team_adding = add;
+                }
+            }
+            Hit::InviteRole(view) => self.read_only = view,
             Hit::PickPerson(i) => {
                 if let Some(space) = &self.inviting {
                     let person = candidates(&self.board, space)
                         .get(i)
                         .map(|m| m.person.clone());
                     self.finish_edit(true);
-                    self.recipient = person;
+                    self.recipient = person.filter(|id| self.recipient.as_ref() != Some(id));
                 }
             }
             Hit::SendInvite => {
+                if matches!(self.edit, Some(Edit::InviteEmail(_))) {
+                    self.commit();
+                    return;
+                }
                 if let (Some(space), Some(person)) = (&self.inviting, &self.recipient)
                     && self.board.role(space) == "owner"
                     && candidates(&self.board, space)
                         .iter()
                         .any(|m| &m.person == person)
-                    && self.request_team(
-                        "invite_create",
-                        serde_json::json!({
-                            "space_id": space, "person_id": person,
-                            "role": if self.read_only { "viewer" } else { "editor" }
-                        }),
-                    )
+                    && self.send_team_invite(serde_json::json!({"person_id":person}))
                 {
-                    self.recipient = None;
+                    self.close_over(keyboard);
                 } else {
+                    self.close_over(keyboard);
                     self.toast = Some(tr("An invitation cannot be sent right now"));
                 }
             }
@@ -5527,13 +6035,12 @@ impl TasksWindow {
                 }
             }
             Hit::InviteEmail(anchor) => {
-                if self.board.teams() && self.board.email_invites && self.team_request.is_none() {
-                    if self.collapsed && !self.narrow() {
-                        self.collapsed = false;
-                    }
-                    if self.narrow() {
-                        self.menu_over = true;
-                    }
+                if self.over == Some(Over::Team(anchor))
+                    && self.board.teams()
+                    && self.can_address()
+                    && self.team_request.is_none()
+                    && self.edit != Some(Edit::InviteEmail(anchor))
+                {
                     self.recipient = None;
                     self.start_edit(Edit::InviteEmail(anchor), String::new());
                 }
@@ -5952,6 +6459,20 @@ impl TasksWindow {
         self.edit.is_some()
     }
 
+    // WM_CHAR delivers non-BMP characters as two UTF-16 units (including Win + .).
+    pub fn typed_unit(&mut self, unit: u16) {
+        let first = self.high_surrogate.take();
+        if (0xd800..=0xdbff).contains(&unit) {
+            self.high_surrogate = Some(unit);
+        } else if let Some(c) = char::from_u32(u32::from(unit)) {
+            self.typed(c);
+        } else if let Some(high) = first
+            && let Some(Ok(c)) = char::decode_utf16([high, unit]).next()
+        {
+            self.typed(c);
+        }
+    }
+
     pub fn typed(&mut self, c: char) {
         if c == '\u{8}' {
             self.text.pop();
@@ -5959,7 +6480,14 @@ impl TasksWindow {
             if let Some(words) = super::field::clipboard(self.hwnd) {
                 self.text.push_str(words.lines().next().unwrap_or(""));
             }
-        } else if !c.is_control() && self.text.chars().count() < 200 {
+        } else if !c.is_control()
+            && self.text.chars().count()
+                < if matches!(self.edit, Some(Edit::InviteEmail(_))) {
+                    254
+                } else {
+                    200
+                }
+        {
             self.text.push(c);
         } else {
             return;
@@ -5967,6 +6495,8 @@ impl TasksWindow {
         self.error = None;
         if self.edit == Some(Edit::Search) {
             self.focus = Some(Hit::SearchField);
+        } else if let Some(Edit::InviteEmail(id)) = self.edit {
+            self.focus = Some(Hit::InviteEmail(id));
         }
     }
 
@@ -6007,9 +6537,22 @@ impl TasksWindow {
             }
             return true;
         }
-        if control && key == VK_F.0 {
+        if control && key == VK_F.0 && self.over.is_none() {
             self.activate(Hit::Search, true);
             return true;
+        }
+        if matches!(self.edit, Some(Edit::InviteEmail(_))) {
+            if key == VK_TAB.0 {
+                self.focus_step(!shift);
+                return true;
+            }
+            if let Some(hit) = self.focus
+                && !matches!(hit, Hit::InviteEmail(_))
+                && key == VK_RETURN.0
+            {
+                self.activate(hit, true);
+                return true;
+            }
         }
         if self.edit.is_some() {
             if key == VK_RETURN.0 {
@@ -6576,6 +7119,16 @@ impl Painter<'_> {
     }
 
     /// A text field: its words and a caret while typed in, else its hint.
+    fn symbols(&self, r: [f64; 4]) {
+        let width = r[2] / SYMBOLS.len() as f64;
+        for (i, symbol) in SYMBOLS.iter().enumerate() {
+            let cell = [r[0] + width * i as f64, r[1], width, r[3]];
+            self.text_center(symbol.trim(), &self.f.body, cell, self.ui.text);
+            self.hit(cell, Hit::Symbol(i));
+            self.ring_if(Hit::Symbol(i), cell, 6. * self.s);
+        }
+    }
+
     fn field(&self, r: [f64; 4], text: &str, hint: &str, active: bool) {
         let s = self.s;
         let ui = self.ui;
@@ -6645,6 +7198,201 @@ pub fn first_place() -> (i32, i32, i32, i32) {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    // Requires Windows Desktop composition. No live hub or profile writes.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn render_team_and_settings() -> windows::core::Result<()> {
+        use crate::win;
+        use serde_json::json;
+        unsafe {
+            win::RoInitialize(win::RO_INIT_SINGLETHREADED)?;
+        }
+        let _queue = unsafe {
+            win::CreateDispatcherQueueController(win::DispatcherQueueOptions {
+                dwSize: size_of::<win::DispatcherQueueOptions>() as u32,
+                threadType: win::DQTYPE_THREAD_CURRENT,
+                apartmentType: win::DQTAT_COM_STA,
+            })?
+        };
+        let g = Graphics::new(win::Compositor::new()?)?;
+        let hwnd = unsafe { win::main_window_handle()? };
+        let root = g.compositor.CreateContainerVisual()?;
+        let mut b = Board::empty();
+        b.online = true;
+        b.email_invites = true;
+        b.team = Some(planner::TeamCapabilities {
+            team: true,
+            board_invites: true,
+            space_manage: true,
+            invite_email: true,
+            ..Default::default()
+        });
+        b.me = ("owner".into(), "Alex".into());
+        b.hub_space(&json!({"id":"home","name":"Home","role":"owner"}));
+        b.hub_space(&json!({"id":"s","name":"Studio","role":"owner"}));
+        b.hub_list(&json!({"id":"p","name":"Tasks","space_id":"home","default":true}));
+        b.hub_list(&json!({"id":"b","name":"Launch","space_id":"s"}));
+        let id = b.lists.iter().find(|l| l.hub == "b").unwrap().id;
+        for i in 0..24 {
+            b.members.push(planner::Member {
+                space: if i < 12 { "s" } else { "home" }.into(),
+                person: i.to_string(),
+                name: format!("Person {i}"),
+                role: "editor".into(),
+            });
+        }
+        // Opening from the island must use the hub ID, even for identical titles.
+        let first = b.add("Same title", id, 0, None, false).unwrap();
+        let second = b.add("Same title", id, 0, None, false).unwrap();
+        b.task_mut(first).unwrap().hub = "first".into();
+        b.task_mut(second).unwrap().hub = "second".into();
+        let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        w.show_hub_task("second");
+        assert_eq!(w.view, View::List(id));
+        assert_eq!(w.side, Side::Task(second));
+        w.draw(&g, false)?;
+        w.show_hub_task("first");
+        assert_eq!(w.side, Side::Task(first));
+        w.close_side(false);
+        w.board.tasks.clear();
+        w.board.outbox.clear();
+        w.go(View::List(id));
+        w.activate(Hit::ManageSpace(0), true);
+        w.activate(Hit::Symbol(0), true);
+        assert_eq!(w.text, "🚀 Studio");
+        w.draw(&g, false)?;
+        w.activate(Hit::PreviewSpace, true);
+        let request = w.board.outbox.last().unwrap()["request_id"].clone();
+        w.team_result(&json!({"t":"team_result","op":"space_preview","request_id":request,"ok":true,"result":{"space_id":"s","lists":1,"tasks":0,"name":"🚀 Studio","revision":"v1"}}));
+        assert_eq!(w.dialog, Some(Dialog::DeleteSpace));
+        w.dialog_yes();
+        assert_eq!(w.board.outbox.last().unwrap()["op"], "space_preview");
+        w.draw(&g, false)?;
+        for unit in "🚀 Studio".encode_utf16() {
+            w.typed_unit(unit);
+        }
+        w.dialog_yes();
+        assert_eq!(w.board.outbox.last().unwrap()["op"], "space_delete");
+        assert_eq!(w.board.outbox.last().unwrap()["revision"], "v1");
+        w.team_request = None;
+        w.board.outbox.clear();
+        let mut settings = win::settings_window::SettingsWindow::new(hwnd, &g, &root)?;
+        let cfg = crate::settings::Settings::default();
+        g.measure(|c| {
+            for name in [
+                "isle-people",
+                "isle-invite",
+                "isle-list",
+                "isle-board",
+                "isle-filter",
+                "isle-devices",
+                "isle-island",
+                "isle-chat",
+                "isle-week",
+                "isle-mail",
+            ] {
+                assert!(w.icons.get(c, name).is_some(), "{name}");
+            }
+        })?;
+        for dark in [true, false] {
+            nav::set_dark(Some(dark));
+            w.theme_dark = Some(dark);
+            for section in crate::panel::SECTIONS {
+                settings.show_section(section);
+                settings.draw(&g, &cfg, false)?;
+            }
+            for (width, height) in [(600, 402), (1280, 800)] {
+                g.resize(&w.surface, width, height)?;
+                w.size = (width, height);
+                w.draw(&g, false)?;
+                assert!(w.focusable().contains(&Hit::BoardTeam(id)));
+                w.activate(Hit::BoardTeam(id), true);
+                w.draw(&g, false)?;
+                assert!(w.focusable().contains(&Hit::TeamTab(true)));
+                w.activate(Hit::TeamTab(true), true);
+                w.activate(Hit::InviteRole(true), true);
+                w.draw(&g, false)?;
+                assert!(w.focusable().contains(&Hit::InviteEmail(id)));
+                w.activate(Hit::PickPerson(0), true);
+                w.draw(&g, false)?;
+                assert!(w.focusable().contains(&Hit::SendInvite));
+                w.activate(Hit::InviteEmail(id), true);
+                w.text = "broken".into();
+                w.commit();
+                assert!(w.error.is_some());
+                w.draw(&g, false)?;
+                w.close_over(true);
+                assert!(w.text.is_empty() && w.recipient.is_none());
+            }
+        }
+        w.activate(Hit::BoardTeam(id), true);
+        w.activate(Hit::TeamTab(true), true);
+        w.activate(Hit::InviteRole(true), true);
+        w.activate(Hit::PickPerson(0), true);
+        w.activate(Hit::SendInvite, true);
+        let message = w.board.outbox.last().unwrap();
+        assert_eq!(message["op"], "board_invite_create");
+        assert_eq!(message["list_id"], "b");
+        assert!(message.get("space_id").is_none());
+        assert_eq!(message["role"], "viewer");
+        assert_eq!(message["person_id"], "12");
+        w.team_request = None;
+        w.activate(Hit::BoardTeam(id), true);
+        w.activate(Hit::TeamTab(true), true);
+        w.activate(Hit::InviteEmail(id), true);
+        w.text = "guest@example.org".into();
+        w.activate(Hit::SendInvite, false);
+        let scoped = w.board.outbox.last().unwrap();
+        assert_eq!(scoped["op"], "board_invite_create");
+        assert_eq!(scoped["email"], "guest@example.org");
+        assert_eq!(scoped["list_id"], "b");
+        assert!(scoped.get("space_id").is_none());
+        w.team_request = None;
+        w.activate(Hit::AddPeople(id), true);
+        w.activate(Hit::InviteEmail(id), true);
+        for c in "member@example.invalid".chars() {
+            w.typed(c);
+        }
+        w.activate(Hit::InviteRole(true), false);
+        w.draw(&g, false)?;
+        w.activate(Hit::SendInvite, false);
+        let email = w.board.outbox.last().unwrap();
+        assert_eq!(email["op"], "invite_email");
+        assert_eq!(email["space_id"], "s");
+        assert_eq!(email["role"], "viewer");
+        assert_eq!(email["email"], "member@example.invalid");
+        assert!(w.over.is_none());
+        w.team_request = None;
+        for role in ["editor", "viewer"] {
+            w.board
+                .spaces
+                .iter_mut()
+                .find(|s| s.id == "s")
+                .unwrap()
+                .role = role.into();
+            w.activate(Hit::BoardTeam(id), true);
+            w.draw(&g, false)?;
+            let targets = w.focusable();
+            assert!(targets.contains(&Hit::TeamTab(false)));
+            assert!(!targets.contains(&Hit::TeamTab(true)));
+            assert!(!targets.contains(&Hit::InviteEmail(id)));
+            w.close_over(true);
+        }
+        nav::set_dark(None);
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn member_paging_handles_resize_and_changes() {
+        assert_eq!(team_pages(0, 200., 4), (0, 1, 4));
+        assert_eq!(team_pages(4, 168., 0), (0, 1, 4));
+        assert_eq!(team_pages(5, 168., 8), (1, 2, 3));
+        assert_eq!(team_pages(7, 0., 5), (5, 7, 1));
+    }
 
     #[test]
     fn workspace_invites_skip_self_members_and_duplicate_contacts() {

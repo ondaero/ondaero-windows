@@ -54,9 +54,68 @@ static UNMASKED: &[(&str, &str)] = &[
 ];
 
 /// `name`'s SVG as Direct2D draws it.
+// Monochrome symbols used by both native windows. The icon cache tints these for each theme.
+macro_rules! symbol {
+    ($path:literal) => {
+        concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d=""##,$path,r#""/></svg>"#)
+    };
+}
+
+static WINDOW_ICONS: &[(&str, &str)] = &[
+    (
+        "isle-people",
+        symbol!(
+            "M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M13 7a4 4 0 1 1 -8 0 4 4 0 0 1 8 0 M16 3.5a4 4 0 0 1 0 7.5 M18 14a5 5 0 0 1 4 5v1"
+        ),
+    ),
+    (
+        "isle-invite",
+        symbol!(
+            "M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M13 7a4 4 0 1 1 -8 0 4 4 0 0 1 8 0 M19 6v6 M16 9h6"
+        ),
+    ),
+    (
+        "isle-board",
+        symbol!("M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Z M7.5 7v8 M12 7v4 M16.5 7v6"),
+    ),
+    (
+        "isle-filter",
+        symbol!(
+            "M3 7h4 M11 7h10 M3 17h10 M17 17h4 M11 7a2 2 0 1 1 -4 0 2 2 0 0 1 4 0 M17 17a2 2 0 1 1 -4 0 2 2 0 0 1 4 0"
+        ),
+    ),
+    (
+        "isle-mail",
+        symbol!("M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M3 6l9 7 9-7"),
+    ),
+    (
+        "isle-chat",
+        symbol!("M6 3h12q3 0 3 3v9q0 3-3 3H9l-6 4V6q0-3 3-3Z M7 8h10 M7 13h6"),
+    ),
+    (
+        "isle-list",
+        symbol!("M3 6h1 M3 12h1 M3 18h1 M8 6h13 M8 12h13 M8 18h13"),
+    ),
+    (
+        "isle-devices",
+        symbol!("M11 16H3V4h15v3 M1 20h10 M15 10h7v11h-7Z M18 18h1"),
+    ),
+    (
+        "isle-island",
+        symbol!("M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3Z M8 4v2q0 2 2 2h4q2 0 2-2V4"),
+    ),
+    (
+        "isle-week",
+        symbol!(
+            "M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Z M7 3v4 M17 3v4 M3 10h18 M10 13h5l-3 5"
+        ),
+    ),
+];
+
 fn file(name: &str) -> Option<&'static str> {
     UNMASKED
         .iter()
+        .chain(WINDOW_ICONS)
         .chain(FILES)
         .find(|(file, _)| *file == name)
         .map(|(_, svg)| *svg)

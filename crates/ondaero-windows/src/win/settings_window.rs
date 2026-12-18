@@ -65,9 +65,9 @@ struct Bar {
     top: f64,
     travel: f64,
 }
-const MOST_PAGE: f64 = 760.0;
-const ROW: f64 = 54.0;
-const ROW_PADDING: f64 = 14.0;
+const MOST_PAGE: f64 = 820.0;
+const ROW: f64 = 60.0;
+const ROW_PADDING: f64 = 18.0;
 const CARD_RADIUS: f64 = nav::CARD_RADIUS;
 /// Below the page's title, the first group's heading; a heading to its card; and the room after a card.
 const TITLE_ROOM: f64 = 44.0;
@@ -282,7 +282,6 @@ pub struct SettingsWindow {
     scroll: f64,
     size: (u32, u32),
     /// Mica behind it (Windows 11 22H2 on, without high contrast); else the window's own colour.
-    mica: bool,
     /// What the assistant's tiles are drawn with, as the island draws it.
     icons: Icons,
     texts: Texts,
@@ -293,14 +292,14 @@ pub struct SettingsWindow {
 /// Each section's line icon in the navigation, as Tasks' views and lists have theirs (in the accent when chosen).
 fn section_icon(section: Section) -> &'static str {
     match section {
-        Section::Island => "isle-display-symbolic",
+        Section::Island => "isle-island",
         Section::Pages => "isle-apps",
         Section::Calendar => "isle-calendar",
         Section::Tasks => "isle-tasks",
         Section::Alerts => "isle-bell",
         Section::Usage => "isle-gauge",
         Section::Assistant => "isle-sparkle-symbolic",
-        Section::Devices => "isle-laptop-symbolic",
+        Section::Devices => "isle-devices",
         Section::About => "isle-info-symbolic",
     }
 }
@@ -335,7 +334,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         | Key::HoverDelay
         | Key::AutoHideDelay
         | Key::EventAlertMinutes => symbolic("isle-timer-symbolic"),
-        Key::KeepChat => symbolic("isle-timer-symbolic"),
+        Key::KeepChat => symbolic("isle-chat"),
         Key::ShowDate | Key::EventAlerts => symbolic("isle-calendar"),
         Key::OpenOnHover | Key::HoverTabs => symbolic("isle-mouse-symbolic"),
         Key::HideInFullscreen => symbolic("isle-gamepad-symbolic"),
@@ -377,7 +376,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::InviteCode => symbolic("isle-link"),
         Key::HubState => symbolic("isle-wifi-symbolic"),
         Key::ConnectHub => symbolic("isle-wifi-symbolic"),
-        Key::HubMailStatus => symbolic("isle-link"),
+        Key::HubMailStatus => symbolic("isle-mail"),
         Key::Invite => symbolic("isle-plus-symbolic"),
         Key::InviteQr | Key::PersonQr => symbolic("isle-smartphone-symbolic"),
         Key::Do(act) => symbolic(match act {
@@ -390,8 +389,9 @@ fn row_icon(key: Key) -> (&'static str, bool) {
                 "isle-check-symbolic"
             }
             Act::Deny | Act::DeleteAccount => "isle-trash",
-            Act::InvitePerson | Act::CreateInvite => "isle-plus-symbolic",
-            Act::WithEmail | Act::SendEmail | Act::SaveProfile => "isle-text",
+            Act::InvitePerson | Act::CreateInvite => "isle-invite",
+            Act::WithEmail | Act::SendEmail => "isle-mail",
+            Act::SaveProfile => "isle-people",
             Act::UseLink
             | Act::SetUp
             | Act::WithDevice
@@ -453,7 +453,7 @@ const KEYCAP_GAP: f64 = 4.0;
 
 /// A row's icon's size, and the room from it to the row's words.
 const ROW_ICON: f64 = 18.0;
-const ROW_ICON_GAP: f64 = 14.0;
+const ROW_ICON_GAP: f64 = 18.0;
 
 /// A field's width (the Devices page's code and address).
 const FIELD_WIDTH: f64 = 200.0;
@@ -558,7 +558,6 @@ impl SettingsWindow {
             texts: Texts::new(1.0),
             targets: RefCell::default(),
             hovers: RefCell::default(),
-            mica: false,
         };
         window.theme();
         window.resize(graphics)?;
@@ -582,7 +581,7 @@ impl SettingsWindow {
     /// Its title bar and backdrop as Windows has them now: dark or light, Mica or (high contrast, or a Windows
     /// without Mica for apps) its own colour.
     pub fn theme(&mut self) {
-        self.mica = backdrop(self.hwnd);
+        let _ = backdrop(self.hwnd);
     }
 
     /// Its surface as big as its window's inside.
@@ -757,7 +756,7 @@ impl SettingsWindow {
         let most = self.most_scroll(&self.layout(settings));
         self.scroll = self.scroll.clamp(0.0, most);
         let dark = nav::dark();
-        let ui = palette(dark, accent());
+        let ui = nav::window_colors(dark);
         let nav_fonts = nav::Fonts::new(graphics, s)?;
         let mini = self.mini();
         let narrow = self.narrow();
@@ -773,11 +772,11 @@ impl SettingsWindow {
         let hover = self.hover;
         let selected = self.section;
         let focus = self.focus.filter(|_| self.ringed);
-        let (mica, size, scroll) = (self.mica, self.size, self.scroll);
+        let (size, scroll) = (self.size, self.scroll);
         let bar = self.bar(most);
         let bar_wide = self.bar_hot || self.bar_held.is_some();
         graphics.draw(&self.surface, |context| {
-            if !mica {
+            {
                 let _ = paint::pill(
                     context,
                     0.0,
@@ -2298,12 +2297,8 @@ fn draw_tile(
                 x + (w - size) / 2.0,
                 y + (h - size) / 2.0,
                 size,
-                f64::from(ui.text.a),
-                [
-                    f64::from(ui.text.r),
-                    f64::from(ui.text.g),
-                    f64::from(ui.text.b),
-                ],
+                f64::from(ui.accent.a),
+                [ui.accent.r, ui.accent.g, ui.accent.b].map(f64::from),
             );
         }
         Tiles::BotShape | Tiles::BotColor => {
@@ -2558,6 +2553,17 @@ fn draw_row(
             y + (height - glyph) / 2.0
         };
         let icon_x = left + ROW_PADDING * s;
+        if !high_contrast() && !picker {
+            let _ = paint::pill(
+                context,
+                icon_x - 6. * s,
+                icon_y - 6. * s,
+                glyph + 12. * s,
+                glyph + 12. * s,
+                9. * s,
+                ui.control,
+            );
+        }
         if own {
             icons.draw(context, icon, icon_x, icon_y, glyph, 1.0);
         } else {
@@ -2567,12 +2573,8 @@ fn draw_row(
                 icon_x,
                 icon_y,
                 glyph,
-                f64::from(ui.text.a),
-                [
-                    f64::from(ui.text.r),
-                    f64::from(ui.text.g),
-                    f64::from(ui.text.b),
-                ],
+                f64::from(ui.accent.a),
+                [ui.accent.r, ui.accent.g, ui.accent.b].map(f64::from),
             );
         }
         // A picker's choice named at the right of its title (its tiles are pictures).

@@ -3552,7 +3552,9 @@ mod tests {
         assert_eq!(labels, SHAPE_NAMES);
         let colors: Vec<&str> = crate::bot::COLORS.iter().map(|c| c.label).collect();
         assert_eq!(&COLOR_NAMES[1..COLOR_NAMES.len() - 1], colors);
-        let settings = Settings::default();
+        // The second entry is Claude's Sonnet. Auto can resolve to a different
+        // provider after discovery has run in another test in this process.
+        let settings = Settings { voice_provider: "claude".into(), ..Settings::default() };
         assert_eq!(value(Key::VoiceModel, &settings, false), Value::Chosen(1));
         assert_eq!(
             value(Key::VoiceShortcut, &settings, false),
