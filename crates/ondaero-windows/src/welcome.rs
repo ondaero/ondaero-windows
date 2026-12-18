@@ -870,7 +870,8 @@ mod tests {
         );
         assert_eq!(acts(&screen), [Act::Local, Act::Cloud, Act::SelfHost]);
         assert_eq!((screen.primary, screen.secondary), (None, None));
-        // The cloud says "Soon" until it is open; your own server says it is self-hosted; this device, nothing.
+        // The cloud says "Soon" while it is closed (see below); your own server says it is self-hosted; this device,
+        // nothing.
         let badges: Vec<Option<&str>> = screen
             .parts
             .iter()
@@ -879,7 +880,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(badges, [None, Some("Soon"), Some("Self-host")]);
+        let cloud = (!note.flow.cloud_ready).then_some("Soon");
+        assert_eq!(badges, [None, cloud, Some("Self-host")]);
         let titles: Vec<&str> = screen
             .parts
             .iter()

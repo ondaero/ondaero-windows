@@ -144,7 +144,9 @@ windows = { version = "0.101", features = [
 ] }
 
 [features]
+default = ["cloud"]
 # A test build's own door to the assistant's desktop actions (`ondaero.exe --desk file.json`): never in a release.
 probe = []
-# The "Ondaero account" card signs in at hub.ondaero.com (src/cloud.rs, CLOUD_READY); off until the cloud opens.
+# The "Ondaero account" card signs in at hub.ondaero.com (src/cloud.rs, CLOUD_READY); on since the cloud opened
+# (0.7.0), `--no-default-features` builds it closed ("Soon").
 cloud = []
