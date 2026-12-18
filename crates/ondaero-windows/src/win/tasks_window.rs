@@ -2266,7 +2266,14 @@ impl TasksWindow {
         if !matches!(self.view, View::List(_))
             && let Some(list) = self.board.list(task.list)
         {
-            details.push(tr(&list.name));
+            if list.kind == Kind::Board {
+                details.insert(
+                    0,
+                    format!("{} › {}", self.board.space_name(&list.space), list.name),
+                );
+            } else {
+                details.push(tr(&list.name));
+            }
         }
         if !task.assignees.is_empty() {
             details.push(
@@ -3103,14 +3110,31 @@ impl TasksWindow {
                 y += 18.0 * s;
             }
         } else {
-            let used = p.wrapped(
-                &task.title,
+            // Keep the original title intact when editing or syncing a multiline task.
+            let (headline, body) = task
+                .title
+                .trim()
+                .split_once('\n')
+                .unwrap_or((&task.title, ""));
+            let mut used = p.wrapped(
+                headline.trim_end(),
                 if full { &p.f.big } else { &p.f.title },
                 tr_[0],
                 y,
                 tr_[2],
                 if task.done { ui.secondary } else { ui.text },
             );
+            if !body.trim().is_empty() {
+                used += 8. * s;
+                used += p.wrapped(
+                    body.trim(),
+                    &p.f.body,
+                    tr_[0],
+                    y + used,
+                    tr_[2],
+                    if task.done { ui.secondary } else { ui.text },
+                );
+            }
             p.hit([tr_[0], y, tr_[2], used], Hit::Title);
             p.ring_if(Hit::Title, [tr_[0], y, tr_[2], used], 4.0 * s);
             y += used + 10.0 * s;
@@ -3401,7 +3425,15 @@ impl TasksWindow {
                 ui.stroke,
             );
         }
-        p.text("Notes", &p.f.head, x, y, ui.text, inner);
+        let section = |x: f64, y: &mut f64, width: f64, icon, label: &str, divide: bool| {
+            if divide {
+                p.fill([x, *y, width, s], 0., ui.stroke);
+                *y += 12. * s;
+            }
+            p.icon(icon, x, *y + s, 16. * s, ui.accent);
+            p.text(label, &p.f.head, x + 24. * s, *y, ui.text, width - 24. * s);
+        };
+        section(x, &mut y, inner, "isle-list", "Notes", !split);
         if self.edit == Some(Edit::Note) && inner > 260. * s {
             p.text_right(
                 "Ctrl+Enter · Save",
@@ -3482,13 +3514,13 @@ impl TasksWindow {
         y += height + 22. * s;
         // Subtasks: how many done, a bar, each with its circle, then a field.
         let done = task.subtasks.iter().filter(|s| s.done).count();
-        p.text(
-            &format!("{} {}/{}", tr("Subtasks"), done, task.subtasks.len()),
-            &p.f.head,
+        section(
             x,
-            y,
-            ui.text,
+            &mut y,
             inner,
+            "isle-check-symbolic",
+            &format!("{} {}/{}", tr("Subtasks"), done, task.subtasks.len()),
+            true,
         );
         y += 22.0 * s;
         p.fill([x, y, inner, 3.0 * s], 1.5 * s, ui.control);
@@ -3571,13 +3603,13 @@ impl TasksWindow {
             y += 12. * s;
         }
         // Files: each opens on a click; those who may change the task put and take them.
-        p.text(
-            &format!("{} {}", tr("Files"), task.attachments.len()),
-            &p.f.head,
+        section(
             x,
-            y,
-            ui.text,
+            &mut y,
             inner,
+            "isle-file",
+            &format!("{} {}", tr("Files"), task.attachments.len()),
+            true,
         );
         y += 24.0 * s;
         for (i, file) in task.attachments.iter().enumerate() {
@@ -3645,7 +3677,7 @@ impl TasksWindow {
             } else {
                 (x, inner, y + 14. * s)
             };
-            p.text("Comments", &p.f.head, x, y, ui.text, inner);
+            section(x, &mut y, inner, "isle-chat", "Comments", !discussion);
             y += 24.0 * s;
             let none = Vec::new();
             let comments = self.board.comments.get(&id).unwrap_or(&none);
@@ -3713,7 +3745,9 @@ impl TasksWindow {
             y = y.max(discussion_end);
         }
         // Done and delete at the end.
-        y += 16.0 * s;
+        y += 10. * s;
+        p.fill([x, y, inner, s], 0., ui.stroke);
+        y += 12. * s;
         let half = (inner - 8.0 * s) / 2.0;
         p.pill_button(
             [x, y, half, 34.0 * s],
@@ -3739,8 +3773,23 @@ impl TasksWindow {
             .max(props_end + 16. * s)
             .max(discussion_end + 16. * s);
         p.unclip();
-        self.most_panel
-            .set((y + self.panel_scroll - panel[1] - panel[3]).max(0.0));
+        let overflow = (y + self.panel_scroll - panel[1] - panel[3]).max(0.);
+        self.most_panel.set(overflow);
+        if overflow > 0. && panel[3] > 64. * s {
+            let track = panel[3] - 24. * s;
+            let thumb = (track * panel[3] / (panel[3] + overflow)).max(32. * s);
+            let offset = (track - thumb) * (self.panel_scroll / overflow).min(1.);
+            p.fill(
+                [
+                    panel[0] + panel[2] - 7. * s,
+                    panel[1] + 12. * s + offset,
+                    3. * s,
+                    thumb,
+                ],
+                1.5 * s,
+                ui.secondary,
+            );
+        }
     }
 
     fn draw_suggestions(&self, p: &Painter) {
@@ -7982,7 +8031,13 @@ impl Painter<'_> {
             self.fill(r, 9.0 * s, ui.card_hover);
         }
         self.stroke(r, 9.0 * s, ui.stroke);
-        let ink = if on { ui.accent } else { ui.text };
+        let ink = if hit == Hit::Delete {
+            ui.accent_error()
+        } else if on {
+            ui.accent
+        } else {
+            ui.text
+        };
         let label = tr(label);
         let tw = if label.is_empty() {
             0.0
@@ -7997,7 +8052,13 @@ impl Painter<'_> {
         };
         let mut x = r[0] + ((r[2] - tw - iw - gap) / 2.0).max(8.0 * s);
         if !icon.is_empty() {
-            self.icon(icon, x, r[1] + (r[3] - 16.0 * s) / 2.0, 16.0 * s, ui.accent);
+            self.icon(
+                icon,
+                x,
+                r[1] + (r[3] - 16.0 * s) / 2.0,
+                16.0 * s,
+                if hit == Hit::Delete { ink } else { ui.accent },
+            );
             x += iw + gap;
         }
         if !label.is_empty() {
