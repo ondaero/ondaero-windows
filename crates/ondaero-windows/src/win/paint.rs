@@ -364,6 +364,17 @@ impl Text {
         use windows::Win32::Graphics::DirectWrite::{
             DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
         };
+        // DirectWrite's NO_WRAP still honours explicit breaks pasted on other devices.
+        // Flatten only the one-line preview; details and editors retain the source text.
+        let flat;
+        let words = if words.contains([
+            '\r', '\n', '\u{000B}', '\u{000C}', '\u{0085}', '\u{2028}', '\u{2029}',
+        ]) {
+            flat = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            flat.as_str()
+        } else {
+            words
+        };
         let text = Self::new(graphics, words, format, spacing)?;
         if text.width <= width {
             return Ok(text);

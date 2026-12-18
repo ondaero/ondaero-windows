@@ -4899,7 +4899,12 @@ impl TasksWindow {
         if self.over.is_some() {
             return false;
         }
-        if !self.full_task() && self.pointer.0 < self.menu_width() {
+        let rail_width = if self.menu_over && self.narrow() {
+            nav::WIDTH * self.scale()
+        } else {
+            self.menu_width()
+        };
+        if !self.full_task() && self.pointer.0 < rail_width {
             let before = self.menu_scroll;
             self.menu_scroll = (self.menu_scroll - step).clamp(0.0, self.most_menu.get());
             return before != self.menu_scroll;
@@ -5761,6 +5766,7 @@ impl TasksWindow {
             _ => None,
         };
         let items = self.pop_items(&pop.kind, lang(), true).len();
+        let keyboard = self.ringed;
         self.close_over(false);
         self.focus = pop.from;
         match pop.kind {
@@ -5904,7 +5910,7 @@ impl TasksWindow {
                     self.spaces_actions()
                 };
                 if let Some((_, hit)) = actions.get(index) {
-                    self.activate(*hit, self.ringed);
+                    self.activate(*hit, keyboard);
                 }
             }
             PopKind::ListMenu(id) => match self.list_actions(id).get(index) {
@@ -6045,10 +6051,11 @@ impl TasksWindow {
                 }
             }
             Hit::Nav(view) => self.go(view),
-            Hit::SpacesMenu if self.board.teams() => {
-                self.open_pop(PopKind::Spaces, self.rect_of(hit), Some(hit));
+            Hit::SpacesMenu => {
+                if self.board.teams() {
+                    self.open_pop(PopKind::Spaces, self.rect_of(hit), Some(hit));
+                }
             }
-            Hit::SpacesMenu => {}
             Hit::WorkspaceMenu(i) => {
                 if let Some(space) = self.board.shared_spaces().get(i) {
                     self.open_pop(
@@ -7516,7 +7523,69 @@ mod layout_tests {
         w.board.tasks.clear();
         w.board.outbox.clear();
         w.go(View::List(id));
-        w.activate(Hit::ManageSpace(0), true);
+        let body = g.system_text(14.0, 400.0)?;
+        let line = Text::fitted(&g, "Short", &body, 0.0, 120.)?;
+        for title in ["Short\nSecond", "Short\r\nSecond", "Short\u{2028}Second"] {
+            assert_eq!(
+                Text::fitted(&g, title, &body, 0.0, 120.)?.height,
+                line.height
+            );
+            assert!(Text::wrapped(&g, title, &body, 0.0, 120.)?.height > line.height);
+        }
+        g.resize(&w.surface, 1280, 800)?;
+        w.size = (1280, 800);
+        w.draw(&g, false)?;
+        let targets = w.focusable();
+        for visible in [
+            Hit::SpacesMenu,
+            Hit::WorkspaceMenu(0),
+            Hit::Nav(View::List(id)),
+        ] {
+            assert!(targets.contains(&visible), "{visible:?}");
+        }
+        for hidden in [
+            Hit::RefreshInvites,
+            Hit::ClaimEmailInvite,
+            Hit::People(0),
+            Hit::ManageSpace(0),
+            Hit::AddPeople(id),
+        ] {
+            assert!(!targets.contains(&hidden), "{hidden:?}");
+        }
+        w.activate(Hit::SpaceHead, true);
+        w.activate(Hit::SpacesMenu, true);
+        w.draw(&g, false)?;
+        assert_eq!(
+            w.spaces_actions().iter().map(|a| a.1).collect::<Vec<_>>(),
+            [
+                Hit::NewWorkspace,
+                Hit::RefreshInvites,
+                Hit::ClaimEmailInvite
+            ]
+        );
+        w.pick(2);
+        assert!(w.space_open);
+        assert_eq!(w.edit, Some(Edit::ClaimEmailInvite));
+        w.finish_edit(false);
+        w.activate(Hit::Workspace(0), true);
+        w.draw(&g, false)?;
+        assert!(!w.focusable().contains(&Hit::Nav(View::List(id))));
+        w.activate(Hit::WorkspaceMenu(0), true);
+        w.pick(0);
+        assert_eq!(w.edit, Some(Edit::NewTeamList(id)));
+        assert!(!w.folded.contains("s"));
+        w.finish_edit(false);
+        w.activate(Hit::WorkspaceMenu(0), true);
+        w.pick(1);
+        assert_eq!(w.over, Some(Over::Team(id)));
+        assert!(!w.board_only && !w.team_adding);
+        w.draw(&g, false)?;
+        w.close_over(true);
+        assert_eq!(w.focus, Some(Hit::WorkspaceMenu(0)));
+        assert!(w.workspace_actions("removed").is_empty());
+        w.activate(Hit::WorkspaceMenu(0), true);
+        w.pick(3);
+        assert_eq!(w.dialog, Some(Dialog::ManageSpace));
         w.activate(Hit::Symbol(0), true);
         assert_eq!(w.text, "🚀 Studio");
         w.draw(&g, false)?;
@@ -7629,6 +7698,17 @@ mod layout_tests {
                 .find(|s| s.id == "s")
                 .unwrap()
                 .role = role.into();
+            let actions = w.workspace_actions("s");
+            assert_eq!(
+                actions.iter().any(|(_, h)| *h == Hit::NewTeamList(id)),
+                role == "editor"
+            );
+            assert!(actions.iter().any(|(_, h)| *h == Hit::People(0)));
+            assert!(
+                !actions
+                    .iter()
+                    .any(|(_, h)| matches!(h, Hit::ManageSpace(_) | Hit::AddPeople(_)))
+            );
             w.activate(Hit::BoardTeam(id), true);
             w.draw(&g, false)?;
             let targets = w.focusable();
