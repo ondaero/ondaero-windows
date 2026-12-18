@@ -545,7 +545,8 @@ fn answer(now: &HubNote, allow: bool) {
                 person.as_deref(),
                 new_person.as_deref(),
             );
-            tell(json!({"t": ANSWERED, "join_id": asking.id, "status": status}));
+            let (status, error) = status.unzip();
+            tell(json!({"t": ANSWERED, "join_id": asking.id, "status": status, "error": error}));
         });
 }
 
@@ -743,6 +744,13 @@ impl App {
             ANSWERED => {
                 let id = text("join_id");
                 panel::note_hub(|n| match message["status"].as_u64() {
+                    // An account at its most devices: the request stays, for a yes once one is removed.
+                    Some(409) if message["error"] == "device_limit" => {
+                        n.approving = Some(
+                            "Your account has as many devices as it may. Remove one below, then allow it"
+                                .into(),
+                        );
+                    }
                     Some(200 | 404 | 409 | 410) => drop_approval(n, &id),
                     Some(400) => {
                         n.approving = Some("That person is not on the hub any more".into());

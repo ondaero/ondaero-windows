@@ -2381,6 +2381,10 @@ const LINES: &[(&str, &str)] = &[
         "Хаб не смог сохранить. Попробуйте снова",
     ),
     (
+        "Your account has as many devices as it may. Remove one below, then allow it",
+        "В аккаунте уже столько устройств, сколько можно. Удалите одно ниже и разрешите снова",
+    ),
+    (
         "That person is not on the hub any more",
         "Этого человека больше нет на хабе",
     ),
@@ -2769,6 +2773,7 @@ mod tests {
                 "Your tasks stay in your account. This computer stops syncing and keeps only its own",
                 "They go to your Tasks list in your account",
                 "Move 1 task from this device to your account?",
+                "Your account has as many devices as it may. Remove one below, then allow it",
             ]
             .map(str::to_owned),
         );

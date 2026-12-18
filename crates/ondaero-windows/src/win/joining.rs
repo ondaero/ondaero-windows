@@ -624,14 +624,15 @@ pub fn remove(dir: &Path, id: &str) -> bool {
 }
 
 /// An owner's answer to a device asking to join (`POST /v1/joins/{id}`): allowed or not, and with a yes whose it is
-/// (a person's id, a new person's name, or neither: this person's). The hub's status; none if it wasn't reached.
+/// (a person's id, a new person's name, or neither: this person's). The hub's status and error code (`device_limit`); none
+/// if it wasn't reached.
 pub fn answer(
     dir: &Path,
     id: &str,
     allow: bool,
     person: Option<&str>,
     new_person: Option<&str>,
-) -> Option<u16> {
+) -> Option<(u16, String)> {
     let hub = Hub::load(dir).filter(Hub::trusted)?;
     let token = secret::token(dir);
     let pin = hub.pin();
@@ -656,7 +657,15 @@ pub fn answer(
             Duration::from_secs(10),
         )
         .ok()
-        .map(|(status, _)| status)
+        .map(|(status, said)| {
+            (
+                status,
+                said["error"]["code"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+        })
     })
 }
 
