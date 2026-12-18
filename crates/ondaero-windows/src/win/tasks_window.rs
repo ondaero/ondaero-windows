@@ -1018,7 +1018,7 @@ impl TasksWindow {
         if max < PANEL * s {
             return PANEL * s;
         }
-        let share = if self.board_shown().is_some() {
+        let share = if matches!(self.view, View::List(_)) {
             0.42
         } else {
             0.56
@@ -1894,9 +1894,8 @@ impl TasksWindow {
         let (left, right) = self.middle();
         let h = f64::from(self.size.1);
         let room = (right - left - 2.0 * PAD * s).max(80.0 * s);
-        let width = if matches!(self.view, View::MyDay | View::All | View::Custom(_))
-            || matches!(self.view, View::List(_)) && self.board_shown().is_none()
-        {
+        // List layouts share one toolbar origin, even with a detail panel open.
+        let width = if matches!(self.view, View::MyDay | View::All | View::Custom(_)) {
             room.min(820.0 * s)
         } else {
             room
@@ -8265,11 +8264,17 @@ mod layout_tests {
         b.task_mut(second).unwrap().hub = "second".into();
         let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
         let personal = w.board.lists.iter().find(|l| l.hub == "p").unwrap().id;
+        w.size = (1440, 900);
         w.go(View::List(personal));
         assert_eq!(w.look(personal), BoardLook::Rows);
+        w.draw(&g, false)?;
+        let switches = [BoardLook::Rows, BoardLook::Columns, BoardLook::Calendar];
+        let positions = switches.map(|look| w.rect_of(Hit::Look(look)));
+        assert!(positions.iter().all(|r| r[2] > 0.0));
         w.activate(Hit::Look(BoardLook::Columns), true);
         assert_eq!(w.board_shown(), Some(personal));
         w.draw(&g, false)?;
+        assert_eq!(positions, switches.map(|look| w.rect_of(Hit::Look(look))));
         assert!(w.board.list(personal).unwrap().columns.is_empty());
         w.go(View::List(id));
         assert_eq!(w.look(id), BoardLook::Rows);
