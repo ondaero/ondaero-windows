@@ -351,7 +351,14 @@ pub fn signed_in(provider: Provider, home: &Path, var: impl Fn(&str) -> Option<S
 
 /// The action kinds the island itself runs, on its own thread (its pages, its lists, the sound, the user's files
 /// opened): each tells whether it worked.
-pub const ACTIONS: [&str; 27] = [
+pub const ACTIONS: [&str; 34] = [
+    "find_tasks",
+    "show_task",
+    "open_task",
+    "open_list",
+    "duplicate_task",
+    "subtask",
+    "clear_done",
     "open_url",
     "media",
     "focus",
@@ -631,9 +638,21 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
          notes (several lines are fine). Without a list it goes to the space named (a team: its first board), else \
          to a list shared with the people it is assigned to, so a task for someone (\"give Anna…\", \"for the \
          team…\") lands where they see it; else the user's own first list. A board's column by its name\n\
-         - update_task {{id, any of title, list, column, due (\"\" clears it), time, assignees, tags, note, \
-         important, my_day, done, subtasks (added)}}; move_task {{id, list, column}} moves one; reopen_task {{id}}; \
-         comment_task {{id, text}}\n\
+         - update_task {{id, any of title, list, column, due (\"\" clears it), time, assignees (the whole set), \
+         assign / unassign (people added or taken off), tags (the whole set), add_tags / remove_tags, note (replaces \
+         it), note_append (a line added under it), remind: YYYY-MM-DD HH:MM (\"\" clears it), repeat: never | daily | \
+         weekly | monthly | yearly, important, my_day, done, subtasks (added)}}; add_task takes remind and repeat too; \
+         move_task {{id, list, column}} moves one; reopen_task {{id}}; comment_task {{id, text}}. update_task, \
+         move_task, done_task, reopen_task and remove_task take ids: [...] for several tasks at once\n\
+         - find_tasks {{query, list, space, person (a name, me, or nobody), tag, due: today | tomorrow | overdue | \
+         week | none | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD, done: false (the default) | true | any, important, \
+         my_day}}: all optional; it tells you the tasks found, done ones too, so send it with done false and answer \
+         from what it found (\"what does Bob have this week\", \"what did I finish yesterday\"). show_task {{id}} \
+         tells you all of one: the whole note, each subtask by number, comments, files\n\
+         - subtask {{id, subtask: its number or title, done, title (renames it), remove: true}}; duplicate_task \
+         {{id, list, title}} copies one (its subtasks open again); clear_done {{list}} deletes a list's done tasks, \
+         only when clearly asked\n\
+         - open_task {{id}} and open_list {{list}}: show it in Ondaero's Tasks window, when the user wants to see it\n\
          - add_list {{name, space, columns: [names]}}: a list in the user's own space, or a board in a shared \
          one (with its columns); update_list {{list, name, columns}}: columns given are the board's whole set, \
          in order (cards keep a column of the same name); remove_list {{list}} deletes it with all its tasks: only \
