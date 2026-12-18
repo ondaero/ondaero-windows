@@ -8141,7 +8141,6 @@ impl Painter<'_> {
         self.ring_if(hit, r, 4.0 * s);
     }
 
-    /// A text field: its words and a caret while typed in, else its hint.
     fn symbols(&self, r: [f64; 4]) {
         let width = r[2] / SYMBOLS.len() as f64;
         for (i, symbol) in SYMBOLS.iter().enumerate() {
@@ -8152,17 +8151,16 @@ impl Painter<'_> {
         }
     }
 
+    /// A text field: its words and a caret while typed in, else its hint.
     fn field(&self, r: [f64; 4], text: &str, hint: &str, active: bool) {
         let s = self.s;
         let ui = self.ui;
         self.fill(r, RADIUS * s, ui.control);
-        self.stroke(r, RADIUS * s, if active { ui.accent } else { ui.stroke });
+        // Typed in, its whole outline is the accent's: a line along the bottom would stick out past the round corners.
         if active {
-            self.fill(
-                [r[0], r[1] + r[3] - 2.0 * s, r[2], 2.0 * s],
-                1.0 * s,
-                ui.accent,
-            );
+            self.stroke_width(r, RADIUS * s, ui.accent, 1.5 * s);
+        } else {
+            self.stroke(r, RADIUS * s, ui.stroke);
         }
         let x = r[0]
             + if active || !text.is_empty() {
