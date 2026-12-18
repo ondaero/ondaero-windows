@@ -44,7 +44,7 @@ pub(super) fn press(key: Key) {
                 off_hub(device.id, false);
             }
         }
-        Key::LeaveHub => {
+        Key::LeaveHub | Key::SignOut => {
             let me = panel::hub_note()
                 .devices
                 .into_iter()

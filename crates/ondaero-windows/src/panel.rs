@@ -217,6 +217,8 @@ pub enum Key {
     InviteQr,
     HubDevice(usize),
     LeaveHub,
+    /// An Ondaero account's "Sign out of this device".
+    SignOut,
     ForgetHub,
     AddIgnoredApp,
     /// Answering Claude Code, and Codex, from the island (`agent-alerts-claude`, `agent-alerts-codex`).
@@ -953,6 +955,10 @@ pub struct HubNote {
     pub person_invite: Option<PersonInvite>,
     /// This computer's own tasks (not on the hub).
     pub local_tasks: usize,
+    /// The hub is an Ondaero account's (a cloud hub), signed in to with `account` (its e-mail): no hub owner, no
+    /// person picked for a device let in, no codes for devices (they sign in by e-mail).
+    pub cloud: bool,
+    pub account: String,
 }
 
 impl HubNote {
@@ -1163,6 +1169,86 @@ fn profile_and_person_invites_need_a_hub_that_knows_them() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
+    let mut note = HubNote {
+        hub: Some("Ondaero".into()),
+        role: "owner".into(),
+        online: true,
+        me_id: "p1".into(),
+        me_name: "Anna".into(),
+        profile: true,
+        cloud: true,
+        account: "anna@example.test".into(),
+        devices: vec![
+            HubDevice {
+                id: "d1".into(),
+                name: "PC".into(),
+                kind: "windows".into(),
+                role: "owner".into(),
+                online: true,
+                me: true,
+            },
+            HubDevice {
+                id: "d2".into(),
+                name: "Pixel".into(),
+                kind: "phone".into(),
+                role: "owner".into(),
+                online: false,
+                me: false,
+            },
+        ],
+        ..HubNote::default()
+    };
+    let groups = devices_groups(&note);
+    let keys = keys_of(&groups);
+    assert_eq!(groups[0].title, "Ondaero account");
+    assert_eq!(groups[0].rows[0].title, "Signed in as anna@example.test");
+    assert!(keys.contains(&Key::SignOut) && !keys.contains(&Key::LeaveHub));
+    // The name may change here, the e-mail (the sign-in) not; no codes for devices, no people to invite.
+    assert!(keys.contains(&Key::Entry(Entry::ProfileName)));
+    assert!(!keys.contains(&Key::Entry(Entry::ProfileEmail)));
+    assert!(!keys.contains(&Key::Invite) && !keys.contains(&Key::Do(Act::InvitePerson)));
+    assert!(crate::questions::question(Key::SignOut).is_some());
+    // The other device of the account can be removed.
+    assert!(keys.contains(&Key::HubDevice(1)));
+    // A new device of the account asks: allowed or not, nobody to give it to.
+    note.approvals.push(Approval {
+        id: "j1".into(),
+        device: "Laptop".into(),
+        platform: "Windows 11".into(),
+        check: "042137".into(),
+        people: vec![("p1".into(), "Anna".into())],
+    });
+    let groups = devices_groups(&note);
+    let keys = keys_of(&groups);
+    assert_eq!(
+        groups[0].rows[0].title,
+        "Laptop wants to sign in to your account. It shows 042 137."
+    );
+    assert!(!keys.contains(&Key::ApproveWho) && !keys.contains(&Key::Entry(Entry::NewPerson)));
+    assert!(keys.contains(&Key::Do(Act::Allow)) && keys.contains(&Key::Do(Act::Deny)));
+    assert_eq!(note.who_answer(), (None, None));
+    // Tasks still here go to the account.
+    note.local_tasks = 2;
+    let groups = devices_groups(&note);
+    let row = groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .find(|r| r.key == Key::Do(Act::Move))
+        .unwrap();
+    assert_eq!(row.title, "Move 2 tasks from this device to your account?");
+    // A self-hosted hub's page is as it was.
+    note.cloud = false;
+    let keys = keys_of(&devices_groups(&note));
+    assert!(
+        keys.contains(&Key::LeaveHub)
+            && keys.contains(&Key::ApproveWho)
+            && keys.contains(&Key::Invite)
+    );
+}
+
 static HUB_NOTE: std::sync::Mutex<Option<HubNote>> = std::sync::Mutex::new(None);
 
 /// Notes what the Devices page shows; whether anything changed.
@@ -1210,8 +1296,8 @@ fn field(entry: Entry, title: &'static str, subtitle: &'static str, empty: &'sta
 }
 
 /// "Move N tasks from this device to the hub?"
-fn move_words(count: usize) -> &'static str {
-    kept(&crate::welcome::move_words(count))
+fn move_words(count: usize, cloud: bool) -> &'static str {
+    kept(&crate::welcome::move_words(count, cloud))
 }
 
 /// The Devices page: without a hub, the way to Welcome (screens of its own, welcome.rs); with one, the profile, a
@@ -1253,24 +1339,29 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
     let mut groups = Vec::new();
     if owner && let Some(asking) = note.approvals.first() {
         let names = note.who_names();
-        let mut rows = vec![
-            say(
-                10,
-                kept(&format!(
-                    "{} wants to join. It shows {}.",
-                    asking.device,
-                    crate::onboarding::check_words(&asking.check)
-                )),
-                "Allow it only if the number on it is the same",
-            ),
-            Row {
+        let check = crate::onboarding::check_words(&asking.check);
+        let mut rows = vec![say(
+            10,
+            kept(&if note.cloud {
+                format!(
+                    "{} wants to sign in to your account. It shows {check}.",
+                    asking.device
+                )
+            } else {
+                format!("{} wants to join. It shows {check}.", asking.device)
+            }),
+            "Allow it only if the number on it is the same",
+        )];
+        // An account's device is always the account's: nobody else to give it to.
+        if !note.cloud {
+            rows.push(Row {
                 key: Key::ApproveWho,
                 title: "Whose device is it?",
                 subtitle: "It sees only that person\u{2019}s tasks and lists",
                 control: Control::Choice(kept_names(&names)),
-            },
-        ];
-        if note.who + 1 == names.len() {
+            });
+        }
+        if !note.cloud && note.who + 1 == names.len() {
             rows.push(field(
                 Entry::NewPerson,
                 "Their name",
@@ -1318,48 +1409,70 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
     }
     let mut rows = vec![Row {
         key: Key::HubState,
-        title: if note.me_name.is_empty() {
+        title: if note.cloud {
+            // An account: its e-mail is who this is.
+            if note.account.is_empty() {
+                "Ondaero account"
+            } else {
+                kept(&format!("Signed in as {}", note.account))
+            }
+        } else if note.me_name.is_empty() {
             kept(hub)
         } else {
             kept(&format!("Signed in to {hub} as {}", note.me_name))
         },
-        subtitle: match (note.online, owner) {
-            (true, true) => "Connected \u{2022} you can add and remove devices",
-            (true, false) => "Connected",
-            (false, _) => "Not reached right now \u{2022} trying again",
+        subtitle: match (note.online, owner, note.cloud) {
+            (true, _, true) => "Connected to your Ondaero account",
+            (true, true, false) => "Connected \u{2022} you can add and remove devices",
+            (true, false, false) => "Connected",
+            (false, _, _) => "Not reached right now \u{2022} trying again",
         },
         control: Control::Note,
     }];
     if note.profile && note.online {
-        rows.extend([
-            field(
-                Entry::ProfileName,
-                "Your name",
-                "How others see you",
-                "Name",
-            ),
-            field(
+        rows.push(field(
+            Entry::ProfileName,
+            "Your name",
+            "How others see you",
+            "Name",
+        ));
+        // An account's e-mail is its sign-in: not changed from here.
+        if !note.cloud {
+            rows.push(field(
                 Entry::ProfileEmail,
                 "E-mail (optional)",
                 "For a code when you sign in on a new device",
                 "name@example.com",
-            ),
-            Row {
-                key: Key::Do(Act::SaveProfile),
-                title: "Save profile",
-                subtitle: note.profile_status.as_deref().map_or("", kept),
-                control: Control::Button("Save"),
-            },
-        ]);
+            ));
+        }
+        rows.push(Row {
+            key: Key::Do(Act::SaveProfile),
+            title: "Save profile",
+            subtitle: note.profile_status.as_deref().map_or("", kept),
+            control: Control::Button("Save"),
+        });
     }
-    rows.push(Row {
-        key: Key::LeaveHub,
-        title: "Sign out of this hub",
-        subtitle: "Your tasks stay on the hub; this computer stops syncing them",
-        control: Control::Button("Sign out\u{2026}"),
+    rows.push(if note.cloud {
+        Row {
+            key: Key::SignOut,
+            title: "Sign out of this device",
+            subtitle: "Your tasks stay in your account; this computer stops syncing them",
+            control: Control::Button("Sign out\u{2026}"),
+        }
+    } else {
+        Row {
+            key: Key::LeaveHub,
+            title: "Sign out of this hub",
+            subtitle: "Your tasks stay on the hub; this computer stops syncing them",
+            control: Control::Button("Sign out\u{2026}"),
+        }
     });
     groups.push(Group {
-        title: "Profile",
+        title: if note.cloud {
+            "Ondaero account"
+        } else {
+            "Profile"
+        },
         rows,
     });
     if note.local_tasks > 0 {
@@ -1367,14 +1480,18 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
             title: "On this device",
             rows: vec![Row {
                 key: Key::Do(Act::Move),
-                title: move_words(note.local_tasks),
-                subtitle: "They go to your Tasks list on the hub",
+                title: move_words(note.local_tasks, note.cloud),
+                subtitle: if note.cloud {
+                    "They go to your Tasks list in your account"
+                } else {
+                    "They go to your Tasks list on the hub"
+                },
                 control: Control::Button("Move"),
             }],
         });
     }
-    // Known only from the hub's own word while connected (`mail_admin` goes with the line).
-    if note.mail_admin && note.online {
+    // Known only from the hub's own word while connected (`mail_admin` goes with the line); a self-hosted hub's.
+    if note.mail_admin && note.online && !note.cloud {
         groups.push(Group {
             title: "Self-hosted mail",
             rows: vec![Row {
@@ -1389,7 +1506,9 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
             }],
         });
     }
-    if owner {
+    // A code for a new device: a self-hosted hub's. An account's devices sign in with its e-mail, and one of these
+    // allows them.
+    if owner && !note.cloud {
         let mut rows = vec![Row {
             key: Key::Invite,
             title: "Add a device",
@@ -2593,6 +2712,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::InviteQr
         | Key::HubDevice(_)
         | Key::LeaveHub
+        | Key::SignOut
         | Key::ForgetHub
         | Key::Do(_)
         | Key::Say(_)

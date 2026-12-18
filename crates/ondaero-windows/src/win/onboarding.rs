@@ -46,7 +46,11 @@ fn failed_at(entry: Entry, words: &str) {
 pub(super) fn press(act: Act) {
     let now = panel::hub_note();
     // While the hub is asked, only what doesn't ask it again.
-    if now.flow.busy && now.flow.step.is_some() && !matches!(act, Act::Allow | Act::Deny) {
+    // (An account's device waiting for its other devices may give up on them: Recover.)
+    if now.flow.busy
+        && now.flow.step.is_some()
+        && !matches!(act, Act::Allow | Act::Deny | Act::Recover)
+    {
         return;
     }
     match act {
@@ -62,10 +66,8 @@ pub(super) fn press(act: Act) {
             search();
         }
         Act::Cloud => {
-            if onboarding::CLOUD_READY {
-                // TODO(cloud): before CLOUD_READY turns true, joining.rs must reach CLOUD_HUB with its certificate
-                // checked against the system's roots: today every call there pins a hub's fingerprint (or trusts
-                // the first one seen), and the join proof and the saved hub configuration are bound to it.
+            if now.flow.cloud_ready {
+                // Straight to the e-mail: the cloud hub's certificate is a public one (line.rs, `Trust::Public`).
                 note(|n| n.flow.cloud());
             } else {
                 note(|n| n.flow.go(Step::Cloud));
@@ -114,7 +116,13 @@ pub(super) fn press(act: Act) {
         Act::Invited => note(|n| n.flow.code(CodeKind::Invite)),
         Act::WithEmail => note(|n| n.flow.go(Step::Email)),
         Act::SignIn => sign_in(),
+        Act::SendEmail if now.flow.is_cloud() => cloud_send_email(&now),
         Act::SendEmail => send_email(&now),
+        Act::SignInEmail if now.flow.is_cloud() => cloud_sign_in(&now),
+        Act::Recover => {
+            note(|n| n.flow.recover());
+            cloud_send_email(&panel::hub_note());
+        }
         Act::SignInEmail => {
             let code = onboarding::plain_code(&now.text(Entry::EmailCode));
             if code.len() == 8 {
@@ -336,6 +344,121 @@ fn send_email(now: &HubNote) {
         });
 }
 
+/// This moment, in ms since 1970.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// An Ondaero account's code asked for, on a thread; then the step for it (with a word if only existing accounts
+/// sign in now).
+fn cloud_send_email(now: &HubNote) {
+    let email = now.text(Entry::Email);
+    if !onboarding::email_ok(&email) {
+        // Back where the e-mail is typed, if it isn't there.
+        return note(|n| {
+            n.flow.busy = false;
+            n.flow.go(Step::Email);
+            n.flow.failed_at(Entry::Email, "Check the e-mail");
+        });
+    }
+    let mut attempt = 0;
+    note(|n| {
+        attempt = n.flow.next_attempt();
+        n.flow.wait("Sending\u{2026}");
+    });
+    let _ = std::thread::Builder::new()
+        .name("ondaero-account-code".into())
+        .spawn(move || {
+            let sent = super::joining::cloud_code(&email);
+            note(|n| {
+                if n.flow.attempt != attempt {
+                    return;
+                }
+                match sent {
+                    Ok(info) => {
+                        n.flow.busy = false;
+                        n.flow.signup_closed = !info.signup;
+                        n.texts.remove(&Entry::AccountCode);
+                        n.flow.go(Step::EmailCode);
+                    }
+                    Err(problem) => {
+                        let at = if n.flow.step == Some(Step::Email) {
+                            Entry::Email
+                        } else {
+                            Entry::AccountCode
+                        };
+                        n.flow.failed_at(at, problem.words());
+                    }
+                }
+            });
+        });
+}
+
+/// This computer signs in to the account with the six digits typed, on a thread: in at once, or after one of the
+/// account's devices allows it (its number shown meanwhile); a no, a wait run out, or a problem said under the code.
+fn cloud_sign_in(now: &HubNote) {
+    let code = now.text(Entry::AccountCode);
+    if code.len() != onboarding::ACCOUNT_CODE {
+        return failed_at(Entry::AccountCode, "Type the 6 digits from the e-mail");
+    }
+    let email = now.text(Entry::Email);
+    let recover = now.flow.recovering;
+    let Some(dir) = super::sync::dir() else {
+        return;
+    };
+    let mut attempt = 0;
+    note(|n| {
+        attempt = n.flow.next_attempt();
+        n.flow.wait("Signing in\u{2026}");
+    });
+    let _ = std::thread::Builder::new()
+        .name("ondaero-account".into())
+        .spawn(move || {
+            let mine = || panel::hub_note().flow.attempt == attempt;
+            let pending = |asked: &crate::cloud::Pending| {
+                note(|n| {
+                    if n.flow.attempt == attempt {
+                        n.flow.pending(&asked.check, asked.recover_after_ms, now_ms());
+                        n.flow.status = Some("Waiting for approval\u{2026}".into());
+                    }
+                });
+            };
+            let signed = super::joining::cloud_sign_in(
+                &dir,
+                &email,
+                &code,
+                recover,
+                &pending,
+                &|| !mine(),
+            );
+            if !mine() {
+                return;
+            }
+            match signed {
+                Ok((hub, _)) => tell(json!({"t": ONBOARDED, "name": hub.name})),
+                Err(problem) => note(|n| {
+                    n.flow.failed_at(Entry::AccountCode, problem.words());
+                    // Nobody said yes: from a day after the first wait, a new code lets this device in without them.
+                    if let Some(after) = n.flow.recover_after_ms
+                        && matches!(problem, crate::cloud::Problem::Denied | crate::cloud::Problem::Expired)
+                    {
+                        let now = now_ms();
+                        n.flow.recover_open = now >= after;
+                        if now < after {
+                            let hours = (after - now + 3_599_999) / 3_600_000;
+                            n.flow.status = Some(format!(
+                                "Can\u{2019}t reach your other devices? In {hours} h a new code signs this device in \
+                                 without them"
+                            ));
+                        }
+                    }
+                }),
+            }
+        });
+}
+
 /// The profile saved (`profile`), over the line.
 fn save_profile(now: &HubNote) {
     let name = now.text(Entry::ProfileName);
@@ -344,7 +467,7 @@ fn save_profile(now: &HubNote) {
         note(|n| n.profile_status = Some("Type your name, up to 40 letters".into()));
         return;
     }
-    if !email.trim().is_empty() && !onboarding::email_ok(&email) {
+    if !now.cloud && !email.trim().is_empty() && !onboarding::email_ok(&email) {
         note(|n| n.profile_status = Some("Check the e-mail, or leave it empty".into()));
         return;
     }
@@ -352,10 +475,12 @@ fn save_profile(now: &HubNote) {
     if let Ok(mut waiting) = PROFILE_REQUEST.lock() {
         *waiting = Some(id.clone());
     }
-    send(
-        &json!({"t": "profile", "name": name.trim(), "email": email.trim().to_lowercase(),
-        "request_id": id}),
-    );
+    // An account's e-mail is its sign-in, changed only with a code to the new address: not from here.
+    let mut asked = json!({"t": "profile", "name": name.trim(), "request_id": id});
+    if !now.cloud {
+        asked["email"] = json!(email.trim().to_lowercase());
+    }
+    send(&asked);
     note(|n| n.profile_status = Some("Saving\u{2026}".into()));
 }
 
@@ -497,7 +622,13 @@ impl App {
                         n.flow.open();
                     }
                     n.flow.joined(&name, local);
-                    for entry in [Entry::Code, Entry::EmailCode, Entry::SetupCode, Entry::Link] {
+                    for entry in [
+                        Entry::Code,
+                        Entry::EmailCode,
+                        Entry::AccountCode,
+                        Entry::SetupCode,
+                        Entry::Link,
+                    ] {
                         n.texts.remove(&entry);
                     }
                 });
@@ -637,7 +768,22 @@ impl App {
                 } else {
                     "with an invite"
                 };
-                let words = format!("{who} signed in on {device} {how}");
+                let words = if panel::hub_note().cloud {
+                    // An account's own device: how it came in, and what to do if it wasn't you.
+                    match message["via"].as_str() {
+                        Some("recovery") => format!(
+                            "{device} signed in to your account without approval. Not you? Remove it below"
+                        ),
+                        Some("approved") => format!(
+                            "{device} signed in to your account, allowed on one of your devices"
+                        ),
+                        _ => {
+                            format!("{device} signed in to your account. Not you? Remove it below")
+                        }
+                    }
+                } else {
+                    format!("{who} signed in on {device} {how}")
+                };
                 panel::note_hub(|n| n.notice = Some(words));
                 self.show_devices();
             }

@@ -396,18 +396,19 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             | Act::Invited
             | Act::SignIn
             | Act::SignInEmail
+            | Act::Recover
             | Act::Back
             | Act::Cancel
             | Act::Advanced => "isle-link",
         }),
         Key::Entry(Entry::Address) => symbolic("isle-wifi-symbolic"),
-        Key::Entry(Entry::Link | Entry::Code | Entry::SetupCode | Entry::EmailCode) => {
-            symbolic("isle-link")
-        }
+        Key::Entry(
+            Entry::Link | Entry::Code | Entry::SetupCode | Entry::EmailCode | Entry::AccountCode,
+        ) => symbolic("isle-link"),
         Key::Entry(_) | Key::ApproveWho | Key::InviteSpace => symbolic("isle-text"),
         Key::Say(_) => symbolic("isle-info-symbolic"),
         Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
-        Key::LeaveHub | Key::ForgetHub => symbolic("isle-trash"),
+        Key::LeaveHub | Key::SignOut | Key::ForgetHub => symbolic("isle-trash"),
         Key::VoiceAssistant | Key::VoiceProvider | Key::VoiceModel => {
             symbolic("isle-sparkle-symbolic")
         }

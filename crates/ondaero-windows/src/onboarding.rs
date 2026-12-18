@@ -10,12 +10,8 @@ use serde_json::Value;
 /// The hub's TLS port, the default of an address typed or a link.
 const PORT: u16 = 47801;
 
-/// Ondaero's cloud hub (welcome-v2-spec.md, card 2): where an Ondaero account signs in, on the usual HTTPS port.
-pub const CLOUD_HUB: &str = "hub.ondaero.com";
-pub const CLOUD_PORT: u16 = 443;
-/// Whether the cloud is open yet. Until it is, the "Ondaero account" card says "Soon" and opens a screen that says
-/// so; once it is, the card goes straight to signing in by e-mail at `CLOUD_HUB` (`Flow::cloud`).
-pub const CLOUD_READY: bool = false;
+/// Digits in an Ondaero account's e-mailed code.
+pub const ACCOUNT_CODE: usize = 6;
 
 /// Where the onboarding stands: one decision per screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +32,8 @@ pub enum Step {
     SignIn,
     /// The code from another device, or from an invite.
     Code,
-    /// The e-mail a code goes to, and then the code from it.
+    /// The e-mail a code goes to, and then the code from it (an Ondaero account's too, its six digits; while another
+    /// device of the account is to allow this one, the number to compare).
     Email,
     EmailCode,
     /// Connected; asked once whether this computer's tasks move to the hub.
@@ -69,6 +66,8 @@ pub enum Entry {
     InviteEmail,
     /// The name of someone new whose device is let in.
     NewPerson,
+    /// An Ondaero account's code from the e-mail: six digits.
+    AccountCode,
 }
 
 /// A button or card on the Welcome screens, or a button on the Devices page beyond the old ones.
@@ -111,6 +110,9 @@ pub enum Act {
     CopyLink,
     Allow,
     Deny,
+    /// An Ondaero account's device no other device let in: a new code lets it in without them (a day after the
+    /// first wait).
+    Recover,
 }
 
 impl Entry {
@@ -119,6 +121,7 @@ impl Entry {
         match self {
             Self::SetupCode | Self::Code => 12,
             Self::EmailCode => 8,
+            Self::AccountCode => ACCOUNT_CODE,
             Self::Address => 80,
             Self::Link => 1000,
             Self::OwnerEmail | Self::Email | Self::ProfileEmail | Self::InviteEmail => 254,
@@ -139,7 +142,7 @@ impl Entry {
             Self::HubName => Act::SetUp,
             Self::Code => Act::SignIn,
             Self::Email => Act::SendEmail,
-            Self::EmailCode => Act::SignInEmail,
+            Self::EmailCode | Self::AccountCode => Act::SignInEmail,
             Self::ProfileEmail => Act::SaveProfile,
             Self::SetupCode
             | Self::OwnerName
@@ -166,6 +169,13 @@ impl Entry {
     /// of four as the hub shows it), an address what a host has, an e-mail or link no spaces, a name any letter.
     pub fn type_char(self, text: &mut String, c: char) {
         if c.is_control() {
+            return;
+        }
+        // An account's code: digits alone, as the e-mail shows them.
+        if self == Self::AccountCode {
+            if c.is_ascii_digit() && text.len() < self.most() {
+                text.push(c);
+            }
             return;
         }
         if self.is_code() {
@@ -260,6 +270,8 @@ pub struct FoundHub {
     pub setup: bool,
     /// Its mail is set up, so a code can come by e-mail.
     pub email_signin: bool,
+    /// An Ondaero account's hub (a cloud hub): signed in to by e-mail, its certificate a public one.
+    pub cloud: bool,
 }
 
 impl FoundHub {
@@ -283,22 +295,25 @@ impl FoundHub {
             fingerprint: said["fingerprint"].as_str().unwrap_or_default().to_owned(),
             setup: said["setup"].as_bool() == Some(true),
             email_signin: said["email_signin"].as_bool() == Some(true),
+            cloud: said["cloud"] == true,
         })
     }
 
-    /// Ondaero's cloud hub (`CLOUD_HUB`): no fingerprint to pin, e-mail sign-in.
+    /// The cloud hub an Ondaero account signs in at (`cloud::endpoint`): no fingerprint to pin, e-mail sign-in.
     pub fn cloud() -> Self {
+        let at = crate::cloud::endpoint();
         Self {
             name: "Ondaero account".into(),
-            hosts: vec![CLOUD_HUB.to_owned()],
-            port: CLOUD_PORT,
+            hosts: vec![at.host],
+            port: at.port,
             fingerprint: String::new(),
             setup: false,
             email_signin: true,
+            cloud: true,
         }
     }
 
-    /// Where it is, as shown: the host, with the port only if it isn't the usual one.
+    /// Where it is, as shown: the host, with the port only if it isn't the usual one (a cloud hub's: HTTPS's).
     pub fn address(&self) -> String {
         let host = self.hosts.first().map_or("", String::as_str);
         let host = if host.contains(':') {
@@ -306,7 +321,12 @@ impl FoundHub {
         } else {
             host.to_owned()
         };
-        if self.port == PORT {
+        let usual = if self.cloud {
+            crate::cloud::CLOUD_PORT
+        } else {
+            PORT
+        };
+        if self.port == usual {
             host
         } else {
             format!("{host}:{}", self.port)
@@ -338,6 +358,7 @@ impl JoinLink {
             fingerprint: self.fingerprint.clone(),
             setup: false,
             email_signin: false,
+            cloud: false,
         }
     }
 }
@@ -503,6 +524,17 @@ pub struct Flow {
     /// At Done: the hub's name, and how many of this computer's tasks are asked about (none once answered).
     pub joined: String,
     pub moving: Option<usize>,
+    /// Whether the "Ondaero account" card signs in (`cloud::ready`), as it was when Welcome opened.
+    pub cloud_ready: bool,
+    /// An Ondaero account: no new accounts are made yet (`/v1/info`'s `signup`); only existing ones sign in.
+    pub signup_closed: bool,
+    /// An Ondaero account's device no other device let in: from when a new code lets it in without them (ms since
+    /// 1970), whether that time has come (the way to it shown), and whether the next sign-in asks for it.
+    pub recover_after_ms: Option<i64>,
+    pub recover_open: bool,
+    pub recovering: bool,
+    /// Which sign-in is going on: a thread still waiting for an earlier one says nothing once this changed.
+    pub attempt: u32,
 }
 
 impl Flow {
@@ -510,6 +542,7 @@ impl Flow {
     pub fn open(&mut self) {
         *self = Self {
             step: Some(Step::Welcome),
+            cloud_ready: crate::cloud::ready(),
             ..Self::default()
         };
     }
@@ -567,11 +600,41 @@ impl Flow {
         step
     }
 
-    /// The Ondaero account once the cloud is open: straight to a code by e-mail from `CLOUD_HUB`, with no hub to find,
-    /// type or compare (its certificate is a public one, checked against the system's roots, not pinned).
+    /// The Ondaero account once the cloud is open: straight to a code by e-mail from the cloud hub, with no hub to
+    /// find, type or compare (its certificate is a public one, checked against the system's roots, not pinned).
     pub fn cloud(&mut self) {
         self.hub = Some(FoundHub::cloud());
+        self.recovering = false;
+        self.recover_after_ms = None;
+        self.recover_open = false;
         self.go(Step::Email);
+    }
+
+    /// Whether the hub chosen is an Ondaero account's.
+    pub fn is_cloud(&self) -> bool {
+        self.hub.as_ref().is_some_and(|hub| hub.cloud)
+    }
+
+    /// A new sign-in begins (a code sent, or used): one still waiting from before says nothing any more.
+    pub fn next_attempt(&mut self) -> u32 {
+        self.attempt = self.attempt.wrapping_add(1);
+        self.attempt
+    }
+
+    /// An account's other device is to allow this one: it shows `check`. From `recover_after_ms` (at `now_ms`), a new
+    /// code may let this device in without it.
+    pub fn pending(&mut self, check: &str, recover_after_ms: Option<i64>, now_ms: i64) {
+        self.confirm(check);
+        self.recover_after_ms = recover_after_ms;
+        self.recover_open = recover_after_ms.is_some_and(|after| now_ms >= after);
+    }
+
+    /// Signing in without the other devices: the next code asks for it. The wait so far is over.
+    pub fn recover(&mut self) {
+        self.next_attempt();
+        self.recovering = true;
+        self.busy = false;
+        self.quiet();
     }
 
     /// The code step, for a code from another device or an invite.
@@ -869,12 +932,54 @@ mod tests {
                 hub.email_signin,
                 hub.setup
             ),
-            ("hub.ondaero.com:443".to_owned(), "", true, false)
+            ("hub.ondaero.com".to_owned(), "", true, false)
         );
         flow.back();
         assert_eq!(flow.step, Some(Step::Welcome));
     }
 
+    #[test]
+    fn an_account_s_code_is_six_digits_and_enter_signs_in() {
+        let mut code = String::new();
+        for c in "12a-34 5678".chars() {
+            Entry::AccountCode.type_char(&mut code, c);
+        }
+        assert_eq!(code, "123456");
+        let mut pasted = String::new();
+        assert!(Entry::AccountCode.paste(&mut pasted, " 654 321 ").is_none());
+        assert_eq!(pasted, "654321");
+        assert_eq!(Entry::AccountCode.submit(), Some(Act::SignInEmail));
+    }
+
+    #[test]
+    fn an_account_s_new_device_waits_then_may_recover_a_day_later() {
+        let mut flow = Flow::default();
+        flow.open();
+        flow.cloud();
+        assert!(flow.is_cloud() && flow.hub.as_ref().unwrap().cloud);
+        flow.go(Step::EmailCode);
+        let first = flow.next_attempt();
+        flow.wait("Signing in");
+        // Pending before the day is out: the number, no way round the other devices yet.
+        flow.pending("042137", Some(10_000), 9_999);
+        assert_eq!(
+            (flow.check.as_deref(), flow.recover_open, flow.busy),
+            (Some("042137"), false, true)
+        );
+        // After it: the way is offered; taken, the wait is over and the next code asks to recover.
+        flow.pending("042137", Some(10_000), 10_000);
+        assert!(flow.recover_open);
+        flow.recover();
+        assert!(flow.recovering && !flow.busy && flow.check.is_none());
+        assert_ne!(flow.attempt, first);
+        // The account again from Welcome: nothing of the recovery is left.
+        flow.cloud();
+        assert!(!flow.recovering && !flow.recover_open && flow.recover_after_ms.is_none());
+        // A self-hosted hub is no account's.
+        assert!(!FoundHub::default().cloud);
+        let said = json!({"ondaero": 1, "cloud": true, "url": "https://hub.example.test"});
+        assert!(FoundHub::of("hub.example.test", &said).unwrap().cloud);
+    }
     #[test]
     fn done_asks_about_local_tasks_only_if_there_are_some() {
         let mut flow = Flow::default();

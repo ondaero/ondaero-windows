@@ -45,6 +45,11 @@ pub fn question(key: Key) -> Option<Question> {
             "Your tasks stay on the hub. This computer stops syncing and keeps only its own",
             "Sign out",
         ),
+        Key::SignOut => (
+            "Sign out of this device?",
+            "Your tasks stay in your account. This computer stops syncing and keeps only its own",
+            "Sign out",
+        ),
         Key::ForgetHub => (
             "Forget the old hub configuration?",
             "Its address and token here are deleted",
