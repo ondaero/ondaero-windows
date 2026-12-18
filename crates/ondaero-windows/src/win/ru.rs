@@ -177,6 +177,36 @@ const PATTERNS: &[(&str, &str)] = &[
         "{} signed in on {} with an invite",
         "{} вошёл на устройстве {} по приглашению",
     ),
+    // An Ondaero account.
+    (
+        "A code is on its way to {}. It works for 10 minutes.",
+        "Код отправлен на {}. Он действует 10 минут.",
+    ),
+    (
+        "Move {} tasks from this device to your account?",
+        "Перенести задачи с этого устройства в аккаунт ({})?",
+    ),
+    (
+        "{} wants to sign in to your account. It shows {}.",
+        "{} хочет войти в ваш аккаунт. На нём показано {}.",
+    ),
+    ("Signed in as {}", "Вход выполнен: {}"),
+    (
+        "Can\u{2019}t reach your other devices? In {} h a new code signs this device in without them",
+        "Нет доступа к другим устройствам? Через {} ч новый код впустит это устройство без них",
+    ),
+    (
+        "{} signed in to your account without approval. Not you? Remove it below",
+        "{} вошло в ваш аккаунт без подтверждения. Не вы? Удалите его ниже",
+    ),
+    (
+        "{} signed in to your account, allowed on one of your devices",
+        "{} вошло в ваш аккаунт с разрешения одного из ваших устройств",
+    ),
+    (
+        "{} signed in to your account. Not you? Remove it below",
+        "{} вошло в ваш аккаунт. Не вы? Удалите его ниже",
+    ),
 ];
 
 const STARTS: &[(&str, &str)] = &[
@@ -2370,6 +2400,108 @@ const LINES: &[(&str, &str)] = &[
         "The hub did not make the invite. Try again",
         "Хаб не создал приглашение. Попробуйте снова",
     ),
+    // An Ondaero account (a cloud hub): signing in by e-mail, waiting for another device, the Devices page.
+    ("Sending\u{2026}", "Отправляю\u{2026}"),
+    (
+        "Sign in or create your account: a code goes to your e-mail.",
+        "Войдите или создайте аккаунт: код придёт на ваш e-mail.",
+    ),
+    ("Your account is this address", "Ваш аккаунт — этот адрес"),
+    (
+        "A new code lets this device in without your other devices. They and your mailbox are told.",
+        "Новый код впустит это устройство без ваших других устройств. Им и на почту придёт уведомление.",
+    ),
+    (
+        "This code lets this device in without your other devices. They and your mailbox are told.",
+        "Этот код впустит это устройство без ваших других устройств. Им и на почту придёт уведомление.",
+    ),
+    (
+        "A code is on its way. It works for 10 minutes.",
+        "Код уже в пути. Он действует 10 минут.",
+    ),
+    (
+        "No code? Registration opens soon: for now only existing accounts sign in.",
+        "Нет кода? Регистрация скоро откроется: пока входят только существующие аккаунты.",
+    ),
+    ("6 digits", "6 цифр"),
+    ("Send a new code", "Отправить новый код"),
+    (
+        "On a device already signed in to your account, open Ondaero: check that it shows this number, then allow it.",
+        "На устройстве, где уже выполнен вход в аккаунт, откройте Ondaero: проверьте, что там это же число, и разрешите вход.",
+    ),
+    (
+        "Can\u{2019}t reach your other devices? Sign in with a new code",
+        "Нет доступа к другим устройствам? Войдите с новым кодом",
+    ),
+    (
+        "Type the 6 digits from the e-mail",
+        "Введите 6 цифр из письма",
+    ),
+    (
+        "Move 1 task from this device to your account?",
+        "Перенести 1 задачу с этого устройства в аккаунт?",
+    ),
+    (
+        "Moved, they go to your Tasks list in your account. Kept, they stay in an \u{201C}On this device\u{201D} list.",
+        "Перенесённые попадут в список «Задачи» в аккаунте. Оставленные будут в списке «На этом устройстве».",
+    ),
+    (
+        "They go to your Tasks list in your account",
+        "Они попадут в список «Задачи» в аккаунте",
+    ),
+    (
+        "Connected to your Ondaero account",
+        "Подключено к аккаунту Ondaero",
+    ),
+    (
+        "Signed in to your Ondaero account.",
+        "Вход в аккаунт Ondaero выполнен.",
+    ),
+    ("Sign out of this device", "Выйти на этом устройстве"),
+    ("Sign out of this device?", "Выйти на этом устройстве?"),
+    (
+        "Your tasks stay in your account; this computer stops syncing them",
+        "Задачи останутся в аккаунте; этот компьютер перестанет их синхронизировать",
+    ),
+    (
+        "Your tasks stay in your account. This computer stops syncing and keeps only its own",
+        "Задачи останутся в аккаунте. Этот компьютер перестанет синхронизироваться и оставит только свои",
+    ),
+    // What went wrong signing in to an account (cloud.rs).
+    (
+        "Ondaero\u{2019}s cloud did not answer. Check the connection and try again",
+        "Облако Ondaero не ответило. Проверьте подключение и попробуйте снова",
+    ),
+    (
+        "That is not Ondaero\u{2019}s cloud",
+        "Это не облако Ondaero",
+    ),
+    (
+        "That code is wrong or has expired. Ask for a new one",
+        "Код неверный или устарел. Запросите новый",
+    ),
+    (
+        "Too many codes asked for. Try again in an hour",
+        "Слишком много запросов кода. Попробуйте через час",
+    ),
+    (
+        "Ondaero sends no more codes right now. Try again later",
+        "Ondaero сейчас не отправляет коды. Попробуйте позже",
+    ),
+    (
+        "Registration opens soon. For now only existing accounts sign in",
+        "Регистрация скоро откроется. Пока входят только существующие аккаунты",
+    ),
+    ("This account is disabled", "Этот аккаунт отключён"),
+    (
+        "Your account has as many devices as it may. Remove one in Settings \u{2192} Devices on another",
+        "В аккаунте уже максимум устройств. Удалите одно в Настройки \u{2192} Устройства на другом",
+    ),
+    ("Your other device said no", "Другое устройство отказало"),
+    (
+        "Nobody allowed it in time. Ask for a new code and try again",
+        "Никто не разрешил вход вовремя. Запросите новый код и попробуйте снова",
+    ),
 ];
 
 #[cfg(test)]
@@ -2551,6 +2683,97 @@ mod tests {
             "Undo",
         ] {
             assert!(lines().contains_key(words), "\"{words}\" has no Russian");
+        }
+    }
+
+    /// Whether `words` have Russian: a whole line, or a line with a name or number in it.
+    fn translated(words: &str) -> bool {
+        lines().contains_key(words)
+            || PATTERNS
+                .iter()
+                .any(|(english, russian)| fill(words, english, russian).is_some())
+    }
+
+    #[test]
+    fn an_ondaero_account_s_screens_and_words_are_all_in_russian() {
+        use crate::onboarding::{Entry, Step};
+        use crate::welcome::{Part, screen};
+        let mut said: Vec<String> = Vec::new();
+        let mut note = crate::panel::HubNote::default();
+        note.flow.open();
+        note.flow.cloud_ready = true;
+        note.flow.cloud();
+        note.texts.insert(Entry::Email, "anna@example.test".into());
+        let mut shown = |note: &crate::panel::HubNote| {
+            let screen = screen(note).unwrap();
+            said.extend(screen.header);
+            for part in screen.parts {
+                match part {
+                    Part::Title(words)
+                    | Part::Subtitle(words)
+                    | Part::Note(words)
+                    | Part::Link(_, words)
+                    | Part::Status(words)
+                    | Part::Error(words) => said.push(words),
+                    Part::Field(field) => said.extend([field.label, field.hint]),
+                    _ => {}
+                }
+            }
+            said.extend(screen.primary.map(|(_, words)| words));
+            said.extend(screen.secondary.map(|(_, words)| words));
+        };
+        shown(&note);
+        note.flow.go(Step::EmailCode);
+        note.flow.signup_closed = true;
+        shown(&note);
+        note.flow.wait("Signing in\u{2026}");
+        note.flow.pending("042137", Some(0), 1);
+        note.flow.status = Some("Waiting for approval\u{2026}".into());
+        shown(&note);
+        note.flow.recover();
+        shown(&note);
+        note.flow.go(Step::Email);
+        shown(&note);
+        note.flow.joined("Ondaero", 3);
+        shown(&note);
+        for problem in [
+            crate::cloud::Problem::NotReached,
+            crate::cloud::Problem::NotCloud,
+            crate::cloud::Problem::AlreadyPaired,
+            crate::cloud::Problem::WrongCode,
+            crate::cloud::Problem::TooManyCodes,
+            crate::cloud::Problem::TooManyTries,
+            crate::cloud::Problem::Busy,
+            crate::cloud::Problem::SignupClosed,
+            crate::cloud::Problem::Disabled,
+            crate::cloud::Problem::DeviceLimit,
+            crate::cloud::Problem::Denied,
+            crate::cloud::Problem::Expired,
+            crate::cloud::Problem::Stopped,
+        ] {
+            said.push(problem.words().into());
+        }
+        said.extend(
+            [
+                "Type the 6 digits from the e-mail",
+                "Can\u{2019}t reach your other devices? In 7 h a new code signs this device in without them",
+                "PC signed in to your account without approval. Not you? Remove it below",
+                "PC signed in to your account, allowed on one of your devices",
+                "PC signed in to your account. Not you? Remove it below",
+                "Laptop wants to sign in to your account. It shows 042 137.",
+                "Signed in as anna@example.test",
+                "Connected to your Ondaero account",
+                "Sign out of this device",
+                "Sign out of this device?",
+                "Your tasks stay in your account; this computer stops syncing them",
+                "Your tasks stay in your account. This computer stops syncing and keeps only its own",
+                "They go to your Tasks list in your account",
+                "Move 1 task from this device to your account?",
+            ]
+            .map(str::to_owned),
+        );
+        for words in said.iter().filter(|words| !words.is_empty()) {
+            assert!(translated(words), "\"{words}\" has no Russian");
         }
     }
 }
