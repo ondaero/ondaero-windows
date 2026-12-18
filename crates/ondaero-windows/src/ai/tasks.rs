@@ -32,6 +32,66 @@ pub const KINDS: [&str; 20] = [
     "invite",
 ];
 
+/// Keep the portable assistant contract for desktop actions. The planner is
+/// Windows-specific and its action names come from the same list as dispatch.
+pub(super) fn answer_schema() -> String {
+    use serde_json::json;
+    let mut schema: Value =
+        serde_json::from_str(ondaero_assistant::answer::SCHEMA).expect("bundled assistant schema");
+    let item = &mut schema["properties"]["actions"]["items"];
+    let mut desktop = item.take();
+    desktop["properties"]["type"]["enum"]
+        .as_array_mut()
+        .expect("action names")
+        .retain(|name| !KINDS.contains(&name.as_str().unwrap_or_default()));
+    let reference = json!({"anyOf":[{"type":"string"},{"type":"integer"}]});
+    let mut fields = json!({
+        "type":{"type":"string","enum": KINDS},
+        "ids":{"type":"array","items":reference},
+        "days":{"type":"integer"},
+        "done":{"anyOf":[{"type":"boolean"},{"type":"string","enum":["any"]}]}
+    });
+    for key in ["id", "list", "column", "subtask"] {
+        fields[key] = reference.clone();
+    }
+    for key in [
+        "title",
+        "text",
+        "space",
+        "due",
+        "time",
+        "note",
+        "note_append",
+        "remind",
+        "repeat",
+        "query",
+        "person",
+        "tag",
+        "name",
+        "email",
+        "role",
+    ] {
+        fields[key] = json!({"type":"string"});
+    }
+    for key in [
+        "assignees",
+        "assign",
+        "unassign",
+        "tags",
+        "add_tags",
+        "remove_tags",
+        "subtasks",
+        "columns",
+    ] {
+        fields[key] = json!({"type":"array","items":{"type":"string"}});
+    }
+    for key in ["important", "my_day", "remove"] {
+        fields[key] = json!({"type":"boolean"});
+    }
+    *item = json!({"anyOf":[desktop,{"type":"object","required":["type"],"properties":fields}]});
+    schema.to_string()
+}
+
 /// The actions that take `ids` (several tasks at once) in place of one `id`.
 const MANY: [&str; 5] = [
     "update_task",
@@ -968,6 +1028,14 @@ fn act_one(
                 Some(value) if !value.is_null() => list_of(board, value)?,
                 _ => default_list(board, action)?,
             };
+            if let Some(space) = action.get("space").filter(|v| !v.is_null()) {
+                let expected = space_of(board, space)?;
+                if text_of(action, "space").is_empty()
+                    || board.list(list).is_none_or(|l| l.space != expected)
+                {
+                    return Err("the list does not match the requested space".into());
+                }
+            }
             if !board.writable(list) {
                 return Err("you may only read that list".into());
             }
@@ -988,7 +1056,31 @@ fn act_one(
         }
         "update_task" | "move_task" => {
             let id = task_of(board, action)?;
-            change(board, id, action, today, new_id, false)?;
+            if action["type"] == "move_task"
+                && action["list"].is_null()
+                && action["column"].is_null()
+            {
+                return Err("move_task needs a list or column".into());
+            }
+            if !action["space"].is_null() {
+                let target = if action["list"].is_null() {
+                    board.task(id).ok_or("no such task")?.list
+                } else {
+                    list_of(board, &action["list"])?
+                };
+                let expected = space_of(board, &action["space"])?;
+                if text_of(action, "space").is_empty()
+                    || board.list(target).is_none_or(|l| l.space != expected)
+                {
+                    return Err("give a list in the requested space".into());
+                }
+            }
+            // A rejected column, date or assignee must not leave a partially moved task.
+            let before = board.task(id).ok_or("no such task")?.clone();
+            if let Err(reason) = change(board, id, action, today, new_id, false) {
+                *board.task_mut(id).ok_or("no such task")? = before;
+                return Err(reason);
+            }
             Ok(format!("[T{id}] changed"))
         }
         "done_task" | "reopen_task" => {
@@ -1507,6 +1599,56 @@ mod tests {
 
     fn act_on(board: &mut Board, action: Value) -> Result<String, String> {
         act(board, &action, TODAY, 1_000, &mut ids())
+    }
+
+    #[test]
+    fn structured_answer_reaches_the_team_board_and_rejects_partial_moves() {
+        let mut board = board();
+        board.spaces[1].name = "DREAM TEAM".into();
+        let mut message = json!({"say":"ok","actions":[
+            {"type":"add_task","title":"Report","list":"[L102]","space":"DREAM TEAM","column":"Doing",
+             "note":"Draft","due":"tomorrow","assignees":["Bob"],"subtasks":["Check","Send"]},
+            {"type":"update_task","id":"T1","note":"Ready"},
+            {"type":"move_task","id":"[T1]","list":"L102","column":3}
+        ]});
+        let schema: Value = serde_json::from_str(&answer_schema()).unwrap();
+        let keys = schema["properties"]["actions"]["items"]["anyOf"][1]["properties"]
+            .as_object()
+            .unwrap();
+        for action in message["actions"].as_array_mut().unwrap() {
+            let object = action.as_object_mut().unwrap();
+            assert!(object.keys().all(|name| keys.contains_key(name)));
+            for name in keys.keys() {
+                object.entry(name).or_insert(Value::Null);
+            }
+        }
+        let answer = crate::ai::codex::parse_answer(&message.to_string()).unwrap();
+        for action in answer.actions {
+            act_on(&mut board, action).unwrap();
+        }
+        assert_eq!(board.tasks.len(), 1);
+        let task = board.task(1).unwrap().clone();
+        assert_eq!((task.list, task.column), (102, 2));
+        assert_eq!(task.assignees, ["bob"]);
+        assert_eq!(task.note, "Ready");
+        assert_eq!(task.subtasks.len(), 2);
+        assert_eq!(task.due.unwrap().day, TODAY.add(1));
+        assert!(
+            act_on(
+                &mut board,
+                json!({"type":"add_task","title":"Wrong","space":"DREAM TEAM","list":"L101"})
+            )
+            .is_err()
+        );
+        assert_eq!(board.tasks.len(), 1);
+        assert!(
+            act_on(
+                &mut board,
+                json!({"type":"move_task","id":1,"list":101,"column":"Missing"})
+            )
+            .is_err()
+        );
+        assert_eq!(board.task(1).unwrap(), &task);
     }
 
     #[test]
