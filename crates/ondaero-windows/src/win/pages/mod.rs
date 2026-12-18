@@ -181,6 +181,7 @@ impl Rect {
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    DeviceTask(String, u32),
     /// A tab: its page.
     Tab(Kind),
     /// The header's gear: Settings.
