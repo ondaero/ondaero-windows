@@ -601,7 +601,7 @@ fn hidden(
 }
 
 /// `ms` (Unix time) on this computer's clock: its hour and minute, its weekday (0 Sunday) and its date.
-fn local(ms: i64) -> Option<(SYSTEMTIME, (u16, u16, u16))> {
+pub(super) fn local(ms: i64) -> Option<(SYSTEMTIME, (u16, u16, u16))> {
     // In 100 ns since 1601.
     let ticks = ms
         .checked_mul(10_000)?

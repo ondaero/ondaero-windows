@@ -17,6 +17,36 @@ use super::icons::Icons;
 use super::paint::{self, Format, Text};
 use super::settings_window::{Palette, dark_mode, high_contrast, ring};
 
+/// Ondaero Web surfaces, shared by Tasks and Settings. System high contrast takes priority.
+pub fn window_colors(dark: bool) -> Palette {
+    let mut ui = super::settings_window::palette(dark, super::settings_window::accent());
+    if high_contrast() {
+        return ui;
+    }
+    let ink = |hex: u32| {
+        paint::color(
+            ((hex >> 16) & 255) as f64 / 255.,
+            ((hex >> 8) & 255) as f64 / 255.,
+            (hex & 255) as f64 / 255.,
+            1.,
+        )
+    };
+    let pair = |night, day| ink(if dark { night } else { day });
+    ui.background = pair(0x101116, 0xf7f8fa);
+    ui.card = pair(0x17181e, 0xffffff);
+    ui.control = pair(0x20212a, 0xf0f2f8);
+    ui.text = pair(0xf5f5f7, 0x1b1b1b);
+    ui.secondary = pair(0xa1a3b1, 0x616161);
+    ui.accent = pair(0x8993ff, 0x505aca);
+    ui.on_accent = pair(0x101116, 0xffffff);
+    ui.stroke = pair(0x30313a, 0xdfe1ea);
+    ui.separator = ui.stroke;
+    ui.nav_on = pair(0x25283e, 0xe2e6fa);
+    ui.nav_hover = pair(0x1d1e27, 0xe9ebf4);
+    ui.card_hover = pair(0x262832, 0xeef1fb);
+    ui
+}
+
 /// The navigation's width, and its width with icons alone (collapsed, or in a narrow window).
 pub const WIDTH: f64 = 240.0;
 pub const MINI: f64 = 56.0;
@@ -27,7 +57,7 @@ pub const ITEM: f64 = 34.0;
 pub const GAP: f64 = 2.0;
 pub const INSET: f64 = 8.0;
 pub const ICON: f64 = 18.0;
-pub const RADIUS: f64 = 4.0;
+pub const RADIUS: f64 = 9.0;
 /// Where an item's words start, from its left (after the icon).
 const WORDS: f64 = 42.0;
 /// The header: the collapse button's top, and where the items start under it.
@@ -44,7 +74,7 @@ pub const FOOT: f64 = ITEM + 17.0;
 pub const PAGE_LEFT: f64 = 20.0;
 pub const PAGE_TOP: f64 = 16.0;
 pub const SUBTITLE_AT: f64 = 48.0;
-pub const CARD_RADIUS: f64 = 6.0;
+pub const CARD_RADIUS: f64 = 12.0;
 
 /// The theme both halves draw in: 0 as Windows has it, 1 light, 2 dark (Tasks' own Theme preference).
 static THEME: AtomicU8 = AtomicU8::new(0);
@@ -270,10 +300,16 @@ impl Ink<'_> {
     /// The navigation's ground: its own colour when it comes over the page, and the line at its right.
     pub fn rail(&self, width: f64, height: f64, over: bool) {
         let ui = &self.ui;
-        if over {
-            self.fill([0.0, 0.0, width, height], 0.0, ui.background);
-            self.fill([0.0, 0.0, width, height], 0.0, ui.card);
-        }
+        let rail = if high_contrast() {
+            ui.background
+        } else if over {
+            ui.card
+        } else if ui.background.r < 0.5 {
+            paint::color(0.043, 0.047, 0.063, 1.)
+        } else {
+            paint::color(0.937, 0.941, 0.961, 1.)
+        };
+        self.fill([0., 0., width, height], 0., rail);
         self.fill([width - self.s, 0.0, self.s, height], 0.0, ui.separator);
     }
 

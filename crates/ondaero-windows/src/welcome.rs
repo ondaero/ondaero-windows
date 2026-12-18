@@ -91,6 +91,7 @@ pub enum Part {
     },
     /// The six digits to compare, large.
     Number(String),
+    Qr(Vec<String>),
     /// A small button of words alone ("Advanced").
     Link(Act, String),
     /// What went wrong (with no field of its own to be said under).
@@ -209,7 +210,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     act: Act::Cloud,
                     icon: "isle-globe",
                     title: "Ondaero account".into(),
-                    line: "Sign in with e-mail. Sync without your own server.".into(),
+                    line: "Sign in with your phone or e-mail.".into(),
                     badge: (!flow.cloud_ready).then(|| "Soon".to_owned()),
                 }),
                 Part::Card(Card {
@@ -402,7 +403,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     .into(),
                 );
                 parts.extend([
-                    note(if device {
+                    note(if flow.is_cloud() {"On the connected device, open Devices and enter the code below its QR here."}else if device {
                         "On a device already connected, open Devices \u{2192} Add a device."
                     } else {
                         "A code from an invite e-mail or from another person"
@@ -418,7 +419,43 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
             }
         },
         // An Ondaero account: its own words, its six digits, and the wait for another device of the account.
+        Step::PhoneQr => {
+            screen.header = Some("Sign in with your phone".into());
+            if flow.busy {
+                // Finishing the approved request.
+            } else if let Some(account) = &flow.qr_account {
+                parts.push(Part::Heading("Approved on your phone".into()));
+                parts.push(Part::Note(account.clone()));
+                parts.push(note(
+                    "Continue only if you scanned the code and this is your account.",
+                ));
+                screen.primary = Some((Act::AcceptQr, "Sign in".into()));
+                screen.secondary = Some((Act::ShowQr, "New QR code".into()));
+            } else if !flow.qr_rows.is_empty() {
+                parts.push(note("On your phone, open Ondaero, then Settings → Scan PC code. Scan this QR and compare the numbers."));
+                parts.push(Part::Qr(flow.qr_rows.clone()));
+                if let Some(code) = &flow.check {
+                    parts.push(Part::Number(check_words(code)));
+                }
+                parts.push(Part::Status(
+                    "Valid for 3 minutes. Keep this window open.".into(),
+                ));
+                screen.primary = Some((Act::ShowQr, "New QR code".into()));
+            } else if flow.error.is_some() {
+                screen.primary = Some((Act::ShowQr, "New QR code".into()));
+            } else {
+                parts.push(Part::Status("Getting a QR code…".into()));
+            }
+        }
         Step::Email if flow.is_cloud() => {
+            if !flow.recovering {
+                parts.push(card(
+                    Act::ShowQr,
+                    "isle-smartphone-symbolic",
+                    "Sign in with your phone",
+                    "Show a QR code to scan in Ondaero.",
+                ));
+            }
             screen.header = Some("Ondaero account".into());
             parts.extend([
                 note(if flow.recovering {
@@ -433,6 +470,15 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     "name@example.com",
                 ),
             ]);
+            if !flow.recovering {
+                parts.push(Part::Link(Act::WithDevice, "Enter a device code".into()));
+                parts.push(Part::Link(
+                    Act::EnterEmailCode,
+                    "I already have a code".into(),
+                ));
+            } else {
+                parts.push(note("Request a fresh code 24 hours after the first approval request. You can close Ondaero while you wait."));
+            }
             screen.primary = Some((Act::SendEmail, "Send code".into()));
         }
         Step::EmailCode if flow.is_cloud() => match &flow.check {
@@ -445,6 +491,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     ),
                     Part::Number(check_words(check)),
                 ]);
+                parts.push(note("These digits are for comparison only. Do not enter them in the e-mail code field."));
                 if flow.recover_open {
                     parts.push(Part::Link(
                         Act::Recover,
@@ -453,7 +500,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 }
             }
             None => {
-                screen.header = Some("Ondaero account".into());
+                screen.header = Some("Enter the code from your e-mail".into());
                 let email = state.text(Entry::Email);
                 parts.push(Part::Note(if email.trim().is_empty() {
                     "A code is on its way. It works for 10 minutes.".to_owned()
@@ -463,6 +510,12 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                         email.trim()
                     )
                 }));
+                parts.push(field(
+                    Entry::AccountCode,
+                    "6 digits",
+                    "Paste with Ctrl+V or type the code and press Enter",
+                    "",
+                ));
                 if flow.recovering {
                     parts.push(note(
                         "This code lets this device in without your other devices. They and your mailbox are told.",
@@ -473,12 +526,6 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                         "No code? Registration opens soon: for now only existing accounts sign in.",
                     ));
                 }
-                parts.push(field(
-                    Entry::AccountCode,
-                    "Code from the e-mail",
-                    "6 digits",
-                    "123456",
-                ));
                 if flow.recover_open && !flow.recovering {
                     parts.push(Part::Link(
                         Act::Recover,
@@ -497,17 +544,22 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 "A code goes to the e-mail you gave this hub",
                 "name@example.com",
             ));
+            parts.push(Part::Link(
+                Act::EnterEmailCode,
+                "I already have a code".into(),
+            ));
             screen.primary = Some((Act::SendEmail, "Send code".into()));
         }
         Step::EmailCode => {
-            screen.header = Some("Code by e-mail".into());
+            screen.header = Some("Enter the code from your e-mail".into());
+            screen.secondary = Some((Act::SendEmail, "Send a new code".into()));
             parts.extend([
                 note("If this e-mail belongs to someone on this hub, a code is on its way"),
                 field(
                     Entry::EmailCode,
-                    "Code from the e-mail",
                     "8 letters and digits",
-                    "ABCD-1234",
+                    "Paste with Ctrl+V or type the code and press Enter",
+                    "",
                 ),
             ]);
             screen.primary = Some((Act::SignInEmail, "Sign in".into()));
@@ -540,6 +592,15 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 None => screen.primary = Some((Act::Finish, "Open Tasks".into())),
             }
         }
+    }
+    if step == Step::EmailCode
+        && flow.is_cloud()
+        && !flow.recover_open
+        && let Some(at) = &flow.recover_at
+    {
+        parts.push(Part::Note(format!(
+            "No other device? Request a new recovery code after {at}. You can close Ondaero now."
+        )));
     }
     // What went wrong: under its field, else over the buttons; how it goes, over the buttons.
     if let Some(error) = &flow.error {
@@ -702,6 +763,7 @@ fn height(part: &Part, width: f64, s: f64, measure: &dyn Fn(Measure) -> f64) -> 
         }
         Part::Guide { .. } => GUIDE * s,
         Part::Number(_) => NUMBER * s,
+        Part::Qr(_) => (272.0 * s).min(width),
         Part::Link(..) => LINK * s,
         Part::Note(text) | Part::Error(text) | Part::Status(text) => words(text),
     }
@@ -932,6 +994,42 @@ mod tests {
     }
 
     #[test]
+    fn replacing_a_partial_code_works_for_both_kinds_of_mail() {
+        let mut typed = "01".to_owned();
+        Entry::AccountCode.paste(&mut typed, " 123 456 ");
+        assert_eq!(typed, "123456");
+        Entry::EmailCode.paste(&mut typed, "abcd-1234");
+        assert_eq!(typed, "ABCD-1234");
+    }
+
+    #[test]
+    fn phone_login_removes_the_qr_after_approval_and_forgets_it_on_back() {
+        let mut note = account();
+        note.flow.go(Step::PhoneQr);
+        note.flow.qr_generation = 42;
+        note.flow.qr_rows =
+            crate::share::qr_rows("ondaero://pc/v1/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        note.flow.check = Some("001002".into());
+        let waiting = screen(&note).unwrap();
+        assert!(
+            waiting
+                .parts
+                .iter()
+                .any(|p| matches!(p, Part::Qr(rows) if !rows.is_empty()))
+        );
+        assert!(waiting.parts.contains(&Part::Number("001 002".into())));
+        assert!(!acts(&waiting).contains(&Act::AcceptQr));
+        note.flow.qr_account = Some("an***@example.test".into());
+        let ready = screen(&note).unwrap();
+        assert!(!ready.parts.iter().any(|p| matches!(p, Part::Qr(_))));
+        assert!(acts(&ready).contains(&Act::AcceptQr));
+        note.flow.back();
+        assert_eq!(note.flow.step, Some(Step::Email));
+        assert!(note.flow.qr_rows.is_empty() && note.flow.qr_account.is_none());
+        assert_eq!(note.flow.qr_generation, 0);
+    }
+
+    #[test]
     fn an_account_signs_in_with_its_e_mail_then_six_digits() {
         let mut note = account();
         let first = screen(&note).unwrap();
@@ -945,7 +1043,16 @@ mod tests {
                 .iter()
                 .any(|part| matches!(part, Part::Field(field) if field.entry == Entry::Email))
         );
-        assert_eq!(acts(&first), [Act::Back, Act::SendEmail]);
+        assert_eq!(
+            acts(&first),
+            [
+                Act::Back,
+                Act::ShowQr,
+                Act::WithDevice,
+                Act::EnterEmailCode,
+                Act::SendEmail
+            ]
+        );
         note.texts.insert(Entry::Email, "anna@example.test".into());
         note.flow.go(Step::EmailCode);
         let code = screen(&note).unwrap();
@@ -961,9 +1068,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            (field.entry, field.hint.as_str()),
+            (field.entry, field.label.as_str()),
             (Entry::AccountCode, "6 digits")
         );
+        assert!(field.empty.is_empty());
+        let input = code.first_field().unwrap();
+        assert_eq!(code.entry(input), Some(Entry::AccountCode));
+        assert_eq!(code.enter(input), Err(Some(Act::SignInEmail)));
         assert_eq!(acts(&code), [Act::Back, Act::SendEmail, Act::SignInEmail]);
         // Sign-up closed: said, as only existing accounts get a code.
         note.flow.signup_closed = true;
@@ -986,7 +1097,14 @@ mod tests {
         note.flow.wait("Signing in\u{2026}");
         note.flow.pending("042137", Some(10), 5);
         note.flow.status = Some("Waiting for approval\u{2026}".into());
+        note.flow.recover_at = Some("20.12.2026 08:30".into());
         let waiting = screen(&note).unwrap();
+        assert!(
+            waiting
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Note(s) if s.contains("20.12.2026 08:30")))
+        );
         assert_eq!(waiting.header.as_deref(), Some("Waiting for approval"));
         assert!(waiting.busy && waiting.parts.contains(&Part::Number("042 137".into())));
         assert!(!acts(&waiting).contains(&Act::Recover));

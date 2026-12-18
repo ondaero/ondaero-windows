@@ -165,7 +165,12 @@ impl App {
                     self.redraw();
                 }
             }
-            Ask::Rename(id) => {
+            Ask::Open(id) => {
+                if let Some(hub) = self.reminders.todo.value.shared_id(id).map(str::to_owned) {
+                    self.open_task_window(Some(&hub));
+                    return;
+                }
+                // Island-only reminders have no planner ID. Keep inline editing for those.
                 // Windows keeping the keyboard elsewhere, the title stays as it is.
                 if self.island.reminders.start_rename(id)
                     && !self.focus_field((Kind::Reminders, RENAME))
@@ -179,10 +184,6 @@ impl App {
                 if self.reminders.todo.value.remove(id) {
                     self.reminders_saved();
                 }
-            }
-            Ask::Open(id) => {
-                let hub = self.reminders.todo.value.shared_id(id).map(str::to_owned);
-                self.open_task_window(hub.as_deref());
             }
             Ask::All => self.open_task_window(None),
         }

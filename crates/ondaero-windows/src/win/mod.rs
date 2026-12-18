@@ -2283,6 +2283,7 @@ impl App {
     /// The time now, and the tick for the next minute (the next second while the clock shows seconds: only then is
     /// the island drawn each second).
     fn tick_clock(&mut self) {
+        self.update_recovery();
         let hours = hours(&self.settings);
         self.island.voice.twelve = hours.twelve;
         let _ = self
@@ -2622,11 +2623,15 @@ impl App {
 
     /// Ondaero's window showing `mode`, made if it isn't there.
     fn open_main(&mut self, mode: Mode) {
+        self.open_main_at(mode, None);
+    }
+
+    fn open_main_at(&mut self, mode: Mode, task: Option<&str>) {
         let made = self.shell.is_none();
         if made && self.make_shell().is_none() {
             return;
         }
-        if !self.show_mode(mode) {
+        if !self.show_mode_at(mode, task) {
             if made {
                 self.close_main();
             }
@@ -2638,15 +2643,26 @@ impl App {
         unsafe {
             if made {
                 settings_window::show(hwnd, &self.main_window_path());
-                // Its size as shown (Windows' WM_SIZE came while Ondaero was busy making it).
-                self.resize_views();
             } else if windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_RESTORE);
             }
             let _ = SetForegroundWindow(hwnd);
         }
-        self.draw_settings();
-        self.draw_tasks();
+        // WM_SIZE can arrive during ShowWindow while with_app is already borrowed.
+        self.resize_views();
+        self.draw_current_view();
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), REDRAW_MESSAGE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn draw_current_view(&mut self) {
+        match self.shell.as_ref().map(|s| s.mode) {
+            Some(Mode::Tasks) => self.draw_tasks(),
+            Some(Mode::Settings) => self.draw_settings(),
+            Some(Mode::Welcome) => self.draw_welcome(),
+            None => {}
+        }
     }
 
     /// The window itself, hidden, with the composition root both halves draw under.
@@ -2682,6 +2698,10 @@ impl App {
 
     /// The window shows `mode`, made the first time it is asked for; whether it could be.
     fn show_mode(&mut self, mode: Mode) -> bool {
+        self.show_mode_at(mode, None)
+    }
+
+    fn show_mode_at(&mut self, mode: Mode, task: Option<&str>) -> bool {
         let Some((hwnd, root)) = self.shell.as_ref().map(|s| (s.hwnd, s.root.clone())) else {
             return false;
         };
@@ -2754,6 +2774,9 @@ impl App {
         match mode {
             Mode::Settings => self.draw_settings(),
             Mode::Tasks => {
+                if let (Some(hub), Some(window)) = (task, &mut self.tasks_window) {
+                    window.show_hub_task(hub);
+                }
                 self.tasks_tell();
                 self.draw_tasks();
             }
@@ -2827,10 +2850,9 @@ impl App {
         };
         let done = Some(LRESULT(0));
         match message {
-            WM_SIZE => {
+            WM_SIZE | REDRAW_MESSAGE => {
                 self.resize_views();
-                self.draw_settings();
-                self.draw_tasks();
+                self.draw_current_view();
                 return (done, None);
             }
             WM_GETMINMAXINFO => {
@@ -3366,12 +3388,7 @@ impl App {
 
     /// Ondaero's window showing Tasks, opened from the island; with `hub`, that task open in it (in its list).
     pub(super) fn open_task_window(&mut self, hub: Option<&str>) {
-        self.open_tasks();
-        if let (Some(hub), Some(window)) = (hub, &mut self.tasks_window) {
-            window.show_hub_task(hub);
-        }
-        self.tasks_tell();
-        self.draw_tasks();
+        self.open_main_at(Mode::Tasks, hub);
     }
 
     fn draw_tasks(&mut self) {
@@ -3435,9 +3452,7 @@ impl App {
                 if !window.typing() {
                     return done;
                 }
-                if let Some(c) = char::from_u32(wparam.0 as u32) {
-                    window.typed(c);
-                }
+                window.typed_unit(wparam.0 as u16);
                 true
             }
             WM_KEYDOWN => {

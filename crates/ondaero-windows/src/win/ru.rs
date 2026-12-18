@@ -184,6 +184,10 @@ const PATTERNS: &[(&str, &str)] = &[
     ),
     ("A code is on its way to {}", "Код отправлен на {}"),
     (
+        "No other device? Request a new recovery code after {}. You can close Ondaero now.",
+        "Нет доступа к другим устройствам? После {} запросите новый код для восстановления. Сейчас Ondaero можно закрыть.",
+    ),
+    (
         "Move {} tasks from this device to your account?",
         "Перенести задачи с этого устройства в аккаунт ({})?",
     ),
@@ -296,7 +300,19 @@ const LINES: &[(&str, &str)] = &[
         "Private My day is not available for this workspace yet",
         "Личный план на день пока недоступен для этого пространства",
     ),
+    ("Main list", "Основной список"),
+    ("Join by code", "Войти по коду из письма"),
+    ("Invitation code", "Код из письма"),
     ("Shared spaces", "Общие пространства"),
+    ("Workspace unavailable", "Пространство недоступно"),
+    (
+        "Members have access to every list and board in this workspace.",
+        "Участники получат доступ ко всем спискам и доскам этого пространства.",
+    ),
+    (
+        "No contacts from other spaces. Email invitations are disabled on this hub.",
+        "В других пространствах пока нет контактов. Приглашения по почте на этом хабе отключены.",
+    ),
     ("Members", "Участники"),
     ("Owner", "Владелец"),
     ("Can edit", "Редактор"),
@@ -484,6 +500,30 @@ const LINES: &[(&str, &str)] = &[
         "This computer already has a hub configuration; it was not changed",
         "На этом компьютере уже настроен хаб. Настройки не изменены.",
     ),
+    ("Manage workspace", "Управление пространством"),
+    ("Delete workspace", "Удалить пространство"),
+    (
+        "Everyone loses the lists, tasks, comments and files. This cannot be undone.",
+        "У всех участников исчезнут списки, задачи, комментарии и файлы. Отменить нельзя.",
+    ),
+    (
+        "Type the exact workspace name to delete it",
+        "Введите точное название пространства",
+    ),
+    ("Workspace deleted", "Пространство удалено"),
+    ("Workspace renamed", "Пространство переименовано"),
+    (
+        "Deletion failed. Check the workspace and try again.",
+        "Удаление не выполнено. Проверьте пространство и повторите.",
+    ),
+    (
+        "The workspace name does not match",
+        "Название пространства не совпадает",
+    ),
+    ("Try again later", "Повторите позже"),
+    ("Lists", "Списки"),
+    ("Workspace name", "Название пространства"),
+    ("List name", "Название списка"),
     ("New workspace", "Новое пространство"),
     (
         "Workspace name, then Enter",
@@ -492,6 +532,22 @@ const LINES: &[(&str, &str)] = &[
     ("Creating workspace…", "Создание пространства…"),
     ("Workspace created", "Пространство создано"),
     ("Workspace invitations", "Приглашения в пространства"),
+    (
+        "Only this board. Use an existing account on this hub.",
+        "Только эта доска. Укажите аккаунт на этом хабе.",
+    ),
+    (
+        "Update the hub to invite people to this board.",
+        "Обновите хаб, чтобы приглашать на эту доску.",
+    ),
+    (
+        "If the account exists, the invitation appears in the app.",
+        "Если аккаунт существует, приглашение появится в приложении.",
+    ),
+    ("Accept board invitation", "Принять приглашение на доску"),
+    ("No pending invitations.", "Нет новых приглашений."),
+    ("Incoming invitations", "Входящие приглашения"),
+    ("Board invitation accepted.", "Доступ к доске открыт."),
     ("Accept invitation", "Принять приглашение"),
     ("Connect to your hub first", "Сначала подключитесь к хабу"),
     (
@@ -2191,6 +2247,50 @@ const LINES: &[(&str, &str)] = &[
         "Если этот e-mail есть на хабе, код уже в пути",
     ),
     ("Code from the e-mail", "Код из письма"),
+    (
+        "Sign in with your phone or e-mail.",
+        "Вход с телефона или по почте.",
+    ),
+    (
+        "Show a QR code to scan in Ondaero.",
+        "Показать QR-код для сканирования в Ondaero.",
+    ),
+    ("Enter a device code", "Ввести код устройства"),
+    ("Sign in with your phone", "Войти с помощью телефона"),
+    ("Approved on your phone", "Вход подтверждён на телефоне"),
+    (
+        "Continue only if you scanned the code and this is your account.",
+        "Продолжайте, только если вы сами отсканировали код и это ваш аккаунт.",
+    ),
+    ("New QR code", "Новый QR-код"),
+    (
+        "On your phone, open Ondaero, then Settings → Scan PC code. Scan this QR and compare the numbers.",
+        "В Ondaero на телефоне откройте «Настройки» → «Сканировать код ПК». Наведите камеру на QR-код и сверьте числа.",
+    ),
+    (
+        "Valid for 3 minutes. Keep this window open.",
+        "Код действует 3 минуты. Оставьте это окно открытым.",
+    ),
+    ("Getting a QR code…", "Получаем QR-код…"),
+    (
+        "Scan the QR code in Ondaero on your phone",
+        "Отсканируйте QR-код в Ondaero на телефоне",
+    ),
+    ("Show QR", "Показать QR"),
+    ("I already have a code", "У меня уже есть код"),
+    (
+        "Request a fresh code 24 hours after the first approval request. You can close Ondaero while you wait.",
+        "Запросите новый код через 24 часа после первой попытки входа с подтверждением. Пока ждёте, Ondaero можно закрыть.",
+    ),
+    (
+        "These digits are for comparison only. Do not enter them in the e-mail code field.",
+        "Это число нужно только для сверки. Вводить его в поле для кода из письма не нужно.",
+    ),
+    ("Enter the code from your e-mail", "Введите код из письма"),
+    (
+        "Paste with Ctrl+V or type the code and press Enter",
+        "Вставьте код через Ctrl+V или введите вручную и нажмите Enter",
+    ),
     ("8 letters and digits", "8 букв и цифр"),
     ("The code holds 15 minutes", "Код действует 15 минут"),
     // The Welcome screens (welcome.rs).
@@ -2199,6 +2299,14 @@ const LINES: &[(&str, &str)] = &[
     (
         "Everything stays here. You can connect later.",
         "Всё останется здесь. Подключиться можно позже.",
+    ),
+    (
+        "Use a QR link or device code",
+        "Подключить по QR-ссылке или коду",
+    ),
+    (
+        "On the connected device, open Devices and enter the code below its QR here.",
+        "На подключённом устройстве откройте «Устройства». Введите здесь код под QR или вставьте ссылку.",
     ),
     ("Ondaero account", "Аккаунт Ondaero"),
     (

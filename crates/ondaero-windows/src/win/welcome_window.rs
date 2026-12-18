@@ -181,6 +181,14 @@ impl WelcomeWindow {
             self.hover = None;
             self.pressed = None;
             self.focus = screen.first_field();
+        } else if self
+            .screen
+            .as_ref()
+            .is_some_and(|last| last.busy && !screen.busy)
+            && screen.step == Step::EmailCode
+        {
+            self.focus = screen.first_field();
+            self.scroll = 0.0;
         } else if self.focus.is_some_and(|focus| !stops.contains(&focus)) {
             self.focus = screen.first_field();
         }
@@ -229,7 +237,7 @@ impl WelcomeWindow {
             s,
             f: &fonts,
             icons: &self.icons,
-            busy: screen.busy,
+            busy: screen.busy && !note.flow.recover_open,
         };
         let look = |stop: Stop| Look {
             hover: self.hover == Some(stop),
@@ -277,6 +285,31 @@ impl WelcomeWindow {
                                     (at, words.as_str(), look(Stop::Inline(place)))
                                 });
                         pen.guide(c, *number, title, line, *r, inline);
+                    }
+                    Part::Qr(rows) => {
+                        // Four full modules of white margin, with integer pixel edges at any DPI.
+                        let cell = (r[2].min(r[3]) / (rows.len() + 8) as f64).floor().max(1.0);
+                        let side = cell * (rows.len() + 8) as f64;
+                        let x = (r[0] + (r[2] - side) / 2.0).round();
+                        let y = (r[1] + (r[3] - side) / 2.0).round();
+                        pen.fill(c, [x, y, side, side], 0.0, color(1.0, 1.0, 1.0, 1.0));
+                        for (i, line) in rows.iter().enumerate() {
+                            for (j, pixel) in line.bytes().enumerate() {
+                                if pixel == b'1' {
+                                    pen.fill(
+                                        c,
+                                        [
+                                            x + (j + 4) as f64 * cell,
+                                            y + (i + 4) as f64 * cell,
+                                            cell,
+                                            cell,
+                                        ],
+                                        0.0,
+                                        color(0.0, 0.0, 0.0, 1.0),
+                                    );
+                                }
+                            }
+                        }
                     }
                     Part::Number(words) => {
                         pen.centred(c, words, &fonts.number, *r, ui.text, 4.0 * s)
@@ -350,7 +383,9 @@ impl WelcomeWindow {
             return Asked::Nothing;
         }
         match screen.act(stop) {
-            Some(act) if !screen.busy => Asked::Press(Key::Do(act)),
+            Some(act) if !screen.busy || act == crate::onboarding::Act::Recover => {
+                Asked::Press(Key::Do(act))
+            }
             _ => Asked::Nothing,
         }
     }
@@ -374,6 +409,9 @@ impl WelcomeWindow {
 
     /// A letter typed into the field, if it takes it; what was wrong with that field is said no more.
     pub fn typed(&mut self, c: char) {
+        if self.screen.as_ref().is_some_and(|screen| screen.busy) {
+            return;
+        }
         let Some(entry) = self.entry() else {
             return;
         };
@@ -430,6 +468,9 @@ impl WelcomeWindow {
         let screen = self.screen.as_ref()?;
         let back = screen.back;
         let busy = screen.busy;
+        if busy && self.entry().is_some() {
+            return Some(Asked::Nothing);
+        }
         let back_key = || match back {
             Some(act) if !busy => Asked::Press(Key::Do(act)),
             _ => Asked::Nothing,

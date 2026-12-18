@@ -525,6 +525,35 @@ pub fn cloud_code(email: &str) -> Result<cloud::Info, cloud::Problem> {
     Ok(info)
 }
 
+pub fn pc_start(dir: &Path, at: &cloud::Endpoint) -> Result<cloud::PcLogin, cloud::Problem> {
+    if installed_pairing_exists(dir) {
+        return Err(cloud::Problem::AlreadyPaired);
+    }
+    cloud::info(at)?;
+    cloud::PcLogin::start(at, this_device())
+}
+
+pub fn pc_finish(
+    dir: &Path,
+    at: &cloud::Endpoint,
+    login: &cloud::PcLogin,
+) -> Result<Hub, cloud::Problem> {
+    let _serial = JOINING.lock().map_err(|_| cloud::Problem::NotReached)?;
+    if installed_pairing_exists(dir) {
+        return Err(cloud::Problem::AlreadyPaired);
+    }
+    let (approved, email) = login.finish(at)?;
+    let hub = at.hub(&approved.name, &approved.role, &email);
+    keep_hub(
+        dir,
+        hub,
+        &at.pin(),
+        &approved.token,
+        Some(&approved.device_id),
+    )
+    .map_err(|_| cloud::Problem::NotReached)
+}
+
 /// This computer signs in to the Ondaero account of `email` with its e-mailed `code` (`recover`: without another
 /// device's yes). The first device of an account comes in at once; another waits for one of the account's devices,
 /// `pending` told the number they show, until it answers, the request runs out or `stop` says nobody waits. Kept

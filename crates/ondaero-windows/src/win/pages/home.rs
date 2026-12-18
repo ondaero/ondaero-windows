@@ -621,6 +621,12 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
         let done = if cx.glass { 0.58 } else { 0.38 };
         let ink = cx.white((0.95 + (done - 0.95) * ticked.title) * here);
         let below = put(cx, &title, x, y, ink) + cx.px(4.0);
+        if here > 0.0 {
+            cx.target(
+                Rect::new(x, y, body.right() - x, (below - y) * here),
+                Action::Reminders(reminders::Ask::Open(item.id)),
+            );
+        }
         if ticked.strike > 0.001
             && let Some(text) = &title.0
         {

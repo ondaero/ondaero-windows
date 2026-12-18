@@ -32,6 +32,18 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    fn pc_request(&self, body: &Value) -> Result<Value, Problem> {
+        let (status, data) =
+            self.ask("POST", "/v1/qr-signin", Some(body), Duration::from_secs(10))?;
+        match status {
+            200 => Ok(data),
+            404 => Err(Problem::Expired),
+            409 => Err(Problem::DeviceLimit),
+            429 => Err(Problem::TooManyTries),
+            _ => Err(Problem::NotReached),
+        }
+    }
+
     /// Ondaero's own.
     pub fn default_hub() -> Self {
         Self {
@@ -404,6 +416,79 @@ pub enum SignedIn {
     Pending(Pending),
 }
 
+/// Held only by the login thread. In particular, never put the secret in the QR or the UI state.
+pub struct PcLogin {
+    id: String,
+    secret: String,
+    until: Instant,
+    pub check: String,
+}
+
+impl PcLogin {
+    pub fn start(at: &Endpoint, mut device: Value) -> Result<Self, Problem> {
+        device["action"] = json!("start");
+        let data = at.pc_request(&device)?;
+        let field = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
+        let (id, secret, check) = (field("id"), field("secret"), field("check"));
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || secret.len() != 43
+            || check.len() != 6
+            || !check.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(Problem::NotReached);
+        }
+        let ttl = data["expires_in"].as_u64().unwrap_or_default().min(180);
+        Ok(Self {
+            id,
+            secret,
+            check,
+            until: Instant::now() + Duration::from_secs(ttl),
+        })
+    }
+    pub fn link(&self) -> String {
+        format!("ondaero://pc/v1/{}", self.id)
+    }
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.until
+    }
+    fn request(&self, at: &Endpoint, action: &str) -> Result<Value, Problem> {
+        if self.expired() {
+            return Err(Problem::Expired);
+        }
+        at.pc_request(&json!({"action":action,"id":self.id,"secret":self.secret}))
+    }
+    pub fn cancel(&self, at: &Endpoint) {
+        let _ = self.request(at, "cancel");
+    }
+    pub fn poll(&self, at: &Endpoint) -> Result<Option<String>, Problem> {
+        let data = self.request(at, "poll")?;
+        match data["status"].as_str() {
+            Some("pending") => Ok(None),
+            Some("ready") => data["account"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| Some(s.to_owned()))
+                .ok_or(Problem::NotReached),
+            Some("denied") => Err(Problem::Denied),
+            _ => Err(Problem::NotReached),
+        }
+    }
+    pub fn finish(&self, at: &Endpoint) -> Result<(Approved, String), Problem> {
+        let data = self.request(at, "finish")?;
+        if data["status"] != "approved" {
+            return Err(Problem::Denied);
+        }
+        let approved = Approved::of(&data).ok_or(Problem::NotReached)?;
+        Ok((
+            approved,
+            data["email"].as_str().unwrap_or_default().to_owned(),
+        ))
+    }
+}
+
 /// `/v1/email-signin` with the code's proof, bound to `binding` (`Info::binding`); `device` is what this computer
 /// says of itself, `recover` asks to come in without another device's yes (a day after the first wait).
 pub fn sign_in(
@@ -415,7 +500,10 @@ pub fn sign_in(
     recover: bool,
 ) -> Result<SignedIn, Problem> {
     let mut body = device.clone();
-    body["email"] = json!(email.trim().to_lowercase());
+    let pair = email.is_empty() && code.len() == 12 && !recover;
+    if !pair {
+        body["email"] = json!(email.trim().to_lowercase());
+    }
     body["proof"] = json!(line::proof(code, binding));
     body["lang"] = json!(ui_lang());
     if recover {
@@ -423,11 +511,12 @@ pub fn sign_in(
     }
     let (status, said) = at.ask(
         "POST",
-        "/v1/email-signin",
+        if pair { "/v1/join" } else { "/v1/email-signin" },
         Some(&body),
         Duration::from_secs(15),
     )?;
     match status {
+        200 if pair && said["status"] != "pending" => Err(Problem::NotReached),
         200 if said["status"] == "pending" => Ok(SignedIn::Pending(Pending {
             join: said["join"]
                 .as_str()
@@ -860,10 +949,58 @@ mod tests {
     }
 
     #[test]
+    fn pc_login_shows_only_a_scan_id_and_keeps_the_secret_for_finish() {
+        let id = "Q".repeat(32);
+        let secret = "Z".repeat(43);
+        let fake = Fake::start(vec![
+            (
+                200,
+                json!({"id":id,"secret":secret,"check":"004500","expires_in":180}),
+            ),
+            (200, json!({"status":"pending"})),
+            (
+                200,
+                json!({"status":"ready","account":"an***@example.test"}),
+            ),
+            (
+                200,
+                json!({"status":"approved","token":"tok","device_id":"d2","person_id":"p1","created":false,
+          "email":"anna@example.test","device":{"id":"d2","role":"owner"},"server":{"name":"Ondaero","url":BINDING}}),
+            ),
+        ]);
+        let login = PcLogin::start(&fake.at, device()).unwrap();
+        assert_eq!(login.link(), format!("ondaero://pc/v1/{id}"));
+        assert_eq!(login.poll(&fake.at), Ok(None));
+        assert_eq!(
+            login.poll(&fake.at).unwrap().as_deref(),
+            Some("an***@example.test")
+        );
+        let (ok, email) = login.finish(&fake.at).unwrap();
+        assert_eq!(
+            (ok.token.as_str(), email.as_str()),
+            ("tok", "anna@example.test")
+        );
+        let asked = fake.asked();
+        assert_eq!(
+            asked[3].1,
+            json!({"action":"finish","id":id,"secret":secret})
+        );
+    }
+
+    #[test]
     fn a_first_device_is_let_in_at_once_with_the_proof_of_its_code() {
+        assert_immediate_email_sign_in(true);
+    }
+
+    #[test]
+    fn an_existing_account_can_sign_in_by_email_without_a_device_challenge() {
+        assert_immediate_email_sign_in(false);
+    }
+
+    fn assert_immediate_email_sign_in(created: bool) {
         let fake = Fake::start(vec![(
             200,
-            json!({"status": "approved", "token": "tok", "device_id": "d1", "person_id": "p1", "created": true,
+            json!({"status": "approved", "token": "tok", "device_id": "d1", "person_id": "p1", "created": created,
                    "device": {"id": "d1", "role": "owner"}, "server": {"name": "Ondaero", "url": BINDING}}),
         )]);
         let signed = sign_in(
@@ -882,7 +1019,7 @@ mod tests {
                 device_id: "d1".into(),
                 role: "owner".into(),
                 person_id: "p1".into(),
-                created: true,
+                created,
                 name: "Ondaero".into(),
             })
         );

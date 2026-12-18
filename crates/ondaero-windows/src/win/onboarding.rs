@@ -112,17 +112,55 @@ pub(super) fn press(act: Act) {
             ),
         },
         Act::SetUp => set_up(&now),
-        Act::WithDevice => note(|n| n.flow.code(CodeKind::Device)),
+        Act::ShowQr
+            if now.flow.step.is_none()
+                && now.hub.is_none()
+                && !now.stale
+                && crate::cloud::ready() =>
+        {
+            panel::note_hub(|n| {
+                n.flow.open_from_settings();
+                n.flow.cloud();
+            });
+            phone_login();
+            with_app(|app| app.open_main(Mode::Welcome));
+        }
+        Act::ShowQr if now.flow.is_cloud() => phone_login(),
+        Act::AcceptQr if now.flow.step == Some(Step::PhoneQr) && now.flow.qr_account.is_some() => {
+            note(|n| {
+                if n.flow.qr_account.is_some() {
+                    n.flow.busy = true;
+                    n.flow.status = Some("Signing in…".into());
+                }
+            });
+        }
+        Act::ShowQr | Act::AcceptQr => {}
+        Act::WithDevice => note(|n| {
+            n.texts.remove(&Entry::Code);
+            n.flow.code(CodeKind::Device);
+        }),
         Act::Invited => note(|n| n.flow.code(CodeKind::Invite)),
         Act::WithEmail => note(|n| n.flow.go(Step::Email)),
+        Act::SignIn if now.flow.is_cloud() => cloud_sign_in(&now),
         Act::SignIn => sign_in(),
+        Act::EnterEmailCode => {
+            if !onboarding::email_ok(&now.text(Entry::Email)) {
+                return failed_at(Entry::Email, "Check the e-mail");
+            }
+            note(|n| {
+                n.texts.remove(&Entry::AccountCode);
+                n.texts.remove(&Entry::EmailCode);
+                n.flow.go(Step::EmailCode);
+            });
+        }
         Act::SendEmail if now.flow.is_cloud() => cloud_send_email(&now),
         Act::SendEmail => send_email(&now),
         Act::SignInEmail if now.flow.is_cloud() => cloud_sign_in(&now),
-        Act::Recover => {
+        Act::Recover if now.flow.recover_open && !now.flow.recovering => {
             note(|n| n.flow.recover());
             cloud_send_email(&panel::hub_note());
         }
+        Act::Recover => {}
         Act::SignInEmail => {
             let code = onboarding::plain_code(&now.text(Entry::EmailCode));
             if code.len() == 8 {
@@ -194,6 +232,10 @@ fn copy(text: &str) {
 /// Text pasted into a field (Ctrl+V): a link pasted for a code also says which hub it is.
 pub(super) fn paste(entry: Entry, pasted: &str) {
     panel::note_hub(|n| {
+        if n.flow.error_at == Some(entry) {
+            n.flow.error = None;
+            n.flow.error_at = None;
+        }
         let link = entry.paste(n.texts.entry(entry).or_default(), pasted);
         if let Some(link) = link {
             n.flow.hub = Some(link.hub());
@@ -340,6 +382,7 @@ fn send_email(now: &HubNote) {
         .spawn(move || match super::joining::email_code(&hub, &email) {
             Ok(()) => note(|n| {
                 n.flow.busy = false;
+                n.texts.remove(&Entry::EmailCode);
                 n.flow.go(Step::EmailCode);
             }),
             Err(problem) => failed_at(Entry::Email, problem.words()),
@@ -398,15 +441,105 @@ fn cloud_send_email(now: &HubNote) {
         });
 }
 
+/// The secret lives on this worker only. Changing screens invalidates this generation,
+/// including when a request completes after the user closed and reopened Welcome.
+fn phone_login() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let Some(dir) = super::sync::dir() else {
+        return;
+    };
+    let generation = NEXT.fetch_add(1, Ordering::Relaxed);
+    note(|n| {
+        n.flow.go(Step::PhoneQr);
+        n.flow.qr_generation = generation;
+    });
+    let run = move || -> Result<(), crate::cloud::Problem> {
+        let at = crate::cloud::endpoint();
+        let login = super::joining::pc_start(&dir, &at)?;
+        let rows = crate::share::qr_rows(&login.link());
+        note(|n| {
+            if n.flow.qr_generation == generation {
+                n.flow.qr_rows = rows;
+                n.flow.check = Some(login.check.clone());
+            }
+        });
+        let mut next = std::time::Instant::now() + Duration::from_secs(1);
+        let mut missed = 0;
+        loop {
+            let state = panel::hub_note().flow;
+            if state.qr_generation != generation {
+                login.cancel(&at);
+                return Ok(());
+            }
+            if login.expired() {
+                return Err(crate::cloud::Problem::Expired);
+            }
+            if state.qr_account.is_some() && state.busy {
+                let hub = super::joining::pc_finish(&dir, &at, &login)?;
+                tell(json!({"t": ONBOARDED,"name":hub.name}));
+                return Ok(());
+            }
+            if state.qr_account.is_none() && std::time::Instant::now() >= next {
+                match login.poll(&at) {
+                    Ok(account) => {
+                        missed = 0;
+                        if account.is_some() {
+                            note(|n| {
+                                if n.flow.qr_generation == generation {
+                                    n.flow.qr_account = account;
+                                    n.flow.qr_rows.clear();
+                                }
+                            });
+                        }
+                    }
+                    Err(crate::cloud::Problem::NotReached) if missed < 2 => missed += 1,
+                    Err(problem) => return Err(problem),
+                }
+                next = std::time::Instant::now() + Duration::from_secs(2);
+            }
+            std::thread::sleep(Duration::from_millis(180));
+        }
+    };
+    if std::thread::Builder::new()
+        .name("ondaero-phone-login".into())
+        .spawn(move || {
+            if let Err(error) = run() {
+                note(|n| {
+                    if n.flow.qr_generation == generation {
+                        n.flow.failed(error.words());
+                    }
+                });
+            }
+        })
+        .is_err()
+    {
+        failed(crate::cloud::Problem::NotReached.words());
+    }
+}
+
 /// This computer signs in to the account with the six digits typed, on a thread: in at once, or after one of the
 /// account's devices allows it (its number shown meanwhile); a no, a wait run out, or a problem said under the code.
 fn cloud_sign_in(now: &HubNote) {
-    let code = now.text(Entry::AccountCode);
-    if code.len() != onboarding::ACCOUNT_CODE {
+    let pair = now.flow.step == Some(Step::Code);
+    let field = if pair {
+        Entry::Code
+    } else {
+        Entry::AccountCode
+    };
+    let code = onboarding::plain_code(&now.text(field));
+    if pair && code.len() != 12 {
+        return failed_at(field, "Type the 12 letters and digits of the code");
+    }
+    if !pair && code.len() != onboarding::ACCOUNT_CODE {
         return failed_at(Entry::AccountCode, "Type the 6 digits from the e-mail");
     }
-    let email = now.text(Entry::Email);
-    let recover = now.flow.recovering;
+    let email = if pair {
+        String::new()
+    } else {
+        now.text(Entry::Email)
+    };
+    let recover = !pair && now.flow.recovering;
     let Some(dir) = super::sync::dir() else {
         return;
     };
@@ -423,6 +556,14 @@ fn cloud_sign_in(now: &HubNote) {
                 note(|n| {
                     if n.flow.attempt == attempt {
                         n.flow.pending(&asked.check, asked.recover_after_ms, now_ms());
+                        n.flow.recovering = false;
+                        n.texts.remove(&field);
+                        n.flow.recover_at = asked.recover_after_ms.and_then(|ms| {
+                            // Round up to the first full minute in which recovery is available.
+                            let ms = ms.checked_add(59_999)?.div_euclid(60_000) * 60_000;
+                            let (t, _) = super::usage::local(ms)?;
+                            Some(format!("{:02}.{:02}.{} {:02}:{:02}", t.wDay, t.wMonth, t.wYear, t.wHour, t.wMinute))
+                        });
                         n.flow.status = Some("Waiting for approval\u{2026}".into());
                     }
                 });
@@ -441,14 +582,17 @@ fn cloud_sign_in(now: &HubNote) {
             match signed {
                 Ok((hub, _)) => tell(json!({"t": ONBOARDED, "name": hub.name})),
                 Err(problem) => note(|n| {
-                    n.flow.failed_at(Entry::AccountCode, problem.words());
+                    if matches!(problem, crate::cloud::Problem::WrongCode) {
+                        n.texts.remove(&field);
+                    }
+                    n.flow.failed_at(field, problem.words());
                     // Nobody said yes: from a day after the first wait, a new code lets this device in without them.
                     if let Some(after) = n.flow.recover_after_ms
                         && matches!(problem, crate::cloud::Problem::Denied | crate::cloud::Problem::Expired)
                     {
                         let now = now_ms();
                         n.flow.recover_open = now >= after;
-                        if now < after {
+                        if now < after && n.flow.recover_at.is_none() {
                             let hours = (after - now + 3_599_999) / 3_600_000;
                             n.flow.status = Some(format!(
                                 "Can\u{2019}t reach your other devices? In {hours} h a new code signs this device in \
@@ -580,6 +724,28 @@ impl App {
             window.show_section(Section::Devices);
         }
         self.draw_settings();
+    }
+
+    /// The deadline may pass while the window is open, even after the pending request expires.
+    pub(super) fn update_recovery(&mut self) {
+        if !self.welcome_shown() {
+            return;
+        }
+        let mut changed = false;
+        panel::note_hub(|n| {
+            let flow = &mut n.flow;
+            if flow.is_cloud()
+                && flow.step == Some(Step::EmailCode)
+                && !flow.recover_open
+                && flow.recover_after_ms.is_some_and(|after| now_ms() >= after)
+            {
+                flow.recover_open = true;
+                changed = true;
+            }
+        });
+        if changed {
+            self.draw_welcome();
+        }
     }
 
     /// Welcome shown again from Settings → Devices ("Connect to a hub"), from its start, with a way back there.

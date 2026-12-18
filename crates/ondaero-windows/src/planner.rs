@@ -5,7 +5,7 @@
 //! as it comes (`hub_*`); what is changed here goes out as the hub's own messages (`changes`), compared with what
 //! the hub last had, so no edit has to remember to tell it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -446,8 +446,10 @@ pub struct TeamCapabilities {
     pub assistant_chat: bool,
     /// The hub deletes a whole list (`t:"list"`, `op:"delete"`) and answers with `list_result`.
     pub list_delete: bool,
+    pub space_manage: bool,
     /// The hub keeps boards' columns (a list's `columns`, a task's `column_id`).
     pub board_columns: bool,
+    pub board_invites: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -463,7 +465,9 @@ impl TeamCapabilities {
             invite_email: on("invite_email"),
             assistant_chat: on("assistant_chat"),
             list_delete: on("list_delete"),
+            space_manage: on("space_manage"),
             board_columns: on("board_columns"),
+            board_invites: on("board_invites"),
             account: on("account"),
         })
     }
@@ -888,6 +892,17 @@ impl Board {
         self.add_list_in(name, list.space.clone(), Kind::Board)
     }
 
+    pub fn add_to_space(&mut self, space: &str, name: &str) -> Option<u32> {
+        if !self.teams()
+            || space.starts_with("board:")
+            || !matches!(self.role(space), "editor" | "owner")
+            || !self.shared_spaces().iter().any(|s| s.id == space)
+        {
+            return None;
+        }
+        self.add_list_in(name, space.to_string(), Kind::Board)
+    }
+
     fn add_list_in(&mut self, name: &str, space: String, kind: Kind) -> Option<u32> {
         let name = name.trim();
         if name.is_empty() {
@@ -1090,7 +1105,7 @@ impl Board {
             let held = self.held.contains(&task.id);
             self.held.retain(|id| *id != task.id);
             let known = task.hub.is_empty() || self.told_tasks.contains_key(&task.id);
-            if held && known && self.list(task.list).is_some() && self.task(task.id).is_none() {
+            if held && known && self.writable(task.list) && self.task(task.id).is_none() {
                 self.tasks.push(task);
                 back += 1;
             }
@@ -1107,9 +1122,9 @@ impl Board {
     /// change it.
     pub fn list_deletable(&self, list: u32) -> bool {
         (self.team.is_some_and(|team| team.list_delete) || self.local_lists().contains(&list))
-            && self
-                .list(list)
-                .is_some_and(|l| !l.default && self.writable(l.id))
+            && self.list(list).is_some_and(|l| {
+                !l.default && !l.space.starts_with("board:") && self.writable(l.id)
+            })
     }
 
     /// Whether `list` can be renamed here.
@@ -1157,7 +1172,7 @@ impl Board {
         self.told_tasks.retain(|id, told| {
             !ids.contains(id) && (hub.is_empty() || text(told, "list_id") != hub)
         });
-        self.held.retain(|id| self.told_tasks.contains_key(id));
+        self.held.retain(|id| !ids.contains(id));
         ids.len()
     }
 
@@ -1393,10 +1408,15 @@ impl Board {
 
     /// The people of a list's space.
     pub fn people_of(&self, list: u32) -> Vec<&Member> {
-        let Some(space) = self.list(list).map(|l| l.space.clone()) else {
+        let Some(item) = self.list(list) else {
             return Vec::new();
         };
-        self.members.iter().filter(|m| m.space == space).collect()
+        let space = &item.space;
+        let scope = format!("board:{}", item.hub);
+        self.members
+            .iter()
+            .filter(|m| &m.space == space || m.space == scope)
+            .collect()
     }
 
     pub fn task_by_hub(&self, hub: &str) -> Option<u32> {
@@ -1442,20 +1462,58 @@ impl Board {
             self.hub_member(member);
         }
         let lists: Vec<&Value> = message["lists"].as_array().into_iter().flatten().collect();
-        let keep: Vec<String> = lists.iter().map(|l| text(l, "id")).collect();
-        self.lists
-            .retain(|l| l.hub.is_empty() || keep.contains(&l.hub));
+        let keep: HashSet<String> = lists.iter().map(|l| text(l, "id")).collect();
+        let writers: HashSet<_> = self
+            .spaces
+            .iter()
+            .filter(|s| WRITERS.contains(&s.role.as_str()))
+            .map(|s| s.id.as_str())
+            .collect();
+        self.lists.retain(|l| {
+            if l.hub.is_empty() {
+                l.space == LOCAL_SPACE || writers.contains(l.space.as_str())
+            } else {
+                keep.contains(&l.hub)
+            }
+        });
+        self.told_lists
+            .retain(|_, list| keep.contains(&text(list, "id")));
+        let deletable: HashSet<_> = lists
+            .iter()
+            .filter(|l| writers.contains(text(l, "space_id").as_str()))
+            .map(|l| text(l, "id"))
+            .collect();
+        self.list_deletes.retain(|d| deletable.contains(&d.hub));
         for list in &lists {
             self.hub_list(list);
         }
-        let known: Vec<u32> = self.lists.iter().map(|l| l.id).collect();
+        let known: HashSet<_> = self.lists.iter().map(|l| l.id).collect();
+        let writable: HashSet<_> = self
+            .lists
+            .iter()
+            .filter(|l| self.writable(l.id))
+            .map(|l| l.id)
+            .collect();
         let tasks: Vec<&Value> = message["tasks"].as_array().into_iter().flatten().collect();
-        let keep: Vec<String> = tasks.iter().map(|t| text(t, "id")).collect();
-        self.tasks
-            .retain(|t| (t.hub.is_empty() || keep.contains(&t.hub)) && known.contains(&t.list));
-        self.told_tasks.retain(|id, told| {
-            keep.contains(&text(told, "id")) || !self.tasks.iter().any(|t| t.id == *id)
+        let keep: HashSet<String> = tasks.iter().map(|t| text(t, "id")).collect();
+        self.tasks.retain(|t| {
+            if t.hub.is_empty() {
+                writable.contains(&t.list)
+            } else {
+                keep.contains(&t.hub) && known.contains(&t.list)
+            }
         });
+        // An absent server id is not a local deletion. Never replay it after losing access.
+        let editable: HashSet<_> = tasks
+            .iter()
+            .filter(|t| deletable.contains(&text(t, "list_id")))
+            .map(|t| text(t, "id"))
+            .collect();
+        // Refresh viewer rows even when the former editor has an unconfirmed deletion.
+        // A task held for Undo can be local-only and have no wire record at all.
+        self.told_tasks
+            .retain(|_, told| editable.contains(&text(told, "id")));
+
         for task in &tasks {
             let hub = text(task, "id");
             // A change made here while the line was down is kept, to be told (the newer wins at the hub).
@@ -1471,10 +1529,20 @@ impl Board {
                 }
                 None => self.told_tasks.values().any(|told| text(told, "id") == hub),
             };
-            if !pending {
+            if !pending || !deletable.contains(&text(task, "list_id")) {
                 self.hub_task(task, clock);
             }
         }
+        self.prune_workspace_state();
+    }
+
+    fn prune_workspace_state(&mut self) {
+        let visible: HashSet<_> = self.tasks.iter().map(|t| t.id).collect();
+        let remote: HashSet<_> = self.tasks.iter().map(|t| &t.hub).collect();
+        self.comments.retain(|id, _| visible.contains(id));
+        self.private_plans.retain(|id, _| remote.contains(id));
+        self.private_plan_pending
+            .retain(|_, id| remote.contains(id));
     }
 
     /// A list made or changed.
@@ -1819,27 +1887,18 @@ impl Board {
         }
         self.spaces.retain(|s| s.id != space);
         self.members.retain(|m| m.space != space);
-        let lists: Vec<u32> = self
+        let lists: Vec<_> = self
             .lists
             .iter()
             .filter(|l| l.space == space)
-            .map(|l| l.id)
+            .map(|l| (l.id, l.hub.clone()))
             .collect();
-        self.lists.retain(|l| !lists.contains(&l.id));
-        for id in &lists {
-            self.told_lists.remove(id);
+        self.lists.retain(|l| l.space != space);
+        for (id, hub) in lists {
+            self.told_lists.remove(&id);
+            self.forget_list(id, &hub);
         }
-        let tasks: Vec<u32> = self
-            .tasks
-            .iter()
-            .filter(|t| lists.contains(&t.list))
-            .map(|t| t.id)
-            .collect();
-        self.tasks.retain(|t| !tasks.contains(&t.id));
-        for id in &tasks {
-            self.told_tasks.remove(id);
-            self.comments.remove(id);
-        }
+        self.prune_workspace_state();
     }
 
     /// A comment made or changed.
@@ -3192,6 +3251,58 @@ mod tests {
         assert_eq!(board.add("Bread", groceries, 0, None, false), None);
         assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
         assert_eq!(board.task(milk).unwrap().title, "Milk");
+    }
+
+    #[test]
+    fn reconnect_after_revocation_never_replays_a_delete_or_a_private_note() {
+        let mut board = Board::empty();
+        let mut msg = team_welcome();
+        board.hub_welcome(&msg, &clock());
+        assert!(board.add_to_space("s2", "Draft").is_some());
+        board.hub_gone();
+        let id = board.task_by_hub("t1").unwrap();
+        board.comments.insert(id, vec![]);
+        board.private_plans.insert("t1".into(), today());
+        board.task_mut(id).unwrap().note = "offline".into();
+        for (key, field, gone) in [
+            ("spaces", "id", "s2"),
+            ("members", "space_id", "s2"),
+            ("lists", "id", "l2"),
+            ("tasks", "id", "t1"),
+        ] {
+            msg[key]
+                .as_array_mut()
+                .unwrap()
+                .retain(|v| v[field] != gone);
+        }
+        board.hub_welcome(&msg, &clock());
+        assert!(board.lists.iter().all(|l| l.space != "s2"));
+        assert!(!board.comments.contains_key(&id));
+        assert!(!board.private_plans.contains_key("t1"));
+        assert!(board.task_by_hub("t1").is_none());
+        assert!(board.task_by_hub("t2").is_some());
+        assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn viewer_on_reconnect_cannot_replay_a_queued_deletion() {
+        for release in [false, true] {
+            let mut board = Board::empty();
+            let mut msg = team_welcome();
+            board.hub_welcome(&msg, &clock());
+            board.hub_gone();
+            let id = board.task_by_hub("t1").unwrap();
+            let undo = board.delete_held(&[id]);
+            if release {
+                board.release(&[id]);
+            }
+            msg["spaces"][1]["role"] = json!("viewer");
+            msg["members"][1]["role"] = json!("viewer");
+            board.hub_welcome(&msg, &clock());
+            assert!(board.task_by_hub("t1").is_some());
+            assert_eq!(board.restore(undo), 0);
+            assert!(board.changes(10, &clock(), &mut fresh_ids()).is_empty());
+        }
     }
 
     #[test]

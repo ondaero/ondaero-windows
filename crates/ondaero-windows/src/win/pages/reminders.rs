@@ -86,8 +86,6 @@ pub enum Ask {
     New,
     /// A reminder's ring, on the page or on Home's card: ticked off, or (while it lingers) back on.
     Tick(u64),
-    /// A reminder's title: renamed in place.
-    Rename(u64),
     /// A reminder's ×.
     Remove(u64),
     /// A task's ↗: opened in the Tasks window, all of it.
@@ -739,7 +737,8 @@ impl RemindersPage {
                             );
                         }
                     }
-                    target_in(cx, words, list, Action::Reminders(Ask::Rename(item.id)));
+                    let body = Rect::new(ring.right(), y, words.right() - ring.right(), row.height);
+                    target_in(cx, body, list, Action::Reminders(Ask::Open(item.id)));
                 }
             }
             // ×, shown while the pointer is on the row; there to be clicked all the same, as GNOME's.
