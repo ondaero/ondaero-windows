@@ -2877,7 +2877,9 @@ impl App {
         if let Some((true, tasks_page, devices)) = asked {
             self.show_mode(Mode::Settings);
             // The gear in Tasks opens Settings on its Tasks page.
-            if (tasks_page || devices) && let Some(window) = &mut self.settings_window {
+            if (tasks_page || devices)
+                && let Some(window) = &mut self.settings_window
+            {
                 window.show_section(if devices {
                     crate::panel::Section::Devices
                 } else {
