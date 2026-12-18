@@ -181,6 +181,82 @@ pub(super) fn delete(now: &HubNote) {
     }
 }
 
+/// The account's API keys, asked of the hub once (again with `again`): for the page that shows them.
+pub(super) fn load_keys(again: bool) {
+    let now = panel::hub_note();
+    if !now.cloud || !now.online || (now.keys_asked && !again) {
+        return;
+    }
+    // Marked first: the page is drawn again before the answer, and must not ask a second time.
+    panel::note_hub(|n| n.keys_asked = true);
+    with_account("ondaero-keys", |_, _, at, token| keys_told(&at, &token));
+}
+
+/// The keys as the hub has them now, on the page.
+fn keys_told(at: &Endpoint, token: &str) {
+    let said = cloud::keys(at, token);
+    note(|n| match said {
+        Ok(keys) => n.keys = Some(keys),
+        Err(problem) => n.key_status = Some(problem.words().into()),
+    });
+}
+
+/// "Create key": the key waits on the page to be copied, shown nowhere and kept nowhere.
+pub(super) fn create_key(now: &HubNote) {
+    let name = now.text(Entry::KeyName).trim().to_owned();
+    if name.is_empty() {
+        note(|n| n.key_status = Some("Type what the key is for".into()));
+        return;
+    }
+    if now
+        .key_status
+        .as_deref()
+        .is_some_and(|words| words.ends_with('\u{2026}'))
+    {
+        return;
+    }
+    let write = now.key_write;
+    let days = panel::KEY_DAYS
+        .get(now.key_days)
+        .unwrap_or(&panel::KEY_DAYS[0])
+        .1;
+    // Said before the thread starts, so its answer is never the one overwritten.
+    note(|n| n.key_status = Some("Creating\u{2026}".into()));
+    let asked = with_account(
+        "ondaero-keys",
+        move |_, _, at, token| match cloud::create_key(&at, &token, &name, write, days) {
+            Ok(secret) => {
+                note(|n| {
+                    n.key_made = Some(secret);
+                    n.key_status = None;
+                    n.key_write = false;
+                    n.texts.remove(&Entry::KeyName);
+                });
+                keys_told(&at, &token);
+            }
+            Err(problem) => note(|n| n.key_status = Some(problem.words().into())),
+        },
+    );
+    if !asked {
+        note(|n| n.key_status = Some(AccountProblem::NotReached.words().into()));
+    }
+}
+
+/// "Revoke", asked and answered yes.
+pub(super) fn revoke_key(id: String) {
+    with_account(
+        "ondaero-keys",
+        move |_, _, at, token| match cloud::revoke_key(&at, &token, &id) {
+            Ok(()) => note(|n| {
+                if let Some(keys) = &mut n.keys {
+                    keys.retain(|key| key.id != id);
+                }
+            }),
+            Err(problem) => note(|n| n.key_status = Some(problem.words().into())),
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -197,6 +197,27 @@ const PATTERNS: &[(&str, &str)] = &[
     ),
     ("Signed in as {}", "Вход выполнен: {}"),
     (
+        "View only \u{2022} made on {} \u{2022} until {}",
+        "Чтение \u{2022} создан на «{}» \u{2022} до {}",
+    ),
+    (
+        "View and change \u{2022} made on {} \u{2022} until {}",
+        "Чтение и изменение \u{2022} создан на «{}» \u{2022} до {}",
+    ),
+    (
+        "View only \u{2022} made on {}",
+        "Чтение \u{2022} создан на «{}»",
+    ),
+    (
+        "View and change \u{2022} made on {}",
+        "Чтение и изменение \u{2022} создан на «{}»",
+    ),
+    ("View only \u{2022} until {}", "Чтение \u{2022} до {}"),
+    (
+        "View and change \u{2022} until {}",
+        "Чтение и изменение \u{2022} до {}",
+    ),
+    (
         "Can\u{2019}t reach your other devices? In {} h a new code signs this device in without them",
         "Нет доступа к другим устройствам? Через {} ч новый код впустит это устройство без них",
     ),
@@ -2630,6 +2651,60 @@ const LINES: &[(&str, &str)] = &[
     ("Confirm", "Подтвердить"),
     ("Your e-mail is changed", "E-mail изменён"),
     ("Delete account", "Удалить аккаунт"),
+    ("API keys", "API-ключи"),
+    ("Work through the API", "Работа через API"),
+    (
+        "A key lets a script or an AI assistant work with your tasks and shared spaces",
+        "Ключ даёт скрипту или ИИ-ассистенту работать с вашими задачами и общими пространствами",
+    ),
+    ("How to", "Как это сделать"),
+    ("Your new key is ready", "Новый ключ готов"),
+    (
+        "Copy it now: it can\u{2019}t be had again later",
+        "Скопируйте сейчас: потом его не получить",
+    ),
+    ("Copy key", "Скопировать ключ"),
+    ("Key saved", "Ключ сохранён"),
+    (
+        "It stops working if you sign out of this device",
+        "Он перестанет работать, если выйти из аккаунта на этом устройстве",
+    ),
+    ("New key", "Новый ключ"),
+    ("What it is for", "Для чего он"),
+    ("Report script", "Скрипт отчёта"),
+    ("What the key may do", "Что можно ключу"),
+    (
+        "To ask questions, viewing is enough",
+        "Чтобы задавать вопросы, хватит чтения",
+    ),
+    ("View and change", "Чтение и изменение"),
+    ("How long it works", "Срок действия"),
+    ("90 days", "90 дней"),
+    ("30 days", "30 дней"),
+    ("1 year", "1 год"),
+    ("No end date", "Без срока"),
+    ("Create key", "Создать ключ"),
+    ("Your keys", "Ваши ключи"),
+    ("Revoke\u{2026}", "Отозвать\u{2026}"),
+    ("Revoke this key?", "Отозвать этот ключ?"),
+    (
+        "Everything that uses it loses access at once",
+        "Всё, что им пользуется, сразу потеряет доступ",
+    ),
+    ("Revoke", "Отозвать"),
+    ("Type what the key is for", "Напишите, для чего ключ"),
+    (
+        "Copied: paste it where it is needed",
+        "Скопировано: вставьте туда, где он нужен",
+    ),
+    (
+        "Couldn\u{2019}t copy the key. Try again",
+        "Не удалось скопировать ключ. Попробуйте ещё раз",
+    ),
+    (
+        "You have the most keys allowed. Revoke one first",
+        "У вас уже максимум ключей. Сначала отзовите один",
+    ),
     (
         "Its tasks, lists and devices; this computer keeps only its own",
         "Его задачи, списки и устройства; на этом компьютере останутся только его собственные",
@@ -3018,8 +3093,30 @@ mod tests {
             account_deleted: true,
             ..Default::default()
         });
-        let question = crate::questions::question(crate::panel::Key::DeleteAccount).unwrap();
-        said.extend([question.title, question.subtitle, question.action].map(str::to_owned));
+        // Its API keys: a new one, the one just made, and those there are.
+        let key = |write, device: &str, until: &str| crate::cloud::ApiKey {
+            id: "k1".into(),
+            name: "API keys".into(),
+            write,
+            device: device.into(),
+            until: until.into(),
+        };
+        note.key_made = Some("odt_x".into());
+        note.keys = Some(vec![
+            key(true, "PC", "2027-03-18"),
+            key(false, "PC", ""),
+            key(false, "", "2027-03-18"),
+            key(true, "", ""),
+        ]);
+        shown(&note);
+        said.extend(crate::panel::KEY_DAYS.map(|(name, _)| name.to_owned()));
+        for asked in [
+            crate::panel::Key::DeleteAccount,
+            crate::panel::Key::ApiToken(0),
+        ] {
+            let question = crate::questions::question(asked).unwrap();
+            said.extend([question.title, question.subtitle, question.action].map(str::to_owned));
+        }
         for problem in [
             crate::cloud::AccountProblem::NotReached,
             crate::cloud::AccountProblem::Email,
@@ -3027,6 +3124,7 @@ mod tests {
             crate::cloud::AccountProblem::TooMany,
             crate::cloud::AccountProblem::MailFailed,
             crate::cloud::AccountProblem::NoEmail,
+            crate::cloud::AccountProblem::ManyKeys,
         ] {
             said.push(problem.words().into());
         }
@@ -3036,6 +3134,13 @@ mod tests {
                 "Your e-mail is changed",
                 "Deleting\u{2026}",
                 "Check the e-mail",
+                "View only",
+                "View and change",
+                "Report script",
+                "Type what the key is for",
+                "Creating\u{2026}",
+                "Copied: paste it where it is needed",
+                "Couldn\u{2019}t copy the key. Try again",
             ]
             .map(str::to_owned),
         );

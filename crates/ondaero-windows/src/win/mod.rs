@@ -3026,6 +3026,9 @@ impl App {
         if let Some((hwnd, section)) = self.settings_window.as_ref().map(|w| (w.hwnd, w.section()))
         {
             self.models_shown(hwnd, section == crate::panel::Section::Assistant);
+            if section == crate::panel::Section::Devices {
+                account::load_keys(false);
+            }
         }
         let starts = tray::starts_with_windows();
         if let Some(window) = &mut self.settings_window {

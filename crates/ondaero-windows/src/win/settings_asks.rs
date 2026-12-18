@@ -44,6 +44,14 @@ pub(super) fn press(key: Key) {
                 off_hub(device.id, false);
             }
         }
+        Key::ApiToken(place) => {
+            if let Some(key) = panel::hub_note()
+                .keys
+                .and_then(|keys| keys.into_iter().nth(place))
+            {
+                super::account::revoke_key(key.id);
+            }
+        }
         Key::LeaveHub | Key::SignOut => {
             let me = panel::hub_note()
                 .devices

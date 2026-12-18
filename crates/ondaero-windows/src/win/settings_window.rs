@@ -382,8 +382,12 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::Do(act) => symbolic(match act {
             Act::Local | Act::Keep => "isle-laptop-symbolic",
             Act::NewHub | Act::Guide | Act::SelfHost => "isle-home",
+            Act::ApiGuide => "isle-globe",
+            Act::CreateKey => "isle-plus-symbolic",
+            Act::KeyDone => "isle-check-symbolic",
+            Act::LoadKeys => "isle-link",
             Act::Cloud => "isle-globe",
-            Act::CopyCommand | Act::CopyLink => "isle-clipboard",
+            Act::CopyCommand | Act::CopyLink | Act::CopyKey => "isle-clipboard",
             Act::Search | Act::Hub(_) | Act::UseAddress | Act::Join => "isle-wifi-symbolic",
             Act::Move | Act::Finish | Act::Allow | Act::Next | Act::ConfirmEmail => {
                 "isle-check-symbolic"
@@ -418,6 +422,9 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::Entry(_) | Key::ApproveWho | Key::InviteSpace => symbolic("isle-text"),
         Key::Say(_) => symbolic("isle-info-symbolic"),
         Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
+        Key::ApiToken(_) => symbolic("isle-link"),
+        Key::ApiAccess => symbolic("isle-text"),
+        Key::ApiDays => symbolic("isle-timer-symbolic"),
         Key::LeaveHub | Key::SignOut | Key::DeleteAccount | Key::ForgetHub => {
             symbolic("isle-trash")
         }

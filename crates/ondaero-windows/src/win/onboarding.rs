@@ -218,6 +218,40 @@ pub(super) fn press(act: Act) {
         Act::Deny => answer(&now, false),
         Act::ConfirmEmail => super::account::confirm_email(&now),
         Act::DeleteAccount => super::account::delete(&now),
+        Act::ApiGuide => unsafe {
+            let page = format!("{}/developers", crate::cloud::endpoint().origin());
+            let _ = ShellExecuteW(
+                None,
+                w!("open"),
+                &HSTRING::from(page),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
+        },
+        Act::LoadKeys => super::account::load_keys(true),
+        Act::CreateKey => super::account::create_key(&now),
+        Act::CopyKey => {
+            if let Some(key) = &now.key_made {
+                let owner = with_app(|app| app.shell.as_ref().map(|shell| shell.hwnd)).flatten();
+                let copied =
+                    owner.is_some_and(|owner| super::field::set_secret_clipboard(owner, key));
+                note(|n| {
+                    n.key_status = Some(
+                        if copied {
+                            "Copied: paste it where it is needed"
+                        } else {
+                            "Couldn\u{2019}t copy the key. Try again"
+                        }
+                        .into(),
+                    );
+                });
+            }
+        }
+        Act::KeyDone => note(|n| {
+            n.key_made = None;
+            n.key_status = None;
+        }),
     }
 }
 

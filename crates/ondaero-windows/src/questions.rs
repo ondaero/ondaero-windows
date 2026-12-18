@@ -55,6 +55,11 @@ pub fn question(key: Key) -> Option<Question> {
             "A code goes to your e-mail first. The account\u{2019}s tasks, lists and devices are deleted; this computer keeps only its own",
             "Send code",
         ),
+        Key::ApiToken(_) => (
+            "Revoke this key?",
+            "Everything that uses it loses access at once",
+            "Revoke",
+        ),
         Key::ForgetHub => (
             "Forget the old hub configuration?",
             "Its address and token here are deleted",

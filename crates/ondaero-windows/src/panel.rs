@@ -216,6 +216,10 @@ pub enum Key {
     InviteCode,
     InviteQr,
     HubDevice(usize),
+    /// An account's API key (its place in the list); what a new one may do, and how long it works.
+    ApiToken(usize),
+    ApiAccess,
+    ApiDays,
     LeaveHub,
     /// An Ondaero account's "Sign out of this device".
     SignOut,
@@ -551,13 +555,15 @@ fn set_model(next: &mut Settings, provider: Provider, model: String) {
 /// the one the menu named, though the AI's list may have changed while it was open.
 pub fn choose(settings: &Settings, key: Key, names: &'static [&'static str], i: usize) -> Settings {
     // Whose device a join is for, and a person invite's workspace: the Devices page's, not settings.
-    if matches!(key, Key::ApproveWho | Key::InviteSpace) {
-        note_hub(|note| {
-            if key == Key::ApproveWho {
-                note.who = i;
-            } else {
-                note.person_space = i;
-            }
+    if matches!(
+        key,
+        Key::ApproveWho | Key::InviteSpace | Key::ApiAccess | Key::ApiDays
+    ) {
+        note_hub(|note| match key {
+            Key::ApproveWho => note.who = i,
+            Key::InviteSpace => note.person_space = i,
+            Key::ApiAccess => note.key_write = i == 1,
+            _ => note.key_days = i,
         });
         return settings.clone();
     }
@@ -970,7 +976,23 @@ pub struct HubNote {
     pub delete_status: Option<String>,
     /// This computer's account was deleted from here: said on the page with no hub.
     pub account_deleted: bool,
+    /// An account's API keys, once asked for (`keys_asked`) and told; whether a new one may change things, how long
+    /// it works (`KEY_DAYS`), the key just made until it is put away, and how it goes.
+    pub keys: Option<Vec<crate::cloud::ApiKey>>,
+    pub keys_asked: bool,
+    pub key_write: bool,
+    pub key_days: usize,
+    pub key_made: Option<String>,
+    pub key_status: Option<String>,
 }
+
+/// How long a new API key may work, the first unless another is picked.
+pub const KEY_DAYS: [(&str, Option<u32>); 4] = [
+    ("90 days", Some(90)),
+    ("30 days", Some(30)),
+    ("1 year", Some(365)),
+    ("No end date", None),
+];
 
 impl HubNote {
     /// What is typed in `entry`.
@@ -1265,6 +1287,51 @@ fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
 }
 
 #[test]
+fn an_account_makes_and_revokes_api_keys_here() {
+    let mut note = HubNote {
+        hub: Some("Ondaero".into()),
+        role: "owner".into(),
+        online: true,
+        cloud: true,
+        ..HubNote::default()
+    };
+    let keys = keys_of(&devices_groups(&note));
+    assert!(keys.contains(&Key::Do(Act::CreateKey)) && keys.contains(&Key::Do(Act::LoadKeys)));
+    note.keys = Some(vec![crate::cloud::ApiKey {
+        id: "k1".into(),
+        name: "Script".into(),
+        write: false,
+        device: "PC".into(),
+        until: "2027-03-18".into(),
+    }]);
+    note.key_made = Some("odt_secret".into());
+    let groups = devices_groups(&note);
+    let keys = keys_of(&groups);
+    assert!(keys.contains(&Key::Do(Act::CopyKey)) && !keys.contains(&Key::Do(Act::CreateKey)));
+    let rows: Vec<&Row> = groups.iter().flat_map(|g| &g.rows).collect();
+    // The key itself is never on the screen.
+    assert!(
+        rows.iter()
+            .all(|r| !r.title.contains("odt_") && !r.subtitle.contains("odt_"))
+    );
+    let row = rows.iter().find(|r| r.key == Key::ApiToken(0)).unwrap();
+    assert_eq!(
+        (row.title, row.subtitle),
+        (
+            "Script",
+            "View only \u{2022} made on PC \u{2022} until 2027-03-18"
+        )
+    );
+    assert!(crate::questions::question(Key::ApiToken(0)).is_some());
+    // Not while the hub is out of reach; a self-hosted hub makes its keys itself.
+    note.online = false;
+    assert!(!keys_of(&devices_groups(&note)).contains(&Key::ApiToken(0)));
+    note.online = true;
+    note.cloud = false;
+    assert!(!keys_of(&devices_groups(&note)).contains(&Key::ApiToken(0)));
+}
+
+#[test]
 fn an_account_s_new_e_mail_and_its_deleting_wait_for_their_codes() {
     let mut note = HubNote {
         hub: Some("Ondaero".into()),
@@ -1430,6 +1497,97 @@ fn delete_rows(note: &HubNote) -> Vec<Row> {
             control: Control::Button("Delete"),
         },
     ]
+}
+
+/// An account's API keys: a new one (its purpose, rights and time), or the one just made, shown this once; then those
+/// there are, each with its "Revoke".
+fn key_rows(note: &HubNote) -> Vec<Row> {
+    const NAMES: [&str; 4] = [KEY_DAYS[0].0, KEY_DAYS[1].0, KEY_DAYS[2].0, KEY_DAYS[3].0];
+    let status = note.key_status.as_deref().map_or("", kept);
+    let mut rows = vec![Row {
+        key: Key::Do(Act::ApiGuide),
+        title: "Work through the API",
+        subtitle: "A key lets a script or an AI assistant work with your tasks and shared spaces",
+        control: Control::Button("How to"),
+    }];
+    if note.key_made.is_some() {
+        // The key is not drawn: it goes to the clipboard, and nowhere else.
+        rows.push(Row {
+            key: Key::Do(Act::CopyKey),
+            title: "Your new key is ready",
+            subtitle: if status.is_empty() {
+                "Copy it now: it can\u{2019}t be had again later"
+            } else {
+                status
+            },
+            control: Control::Button("Copy key"),
+        });
+        rows.push(Row {
+            key: Key::Do(Act::KeyDone),
+            title: "Key saved",
+            subtitle: "It stops working if you sign out of this device",
+            control: Control::Button("Done"),
+        });
+    } else {
+        rows.push(field(
+            Entry::KeyName,
+            "New key",
+            "What it is for",
+            "Report script",
+        ));
+        rows.push(Row {
+            key: Key::ApiAccess,
+            title: "What the key may do",
+            subtitle: "To ask questions, viewing is enough",
+            control: Control::Choice(&["View only", "View and change"]),
+        });
+        rows.push(Row {
+            key: Key::ApiDays,
+            title: "How long it works",
+            subtitle: "",
+            control: Control::Choice(&NAMES),
+        });
+        rows.push(Row {
+            key: Key::Do(Act::CreateKey),
+            title: "Create key",
+            subtitle: status,
+            control: if status.ends_with('\u{2026}') {
+                Control::Note
+            } else {
+                Control::Button("Create")
+            },
+        });
+    }
+    let Some(keys) = &note.keys else {
+        rows.push(Row {
+            key: Key::Do(Act::LoadKeys),
+            title: "Your keys",
+            subtitle: "",
+            control: Control::Button("Show"),
+        });
+        return rows;
+    };
+    rows.extend(keys.iter().enumerate().map(|(place, key)| {
+        let mut about = if key.write {
+            "View and change"
+        } else {
+            "View only"
+        }
+        .to_owned();
+        if !key.device.is_empty() {
+            about = format!("{about} \u{2022} made on {}", key.device);
+        }
+        if !key.until.is_empty() {
+            about = format!("{about} \u{2022} until {}", key.until);
+        }
+        Row {
+            key: Key::ApiToken(place),
+            title: kept(&key.name),
+            subtitle: kept(&about),
+            control: Control::Button("Revoke\u{2026}"),
+        }
+    }));
+    rows
 }
 
 fn forget_row(note: &HubNote) -> Row {
@@ -1722,6 +1880,13 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
         groups.push(Group {
             title: "Devices",
             rows,
+        });
+    }
+    // A self-hosted hub's keys are made on the hub itself (`ondaero-hub token add`).
+    if note.cloud && note.online {
+        groups.push(Group {
+            title: "API keys",
+            rows: key_rows(note),
         });
     }
     groups
@@ -2848,6 +3013,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::InviteCode
         | Key::InviteQr
         | Key::HubDevice(_)
+        | Key::ApiToken(_)
         | Key::LeaveHub
         | Key::SignOut
         | Key::DeleteAccount
@@ -2858,6 +3024,8 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         Key::Entry(entry) => Value::Text(hub_note().text(entry)),
         Key::ApproveWho => Value::Chosen(hub_note().who),
         Key::InviteSpace => Value::Chosen(hub_note().person_space),
+        Key::ApiAccess => Value::Chosen(usize::from(hub_note().key_write)),
+        Key::ApiDays => Value::Chosen(hub_note().key_days),
         Key::AlertPower => Value::On(settings.alert_power),
         Key::AlertBluetooth => Value::On(settings.alert_bluetooth),
         Key::AlertBluetoothBattery => Value::On(settings.alert_bluetooth_battery),

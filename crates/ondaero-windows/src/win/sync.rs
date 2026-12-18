@@ -583,6 +583,11 @@ impl App {
                 .map(|hub| hub.email.clone())
                 .unwrap_or_default();
             note.online = online;
+            // Asked for again once the account is back, or another one is here.
+            if !online || !note.cloud {
+                note.keys = None;
+                note.keys_asked = false;
+            }
             if note.hub.is_some() {
                 note.devices = devices;
                 note.account_deleted = false;
@@ -600,6 +605,8 @@ impl App {
                 note.email_pending = false;
                 note.delete_sent = false;
                 note.delete_status = None;
+                note.key_made = None;
+                note.key_status = None;
             }
             if note
                 .invite

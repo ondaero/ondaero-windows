@@ -72,6 +72,8 @@ pub enum Entry {
     /// The code mailed to an account's new e-mail, and the one to delete the account: six digits too.
     NewEmailCode,
     DeleteCode,
+    /// What a new API key is for.
+    KeyName,
 }
 
 /// A button or card on the Welcome screens, or a button on the Devices page beyond the old ones.
@@ -124,6 +126,13 @@ pub enum Act {
     ConfirmEmail,
     /// The code from the e-mail typed: the account deleted.
     DeleteAccount,
+    /// An account's API keys: the page about the API, a new key, it copied, and it put away.
+    ApiGuide,
+    CreateKey,
+    CopyKey,
+    KeyDone,
+    /// The keys asked for again, when the hub did not answer.
+    LoadKeys,
 }
 
 impl Entry {
@@ -140,7 +149,8 @@ impl Entry {
             | Self::HubName
             | Self::ProfileName
             | Self::InviteName
-            | Self::NewPerson => 40,
+            | Self::NewPerson
+            | Self::KeyName => 40,
         }
     }
 
@@ -157,6 +167,7 @@ impl Entry {
             Self::ProfileEmail => Act::SaveProfile,
             Self::NewEmailCode => Act::ConfirmEmail,
             Self::DeleteCode => Act::DeleteAccount,
+            Self::KeyName => Act::CreateKey,
             Self::SetupCode
             | Self::OwnerName
             | Self::OwnerEmail

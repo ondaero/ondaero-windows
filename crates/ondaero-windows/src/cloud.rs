@@ -591,6 +591,8 @@ pub enum AccountProblem {
     MailFailed,
     /// The account has no e-mail to send a code to.
     NoEmail,
+    /// The person has as many working API keys as they may.
+    ManyKeys,
 }
 
 impl AccountProblem {
@@ -602,6 +604,7 @@ impl AccountProblem {
             Self::TooMany => "Too many codes asked for. Try again in an hour",
             Self::MailFailed => "The code could not be sent. Try again later",
             Self::NoEmail => "This account has no e-mail to send a code to",
+            Self::ManyKeys => "You have the most keys allowed. Revoke one first",
         }
     }
 }
@@ -646,6 +649,81 @@ pub fn change_email(
             _ => AccountProblem::Email,
         }),
         429 => Err(AccountProblem::TooMany),
+        _ => Err(AccountProblem::NotReached),
+    }
+}
+
+/// A key for the API and MCP, as the hub lists it (never the key itself: that is shown once, when made).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiKey {
+    pub id: String,
+    pub name: String,
+    pub write: bool,
+    /// The device it was made on, and stops with.
+    pub device: String,
+    /// Its last day, `YYYY-MM-DD`; empty for a key with no end.
+    pub until: String,
+}
+
+impl ApiKey {
+    fn of(said: &Value) -> Option<Self> {
+        let text = |key: &str| said[key].as_str().unwrap_or_default().to_owned();
+        let id = text("id");
+        (!id.is_empty() && said["revoked_at"].is_null()).then(|| Self {
+            id,
+            name: text("name"),
+            write: said["scopes"]
+                .as_array()
+                .is_some_and(|scopes| scopes.iter().any(|scope| scope == "tasks:write")),
+            device: text("device"),
+            until: text("expires_at").chars().take(10).collect(),
+        })
+    }
+}
+
+/// `GET /api/v1/tokens`: the person's keys that were not revoked, newest first.
+pub fn keys(at: &Endpoint, token: &str) -> Result<Vec<ApiKey>, AccountProblem> {
+    let wait = Duration::from_secs(15);
+    match at.ask_as(Some(token), "GET", "/api/v1/tokens", None, wait) {
+        Ok((200, said)) => Ok(said["tokens"]
+            .as_array()
+            .map(|all| all.iter().rev().filter_map(ApiKey::of).collect())
+            .unwrap_or_default()),
+        _ => Err(AccountProblem::NotReached),
+    }
+}
+
+/// `POST /api/v1/tokens`: a new key that works for `days` (none: with no end). The key itself, given this once.
+pub fn create_key(
+    at: &Endpoint,
+    token: &str,
+    name: &str,
+    write: bool,
+    days: Option<u32>,
+) -> Result<String, AccountProblem> {
+    let mut body = json!({
+        "name": name,
+        "scopes": if write { vec!["tasks:read", "tasks:write"] } else { vec!["tasks:read"] },
+    });
+    if let Some(days) = days {
+        body["expires_in_days"] = json!(days);
+    }
+    let wait = Duration::from_secs(15);
+    match at.ask_as(Some(token), "POST", "/api/v1/tokens", Some(&body), wait) {
+        Ok((201, said)) => said["token"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(AccountProblem::NotReached),
+        Ok((422, said)) if said["error"]["field"] == "tokens" => Err(AccountProblem::ManyKeys),
+        _ => Err(AccountProblem::NotReached),
+    }
+}
+
+/// `DELETE /api/v1/tokens/{id}`: the key stops working at once. One revoked elsewhere already is gone all the same.
+pub fn revoke_key(at: &Endpoint, token: &str, id: &str) -> Result<(), AccountProblem> {
+    let path = format!("/api/v1/tokens/{id}");
+    match at.ask_as(Some(token), "DELETE", &path, None, Duration::from_secs(15)) {
+        Ok((204 | 404, _)) => Ok(()),
         _ => Err(AccountProblem::NotReached),
     }
 }
@@ -1173,6 +1251,82 @@ mod tests {
         let asked = fake.asked();
         assert_eq!(asked[0].0, "PATCH /api/v1/me HTTP/1.1");
         assert_eq!(asked[1].1, json!({"email_code": "123456"}));
+    }
+
+    #[test]
+    fn keys_are_listed_made_once_and_revoked() {
+        let fake = Fake::start(vec![
+            (
+                200,
+                json!({"tokens": [
+                    {"id": "k1", "name": "Old", "scopes": ["tasks:read"], "revoked_at": "2026-12-01T10:00:00Z"},
+                    {"id": "k2", "name": "Script", "scopes": ["tasks:read", "tasks:write"], "revoked_at": null,
+                     "expires_at": "2027-03-18T10:00:00Z", "device": "PC"},
+                    {"id": "k3", "name": "Assistant", "scopes": ["tasks:read"], "revoked_at": null,
+                     "expires_at": null, "device": null},
+                ]}),
+            ),
+            (201, json!({"id": "k4", "token": "odt_new"})),
+            (201, json!({"id": "k5", "token": "odt_all"})),
+            (422, invalid("tokens")),
+            (204, Value::Null),
+            (404, Value::Null),
+            (500, Value::Null),
+        ]);
+        let listed = keys(&fake.at, "tok").unwrap();
+        assert_eq!(
+            listed.iter().map(|k| k.id.as_str()).collect::<Vec<_>>(),
+            ["k3", "k2"]
+        );
+        assert!(listed[1].write && !listed[0].write);
+        assert_eq!(
+            (listed[1].device.as_str(), listed[1].until.as_str()),
+            ("PC", "2027-03-18")
+        );
+        assert_eq!(
+            create_key(&fake.at, "tok", "Script", false, Some(90)),
+            Ok("odt_new".into())
+        );
+        assert_eq!(
+            create_key(&fake.at, "tok", "All", true, None),
+            Ok("odt_all".into())
+        );
+        assert_eq!(
+            create_key(&fake.at, "tok", "More", true, None),
+            Err(AccountProblem::ManyKeys)
+        );
+        assert_eq!(revoke_key(&fake.at, "tok", "k2"), Ok(()));
+        assert_eq!(revoke_key(&fake.at, "tok", "k2"), Ok(()));
+        assert_eq!(
+            revoke_key(&fake.at, "tok", "k2"),
+            Err(AccountProblem::NotReached)
+        );
+        let asked = fake.asked();
+        assert_eq!(
+            asked[1].1,
+            json!({"name": "Script", "scopes": ["tasks:read"], "expires_in_days": 90})
+        );
+        assert_eq!(
+            asked[2].1,
+            json!({"name": "All", "scopes": ["tasks:read", "tasks:write"]})
+        );
+        assert_eq!(asked[4].0, "DELETE /api/v1/tokens/k2 HTTP/1.1");
+    }
+
+    /// Against a test hub: its address in `ONDAERO_TEST_CLOUD`, a test device's token beside it.
+    #[test]
+    #[ignore = "needs a test hub: ONDAERO_TEST_CLOUD and ONDAERO_TEST_TOKEN"]
+    fn a_real_hub_makes_and_revokes_a_key() {
+        let at = Endpoint::parse(&std::env::var("ONDAERO_TEST_CLOUD").unwrap()).unwrap();
+        let token = std::env::var("ONDAERO_TEST_TOKEN").unwrap();
+        let key = create_key(&at, &token, "Windows test", true, Some(30)).unwrap();
+        assert!(key.starts_with("odt_"));
+        let made = keys(&at, &token).unwrap().remove(0);
+        assert_eq!((made.name.as_str(), made.write), ("Windows test", true));
+        assert!(!made.device.is_empty() && made.until.len() == 10);
+        revoke_key(&at, &token, &made.id).unwrap();
+        assert!(keys(&at, &token).unwrap().iter().all(|k| k.id != made.id));
+        assert!(keys(&at, &key).is_err());
     }
 
     #[test]

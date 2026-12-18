@@ -5321,7 +5321,8 @@ impl TasksWindow {
         }
         // Opening the side panel can reflow the board under the second click.
         if let Some((at, id, px, py)) = self.row_click.take()
-            && self.side == Side::Task(id)
+            && (self.side == Side::Task(id) || self.side == Side::Nothing)
+            && self.board.task(id).is_some()
             && self.over.is_none()
             && self.pop.is_none()
             && at.elapsed().as_millis()
@@ -5330,6 +5331,10 @@ impl TasksWindow {
             && (x - px).abs().max((y - py).abs()) <= 4. * self.scale()
         {
             self.pressed = None;
+            // The first click of the two closed it, if it was open.
+            if self.side == Side::Nothing {
+                self.open_task(id, Some(Hit::Row(id)));
+            }
             self.expanded = true;
             self.panel_scroll = 0.;
             self.focus = Some(Hit::Note);
@@ -6946,7 +6951,9 @@ impl TasksWindow {
                 }
             }
             Hit::Row(id) => {
-                if self.side == Side::Task(id) && !keyboard {
+                if self.side == Side::Task(id) && !self.expanded {
+                    self.close_side(keyboard);
+                    self.focus = Some(hit);
                     return;
                 }
                 self.open_task(id, Some(hit));
@@ -8334,6 +8341,23 @@ mod layout_tests {
         w.show_hub_task("second");
         assert_eq!(w.side, Side::Task(second));
         w.close_side(false);
+        // A click opens a task, another closes it, and two quick ones open it whole either way.
+        w.go(View::List(id));
+        w.draw(&g, false)?;
+        let click = |w: &mut TasksWindow| {
+            let r = w.rect_of(Hit::Row(second));
+            let (x, y) = ((r[0] + r[2] / 2.) as i32, (r[1] + r[3] / 2.) as i32);
+            w.press(x, y);
+            w.release(x, y);
+        };
+        click(&mut w);
+        assert!(w.side == Side::Task(second) && !w.expanded);
+        w.row_click = None;
+        click(&mut w);
+        assert!(w.side == Side::Nothing && w.focus == Some(Hit::Row(second)));
+        click(&mut w);
+        assert!(w.side == Side::Task(second) && w.expanded);
+        w.close_side(false);
         // Scoped quick entry must never fall back to the personal list.
         let private = w.board.add("Private", personal, 0, None, false).unwrap();
         w.go(View::All);
@@ -8524,6 +8548,18 @@ mod layout_tests {
         for dark in [true, false] {
             nav::set_dark(Some(dark));
             w.theme_dark = Some(dark);
+            // The Devices page with an account and its API keys, too.
+            crate::panel::note_hub(|n| {
+                n.hub = Some("Ondaero".into());
+                (n.cloud, n.online, n.keys_asked) = (true, true, true);
+                n.keys = Some(vec![crate::cloud::ApiKey {
+                    id: "k".into(),
+                    name: "Script".into(),
+                    write: true,
+                    device: "PC".into(),
+                    until: "2027-03-18".into(),
+                }]);
+            });
             for section in crate::panel::SECTIONS {
                 settings.show_section(section);
                 settings.draw(&g, &cfg, false)?;

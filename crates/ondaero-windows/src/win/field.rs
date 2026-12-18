@@ -10,10 +10,11 @@ use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+    GHND, GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Input::Ime::{
@@ -681,10 +682,21 @@ pub(super) fn clipboard(hwnd: HWND) -> Option<String> {
 
 /// Puts `words` on the clipboard.
 pub(super) fn set_clipboard(hwnd: HWND, words: &str) {
+    put_clipboard(hwnd, words, false);
+}
+
+/// A secret on the clipboard: left out of Windows' clipboard history, its sync, and Ondaero's own (clips.rs). Whether
+/// it got there.
+pub(super) fn set_secret_clipboard(hwnd: HWND, words: &str) -> bool {
+    put_clipboard(hwnd, words, true)
+}
+
+fn put_clipboard(hwnd: HWND, words: &str, secret: bool) -> bool {
     let wide: Vec<u16> = words.encode_utf16().chain(Some(0)).collect();
+    let mut put = false;
     unsafe {
         if OpenClipboard(Some(hwnd)).is_err() {
-            return;
+            return false;
         }
         let _ = EmptyClipboard();
         if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
@@ -697,11 +709,32 @@ pub(super) fn set_clipboard(hwnd: HWND, words: &str) {
                 // Taken, it is the clipboard's; not taken, still ours to free.
                 if SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(memory.0))).is_err() {
                     let _ = windows::Win32::Foundation::GlobalFree(Some(memory));
+                } else {
+                    put = true;
                 }
+            }
+        }
+        if put && secret {
+            let format = RegisterClipboardFormatW(windows::core::w!(
+                "ExcludeClipboardContentFromMonitorProcessing"
+            ));
+            // Any content does: the format being there is the word.
+            let marked = format != 0
+                && GlobalAlloc(GHND, 4).is_ok_and(|memory| {
+                    let kept = SetClipboardData(format, Some(HANDLE(memory.0))).is_ok();
+                    if !kept {
+                        let _ = windows::Win32::Foundation::GlobalFree(Some(memory));
+                    }
+                    kept
+                });
+            if !marked {
+                let _ = EmptyClipboard();
+                put = false;
             }
         }
         let _ = CloseClipboard();
     }
+    put
 }
 
 /// The key a field kept with a `typing::Caret` takes for `vk`, and whether Ctrl and Shift are held: the arrows,
