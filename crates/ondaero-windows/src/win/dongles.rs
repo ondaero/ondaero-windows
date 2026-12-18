@@ -70,8 +70,11 @@ const PHONE_STALE: Duration = Duration::from_secs(3 * 60 * 60);
 /// Another computer (the laptop) not heard from this long is no longer shown: asleep, off or away.
 const REMOTE_STALE: Duration = Duration::from_secs(10 * 60);
 
-/// Other computers' batteries, as the hub told them: id, name shown, level, charging, when.
-static REMOTES: Mutex<Vec<(String, String, u8, bool, Instant)>> = Mutex::new(Vec::new());
+/// Another computer's battery, as the hub told it: id, name shown, level, charging, when.
+type Remote = (String, String, u8, bool, Instant);
+
+/// Other computers' batteries, as the hub told them.
+static REMOTES: Mutex<Vec<Remote>> = Mutex::new(Vec::new());
 
 /// The hub's protocol 2 line is up (sync.rs): the phone's notes, calls and batteries come by it, and the first
 /// version's line (`hub.txt`, `/events`) is left alone, so nothing shows twice.
@@ -330,10 +333,10 @@ fn poll(on: &AtomicBool, shown: &Mutex<Vec<Device>>, radios: &Mutex<Radios>, tel
             if let Some(Some(adb)) = &adb {
                 now.extend(phones(adb));
             }
-            if let Some(phone) = phone_link() {
-                if !now.iter().any(|d| d.id.starts_with("adb-")) {
-                    now.push(phone);
-                }
+            if let Some(phone) = phone_link()
+                && !now.iter().any(|d| d.id.starts_with("adb-"))
+            {
+                now.push(phone);
             }
             let read = read_radios();
             let radios_changed = radios.lock().is_ok_and(|mut radios| {

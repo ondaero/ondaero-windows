@@ -77,10 +77,10 @@ static WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 
 /// `pushed` handed to the island (from the listener's thread).
 pub fn push(pushed: Pushed) {
-    if let Ok(mut inbox) = INBOX.lock() {
-        if inbox.len() < 64 {
-            inbox.push(pushed);
-        }
+    if let Ok(mut inbox) = INBOX.lock()
+        && inbox.len() < 64
+    {
+        inbox.push(pushed);
     }
     let window = WINDOW.load(std::sync::atomic::Ordering::Relaxed);
     if window != 0 {
