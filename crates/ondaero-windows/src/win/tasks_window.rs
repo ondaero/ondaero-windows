@@ -4923,7 +4923,16 @@ impl TasksWindow {
     }
 
     fn go(&mut self, view: View) {
-        self.finish_edit(true);
+        // A change of list must not leave the previous space's editor on screen.
+        if let Side::Task(id) = self.side
+            && (self.view != view
+                || matches!(view, View::List(list) if self.board.task(id).is_none_or(|t| t.list != list)))
+        {
+            self.close_side(false);
+            self.focus = Some(Hit::Nav(view));
+        } else {
+            self.finish_edit(true);
+        }
         self.view = view;
         self.scroll = 0.0;
         self.filter = Filter::Everything;
@@ -7519,6 +7528,13 @@ mod layout_tests {
         w.draw(&g, false)?;
         w.show_hub_task("first");
         assert_eq!(w.side, Side::Task(first));
+        let personal = w.board.lists.iter().find(|l| l.hub == "p").unwrap().id;
+        w.activate(Hit::Nav(View::List(personal)), true);
+        assert_eq!(w.side, Side::Nothing);
+        assert_eq!(w.focus, Some(Hit::Nav(View::List(personal))));
+        assert!(w.opened_from.is_none());
+        w.show_hub_task("second");
+        assert_eq!(w.side, Side::Task(second));
         w.close_side(false);
         w.board.tasks.clear();
         w.board.outbox.clear();
