@@ -182,6 +182,7 @@ const PATTERNS: &[(&str, &str)] = &[
         "A code is on its way to {}. It works for 10 minutes.",
         "Код отправлен на {}. Он действует 10 минут.",
     ),
+    ("A code is on its way to {}", "Код отправлен на {}"),
     (
         "Move {} tasks from this device to your account?",
         "Перенести задачи с этого устройства в аккаунт ({})?",
@@ -2463,6 +2464,57 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Sign out of this device", "Выйти на этом устройстве"),
     ("Sign out of this device?", "Выйти на этом устройстве?"),
+    // An Ondaero account's e-mail and deleting it (account.rs)
+    (
+        "You sign in with it; a new one is confirmed with a code",
+        "С ним вы входите; новый подтверждается кодом",
+    ),
+    (
+        "Sent to the new address, valid 10 minutes",
+        "Отправлен на новый адрес, действует 10 минут",
+    ),
+    ("Use the new e-mail", "Сменить e-mail"),
+    ("Confirm", "Подтвердить"),
+    ("Your e-mail is changed", "E-mail изменён"),
+    ("Delete account", "Удалить аккаунт"),
+    (
+        "Its tasks, lists and devices; this computer keeps only its own",
+        "Его задачи, списки и устройства; на этом компьютере останутся только его собственные",
+    ),
+    ("Delete\u{2026}", "Удалить\u{2026}"),
+    ("Code to delete the account", "Код для удаления аккаунта"),
+    (
+        "Sent to your e-mail, valid 10 minutes",
+        "Отправлен на ваш e-mail, действует 10 минут",
+    ),
+    ("Delete the account for good", "Удалить аккаунт навсегда"),
+    ("Deleting\u{2026}", "Удаляю\u{2026}"),
+    ("Delete your Ondaero account?", "Удалить аккаунт Ondaero?"),
+    (
+        "A code goes to your e-mail first. The account\u{2019}s tasks, lists and devices are deleted; this computer keeps only its own",
+        "Сначала на ваш e-mail придёт код. Задачи, списки и устройства аккаунта будут удалены; на этом компьютере останутся только его собственные",
+    ),
+    ("Your Ondaero account is deleted", "Аккаунт Ondaero удалён"),
+    (
+        "This computer keeps only its own tasks",
+        "На этом компьютере остались только его собственные задачи",
+    ),
+    (
+        "Ondaero\u{2019}s cloud did not answer. Try again",
+        "Облако Ondaero не ответило. Попробуйте снова",
+    ),
+    (
+        "Check the e-mail: it may be someone else\u{2019}s",
+        "Проверьте e-mail: возможно, он уже чей-то",
+    ),
+    (
+        "The code could not be sent. Try again later",
+        "Не удалось отправить код. Попробуйте позже",
+    ),
+    (
+        "This account has no e-mail to send a code to",
+        "У этого аккаунта нет e-mail, куда отправить код",
+    ),
     (
         "Your tasks stay in your account; this computer stops syncing them",
         "Задачи останутся в аккаунте; этот компьютер перестанет их синхронизировать",
@@ -2774,6 +2826,63 @@ mod tests {
                 "They go to your Tasks list in your account",
                 "Move 1 task from this device to your account?",
                 "Your account has as many devices as it may. Remove one below, then allow it",
+            ]
+            .map(str::to_owned),
+        );
+        for words in said.iter().filter(|words| !words.is_empty()) {
+            assert!(translated(words), "\"{words}\" has no Russian");
+        }
+    }
+
+    #[test]
+    fn an_account_s_new_e_mail_and_its_deleting_are_in_russian() {
+        let mut said: Vec<String> = Vec::new();
+        let mut note = crate::panel::HubNote {
+            hub: Some("Ondaero".into()),
+            role: "owner".into(),
+            online: true,
+            profile: true,
+            cloud: true,
+            account: "anna@example.test".into(),
+            email_pending: true,
+            ..Default::default()
+        };
+        let mut shown = |note: &crate::panel::HubNote| {
+            for group in crate::panel::devices_groups(note) {
+                said.push(group.title.into());
+                for row in group.rows {
+                    said.extend([row.title.to_owned(), row.subtitle.to_owned()]);
+                    if let crate::panel::Control::Button(word) = row.control {
+                        said.push(word.into());
+                    }
+                }
+            }
+        };
+        shown(&note);
+        note.delete_sent = true;
+        shown(&note);
+        shown(&crate::panel::HubNote {
+            account_deleted: true,
+            ..Default::default()
+        });
+        let question = crate::questions::question(crate::panel::Key::DeleteAccount).unwrap();
+        said.extend([question.title, question.subtitle, question.action].map(str::to_owned));
+        for problem in [
+            crate::cloud::AccountProblem::NotReached,
+            crate::cloud::AccountProblem::Email,
+            crate::cloud::AccountProblem::Code,
+            crate::cloud::AccountProblem::TooMany,
+            crate::cloud::AccountProblem::MailFailed,
+            crate::cloud::AccountProblem::NoEmail,
+        ] {
+            said.push(problem.words().into());
+        }
+        said.extend(
+            [
+                "A code is on its way to new@example.test",
+                "Your e-mail is changed",
+                "Deleting\u{2026}",
+                "Check the e-mail",
             ]
             .map(str::to_owned),
         );

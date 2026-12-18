@@ -68,6 +68,9 @@ pub enum Entry {
     NewPerson,
     /// An Ondaero account's code from the e-mail: six digits.
     AccountCode,
+    /// The code mailed to an account's new e-mail, and the one to delete the account: six digits too.
+    NewEmailCode,
+    DeleteCode,
 }
 
 /// A button or card on the Welcome screens, or a button on the Devices page beyond the old ones.
@@ -113,6 +116,10 @@ pub enum Act {
     /// An Ondaero account's device no other device let in: a new code lets it in without them (a day after the
     /// first wait).
     Recover,
+    /// The code mailed to an account's new e-mail typed: the address is the account's.
+    ConfirmEmail,
+    /// The code from the e-mail typed: the account deleted.
+    DeleteAccount,
 }
 
 impl Entry {
@@ -121,7 +128,7 @@ impl Entry {
         match self {
             Self::SetupCode | Self::Code => 12,
             Self::EmailCode => 8,
-            Self::AccountCode => ACCOUNT_CODE,
+            Self::AccountCode | Self::NewEmailCode | Self::DeleteCode => ACCOUNT_CODE,
             Self::Address => 80,
             Self::Link => 1000,
             Self::OwnerEmail | Self::Email | Self::ProfileEmail | Self::InviteEmail => 254,
@@ -144,6 +151,8 @@ impl Entry {
             Self::Email => Act::SendEmail,
             Self::EmailCode | Self::AccountCode => Act::SignInEmail,
             Self::ProfileEmail => Act::SaveProfile,
+            Self::NewEmailCode => Act::ConfirmEmail,
+            Self::DeleteCode => Act::DeleteAccount,
             Self::SetupCode
             | Self::OwnerName
             | Self::OwnerEmail
@@ -172,7 +181,10 @@ impl Entry {
             return;
         }
         // An account's code: digits alone, as the e-mail shows them.
-        if self == Self::AccountCode {
+        if matches!(
+            self,
+            Self::AccountCode | Self::NewEmailCode | Self::DeleteCode
+        ) {
             if c.is_ascii_digit() && text.len() < self.most() {
                 text.push(c);
             }
@@ -949,6 +961,16 @@ mod tests {
         assert!(Entry::AccountCode.paste(&mut pasted, " 654 321 ").is_none());
         assert_eq!(pasted, "654321");
         assert_eq!(Entry::AccountCode.submit(), Some(Act::SignInEmail));
+        // A new e-mail's code and the one to delete the account are typed the same way, each to its own button.
+        for (entry, act) in [
+            (Entry::NewEmailCode, Act::ConfirmEmail),
+            (Entry::DeleteCode, Act::DeleteAccount),
+        ] {
+            let mut typed = String::new();
+            assert!(entry.paste(&mut typed, "12a 345 678").is_none());
+            assert_eq!(typed, "123456");
+            assert_eq!(entry.submit(), Some(act));
+        }
     }
 
     #[test]

@@ -53,6 +53,7 @@ pub(super) fn press(key: Key) {
             off_hub(me.unwrap_or_default(), true);
         }
         Key::ForgetHub if !panel::hub_note().flow.busy => forget_stale_hub(),
+        Key::DeleteAccount => super::account::ask_delete_code(),
         Key::BugReport => {
             // Copied already: the button leads to where it is pasted.
             if panel::notes().report_copied {

@@ -386,8 +386,10 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             Act::Cloud => "isle-globe",
             Act::CopyCommand | Act::CopyLink => "isle-clipboard",
             Act::Search | Act::Hub(_) | Act::UseAddress | Act::Join => "isle-wifi-symbolic",
-            Act::Move | Act::Finish | Act::Allow | Act::Next => "isle-check-symbolic",
-            Act::Deny => "isle-trash",
+            Act::Move | Act::Finish | Act::Allow | Act::Next | Act::ConfirmEmail => {
+                "isle-check-symbolic"
+            }
+            Act::Deny | Act::DeleteAccount => "isle-trash",
             Act::InvitePerson | Act::CreateInvite => "isle-plus-symbolic",
             Act::WithEmail | Act::SendEmail | Act::SaveProfile => "isle-text",
             Act::UseLink
@@ -403,12 +405,20 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         }),
         Key::Entry(Entry::Address) => symbolic("isle-wifi-symbolic"),
         Key::Entry(
-            Entry::Link | Entry::Code | Entry::SetupCode | Entry::EmailCode | Entry::AccountCode,
+            Entry::Link
+            | Entry::Code
+            | Entry::SetupCode
+            | Entry::EmailCode
+            | Entry::AccountCode
+            | Entry::NewEmailCode
+            | Entry::DeleteCode,
         ) => symbolic("isle-link"),
         Key::Entry(_) | Key::ApproveWho | Key::InviteSpace => symbolic("isle-text"),
         Key::Say(_) => symbolic("isle-info-symbolic"),
         Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
-        Key::LeaveHub | Key::SignOut | Key::ForgetHub => symbolic("isle-trash"),
+        Key::LeaveHub | Key::SignOut | Key::DeleteAccount | Key::ForgetHub => {
+            symbolic("isle-trash")
+        }
         Key::VoiceAssistant | Key::VoiceProvider | Key::VoiceModel => {
             symbolic("isle-sparkle-symbolic")
         }

@@ -576,7 +576,8 @@ impl App {
             note.hub = hub.as_ref().map(|hub| hub.name.clone());
             note.stale = stale;
             note.role = hub.as_ref().map(|hub| hub.role.clone()).unwrap_or_default();
-            note.cloud = hub.as_ref().is_some_and(Hub::cloud) || note.said_account;
+            let said = note.said_account;
+            note.cloud = hub.as_ref().is_some_and(|hub| hub.cloud() || said);
             note.account = hub
                 .as_ref()
                 .map(|hub| hub.email.clone())
@@ -584,6 +585,7 @@ impl App {
             note.online = online;
             if note.hub.is_some() {
                 note.devices = devices;
+                note.account_deleted = false;
             } else {
                 note.devices.clear();
                 note.invite = None;
@@ -594,6 +596,10 @@ impl App {
                 note.profile = false;
                 note.person_invites = false;
                 note.me_name.clear();
+                note.said_account = false;
+                note.email_pending = false;
+                note.delete_sent = false;
+                note.delete_status = None;
             }
             if note
                 .invite

@@ -169,17 +169,42 @@ impl Endpoint {
         body: Option<&Value>,
         wait: Duration,
     ) -> Result<(u16, Value), Problem> {
+        self.ask_as(None, method, path, body, wait)
+    }
+
+    /// One request, with a device's `token` if given.
+    fn ask_as(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        wait: Duration,
+    ) -> Result<(u16, Value), Problem> {
         line::request(
             &self.host,
             self.port,
             &self.pin(),
             method,
             path,
-            None,
+            token,
             body,
             wait,
         )
         .map_err(|_| Problem::NotReached)
+    }
+
+    /// Where the account hub this computer is signed in to is (`hub.json`); none for a self-hosted one.
+    pub fn of_hub(hub: &Hub) -> Option<Self> {
+        let trust = match hub.trust()? {
+            Trust::Pinned => return None,
+            trust => trust,
+        };
+        Some(Self {
+            host: hub.hosts.first()?.clone(),
+            port: hub.port,
+            trust,
+        })
     }
 }
 
@@ -450,6 +475,121 @@ pub fn wait(
         if Instant::now() > until {
             return Err(Problem::Expired);
         }
+    }
+}
+
+/// What went wrong changing an account's e-mail or deleting it, in words for Settings → Devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountProblem {
+    NotReached,
+    /// The new address isn't one, or by now is someone else's.
+    Email,
+    /// The code from the e-mail is wrong or has expired.
+    Code,
+    /// Too many codes asked for (this address, or from here).
+    TooMany,
+    /// The code could not be sent, or the hub sends no more mail for now.
+    MailFailed,
+    /// The account has no e-mail to send a code to.
+    NoEmail,
+}
+
+impl AccountProblem {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::NotReached => "Ondaero\u{2019}s cloud did not answer. Try again",
+            Self::Email => "Check the e-mail: it may be someone else\u{2019}s",
+            Self::Code => "That code is wrong or has expired",
+            Self::TooMany => "Too many codes asked for. Try again in an hour",
+            Self::MailFailed => "The code could not be sent. Try again later",
+            Self::NoEmail => "This account has no e-mail to send a code to",
+        }
+    }
+}
+
+/// An account's e-mail change as the hub answered: a code is on its way to the new address, or it is the account's
+/// now (the address as the hub keeps it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmailChange {
+    Pending,
+    Changed(String),
+}
+
+/// `PATCH /api/v1/me` with the device's `token`: `{"email"}` to ask for a code at a new address, `{"email_code"}`
+/// (as typed) to make it the account's. Errors by their `field` (`email`, `email_code`, `mail_rate_limit`,
+/// `mail_failed`).
+pub fn change_email(
+    at: &Endpoint,
+    token: &str,
+    body: &Value,
+) -> Result<EmailChange, AccountProblem> {
+    let (status, said) = at
+        .ask_as(
+            Some(token),
+            "PATCH",
+            "/api/v1/me",
+            Some(body),
+            Duration::from_secs(15),
+        )
+        .map_err(|_| AccountProblem::NotReached)?;
+    match status {
+        200 if said["pending"] == "email" => Ok(EmailChange::Pending),
+        200 => Ok(EmailChange::Changed(
+            said["user"]["email"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )),
+        422 => Err(match said["error"]["field"].as_str().unwrap_or_default() {
+            "email_code" => AccountProblem::Code,
+            "mail_rate_limit" => AccountProblem::TooMany,
+            "mail_failed" => AccountProblem::MailFailed,
+            _ => AccountProblem::Email,
+        }),
+        429 => Err(AccountProblem::TooMany),
+        _ => Err(AccountProblem::NotReached),
+    }
+}
+
+/// `POST /v1/account/delete-code`: a code to delete the account, mailed to its address.
+pub fn delete_code(at: &Endpoint, token: &str) -> Result<(), AccountProblem> {
+    let (status, said) = at
+        .ask_as(
+            Some(token),
+            "POST",
+            "/v1/account/delete-code",
+            Some(&json!({})),
+            Duration::from_secs(15),
+        )
+        .map_err(|_| AccountProblem::NotReached)?;
+    match (status, error_code(&said)) {
+        (200, _) => Ok(()),
+        (_, "no_email") => Err(AccountProblem::NoEmail),
+        (_, "rate_limited") | (429, _) => Err(AccountProblem::TooMany),
+        (_, "mail_busy") | (503, _) => Err(AccountProblem::MailFailed),
+        _ => Err(AccountProblem::NotReached),
+    }
+}
+
+/// `POST /v1/account/delete` with the proof of the code typed, bound to the hub's `/v1/info` address (as a sign-in's
+/// is): the account and everything only it had are gone.
+pub fn delete_account(at: &Endpoint, token: &str, code: &str) -> Result<(), AccountProblem> {
+    let binding = info(at).map_err(|_| AccountProblem::NotReached)?.binding;
+    let body = json!({"proof": line::proof(code, &binding)});
+    let (status, said) = at
+        .ask_as(
+            Some(token),
+            "POST",
+            "/v1/account/delete",
+            Some(&body),
+            Duration::from_secs(30),
+        )
+        .map_err(|_| AccountProblem::NotReached)?;
+    match (status, error_code(&said)) {
+        (200, _) => Ok(()),
+        (403, _) => Err(AccountProblem::Code),
+        (429, _) => Err(AccountProblem::TooMany),
+        _ => Err(AccountProblem::NotReached),
     }
 }
 
@@ -851,5 +991,115 @@ mod tests {
         drop(listener);
         let at = Endpoint::parse(&format!("http://127.0.0.1:{port}")).unwrap();
         assert_eq!(ask_code(&at, "anna@example.test"), Err(Problem::NotReached));
+    }
+
+    fn me(email: &str, pending: bool) -> Value {
+        let mut me = json!({"user": {"id": "p1", "name": "Anna", "email": email},
+                            "scopes": ["tasks:read", "tasks:write"], "spaces": [], "today": "2026-12-18"});
+        if pending {
+            me["pending"] = json!("email");
+        }
+        me
+    }
+
+    fn invalid(field: &str) -> Value {
+        json!({"error": {"code": "invalid", "message": "words for people", "field": field}})
+    }
+
+    #[test]
+    fn a_new_e_mail_is_the_account_s_once_its_code_is_typed() {
+        let fake = Fake::start(vec![
+            (200, me("anna@example.test", true)),
+            (200, me("new@example.test", false)),
+        ]);
+        assert_eq!(
+            change_email(&fake.at, "tok", &json!({"email": "new@example.test"})),
+            Ok(EmailChange::Pending)
+        );
+        assert_eq!(
+            change_email(&fake.at, "tok", &json!({"email_code": "123456"})),
+            Ok(EmailChange::Changed("new@example.test".into()))
+        );
+        let asked = fake.asked();
+        assert_eq!(asked[0].0, "PATCH /api/v1/me HTTP/1.1");
+        assert_eq!(asked[1].1, json!({"email_code": "123456"}));
+    }
+
+    #[test]
+    fn a_new_e_mail_s_problems_go_by_their_field() {
+        let fake = Fake::start(vec![
+            (422, invalid("email")),
+            (422, invalid("email_code")),
+            (422, invalid("mail_rate_limit")),
+            (422, invalid("mail_failed")),
+            (500, Value::Null),
+        ]);
+        for expected in [
+            AccountProblem::Email,
+            AccountProblem::Code,
+            AccountProblem::TooMany,
+            AccountProblem::MailFailed,
+            AccountProblem::NotReached,
+        ] {
+            assert_eq!(
+                change_email(&fake.at, "tok", &json!({"email": "x@example.test"})),
+                Err(expected)
+            );
+        }
+        fake.asked();
+    }
+
+    #[test]
+    fn an_account_is_deleted_with_the_proof_of_the_code_mailed_for_it() {
+        let fake = Fake::start(vec![
+            (200, json!({"sent": true, "expires_in": 600})),
+            (200, cloud_info()),
+            (200, json!({"deleted": true})),
+        ]);
+        assert_eq!(delete_code(&fake.at, "tok"), Ok(()));
+        assert_eq!(delete_account(&fake.at, "tok", "123456"), Ok(()));
+        let asked = fake.asked();
+        assert_eq!(asked[0].0, "POST /v1/account/delete-code HTTP/1.1");
+        assert_eq!(asked[0].1, json!({}));
+        assert_eq!(asked[1].0, "GET /v1/info HTTP/1.1");
+        assert_eq!(asked[2].0, "POST /v1/account/delete HTTP/1.1");
+        // Bound to the address the hub names, as a sign-in's proof is.
+        assert_eq!(asked[2].1, json!({"proof": line::proof("123456", BINDING)}));
+    }
+
+    #[test]
+    fn deleting_an_account_s_problems_are_told_apart() {
+        let fake = Fake::start(vec![
+            (409, failure("no_email")),
+            (429, failure("rate_limited")),
+            (503, failure("mail_busy")),
+            (200, cloud_info()),
+            (403, failure("wrong_code")),
+        ]);
+        assert_eq!(delete_code(&fake.at, "tok"), Err(AccountProblem::NoEmail));
+        assert_eq!(delete_code(&fake.at, "tok"), Err(AccountProblem::TooMany));
+        assert_eq!(
+            delete_code(&fake.at, "tok"),
+            Err(AccountProblem::MailFailed)
+        );
+        assert_eq!(
+            delete_account(&fake.at, "tok", "000000"),
+            Err(AccountProblem::Code)
+        );
+        fake.asked();
+    }
+
+    #[test]
+    fn an_account_s_hub_json_says_where_its_requests_go() {
+        let cloud = Endpoint::default_hub().hub("", "", "anna@example.test");
+        let at = Endpoint::of_hub(&cloud).unwrap();
+        assert_eq!(at.origin(), "https://hub.ondaero.com");
+        let pinned = Hub {
+            hosts: vec!["hub.example.test".into()],
+            port: 47801,
+            fingerprint: "ab".repeat(32),
+            ..Hub::default()
+        };
+        assert!(Endpoint::of_hub(&pinned).is_none());
     }
 }

@@ -50,6 +50,11 @@ pub fn question(key: Key) -> Option<Question> {
             "Your tasks stay in your account. This computer stops syncing and keeps only its own",
             "Sign out",
         ),
+        Key::DeleteAccount => (
+            "Delete your Ondaero account?",
+            "A code goes to your e-mail first. The account\u{2019}s tasks, lists and devices are deleted; this computer keeps only its own",
+            "Send code",
+        ),
         Key::ForgetHub => (
             "Forget the old hub configuration?",
             "Its address and token here are deleted",

@@ -178,6 +178,8 @@ pub(super) fn press(act: Act) {
         }
         Act::Allow => answer(&now, true),
         Act::Deny => answer(&now, false),
+        Act::ConfirmEmail => super::account::confirm_email(&now),
+        Act::DeleteAccount => super::account::delete(&now),
     }
 }
 
@@ -467,21 +469,31 @@ fn save_profile(now: &HubNote) {
         note(|n| n.profile_status = Some("Type your name, up to 40 letters".into()));
         return;
     }
+    // An account's e-mail is its sign-in, changed only with a code to the new address (account.rs): that answer is
+    // the one said then.
+    let new_email = now.cloud && super::account::another_email(&email, &now.account);
+    if new_email && !onboarding::email_ok(&email) {
+        note(|n| n.profile_status = Some("Check the e-mail".into()));
+        return;
+    }
     if !now.cloud && !email.trim().is_empty() && !onboarding::email_ok(&email) {
         note(|n| n.profile_status = Some("Check the e-mail, or leave it empty".into()));
         return;
     }
     let id = super::tasks_hub::new_id();
     if let Ok(mut waiting) = PROFILE_REQUEST.lock() {
-        *waiting = Some(id.clone());
+        *waiting = (!new_email).then(|| id.clone());
     }
-    // An account's e-mail is its sign-in, changed only with a code to the new address: not from here.
     let mut asked = json!({"t": "profile", "name": name.trim(), "request_id": id});
     if !now.cloud {
         asked["email"] = json!(email.trim().to_lowercase());
     }
     send(&asked);
-    note(|n| n.profile_status = Some("Saving\u{2026}".into()));
+    if new_email {
+        super::account::change_email(&email);
+    } else {
+        note(|n| n.profile_status = Some("Saving\u{2026}".into()));
+    }
 }
 
 /// A person invite asked for (`person_invite_create`), over the line.
@@ -649,9 +661,10 @@ impl App {
                     n.profile = profile;
                     n.person_invites = person_invites;
                     n.texts.insert(Entry::ProfileName, name.clone());
-                    n.texts.insert(Entry::ProfileEmail, email);
+                    n.texts.insert(Entry::ProfileEmail, email.clone());
                     n.me_name = name;
                 });
+                super::account::heard_email(&email);
                 self.draw_settings();
                 return false;
             }
@@ -810,9 +823,10 @@ impl App {
                 n.me_name = name.clone();
                 n.texts.insert(Entry::ProfileName, name);
             }
-            n.texts.insert(Entry::ProfileEmail, email);
+            n.texts.insert(Entry::ProfileEmail, email.clone());
             n.profile = true;
         });
+        super::account::heard_email(&email);
     }
 
     /// The hub's answer to a person invite: its code, QR code and link (with this hub's addresses where it left
