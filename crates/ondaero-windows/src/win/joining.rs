@@ -497,7 +497,7 @@ pub fn email_code(hub: &FoundHub, email: &str) -> Result<(), Problem> {
     let mut last = Problem::NotReached;
     for host in &hub.hosts {
         let pin = Pin::new(expected);
-        let body = json!({"email": email.trim().to_lowercase()});
+        let body = json!({"email": email.trim().to_lowercase(), "lang": crate::cloud::ui_lang()});
         match line::request(
             host,
             hub.port,

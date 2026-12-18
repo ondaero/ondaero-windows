@@ -325,10 +325,19 @@ fn error_code(said: &Value) -> &str {
     said["error"]["code"].as_str().unwrap_or_default()
 }
 
-/// A code mailed to `email` (`/v1/email-code`): the hub answers alike whether or not the address has an account
-/// (but for an address with none while sign-up is closed).
+/// The language of Ondaero's words now (`en`, `ru`): the hub writes this account's e-mails in it.
+pub fn ui_lang() -> &'static str {
+    #[cfg(windows)]
+    if crate::win::russian() {
+        return "ru";
+    }
+    "en"
+}
+
+/// A code mailed to `email` (`/v1/email-code`), in the language of Ondaero's words: the hub answers alike whether or
+/// not the address has an account (but for an address with none while sign-up is closed).
 pub fn ask_code(at: &Endpoint, email: &str) -> Result<(), Problem> {
-    let body = json!({"email": email.trim().to_lowercase()});
+    let body = json!({"email": email.trim().to_lowercase(), "lang": ui_lang()});
     match at.ask(
         "POST",
         "/v1/email-code",
@@ -408,6 +417,7 @@ pub fn sign_in(
     let mut body = device.clone();
     body["email"] = json!(email.trim().to_lowercase());
     body["proof"] = json!(line::proof(code, binding));
+    body["lang"] = json!(ui_lang());
     if recover {
         body["recover"] = json!(true);
     }
@@ -843,7 +853,10 @@ mod tests {
         assert_eq!(ask_code(&fake.at, "anna@example.test"), Err(Problem::Busy));
         let asked = fake.asked();
         assert_eq!(asked[0].0, "POST /v1/email-code HTTP/1.1");
-        assert_eq!(asked[0].1, json!({"email": "anna@example.test"}));
+        assert_eq!(
+            asked[0].1,
+            json!({"email": "anna@example.test", "lang": ui_lang()})
+        );
     }
 
     #[test]

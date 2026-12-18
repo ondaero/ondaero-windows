@@ -48,6 +48,11 @@ mod reminders;
 mod remote;
 mod report;
 mod ru;
+
+/// Whether Ondaero's words are in Russian now (Settings' Language, else Windows' display language).
+pub(crate) fn russian() -> bool {
+    ru::on()
+}
 mod secret;
 mod selection;
 mod settings_asks;
