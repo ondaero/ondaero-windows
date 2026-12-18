@@ -9,7 +9,8 @@ use crate::planner::{At, Board, Due, Kind, Remind, Repeat, Subtask, Task};
 
 /// The actions on tasks the assistant may list. `add_task`, `done_task` and `remove_task` are the island's to-do
 /// list's while the planner has no list to write to.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 20] = [
+    "team_overview",
     "find_tasks",
     "show_task",
     "open_task",
@@ -41,6 +42,12 @@ const MANY: [&str; 5] = [
 ];
 /// At most this many tasks `find_tasks` tells.
 const MAX_FOUND: usize = 60;
+
+/// At most this many tasks in each part of `team_overview`.
+const MAX_TEAM: usize = 20;
+/// How many days back `team_overview` looks unless told, and at most.
+const TEAM_DAYS: i64 = 7;
+const MAX_TEAM_DAYS: i64 = 90;
 
 /// At most this many open tasks are told; the rest are counted.
 const MAX_TASKS: usize = 200;
@@ -684,6 +691,97 @@ fn find(board: &Board, action: &Value, today: Day) -> Result<String, String> {
     Ok(text)
 }
 
+/// How a shared space is doing, as `team_overview` tells it: what each person has, and the tasks that are overdue,
+/// nobody's or done lately. Only of what this person sees there.
+fn team(board: &Board, action: &Value, today: Day, now_ms: i64) -> Result<String, String> {
+    let space = match action.get("space").filter(|v| !v.is_null()) {
+        Some(value) => space_of(board, value)?,
+        None => {
+            let own = board.own_space();
+            let shared: Vec<&String> = board
+                .spaces
+                .iter()
+                .map(|s| &s.id)
+                .filter(|id| Some(*id) != own.as_ref())
+                .collect();
+            match shared.as_slice() {
+                [one] => (*one).clone(),
+                [] => return Err("there is no shared space".into()),
+                _ => return Err("there are several shared spaces: name one in space".into()),
+            }
+        }
+    };
+    let days = match action.get("days").filter(|v| !v.is_null()) {
+        None => TEAM_DAYS,
+        Some(days) => days
+            .as_i64()
+            .filter(|days| (1..=MAX_TEAM_DAYS).contains(days))
+            .ok_or_else(|| format!("days is a number from 1 to {MAX_TEAM_DAYS}"))?,
+    };
+    let since = now_ms.saturating_sub(days * 86_400_000);
+    let soon = today.add(6);
+    let mut tasks: Vec<&Task> = board
+        .tasks
+        .iter()
+        .filter(|t| board.list(t.list).is_some_and(|l| l.space == space))
+        .collect();
+    tasks.sort_by_key(|t| (t.due.is_none(), t.due, t.id));
+    let overdue = |t: &Task| !t.done && t.due.is_some_and(|d| d.day < today);
+    let near = |t: &Task| !t.done && t.due.is_some_and(|d| d.day >= today && d.day <= soon);
+    let finished = |t: &Task| t.done && t.done_at_ms.is_some_and(|at| at >= since);
+    let counts = |of: &dyn Fn(&Task) -> bool| {
+        let count =
+            |test: &dyn Fn(&Task) -> bool| tasks.iter().filter(|t| of(t) && test(t)).count();
+        format!(
+            "{} open, {} overdue, {} due in 7 days, {} done in the last {days} days",
+            count(&|t| !t.done),
+            count(&overdue),
+            count(&near),
+            count(&finished)
+        )
+    };
+    let mut text = format!(
+        "Space \"{}\": {}\n",
+        title(&board.space_name(&space)),
+        counts(&|_| true)
+    );
+    for member in board.members.iter().filter(|m| m.space == space) {
+        let me = if member.person == board.me.0 {
+            ", you"
+        } else {
+            ""
+        };
+        text.push_str(&format!(
+            "- {} ({}{me}): {}\n",
+            title(&member.name),
+            member.role,
+            counts(&|t| t.assignees.contains(&member.person))
+        ));
+    }
+    let nobody = |t: &Task| !t.done && t.assignees.is_empty();
+    let mut part = |name: &str, mut found: Vec<&Task>, newest: bool| {
+        if found.is_empty() {
+            return;
+        }
+        if newest {
+            found.sort_by_key(|t| std::cmp::Reverse(t.done_at_ms));
+        }
+        text.push_str(&format!("{name} ({}):\n", found.len()));
+        for task in found.iter().take(MAX_TEAM) {
+            text.push_str(&task_line(board, task));
+            text.push('\n');
+        }
+        if found.len() > MAX_TEAM {
+            text.push_str(&format!("…and {} more\n", found.len() - MAX_TEAM));
+        }
+    };
+    let those = |test: &dyn Fn(&Task) -> bool| tasks.iter().copied().filter(|t| test(t)).collect();
+    part("Overdue", those(&overdue), false);
+    part("Assigned to nobody", those(&nobody), false);
+    part("Done lately", those(&finished), true);
+    Ok(text)
+}
+
 /// All of one task, as `show_task` tells it: its line, the whole note, each subtask, the comments and files.
 fn show(board: &Board, id: u32) -> String {
     let Some(task) = board.task(id) else {
@@ -758,7 +856,16 @@ fn act_one(
 ) -> Result<String, String> {
     match action["type"].as_str().unwrap_or_default() {
         "find_tasks" => find(board, action, today),
-        "show_task" => Ok(show(board, task_seen(board, action)?)),
+        "team_overview" => team(board, action, today, now_ms),
+        "show_task" => {
+            let id = task_seen(board, action)?;
+            let awaited = board.ask_comments(id);
+            let mut text = show(board, id);
+            if awaited {
+                text.push_str("Its comments are on their way from the hub: show_task it again to read them.\n");
+            }
+            Ok(text)
+        }
         // The island opens the window (`shown`); here only whether there is such a task or list.
         "open_task" | "open_list" => shown(board, action).map(|_| "opened in Tasks".to_owned()),
         "duplicate_task" => {
@@ -1743,6 +1850,78 @@ mod tests {
             .contains("[T3]")
         );
         assert!(act_on(&mut board, json!({"type": "find_tasks", "person": "Zed"})).is_err());
+    }
+
+    #[test]
+    fn the_team_is_told_person_by_person() {
+        let mut board = board();
+        for action in [
+            json!({"type": "add_task", "title": "Late one", "list": "L102", "assignees": ["Bob"], "due": "2026-12-01"}),
+            json!({"type": "add_task", "title": "Free one", "list": "L102"}),
+            json!({"type": "add_task", "title": "Closed one", "list": "L102", "assignees": ["Bob"]}),
+            json!({"type": "add_task", "title": "Closed long ago", "list": "L102", "assignees": ["Bob"]}),
+            json!({"type": "add_task", "title": "My own", "list": "L101"}),
+        ] {
+            act_on(&mut board, action).unwrap();
+        }
+        act_on(
+            &mut board,
+            json!({"type": "done_task", "ids": ["T3", "T4"]}),
+        )
+        .unwrap();
+        let now = 100 * 86_400_000;
+        board.task_mut(3).unwrap().done_at_ms = Some(now - 86_400_000);
+        board.task_mut(4).unwrap().done_at_ms = Some(now - 20 * 86_400_000);
+        let told = |action: Value| team(&board, &action, TODAY, now);
+        // The one shared space needs no name.
+        let text = told(json!({})).unwrap();
+        assert!(
+            text.contains("- Bob Stone (editor): 1 open, 1 overdue, 0 due in 7 days, 1 done"),
+            "{text}"
+        );
+        assert!(text.contains("- Ana (owner, you): 0 open"), "{text}");
+        assert!(text.contains("Assigned to nobody (1):\n- [T2]"), "{text}");
+        assert!(text.contains("Done lately (1):\n- [T3]"), "{text}");
+        assert!(!text.contains("My own"), "{text}");
+        assert!(
+            told(json!({"space": "Ondaero", "days": 30}))
+                .unwrap()
+                .contains("Done lately (2)")
+        );
+        assert!(told(json!({"days": 0})).is_err());
+        assert!(told(json!({"space": "Elsewhere"})).is_err());
+    }
+
+    #[test]
+    fn a_task_s_comments_are_asked_of_the_hub_once() {
+        let mut board = board();
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Ship", "list": "L102"}),
+        )
+        .unwrap();
+        board.task_mut(1).unwrap().hub = "h1".into();
+        let show = json!({"type": "show_task", "id": "T1"});
+        assert!(
+            act_on(&mut board, show.clone())
+                .unwrap()
+                .contains("on their way")
+        );
+        assert_eq!(
+            board.outbox.pop(),
+            Some(json!({"t": "comments", "task_id": "h1"}))
+        );
+        board.hub_comments(
+            "h1",
+            &json!([{"id": "c1", "task_id": "h1", "text": "waiting for the key", "by": "bob",
+                "by_name": "Bob Stone", "created_ms": 5, "updated_ms": 5}]),
+        );
+        let text = act_on(&mut board, show).unwrap();
+        assert!(
+            text.contains("Bob Stone: waiting for the key") && !text.contains("on their way"),
+            "{text}"
+        );
+        assert!(board.outbox.is_empty());
     }
 
     #[test]

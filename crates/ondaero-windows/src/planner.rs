@@ -338,6 +338,8 @@ pub struct Board {
     pub members: Vec<Member>,
     /// Comments by task, as the hub last sent them (asked for when a task opens).
     pub comments: HashMap<u32, Vec<Comment>>,
+    /// The tasks whose comments are all here since the hub last connected (others may have a few, told live).
+    pub comments_read: HashSet<u32>,
     /// Whether the hub has spoken (its tasks are here).
     pub online: bool,
     /// The authenticated Hub explicitly announced a configured mail invitation path.
@@ -1315,6 +1317,7 @@ impl Board {
             spaces: Vec::new(),
             members: Vec::new(),
             comments: HashMap::new(),
+            comments_read: HashSet::new(),
             online: false,
             email_invites: false,
             team: None,
@@ -1448,6 +1451,7 @@ impl Board {
     /// All of it, as one connects: the person, their spaces and people, lists and tasks.
     pub fn hub_welcome(&mut self, message: &Value, clock: &Clock) {
         self.online = true;
+        self.comments_read.clear();
         self.team = TeamCapabilities::of(message);
         self.email_invites = self.team.is_some_and(|team| team.team && team.invite_email);
         if self.me.0 != text(&message["me"], "person_id") {
@@ -1949,6 +1953,19 @@ impl Board {
         }
     }
 
+    /// Asks the hub for all of a task's comments, unless they are here; whether an answer is awaited.
+    pub fn ask_comments(&mut self, id: u32) -> bool {
+        if !self.online || self.comments_read.contains(&id) {
+            return false;
+        }
+        let Some(task) = self.task(id).filter(|t| !t.hub.is_empty()) else {
+            return false;
+        };
+        let ask = json!({"t": "comments", "task_id": task.hub});
+        self.outbox.push(ask);
+        true
+    }
+
     /// The answer to `comments`: all of a task's.
     pub fn hub_comments(&mut self, task: &str, items: &Value) {
         if let Some(task) = self.task_by_hub(task) {
@@ -1960,6 +1977,7 @@ impl Board {
                 .collect();
             comments.sort_by_key(|c| (c.created_ms, c.id.clone()));
             self.comments.insert(task, comments);
+            self.comments_read.insert(task);
         }
     }
 
