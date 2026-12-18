@@ -227,8 +227,13 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
     let mut failures = 0u32;
     loop {
         tell(json!({"t": "devices"}));
-        let Some(mut hub) = Hub::load(dir) else {
-            // Nothing to reach until this computer joins (the Devices page writes hub.json).
+        // Nothing to reach until this computer joins (the Devices page writes hub.json); nor a hub this version
+        // can't trust (a plain line to another computer, a kind of TLS it doesn't know).
+        let Some(mut hub) = Hub::load(dir).filter(|hub| match hub.trust() {
+            Some(line::Trust::Pinned) => true,
+            Some(_) => hub.trusted(),
+            None => false,
+        }) else {
             thread::sleep(Duration::from_secs(2));
             continue;
         };
@@ -236,7 +241,7 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
         let mut up = false;
         for host in hub.hosts.clone() {
             let pin = hub.pin();
-            if token.is_empty() {
+            if token.is_empty() && !hub.cloud() {
                 // Only while moving from the first version: its setup token, over TLS.
                 match register(&host, hub.port, &pin, dir) {
                     Some(own) => {
@@ -251,7 +256,7 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
                     // The hub no longer knows this computer: it was removed there (or left). One the first version
                     // set up registers again with its setup token; a joined one joins again with a new code.
                     secret::forget(dir);
-                    if hub.pinned() {
+                    if hub.trusted() {
                         Hub::forget(dir);
                     }
                     tell(json!({"t": "removed"}));
@@ -388,7 +393,7 @@ fn session(
     }
     buffer.drain(..head_end);
     let _ = stream
-        .sock
+        .sock()
         .set_read_timeout(Some(Duration::from_millis(200)));
     let mut heard = Instant::now();
     let write = |stream: &mut Line, opcode: u8, payload: &[u8]| {
@@ -407,7 +412,7 @@ fn session(
             match frame.opcode {
                 sums::TEXT => {
                     if let Ok(message) = serde_json::from_slice::<Value>(&frame.payload) {
-                        if message["t"] == "welcome" && !hub.pinned() {
+                        if message["t"] == "welcome" && !hub.trusted() {
                             // Moved from the first version: pinned only if the hub names the certificate seen.
                             let named = message["tls"]["fingerprint"].as_str().unwrap_or_default();
                             match pin.seen() {
@@ -446,7 +451,8 @@ fn session(
                         .payload
                         .get(..2)
                         .map(|c| u16::from_be_bytes([c[0], c[1]]));
-                    return if code == Some(4001) {
+                    // 4001 removed; 4003 an account deleted or disabled (a cloud hub): its token is no more.
+                    return if matches!(code, Some(4001 | 4003)) {
                         Ended::Refused
                     } else {
                         Ended::Dropped
@@ -494,7 +500,7 @@ pub(super) fn with_hub<T>(
     dir: &Path,
     work: impl Fn(&str, u16, &std::sync::Arc<Pin>, &str) -> Option<T>,
 ) -> Option<T> {
-    let hub = Hub::load(dir).filter(Hub::pinned)?;
+    let hub = Hub::load(dir).filter(Hub::trusted)?;
     let token = secret::token(dir);
     let pin = hub.pin();
     hub.hosts
@@ -518,7 +524,10 @@ impl App {
 
     /// The Devices page's note brought up to date with the line; drawn again if it changed.
     pub(super) fn sync_note(&mut self) {
-        let hub = DIR.get().and_then(|dir| Hub::load(dir)).filter(Hub::pinned);
+        let hub = DIR
+            .get()
+            .and_then(|dir| Hub::load(dir))
+            .filter(Hub::trusted);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_secs());

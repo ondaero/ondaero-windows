@@ -352,7 +352,21 @@ fn keep(
             .unwrap_or("Ondaero Hub")
             .to_owned(),
         role: role.unwrap_or("member").to_owned(),
+        ..Hub::default()
     };
+    keep_hub(dir, hub, pin, token, device)
+}
+
+/// `hub` and its `token` checked on a line trusted as `pin`, then kept (as `keep` says).
+fn keep_hub(
+    dir: &Path,
+    hub: Hub,
+    pin: &Arc<Pin>,
+    token: &str,
+    device: Option<&str>,
+) -> Result<Hub, Problem> {
+    let host = hub.hosts.first().ok_or(Problem::NotReached)?.clone();
+    let (host, port) = (host.as_str(), hub.port);
     let (verified, _) = line::request(
         host,
         port,
@@ -538,7 +552,7 @@ pub fn invite(dir: &Path, role: &str) -> Option<(String, String, u64)> {
 
 /// The device `id` taken off the hub (this computer's own id: it leaves); whether the hub said so.
 pub fn remove(dir: &Path, id: &str) -> bool {
-    let Some(hub) = Hub::load(dir).filter(Hub::pinned) else {
+    let Some(hub) = Hub::load(dir).filter(Hub::trusted) else {
         return false;
     };
     let token = secret::token(dir);
@@ -568,7 +582,7 @@ pub fn answer(
     person: Option<&str>,
     new_person: Option<&str>,
 ) -> Option<u16> {
-    let hub = Hub::load(dir).filter(Hub::pinned)?;
+    let hub = Hub::load(dir).filter(Hub::trusted)?;
     let token = secret::token(dir);
     let pin = hub.pin();
     let mut body = json!({"allow": allow});

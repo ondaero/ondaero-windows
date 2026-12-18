@@ -123,7 +123,7 @@ fn forget_stale_hub() {
         return;
     };
     if crate::line::Hub::load(&dir)
-        .filter(crate::line::Hub::pinned)
+        .filter(crate::line::Hub::trusted)
         .is_some()
     {
         return;
