@@ -22,6 +22,8 @@ pub struct LocalFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalList {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_view: Option<bool>,
     pub name: String,
     pub tasks: Vec<LocalTask>,
 }
@@ -130,6 +132,7 @@ mod tests {
         let file = LocalFile {
             version: 0,
             lists: vec![LocalList {
+                board_view: None,
                 name: "Tasks".into(),
                 tasks: vec![LocalTask {
                     title: "Milk".into(),

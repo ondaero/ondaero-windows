@@ -110,6 +110,7 @@ impl App {
             // Left (or taken off) the hub: only this computer's own tasks stay.
             "removed" => board.hub_left(clock.today),
             "team_result" => board.private_plan_reply(message, clock.today),
+            "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_invites_changed" | "assistant_chat_result" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),

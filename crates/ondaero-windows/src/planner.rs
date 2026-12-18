@@ -350,6 +350,8 @@ pub struct Board {
     told_lists: HashMap<u32, Value>,
     /// The day `my_day` was last read for.
     today: Option<Day>,
+    pub layouts: HashMap<u32, BoardLook>,
+    pending_layouts: HashMap<u32, BoardLook>,
     private_plans: HashMap<String, Day>,
     private_plan_query: Option<String>,
     private_plan_pending: HashMap<String, String>,
@@ -442,6 +444,7 @@ impl Undos {
 pub struct TeamCapabilities {
     pub team: bool,
     pub personal_plan: bool,
+    pub list_layouts: bool,
     pub invite_email: bool,
     pub assistant_chat: bool,
     /// The hub deletes a whole list (`t:"list"`, `op:"delete"`) and answers with `list_result`.
@@ -462,6 +465,7 @@ impl TeamCapabilities {
         Some(Self {
             team: on("team"),
             personal_plan: on("personal_plan"),
+            list_layouts: on("list_layouts"),
             invite_email: on("invite_email"),
             assistant_chat: on("assistant_chat"),
             list_delete: on("list_delete"),
@@ -1317,6 +1321,8 @@ impl Board {
             told_tasks: HashMap::new(),
             told_lists: HashMap::new(),
             today: None,
+            layouts: HashMap::new(),
+            pending_layouts: HashMap::new(),
             private_plans: HashMap::new(),
             private_plan_query: None,
             private_plan_pending: HashMap::new(),
@@ -1444,6 +1450,14 @@ impl Board {
         self.online = true;
         self.team = TeamCapabilities::of(message);
         self.email_invites = self.team.is_some_and(|team| team.team && team.invite_email);
+        if self.me.0 != text(&message["me"], "person_id") {
+            self.layouts.retain(|id, _| {
+                self.lists
+                    .iter()
+                    .any(|l| l.id == *id && l.space == LOCAL_SPACE)
+            });
+            self.pending_layouts.clear();
+        }
         self.me = (
             text(&message["me"], "person_id"),
             text(&message["me"], "name"),
@@ -1492,6 +1506,13 @@ impl Board {
             self.hub_list(list);
         }
         let known: HashSet<_> = self.lists.iter().map(|l| l.id).collect();
+        self.layouts.retain(|id, _| known.contains(id));
+        self.pending_layouts.retain(|id, _| known.contains(id));
+        if let Some(layouts) = message["layouts"].as_object() {
+            for (hub, value) in layouts {
+                self.layout_changed(hub, value);
+            }
+        }
         let writable: HashSet<_> = self
             .lists
             .iter()
@@ -2056,6 +2077,38 @@ impl Board {
     }
 
     /// The hub's line went down: what is here stays, but nothing is changed until it is back.
+    pub fn choose_layout(&mut self, id: u32, look: BoardLook) {
+        self.layouts.insert(id, look);
+        if look != BoardLook::Calendar && self.list(id).is_some_and(|l| l.space != LOCAL_SPACE) {
+            self.pending_layouts.insert(id, look);
+        }
+    }
+
+    pub fn layout_changed(&mut self, hub: &str, value: &Value) {
+        let Some(id) = self
+            .lists
+            .iter()
+            .find(|l| !hub.is_empty() && l.hub == hub)
+            .map(|l| l.id)
+        else {
+            return;
+        };
+        let look = match value.as_str() {
+            Some("board") => BoardLook::Columns,
+            Some("list") => BoardLook::Rows,
+            _ => return,
+        };
+        if let Some(next) = self.pending_layouts.get(&id) {
+            if next != &look {
+                return;
+            }
+            self.pending_layouts.remove(&id);
+        }
+        if self.layouts.get(&id) != Some(&BoardLook::Calendar) {
+            self.layouts.insert(id, look);
+        }
+    }
+
     pub fn hub_gone(&mut self) {
         // A list delete asked and never answered is asked again once the hub is back.
         for delete in &mut self.list_deletes {
@@ -2082,6 +2135,18 @@ impl Board {
         let mut out = Vec::new();
         if !self.online {
             return out;
+        }
+        if self.team.is_some_and(|team| team.list_layouts) {
+            for (id, look) in std::mem::take(&mut self.pending_layouts) {
+                if let Some(list) = self.list(id).filter(|l| !l.hub.is_empty()) {
+                    let layout = if look == BoardLook::Columns {
+                        "board"
+                    } else {
+                        "list"
+                    };
+                    out.push(json!({"t":"team","op":"layout_set","request_id":new_id(),"list_id":list.hub,"layout":layout}));
+                }
+            }
         }
         // My day is the day's: as the day turns, a task planned for the day before is no longer in it.
         if self.today != Some(clock.today) {
@@ -2347,6 +2412,7 @@ impl Board {
                 return;
             }
             lists.push(LocalList {
+                board_view: None,
                 name: "Tasks".into(),
                 tasks: Vec::new(),
             });
@@ -2368,6 +2434,16 @@ impl Board {
                     default: place == 0,
                 },
             );
+            if let Some(board) = saved.board_view {
+                self.layouts.insert(
+                    list,
+                    if board {
+                        BoardLook::Columns
+                    } else {
+                        BoardLook::Rows
+                    },
+                );
+            }
             for kept in saved.tasks {
                 let id = self.fresh();
                 let plan_day = kept.plan_day.as_deref().and_then(Day::parse);
@@ -2414,6 +2490,11 @@ impl Board {
             .iter()
             .filter(|l| l.space == LOCAL_SPACE)
             .map(|list| LocalList {
+                board_view: self.layouts.get(&list.id).and_then(|look| match look {
+                    BoardLook::Columns => Some(true),
+                    BoardLook::Rows => Some(false),
+                    BoardLook::Calendar => None,
+                }),
                 name: list.name.clone(),
                 tasks: self
                     .tasks
@@ -3011,6 +3092,30 @@ mod tests {
                 {"id": "t2", "title": "Milk", "done": false, "list_id": "l3", "updated_ms": 5}
             ]
         })
+    }
+
+    #[test]
+    fn list_layouts_survive_reconnect_and_viewers_only_change_their_own_view() {
+        let mut board = Board::empty();
+        let mut welcome = team_welcome();
+        welcome["team_capabilities"]["list_layouts"] = json!(true);
+        welcome["layouts"] = json!({"l1":"board","l3":"list"});
+        board.hub_welcome(&welcome, &clock());
+        let personal = board.lists.iter().find(|l| l.hub == "l1").unwrap().id;
+        let viewer = board.lists.iter().find(|l| l.hub == "l3").unwrap().id;
+        assert_eq!(board.layouts[&personal], BoardLook::Columns);
+        assert_eq!(board.layouts[&viewer], BoardLook::Rows);
+        board.hub_gone();
+        board.choose_layout(viewer, BoardLook::Columns);
+        board.hub_welcome(&welcome, &clock());
+        let sent = board.changes(12, &clock(), &mut || "request".into());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["op"], "layout_set");
+        assert_eq!(sent[0]["list_id"], "l3");
+        assert_eq!(sent[0]["layout"], "board");
+        board.layout_changed("l1", &json!("list"));
+        assert_eq!(board.layouts[&personal], BoardLook::Rows);
+        assert_eq!(board.layouts[&viewer], BoardLook::Columns);
     }
 
     /// A hub announcing every team feature.

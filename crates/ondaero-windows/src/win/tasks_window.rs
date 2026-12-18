@@ -358,7 +358,7 @@ pub struct TasksWindow {
     toast: Option<String>,
     /// Deletes that can be undone a while (the newest shows with its Undo).
     undos: planner::Undos,
-    looks: Vec<(u32, BoardLook)>,
+
     comment_drafts: std::collections::HashMap<u32, String>,
     step_id: String,
     filter: Filter,
@@ -661,7 +661,7 @@ impl TasksWindow {
             error: None,
             toast: None,
             undos: planner::Undos::default(),
-            looks: Vec::new(),
+
             comment_drafts: Default::default(),
             step_id: String::new(),
             filter: Filter::Everything,
@@ -1046,17 +1046,13 @@ impl TasksWindow {
     }
 
     fn look(&self, list: u32) -> BoardLook {
-        self.looks
-            .iter()
-            .find(|(id, _)| *id == list)
-            .map(|(_, look)| *look)
-            .unwrap_or_else(|| {
-                if self.board.list(list).is_some_and(|l| !l.columns.is_empty()) {
-                    BoardLook::Columns
-                } else {
-                    BoardLook::Rows
-                }
-            })
+        self.board.layouts.get(&list).copied().unwrap_or_else(|| {
+            if self.board.list(list).is_some_and(|l| !l.columns.is_empty()) {
+                BoardLook::Columns
+            } else {
+                BoardLook::Rows
+            }
+        })
     }
 
     fn board_shown(&self) -> Option<u32> {
@@ -6980,8 +6976,7 @@ impl TasksWindow {
             }
             Hit::Look(look) => {
                 if let View::List(list) = self.view {
-                    self.looks.retain(|(id, _)| *id != list);
-                    self.looks.push((list, look));
+                    self.board.choose_layout(list, look);
                     self.dragging = None;
                     self.scroll = 0.0;
                     if look == BoardLook::Calendar {
