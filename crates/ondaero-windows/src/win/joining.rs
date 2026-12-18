@@ -543,7 +543,12 @@ pub fn cloud_sign_in(
     }
     let at = cloud::endpoint();
     let info = cloud::info(&at)?;
-    let approved = match cloud::sign_in(&at, &info.binding, email, code, &this_device(), recover)? {
+    // The account's zone, for its "today" and due times: where Windows' ICU can name it.
+    let mut device = this_device();
+    if let Some(zone) = super::zone::this_zone() {
+        device["tz"] = json!(zone);
+    }
+    let approved = match cloud::sign_in(&at, &info.binding, email, code, &device, recover)? {
         cloud::SignedIn::Approved(approved) => approved,
         cloud::SignedIn::Pending(asked) => {
             pending(&asked);

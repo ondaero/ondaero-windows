@@ -66,6 +66,7 @@ mod usage;
 mod voice;
 pub mod wave;
 mod welcome_window;
+mod zone;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
