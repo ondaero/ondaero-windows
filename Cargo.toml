@@ -20,6 +20,8 @@ qrcode = { version = "0.15", default-features = false }
 # Ondaero Hub's TLS with its own pinned certificate (src/line.rs); ring needs no C toolchain beyond MSVC.
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# A cloud hub's public certificate, checked as Windows checks any site's (its own roots), not pinned.
+rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"

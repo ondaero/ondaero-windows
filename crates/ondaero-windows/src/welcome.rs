@@ -5,7 +5,7 @@
 //! one column in the middle of the window. Only sums here: win/welcome_window.rs draws them and takes the pointer and
 //! the keys, win/onboarding.rs does what is pressed.
 
-use crate::onboarding::{Act, CLOUD_READY, CodeKind, Entry, Step, check_words, fingerprint_words};
+use crate::onboarding::{Act, CodeKind, Entry, Step, check_words, fingerprint_words};
 use crate::panel::{HUB_COMMAND, HubNote};
 
 /// The column's widest, the room kept round it, in pixels at 96 DPI.
@@ -148,12 +148,13 @@ fn note(words: &str) -> Part {
     Part::Note(words.into())
 }
 
-/// "Move N tasks from this device to the hub?"
-pub fn move_words(count: usize) -> String {
+/// "Move N tasks from this device to the hub?" (to an Ondaero account: "to your account?").
+pub fn move_words(count: usize, cloud: bool) -> String {
+    let to = if cloud { "your account" } else { "the hub" };
     if count == 1 {
-        "Move 1 task from this device to the hub?".into()
+        format!("Move 1 task from this device to {to}?")
     } else {
-        format!("Move {count} tasks from this device to the hub?")
+        format!("Move {count} tasks from this device to {to}?")
     }
 }
 
@@ -209,7 +210,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     icon: "isle-globe",
                     title: "Ondaero account".into(),
                     line: "Sign in with e-mail. Sync without your own server.".into(),
-                    badge: (!CLOUD_READY).then(|| "Soon".to_owned()),
+                    badge: (!flow.cloud_ready).then(|| "Soon".to_owned()),
                 }),
                 Part::Card(Card {
                     act: Act::SelfHost,
@@ -416,6 +417,78 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 screen.primary = Some((Act::SignIn, "Sign in".into()));
             }
         },
+        // An Ondaero account: its own words, its six digits, and the wait for another device of the account.
+        Step::Email if flow.is_cloud() => {
+            screen.header = Some("Ondaero account".into());
+            parts.extend([
+                note(if flow.recovering {
+                    "A new code lets this device in without your other devices. They and your mailbox are told."
+                } else {
+                    "Sign in or create your account: a code goes to your e-mail."
+                }),
+                field(
+                    Entry::Email,
+                    "E-mail",
+                    "Your account is this address",
+                    "name@example.com",
+                ),
+            ]);
+            screen.primary = Some((Act::SendEmail, "Send code".into()));
+        }
+        Step::EmailCode if flow.is_cloud() => match &flow.check {
+            Some(check) => {
+                screen.header = Some("Waiting for approval".into());
+                parts.extend([
+                    note(
+                        "On a device already signed in to your account, open Ondaero: check that it shows this \
+                         number, then allow it.",
+                    ),
+                    Part::Number(check_words(check)),
+                ]);
+                if flow.recover_open {
+                    parts.push(Part::Link(
+                        Act::Recover,
+                        "Can\u{2019}t reach your other devices? Sign in with a new code".into(),
+                    ));
+                }
+            }
+            None => {
+                screen.header = Some("Ondaero account".into());
+                let email = state.text(Entry::Email);
+                parts.push(Part::Note(if email.trim().is_empty() {
+                    "A code is on its way. It works for 10 minutes.".to_owned()
+                } else {
+                    format!(
+                        "A code is on its way to {}. It works for 10 minutes.",
+                        email.trim()
+                    )
+                }));
+                if flow.recovering {
+                    parts.push(note(
+                        "This code lets this device in without your other devices. They and your mailbox are told.",
+                    ));
+                }
+                if flow.signup_closed {
+                    parts.push(note(
+                        "No code? Registration opens soon: for now only existing accounts sign in.",
+                    ));
+                }
+                parts.push(field(
+                    Entry::AccountCode,
+                    "Code from the e-mail",
+                    "6 digits",
+                    "123456",
+                ));
+                if flow.recover_open && !flow.recovering {
+                    parts.push(Part::Link(
+                        Act::Recover,
+                        "Can\u{2019}t reach your other devices? Sign in with a new code".into(),
+                    ));
+                }
+                screen.secondary = Some((Act::SendEmail, "Send a new code".into()));
+                screen.primary = Some((Act::SignInEmail, "Sign in".into()));
+            }
+        },
         Step::Email => {
             screen.header = Some("Code by e-mail".into());
             parts.push(field(
@@ -442,17 +515,24 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
         Step::Done => {
             parts.extend([
                 Part::Tick,
-                Part::Title(format!("Connected to {}.", flow.joined)),
+                Part::Title(if flow.is_cloud() {
+                    "Signed in to your Ondaero account.".to_owned()
+                } else {
+                    format!("Connected to {}.", flow.joined)
+                }),
                 Part::Subtitle("Your tasks and devices sync through it now".into()),
             ]);
             match flow.moving {
                 Some(count) => {
                     parts.extend([
-                        Part::Note(move_words(count)),
-                        note(
+                        Part::Note(move_words(count, flow.is_cloud())),
+                        note(if flow.is_cloud() {
+                            "Moved, they go to your Tasks list in your account. \
+                             Kept, they stay in an \u{201C}On this device\u{201D} list."
+                        } else {
                             "Moved, they go to your Tasks list on the hub. \
-                             Kept, they stay in an \u{201C}On this device\u{201D} list.",
-                        ),
+                             Kept, they stay in an \u{201C}On this device\u{201D} list."
+                        }),
                     ]);
                     screen.secondary = Some((Act::Keep, "Keep on this device".into()));
                     screen.primary = Some((Act::Move, "Move".into()));
@@ -474,7 +554,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
     }
     if let Some(status) = &flow.status {
         parts.push(Part::Status(status.clone()));
-    } else if flow.check.is_some() && step == Step::Code {
+    } else if flow.check.is_some() && matches!(step, Step::Code | Step::EmailCode) {
         parts.push(Part::Status("Waiting for approval\u{2026}".into()));
     }
     Some(screen)
@@ -822,6 +902,116 @@ mod tests {
         assert!(super::screen(&HubNote::default()).is_none());
     }
 
+    /// Welcome with the cloud open, on to the account's e-mail.
+    fn account() -> HubNote {
+        let mut note = welcome();
+        note.flow.cloud_ready = true;
+        note.flow.cloud();
+        note
+    }
+
+    #[test]
+    fn the_account_card_loses_its_badge_once_the_cloud_is_open() {
+        let mut note = welcome();
+        note.flow.cloud_ready = false;
+        let badge = |note: &HubNote| {
+            screen(note)
+                .unwrap()
+                .parts
+                .into_iter()
+                .find_map(|part| match part {
+                    Part::Card(card) if card.act == Act::Cloud => Some(card.badge),
+                    _ => None,
+                })
+        };
+        assert_eq!(badge(&note), Some(Some("Soon".into())));
+        note.flow.cloud_ready = true;
+        assert_eq!(badge(&note), Some(None));
+    }
+
+    #[test]
+    fn an_account_signs_in_with_its_e_mail_then_six_digits() {
+        let mut note = account();
+        let first = screen(&note).unwrap();
+        assert_eq!(
+            (first.step, first.header.as_deref()),
+            (Step::Email, Some("Ondaero account"))
+        );
+        assert!(
+            first
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Field(field) if field.entry == Entry::Email))
+        );
+        assert_eq!(acts(&first), [Act::Back, Act::SendEmail]);
+        note.texts.insert(Entry::Email, "anna@example.test".into());
+        note.flow.go(Step::EmailCode);
+        let code = screen(&note).unwrap();
+        assert!(code.parts.contains(&Part::Note(
+            "A code is on its way to anna@example.test. It works for 10 minutes.".into()
+        )));
+        let field = code
+            .parts
+            .iter()
+            .find_map(|part| match part {
+                Part::Field(field) => Some(field.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (field.entry, field.hint.as_str()),
+            (Entry::AccountCode, "6 digits")
+        );
+        assert_eq!(acts(&code), [Act::Back, Act::SendEmail, Act::SignInEmail]);
+        // Sign-up closed: said, as only existing accounts get a code.
+        note.flow.signup_closed = true;
+        assert!(screen(&note).unwrap().parts.iter().any(
+            |part| matches!(part, Part::Note(words) if words.starts_with("No code? Registration opens soon"))
+        ));
+        // A wrong code is said under the field.
+        note.flow.failed_at(
+            Entry::AccountCode,
+            "That code is wrong or has expired. Ask for a new one",
+        );
+        assert!(screen(&note).unwrap().parts.iter().any(|part| matches!(part,
+            Part::Field(field) if field.error.as_deref() == Some("That code is wrong or has expired. Ask for a new one"))));
+    }
+
+    #[test]
+    fn an_account_s_new_device_shows_the_number_and_later_the_way_round() {
+        let mut note = account();
+        note.flow.go(Step::EmailCode);
+        note.flow.wait("Signing in\u{2026}");
+        note.flow.pending("042137", Some(10), 5);
+        note.flow.status = Some("Waiting for approval\u{2026}".into());
+        let waiting = screen(&note).unwrap();
+        assert_eq!(waiting.header.as_deref(), Some("Waiting for approval"));
+        assert!(waiting.busy && waiting.parts.contains(&Part::Number("042 137".into())));
+        assert!(!acts(&waiting).contains(&Act::Recover));
+        assert_eq!(waiting.primary, None);
+        note.flow.pending("042137", Some(10), 10);
+        assert!(acts(&screen(&note).unwrap()).contains(&Act::Recover));
+        // Recovering: the code screen says what the new code does.
+        note.flow.recover();
+        note.flow.go(Step::Email);
+        assert!(screen(&note).unwrap().parts.iter().any(
+            |part| matches!(part, Part::Note(words) if words.starts_with("A new code lets this device in"))
+        ));
+    }
+
+    #[test]
+    fn done_for_an_account_moves_tasks_to_it() {
+        let mut note = account();
+        note.flow.joined("Ondaero", 2);
+        let done = screen(&note).unwrap();
+        assert!(
+            done.parts
+                .contains(&Part::Title("Signed in to your Ondaero account.".into()))
+        );
+        assert!(done.parts.contains(&Part::Note(
+            "Move 2 tasks from this device to your account?".into()
+        )));
+    }
     #[test]
     fn the_ondaero_account_says_it_is_coming_and_offers_the_other_two_ways() {
         let mut note = welcome();
@@ -1159,6 +1349,13 @@ mod tests {
         assert_eq!(acts(&screen), [Act::Keep, Act::Move]);
         note.flow.moving = None;
         assert_eq!(acts(&super::screen(&note).unwrap()), [Act::Finish]);
-        assert_eq!(move_words(1), "Move 1 task from this device to the hub?");
+        assert_eq!(
+            move_words(1, false),
+            "Move 1 task from this device to the hub?"
+        );
+        assert_eq!(
+            move_words(2, true),
+            "Move 2 tasks from this device to your account?"
+        );
     }
 }

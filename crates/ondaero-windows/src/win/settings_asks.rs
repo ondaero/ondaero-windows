@@ -44,7 +44,7 @@ pub(super) fn press(key: Key) {
                 off_hub(device.id, false);
             }
         }
-        Key::LeaveHub => {
+        Key::LeaveHub | Key::SignOut => {
             let me = panel::hub_note()
                 .devices
                 .into_iter()
@@ -53,6 +53,7 @@ pub(super) fn press(key: Key) {
             off_hub(me.unwrap_or_default(), true);
         }
         Key::ForgetHub if !panel::hub_note().flow.busy => forget_stale_hub(),
+        Key::DeleteAccount => super::account::ask_delete_code(),
         Key::BugReport => {
             // Copied already: the button leads to where it is pasted.
             if panel::notes().report_copied {
@@ -123,7 +124,7 @@ fn forget_stale_hub() {
         return;
     };
     if crate::line::Hub::load(&dir)
-        .filter(crate::line::Hub::pinned)
+        .filter(crate::line::Hub::trusted)
         .is_some()
     {
         return;

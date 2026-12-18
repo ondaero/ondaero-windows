@@ -217,6 +217,10 @@ pub enum Key {
     InviteQr,
     HubDevice(usize),
     LeaveHub,
+    /// An Ondaero account's "Sign out of this device".
+    SignOut,
+    /// An Ondaero account's "Delete account": asked first, then a code to its e-mail.
+    DeleteAccount,
     ForgetHub,
     AddIgnoredApp,
     /// Answering Claude Code, and Codex, from the island (`agent-alerts-claude`, `agent-alerts-codex`).
@@ -953,6 +957,19 @@ pub struct HubNote {
     pub person_invite: Option<PersonInvite>,
     /// This computer's own tasks (not on the hub).
     pub local_tasks: usize,
+    /// The hub is an Ondaero account's (a cloud hub), signed in to with `account` (its e-mail): no hub owner, no
+    /// person picked for a device let in, no codes for devices (they sign in by e-mail).
+    pub cloud: bool,
+    pub account: String,
+    /// The hub's `welcome` said it is an account's (`team_capabilities.account`), whatever `hub.json` says.
+    pub said_account: bool,
+    /// A code is on its way to the account's new e-mail (`NewEmailCode` then).
+    pub email_pending: bool,
+    /// A code to delete the account is on its way (`DeleteCode` then), and how deleting it went.
+    pub delete_sent: bool,
+    pub delete_status: Option<String>,
+    /// This computer's account was deleted from here: said on the page with no hub.
+    pub account_deleted: bool,
 }
 
 impl HubNote {
@@ -1163,6 +1180,139 @@ fn profile_and_person_invites_need_a_hub_that_knows_them() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
+    let mut note = HubNote {
+        hub: Some("Ondaero".into()),
+        role: "owner".into(),
+        online: true,
+        me_id: "p1".into(),
+        me_name: "Anna".into(),
+        profile: true,
+        cloud: true,
+        account: "anna@example.test".into(),
+        devices: vec![
+            HubDevice {
+                id: "d1".into(),
+                name: "PC".into(),
+                kind: "windows".into(),
+                role: "owner".into(),
+                online: true,
+                me: true,
+            },
+            HubDevice {
+                id: "d2".into(),
+                name: "Pixel".into(),
+                kind: "phone".into(),
+                role: "owner".into(),
+                online: false,
+                me: false,
+            },
+        ],
+        ..HubNote::default()
+    };
+    let groups = devices_groups(&note);
+    let keys = keys_of(&groups);
+    assert_eq!(groups[0].title, "Ondaero account");
+    assert_eq!(groups[0].rows[0].title, "Signed in as anna@example.test");
+    assert!(keys.contains(&Key::SignOut) && !keys.contains(&Key::LeaveHub));
+    // The name and the e-mail (the sign-in, with a code to a new one) change here.
+    assert!(keys.contains(&Key::Entry(Entry::ProfileName)));
+    assert!(keys.contains(&Key::Entry(Entry::ProfileEmail)));
+    assert!(!keys.contains(&Key::Entry(Entry::NewEmailCode)));
+    // A code for a new device (the account's link); no people to invite: they sign up themselves.
+    assert!(keys.contains(&Key::Invite) && !keys.contains(&Key::Do(Act::InvitePerson)));
+    assert!(crate::questions::question(Key::SignOut).is_some());
+    // The other device of the account can be removed.
+    assert!(keys.contains(&Key::HubDevice(1)));
+    // A new device of the account asks: allowed or not, nobody to give it to.
+    note.approvals.push(Approval {
+        id: "j1".into(),
+        device: "Laptop".into(),
+        platform: "Windows 11".into(),
+        check: "042137".into(),
+        people: vec![("p1".into(), "Anna".into())],
+    });
+    let groups = devices_groups(&note);
+    let keys = keys_of(&groups);
+    assert_eq!(
+        groups[0].rows[0].title,
+        "Laptop wants to sign in to your account. It shows 042 137."
+    );
+    assert!(!keys.contains(&Key::ApproveWho) && !keys.contains(&Key::Entry(Entry::NewPerson)));
+    assert!(keys.contains(&Key::Do(Act::Allow)) && keys.contains(&Key::Do(Act::Deny)));
+    assert_eq!(note.who_answer(), (None, None));
+    // Tasks still here go to the account.
+    note.local_tasks = 2;
+    let groups = devices_groups(&note);
+    let row = groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .find(|r| r.key == Key::Do(Act::Move))
+        .unwrap();
+    assert_eq!(row.title, "Move 2 tasks from this device to your account?");
+    // A self-hosted hub's page is as it was.
+    note.cloud = false;
+    let keys = keys_of(&devices_groups(&note));
+    assert!(
+        keys.contains(&Key::LeaveHub)
+            && keys.contains(&Key::ApproveWho)
+            && keys.contains(&Key::Invite)
+    );
+}
+
+#[test]
+fn an_account_s_new_e_mail_and_its_deleting_wait_for_their_codes() {
+    let mut note = HubNote {
+        hub: Some("Ondaero".into()),
+        role: "owner".into(),
+        online: true,
+        profile: true,
+        cloud: true,
+        account: "anna@example.test".into(),
+        ..HubNote::default()
+    };
+    let keys = keys_of(&devices_groups(&note));
+    assert!(keys.contains(&Key::DeleteAccount) && !keys.contains(&Key::Entry(Entry::DeleteCode)));
+    assert!(crate::questions::question(Key::DeleteAccount).is_some());
+    note.email_pending = true;
+    note.delete_sent = true;
+    note.delete_status = Some("That code is wrong or has expired".into());
+    let groups = devices_groups(&note);
+    let keys = keys_of(&groups);
+    assert!(
+        keys.contains(&Key::Entry(Entry::NewEmailCode))
+            && keys.contains(&Key::Do(Act::ConfirmEmail))
+    );
+    assert!(keys.contains(&Key::Entry(Entry::DeleteCode)) && !keys.contains(&Key::DeleteAccount));
+    let delete = groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .find(|r| r.key == Key::Do(Act::DeleteAccount))
+        .unwrap();
+    assert_eq!(delete.subtitle, "That code is wrong or has expired");
+    // Not while the hub is out of reach; never for a self-hosted hub.
+    note.online = false;
+    assert!(!keys_of(&devices_groups(&note)).contains(&Key::Entry(Entry::DeleteCode)));
+    note.online = true;
+    note.cloud = false;
+    let keys = keys_of(&devices_groups(&note));
+    assert!(
+        !keys.contains(&Key::Entry(Entry::DeleteCode))
+            && !keys.contains(&Key::Entry(Entry::NewEmailCode))
+    );
+    // Deleted: the page with no hub says so.
+    let gone = HubNote {
+        account_deleted: true,
+        ..HubNote::default()
+    };
+    assert_eq!(
+        devices_groups(&gone)[0].rows[0].title,
+        "Your Ondaero account is deleted"
+    );
+}
+
 static HUB_NOTE: std::sync::Mutex<Option<HubNote>> = std::sync::Mutex::new(None);
 
 /// Notes what the Devices page shows; whether anything changed.
@@ -1210,15 +1360,22 @@ fn field(entry: Entry, title: &'static str, subtitle: &'static str, empty: &'sta
 }
 
 /// "Move N tasks from this device to the hub?"
-fn move_words(count: usize) -> &'static str {
-    kept(&crate::welcome::move_words(count))
+fn move_words(count: usize, cloud: bool) -> &'static str {
+    kept(&crate::welcome::move_words(count, cloud))
 }
 
 /// The Devices page: without a hub, the way to Welcome (screens of its own, welcome.rs); with one, the profile, a
 /// device asking to join, adding devices and people, and the devices.
-fn devices_groups(note: &HubNote) -> Vec<Group> {
+pub(crate) fn devices_groups(note: &HubNote) -> Vec<Group> {
     let Some(hub) = &note.hub else {
         let mut rows = Vec::new();
+        if note.account_deleted {
+            rows.push(say(
+                12,
+                "Your Ondaero account is deleted",
+                "This computer keeps only its own tasks",
+            ));
+        }
         if note.stale {
             rows.push(forget_row(note));
         }
@@ -1231,6 +1388,38 @@ fn devices_groups(note: &HubNote) -> Vec<Group> {
         return vec![Group { title: "Hub", rows }];
     };
     hub_groups(note, hub)
+}
+
+/// An account's "Delete account": the button (asked first, questions.rs), then the code mailed for it and the
+/// button that deletes it for good.
+fn delete_rows(note: &HubNote) -> Vec<Row> {
+    let status = note.delete_status.as_deref().map_or("", kept);
+    if !note.delete_sent {
+        return vec![Row {
+            key: Key::DeleteAccount,
+            title: "Delete account",
+            subtitle: if status.is_empty() {
+                "Its tasks, lists and devices; this computer keeps only its own"
+            } else {
+                status
+            },
+            control: Control::Button("Delete\u{2026}"),
+        }];
+    }
+    vec![
+        field(
+            Entry::DeleteCode,
+            "Code to delete the account",
+            "Sent to your e-mail, valid 10 minutes",
+            "6 digits",
+        ),
+        Row {
+            key: Key::Do(Act::DeleteAccount),
+            title: "Delete the account for good",
+            subtitle: status,
+            control: Control::Button("Delete"),
+        },
+    ]
 }
 
 fn forget_row(note: &HubNote) -> Row {
@@ -1253,24 +1442,29 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
     let mut groups = Vec::new();
     if owner && let Some(asking) = note.approvals.first() {
         let names = note.who_names();
-        let mut rows = vec![
-            say(
-                10,
-                kept(&format!(
-                    "{} wants to join. It shows {}.",
-                    asking.device,
-                    crate::onboarding::check_words(&asking.check)
-                )),
-                "Allow it only if the number on it is the same",
-            ),
-            Row {
+        let check = crate::onboarding::check_words(&asking.check);
+        let mut rows = vec![say(
+            10,
+            kept(&if note.cloud {
+                format!(
+                    "{} wants to sign in to your account. It shows {check}.",
+                    asking.device
+                )
+            } else {
+                format!("{} wants to join. It shows {check}.", asking.device)
+            }),
+            "Allow it only if the number on it is the same",
+        )];
+        // An account's device is always the account's: nobody else to give it to.
+        if !note.cloud {
+            rows.push(Row {
                 key: Key::ApproveWho,
                 title: "Whose device is it?",
                 subtitle: "It sees only that person\u{2019}s tasks and lists",
                 control: Control::Choice(kept_names(&names)),
-            },
-        ];
-        if note.who + 1 == names.len() {
+            });
+        }
+        if !note.cloud && note.who + 1 == names.len() {
             rows.push(field(
                 Entry::NewPerson,
                 "Their name",
@@ -1318,48 +1512,94 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
     }
     let mut rows = vec![Row {
         key: Key::HubState,
-        title: if note.me_name.is_empty() {
+        title: if note.cloud {
+            // An account: its e-mail is who this is.
+            if note.account.is_empty() {
+                "Ondaero account"
+            } else {
+                kept(&format!("Signed in as {}", note.account))
+            }
+        } else if note.me_name.is_empty() {
             kept(hub)
         } else {
             kept(&format!("Signed in to {hub} as {}", note.me_name))
         },
-        subtitle: match (note.online, owner) {
-            (true, true) => "Connected \u{2022} you can add and remove devices",
-            (true, false) => "Connected",
-            (false, _) => "Not reached right now \u{2022} trying again",
+        subtitle: match (note.online, owner, note.cloud) {
+            (true, _, true) => "Connected to your Ondaero account",
+            (true, true, false) => "Connected \u{2022} you can add and remove devices",
+            (true, false, false) => "Connected",
+            (false, _, _) => "Not reached right now \u{2022} trying again",
         },
         control: Control::Note,
     }];
     if note.profile && note.online {
-        rows.extend([
+        rows.push(field(
+            Entry::ProfileName,
+            "Your name",
+            "How others see you",
+            "Name",
+        ));
+        // An account's e-mail is its sign-in: a new one is the account's once the code mailed to it is typed.
+        rows.push(if note.cloud {
             field(
-                Entry::ProfileName,
-                "Your name",
-                "How others see you",
-                "Name",
-            ),
+                Entry::ProfileEmail,
+                "E-mail",
+                "You sign in with it; a new one is confirmed with a code",
+                "name@example.com",
+            )
+        } else {
             field(
                 Entry::ProfileEmail,
                 "E-mail (optional)",
                 "For a code when you sign in on a new device",
                 "name@example.com",
-            ),
-            Row {
-                key: Key::Do(Act::SaveProfile),
-                title: "Save profile",
-                subtitle: note.profile_status.as_deref().map_or("", kept),
-                control: Control::Button("Save"),
-            },
-        ]);
+            )
+        });
+        rows.push(Row {
+            key: Key::Do(Act::SaveProfile),
+            title: "Save profile",
+            subtitle: note.profile_status.as_deref().map_or("", kept),
+            control: Control::Button("Save"),
+        });
+        if note.cloud && note.email_pending {
+            rows.push(field(
+                Entry::NewEmailCode,
+                "Code from the e-mail",
+                "Sent to the new address, valid 10 minutes",
+                "6 digits",
+            ));
+            rows.push(Row {
+                key: Key::Do(Act::ConfirmEmail),
+                title: "Use the new e-mail",
+                subtitle: "",
+                control: Control::Button("Confirm"),
+            });
+        }
     }
-    rows.push(Row {
-        key: Key::LeaveHub,
-        title: "Sign out of this hub",
-        subtitle: "Your tasks stay on the hub; this computer stops syncing them",
-        control: Control::Button("Sign out\u{2026}"),
-    });
+    if note.cloud {
+        rows.push(Row {
+            key: Key::SignOut,
+            title: "Sign out of this device",
+            subtitle: "Your tasks stay in your account; this computer stops syncing them",
+            control: Control::Button("Sign out\u{2026}"),
+        });
+        if note.online {
+            rows.extend(delete_rows(note));
+        }
+    } else {
+        rows.push(Row {
+            key: Key::LeaveHub,
+            title: "Sign out of this hub",
+            subtitle: "Your tasks stay on the hub; this computer stops syncing them",
+            control: Control::Button("Sign out\u{2026}"),
+        });
+    }
     groups.push(Group {
-        title: "Profile",
+        title: if note.cloud {
+            "Ondaero account"
+        } else {
+            "Profile"
+        },
         rows,
     });
     if note.local_tasks > 0 {
@@ -1367,14 +1607,18 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
             title: "On this device",
             rows: vec![Row {
                 key: Key::Do(Act::Move),
-                title: move_words(note.local_tasks),
-                subtitle: "They go to your Tasks list on the hub",
+                title: move_words(note.local_tasks, note.cloud),
+                subtitle: if note.cloud {
+                    "They go to your Tasks list in your account"
+                } else {
+                    "They go to your Tasks list on the hub"
+                },
                 control: Control::Button("Move"),
             }],
         });
     }
-    // Known only from the hub's own word while connected (`mail_admin` goes with the line).
-    if note.mail_admin && note.online {
+    // Known only from the hub's own word while connected (`mail_admin` goes with the line); a self-hosted hub's.
+    if note.mail_admin && note.online && !note.cloud {
         groups.push(Group {
             title: "Self-hosted mail",
             rows: vec![Row {
@@ -1389,6 +1633,8 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
             }],
         });
     }
+    // A code for a new device. An account's devices may sign in with its e-mail as well; its link is the account's
+    // (`v=3`, joining.rs).
     if owner {
         let mut rows = vec![Row {
             key: Key::Invite,
@@ -2593,6 +2839,8 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::InviteQr
         | Key::HubDevice(_)
         | Key::LeaveHub
+        | Key::SignOut
+        | Key::DeleteAccount
         | Key::ForgetHub
         | Key::Do(_)
         | Key::Say(_)

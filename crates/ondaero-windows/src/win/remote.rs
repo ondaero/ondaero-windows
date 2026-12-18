@@ -164,7 +164,7 @@ pub fn fetch(
     let _ = std::fs::create_dir_all(folder);
     let mut stream = line::open(host, port, pin, Duration::from_secs(5)).ok()?;
     stream
-        .sock
+        .sock()
         .set_read_timeout(Some(Duration::from_secs(60)))
         .ok()?;
     let request = format!(
@@ -320,7 +320,7 @@ pub fn detach(host: &str, port: u16, pin: &Arc<Pin>, token: &str, id: &str) -> O
     }
     let mut stream = line::open(host, port, pin, Duration::from_secs(5)).ok()?;
     stream
-        .sock
+        .sock()
         .set_read_timeout(Some(Duration::from_secs(30)))
         .ok()?;
     let request = format!(
@@ -356,11 +356,11 @@ fn put(
     let mime = mime_of(&name);
     let mut stream = line::open(host, port, pin, Duration::from_secs(5)).map_err(|_| 0u16)?;
     stream
-        .sock
+        .sock()
         .set_read_timeout(Some(Duration::from_secs(120)))
         .map_err(reached)?;
     stream
-        .sock
+        .sock()
         .set_write_timeout(Some(Duration::from_secs(120)))
         .map_err(reached)?;
     let request = format!(
