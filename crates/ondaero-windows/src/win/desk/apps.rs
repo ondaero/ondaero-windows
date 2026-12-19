@@ -6,12 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_CommonPrograms, FOLDERID_Programs, IEnumShellItems, IShellItem,
-    SHCreateItemFromParsingName, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    IShellItem2, SHCreateItemFromParsingName, SIGDN, SIGDN_NORMALDISPLAY,
+    SIGDN_PARENTRELATIVEPARSING,
 };
-use windows::core::w;
+use windows::core::{GUID, Interface, w};
 
 use super::{reg, window};
 use crate::desk::{self, Outcome};
@@ -161,6 +163,83 @@ fn read() -> Vec<App> {
     apps.dedup_by(|a, b| a.name == b.name);
     apps
 }
+
+/// The programs the Start menu lists, each once: its file's name and its name there, by that name. A Store app has no
+/// file to name it by, and an updater that starts another program is not that program: neither is here.
+pub fn programs() -> Vec<(String, String)> {
+    super::shell(|| {
+        let mut programs: Vec<(String, String)> = Vec::new();
+        unsafe {
+            let Ok(folder) =
+                SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None)
+            else {
+                return programs;
+            };
+            let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems)
+            else {
+                return programs;
+            };
+            loop {
+                let mut item = [None];
+                let mut fetched = 0u32;
+                if items.Next(&mut item, Some(&mut fetched)).is_err() || fetched != 1 {
+                    break;
+                }
+                let Some(item) = item[0].take() else {
+                    break;
+                };
+                let Ok(link) = item.cast::<IShellItem2>() else {
+                    continue;
+                };
+                let text = |key: &PROPERTYKEY| {
+                    let text = link.GetString(key).ok()?;
+                    let read = text.to_string().ok();
+                    CoTaskMemFree(Some(text.0 as *const _));
+                    read.filter(|read| !read.trim().is_empty())
+                };
+                let Some(target) = text(&LINK_TARGET) else {
+                    continue;
+                };
+                let file = target.rsplit('\\').next().unwrap_or(&target);
+                let lower = file.to_lowercase();
+                let Some(name) = shown(&item, SIGDN_NORMALDISPLAY) else {
+                    continue;
+                };
+                let named = name.to_lowercase();
+                if !lower.ends_with(".exe")
+                    || lower == "update.exe"
+                    || lower.starts_with("unins")
+                    || NOT_APPS.iter().any(|word| named.contains(word))
+                    || programs
+                        .iter()
+                        .any(|(have, _)| have.eq_ignore_ascii_case(file))
+                {
+                    continue;
+                }
+                // Started to open something else (a folder in Explorer, a script in a console), the program goes by its
+                // own name: it is its copies, all of them, that are left out.
+                let name = text(&LINK_ARGUMENTS)
+                    .and_then(|_| crate::win::apps::description(&target))
+                    .unwrap_or(name);
+                programs.push((file.to_owned(), name));
+            }
+        }
+        programs.sort_by_key(|(_, name)| name.to_lowercase());
+        programs
+    })
+}
+
+/// What a Start menu's item starts (PKEY_Link_TargetParsingPath).
+const LINK_TARGET: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xb9b4b3fc_2b51_4a42_b5d8_324146afcf25),
+    pid: 2,
+};
+
+/// What it hands that program (PKEY_Link_Arguments).
+const LINK_ARGUMENTS: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x436f2667_14e2_4feb_b30a_146c53b5b674),
+    pid: 100,
+};
 
 /// One of `item`'s names.
 fn shown(item: &IShellItem, which: SIGDN) -> Option<String> {
@@ -445,4 +524,17 @@ pub fn profile(profile: &str, app: &str) -> Outcome {
         "No profile \u{201c}{}\u{201d}; chrome_profiles lists them by folder.",
         desk::one_line(profile, 40)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "reads this computer's own Start menu"]
+    fn the_installed_programs_are_found_quickly() {
+        let start = std::time::Instant::now();
+        let programs = super::programs();
+        println!("{} in {:?}", programs.len(), start.elapsed());
+        assert!(!programs.is_empty());
+        assert!(programs.iter().all(|(file, _)| !file.contains('\\')));
+    }
 }

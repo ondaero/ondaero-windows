@@ -206,7 +206,7 @@ impl App {
         }
         self.shelf.history.reader.read(Rules {
             dir: self.shelf.history.dir.clone(),
-            ignored: self.settings.clipboard_ignored_apps.clone(),
+            ignored: self.settings.left_out(),
         });
     }
 

@@ -1590,18 +1590,33 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Never keep copies from", "Не сохранять копии из"),
     ("Never Keep Copies From", "Не сохранять копии из"),
+    ("Password managers", "Менеджеры паролей"),
     (
-        "Copies made in it are never kept",
-        "Копии из него не сохраняются",
+        "KeePass, Bitwarden, 1Password, Proton Pass and others",
+        "KeePass, Bitwarden, 1Password, Proton Pass и другие",
     ),
+    ("Crypto wallets", "Криптокошельки"),
+    (
+        "Ledger, Trezor, Exodus, Electrum and others",
+        "Ledger, Trezor, Exodus, Electrum и другие",
+    ),
+    ("Remote access", "Удалённый доступ"),
+    (
+        "Remote Desktop, AnyDesk, TeamViewer, PuTTY and others",
+        "Удалённый рабочий стол, AnyDesk, TeamViewer, PuTTY и другие",
+    ),
+    ("Messengers", "Мессенджеры"),
+    (
+        "Telegram, WhatsApp, Signal, Discord and others",
+        "Telegram, WhatsApp, Signal, Discord и другие",
+    ),
+    ("Open right now", "Сейчас открыты"),
+    ("Installed programs", "Установленные программы"),
+    ("Choose a file\u{2026}", "Выбрать файл\u{2026}"),
     ("Add an app", "Добавить приложение"),
     (
-        "Open the app first, then add it here",
-        "Сначала откройте приложение, потом добавьте его сюда",
-    ),
-    (
-        "One that copied lately, or one open now",
-        "Недавно копировавшее или открытое сейчас",
+        "An open or installed one, or its file",
+        "Открытое, установленное или по файлу",
     ),
     ("No files on the shelf", "На полке нет файлов"),
     (

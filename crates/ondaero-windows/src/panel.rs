@@ -202,6 +202,8 @@ pub enum Key {
     /// copies are never kept, by its place there; and one of the programs open now onto it.
     ClearClipboard,
     IgnoredApp(usize),
+    /// A whole kind of program whose copies are never kept.
+    IgnoredKind(crate::clips::Kind),
     /// The Devices page (`devices_groups`): Welcome again (no hub), the hub as it stands, a new code and its QR
     /// code, a device of the hub by its place in the list, and leaving the hub; or, with a hub configuration that
     /// no pinned hub loads from, forgetting it.
@@ -782,21 +784,60 @@ fn assistant(settings: &Settings) -> Vec<Group> {
 /// The clipboard's groups (prefs.js's Clipboard and "Never Keep Copies From"): the history and its clearing, then
 /// the programs whose copies are never kept, each with a way off the list, and a way onto it.
 fn clipboard(settings: &Settings) -> Vec<Group> {
-    let mut never: Vec<Row> = settings
-        .clipboard_ignored_apps
-        .iter()
-        .enumerate()
-        .map(|(place, name)| Row {
-            key: Key::IgnoredApp(place),
-            title: kept(name),
-            subtitle: "Copies made in it are never kept",
-            control: Control::Button("Remove"),
+    use crate::clips::{Kind, ignored, left_out};
+    let mut never: Vec<Row> = Kind::ALL
+        .into_iter()
+        .map(|kind| {
+            let (title, subtitle) = match kind {
+                Kind::Passwords => (
+                    "Password managers",
+                    "KeePass, Bitwarden, 1Password, Proton Pass and others",
+                ),
+                Kind::Wallets => (
+                    "Crypto wallets",
+                    "Ledger, Trezor, Exodus, Electrum and others",
+                ),
+                Kind::Remote => (
+                    "Remote access",
+                    "Remote Desktop, AnyDesk, TeamViewer, PuTTY and others",
+                ),
+                Kind::Messengers => (
+                    "Messengers",
+                    "Telegram, WhatsApp, Signal, Discord and others",
+                ),
+            };
+            Row {
+                key: Key::IgnoredKind(kind),
+                title,
+                subtitle,
+                control: Control::Switch,
+            }
         })
         .collect();
+    // One a switch above leaves out already needs no row of its own; with the switch off it has one again.
+    let covered = left_out(
+        Kind::ALL
+            .into_iter()
+            .filter(|kind| settings.ignores_kind(*kind)),
+        &[],
+    );
+    never.extend(
+        settings
+            .clipboard_ignored_apps
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !ignored(name, &covered))
+            .map(|(place, name)| Row {
+                key: Key::IgnoredApp(place),
+                title: kept(&crate::apps::name_from_path(name)),
+                subtitle: kept(name),
+                control: Control::Button("Remove"),
+            }),
+    );
     never.push(Row {
         key: Key::AddIgnoredApp,
         title: "Add an app",
-        subtitle: "One that copied lately, or one open now",
+        subtitle: "An open or installed one, or its file",
         control: Control::Button("Add\u{2026}"),
     });
     vec![
@@ -3099,6 +3140,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         Key::CallPreview => Value::On(settings.call_preview),
         Key::PageTab(name) => Value::On(!settings.hidden_pages.iter().any(|page| page == name)),
         Key::ClipboardHistory => Value::On(settings.clipboard_history),
+        Key::IgnoredKind(kind) => Value::On(settings.ignores_kind(kind)),
         Key::AgentClaude => Value::On(settings.agent_alerts_claude),
         Key::AgentCodex => Value::On(settings.agent_alerts_codex),
         // Off while no AI is found, whatever is kept: on by itself once one is installed.
@@ -3291,6 +3333,15 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
         (Key::CallActivity, Value::On(on)) => next.call_activity = on,
         (Key::CallPreview, Value::On(on)) => next.call_preview = on,
         (Key::ClipboardHistory, Value::On(on)) => next.clipboard_history = on,
+        (Key::IgnoredKind(kind), Value::On(on)) => {
+            use crate::clips::Kind;
+            *match kind {
+                Kind::Passwords => &mut next.clipboard_ignore_passwords,
+                Kind::Wallets => &mut next.clipboard_ignore_wallets,
+                Kind::Remote => &mut next.clipboard_ignore_remote,
+                Kind::Messengers => &mut next.clipboard_ignore_messengers,
+            } = on;
+        }
         (Key::AgentClaude, Value::On(on)) => next.agent_alerts_claude = on,
         (Key::AgentCodex, Value::On(on)) => next.agent_alerts_codex = on,
         // With no AI found it stays off, and what is kept stays as it was.
@@ -3669,18 +3720,31 @@ mod tests {
     #[test]
     fn the_never_keep_list_has_a_row_for_each_program_and_a_way_off_it() {
         let settings = Settings {
-            clipboard_ignored_apps: vec!["A.exe".into(), "B.exe".into()],
+            clipboard_ignored_apps: vec!["A.exe".into(), "Bitwarden.exe".into(), "B.exe".into()],
             ..Settings::default()
         };
-        let rows = groups(Section::Pages, &settings)
-            .into_iter()
-            .find(|group| group.title == "Never keep copies from")
-            .unwrap()
-            .rows;
-        assert_eq!(
-            rows.iter().map(|row| row.title).collect::<Vec<_>>(),
-            ["A.exe", "B.exe", "Add an app"]
+        let rows = |settings: &Settings| {
+            groups(Section::Pages, settings)
+                .into_iter()
+                .find(|group| group.title == "Never keep copies from")
+                .unwrap()
+                .rows
+        };
+        let titles = |settings: &Settings| {
+            let rows = rows(settings);
+            rows[4..].iter().map(|row| row.title).collect::<Vec<_>>()
+        };
+        // A password manager added by hand has no row beside the switch that leaves it out already.
+        assert_eq!(titles(&settings), ["A", "B", "Add an app"]);
+        assert_eq!(rows(&settings)[5].key, Key::IgnoredApp(2));
+        assert_eq!(rows(&settings)[5].subtitle, "B.exe");
+        let off = set(
+            &settings,
+            Key::IgnoredKind(crate::clips::Kind::Passwords),
+            Value::On(false),
         );
+        assert_eq!(titles(&off), ["A", "Bitwarden", "B", "Add an app"]);
+        let settings = set(&settings, Key::IgnoredApp(1), Value::On(true));
         let next = set(&settings, Key::IgnoredApp(0), Value::On(true));
         assert_eq!(next.clipboard_ignored_apps, ["B.exe"]);
         // A place past the list's end is no row: nothing goes.

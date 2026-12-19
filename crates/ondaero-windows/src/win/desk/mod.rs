@@ -147,6 +147,11 @@ fn shell<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     })
 }
 
+/// The programs installed here, for Settings' list of those whose copies are never kept.
+pub fn installed_programs() -> Vec<(String, String)> {
+    apps::programs()
+}
+
 /// `target` (a link, a `ms-settings:` page, a file) opened as Windows opens it; whether Windows took it.
 fn open(target: &str) -> bool {
     shell(|| {

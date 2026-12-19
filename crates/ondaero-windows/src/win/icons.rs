@@ -89,6 +89,16 @@ static WINDOW_ICONS: &[(&str, &str)] = &[
         symbol!("M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M3 6l9 7 9-7"),
     ),
     (
+        "isle-lock",
+        symbol!(
+            "M6 11h12q2 0 2 2v6q0 2-2 2H6q-2 0-2-2v-6q0-2 2-2Z M8 11V7a4 4 0 0 1 8 0v4 M12 15v2"
+        ),
+    ),
+    (
+        "isle-wallet",
+        symbol!("M18 7H5a2 2 0 0 1 0-4h12v4 M3 5v13q0 3 3 3h13q2 0 2-2V9q0-2-2-2 M17 14h1"),
+    ),
+    (
         "isle-chat",
         symbol!("M6 3h12q3 0 3 3v9q0 3-3 3H9l-6 4V6q0-3 3-3Z M7 8h10 M7 13h6"),
     ),

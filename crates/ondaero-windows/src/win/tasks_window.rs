@@ -485,10 +485,20 @@ fn size_words(size: u64) -> String {
 
 /// A file picked in Windows' own Open dialog, if one was.
 fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
+    pick_kind_of_file(owner, None)
+}
+
+/// The same, showing only files of a kind: its name and its pattern ("*.exe").
+pub(super) fn pick_kind_of_file(
+    owner: HWND,
+    only: Option<(&str, &str)>,
+) -> Option<std::path::PathBuf> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
         FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
     };
+    use windows::core::{HSTRING, PCWSTR};
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -496,6 +506,14 @@ fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
         dialog
             .SetOptions(options | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)
             .ok()?;
+        if let Some((name, pattern)) = only {
+            let (name, pattern) = (HSTRING::from(name), HSTRING::from(pattern));
+            let spec = COMDLG_FILTERSPEC {
+                pszName: PCWSTR(name.as_ptr()),
+                pszSpec: PCWSTR(pattern.as_ptr()),
+            };
+            let _ = dialog.SetFileTypes(&[spec]);
+        }
         dialog.Show(Some(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

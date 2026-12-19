@@ -305,6 +305,11 @@ pub struct Settings {
     /// their file's name (`clipboard-ignored-apps`).
     pub clipboard_history: bool,
     pub clipboard_ignored_apps: Vec<String>,
+    /// The kinds of program left out whole, each with one switch (`clips::Kind`): only password managers at first.
+    pub clipboard_ignore_passwords: bool,
+    pub clipboard_ignore_wallets: bool,
+    pub clipboard_ignore_remote: bool,
+    pub clipboard_ignore_messengers: bool,
     /// Answering Claude Code and Codex from the island: Isle's hook in their settings while on
     /// (`agent-alerts-claude`, `agent-alerts-codex`).
     pub agent_alerts_claude: bool,
@@ -417,7 +422,11 @@ impl Default for Settings {
                 .to_vec(),
             page_order: Vec::new(),
             clipboard_history: true,
-            clipboard_ignored_apps: crate::clips::default_ignored_apps(),
+            clipboard_ignored_apps: Vec::new(),
+            clipboard_ignore_passwords: true,
+            clipboard_ignore_wallets: false,
+            clipboard_ignore_remote: false,
+            clipboard_ignore_messengers: false,
             agent_alerts_claude: true,
             agent_alerts_codex: true,
             agents_announced: Vec::new(),
@@ -458,6 +467,25 @@ impl Settings {
         } else {
             Shape::Pill
         }
+    }
+
+    /// Whether copies from this kind of program are left out.
+    pub fn ignores_kind(&self, kind: crate::clips::Kind) -> bool {
+        use crate::clips::Kind;
+        match kind {
+            Kind::Passwords => self.clipboard_ignore_passwords,
+            Kind::Wallets => self.clipboard_ignore_wallets,
+            Kind::Remote => self.clipboard_ignore_remote,
+            Kind::Messengers => self.clipboard_ignore_messengers,
+        }
+    }
+
+    /// Every program whose copies are never kept, as files' names (`clips::ignored` reads them).
+    pub fn left_out(&self) -> Vec<String> {
+        let on = crate::clips::Kind::ALL
+            .into_iter()
+            .filter(|kind| self.ignores_kind(*kind));
+        crate::clips::left_out(on, &self.clipboard_ignored_apps)
     }
 
     pub fn parse(text: &str) -> Self {

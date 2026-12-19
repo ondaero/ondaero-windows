@@ -371,6 +371,12 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::FocusDnd => symbolic("isle-moon"),
         Key::CallActivity => symbolic("isle-phone-symbolic"),
         Key::ClipboardHistory | Key::IgnoredApp(_) => symbolic("isle-clipboard"),
+        Key::IgnoredKind(kind) => symbolic(match kind {
+            crate::clips::Kind::Passwords => "isle-lock",
+            crate::clips::Kind::Wallets => "isle-wallet",
+            crate::clips::Kind::Remote => "isle-laptop-symbolic",
+            crate::clips::Kind::Messengers => "isle-chat",
+        }),
         Key::ClearClipboard | Key::ClearChat => symbolic("isle-trash"),
         Key::AddIgnoredApp => symbolic("isle-plus-symbolic"),
         Key::AboutAi(_) => symbolic("isle-info-symbolic"),

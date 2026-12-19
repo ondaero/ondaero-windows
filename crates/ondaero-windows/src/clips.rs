@@ -13,23 +13,141 @@ pub const PRIVATE_FORMATS: [&str; 3] = [
     "Clipboard Viewer Ignore",
 ];
 
-/// Programs whose copies are never kept, by their file's name: the password managers on GNOME's list from the start
-/// (`clipboard-ignored-apps`), as they are named on Windows.
-pub fn default_ignored_apps() -> Vec<String> {
-    [
-        "KeePassXC.exe",
-        "Bitwarden.exe",
-        "1Password.exe",
-        "Proton Pass.exe",
-    ]
-    .map(String::from)
-    .to_vec()
+/// A kind of program whose copies Settings leaves out with one switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Passwords,
+    Wallets,
+    Remote,
+    Messengers,
 }
 
-/// Whether a copy from the program at `app` (its file's path) is left out by `ignored` (files' names, any case).
+impl Kind {
+    pub const ALL: [Self; 4] = [
+        Self::Passwords,
+        Self::Wallets,
+        Self::Remote,
+        Self::Messengers,
+    ];
+
+    /// Its programs, by their files' names on Windows; one ending in `*` is any name that starts so (a file named
+    /// after its version).
+    pub fn programs(self) -> &'static [&'static str] {
+        match self {
+            Self::Passwords => &[
+                "KeePassXC.exe",
+                "KeePass.exe",
+                "KeeWeb.exe",
+                "Bitwarden.exe",
+                "1Password.exe",
+                "Proton Pass.exe",
+                "ProtonPass.exe",
+                "NordPass.exe",
+                "Dashlane.exe",
+                "LastPass.exe",
+                "Enpass.exe",
+                "RoboForm.exe",
+                "KeeperPasswordManager.exe",
+                "stpass.exe",
+                "kpm.exe",
+                "pwsafe.exe",
+                "Buttercup.exe",
+                "Padloc.exe",
+                "AuthPass.exe",
+                "Passwarden.exe",
+                "SafeInCloud.exe",
+                "mSecure.exe",
+                "Authy Desktop.exe",
+                "Proton Authenticator.exe",
+                "yubioath-desktop.exe",
+            ],
+            Self::Wallets => &[
+                "Ledger Live.exe",
+                "Ledger Wallet.exe",
+                "Trezor Suite.exe",
+                "Exodus.exe",
+                "Atomic Wallet.exe",
+                "electrum*",
+                "Sparrow.exe",
+                "wassabee.exe",
+                "bitcoin-qt.exe",
+                "litecoin-qt.exe",
+                "monero-wallet-gui.exe",
+                "feather.exe",
+                "Guarda.exe",
+                "Coinomi.exe",
+                "Daedalus.exe",
+            ],
+            Self::Remote => &[
+                "mstsc.exe",
+                "msrdc.exe",
+                "vmconnect.exe",
+                "AnyDesk.exe",
+                "TeamViewer.exe",
+                "rustdesk.exe",
+                "UltraViewer_Desktop.exe",
+                "parsecd.exe",
+                "vncviewer.exe",
+                "tvnviewer.exe",
+                "putty.exe",
+                "kitty.exe",
+                "MobaXterm*",
+                "WinSCP.exe",
+                "Termius.exe",
+                "SecureCRT.exe",
+                "Xshell.exe",
+                "mRemoteNG.exe",
+                "RemoteDesktopManager.exe",
+                "RoyalTS.exe",
+            ],
+            Self::Messengers => &[
+                "Telegram.exe",
+                "AyuGram.exe",
+                "WhatsApp.exe",
+                "WhatsApp.Root.exe",
+                "Signal.exe",
+                "Viber.exe",
+                "Discord.exe",
+                "Slack.exe",
+                "ms-teams.exe",
+                "Teams.exe",
+                "Skype.exe",
+                "Zoom.exe",
+                "Element.exe",
+                "Threema.exe",
+                "Wire.exe",
+                "Messenger.exe",
+                "LINE.exe",
+                "WeChat.exe",
+                "Weixin.exe",
+                "KakaoTalk.exe",
+                "Mattermost.exe",
+                "Rocket.Chat.exe",
+                "Zulip.exe",
+                "VK Messenger.exe",
+            ],
+        }
+    }
+}
+
+/// Every program whose copies are never kept: those of the kinds `on`, then those added by hand (`own`).
+pub fn left_out(on: impl Iterator<Item = Kind>, own: &[String]) -> Vec<String> {
+    on.flat_map(|kind| kind.programs().iter().copied().map(String::from))
+        .chain(own.iter().cloned())
+        .collect()
+}
+
+/// Whether a copy from the program at `app` (its file's path) is left out by `ignored` (files' names, any case; one
+/// ending in `*`, which no file's name holds, is any that starts so).
 pub fn ignored(app: &str, ignored: &[String]) -> bool {
     let name = app.rsplit(['\\', '/']).next().unwrap_or(app);
-    !name.is_empty() && ignored.iter().any(|other| other.eq_ignore_ascii_case(name))
+    !name.is_empty()
+        && ignored.iter().any(|other| match other.strip_suffix('*') {
+            Some(start) => name
+                .get(..start.len())
+                .is_some_and(|begins| !start.is_empty() && begins.eq_ignore_ascii_case(start)),
+            None => other.eq_ignore_ascii_case(name),
+        })
 }
 
 /// A copy's words as a reminder's title: their first line with anything on it, without the spaces round it, at
@@ -573,8 +691,31 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_leaves_out_its_programs_and_a_star_any_version() {
+        let on = |kinds: &[Kind], own: &[String]| left_out(kinds.iter().copied(), own);
+        let wallets = on(&[Kind::Wallets], &[]);
+        assert!(ignored(r"D:\electrum-4.5.8.exe", &wallets));
+        assert!(!ignored(r"D:\electr", &wallets));
+        assert!(!ignored("D:/Кошелёк.exe", &wallets));
+        assert!(!ignored(r"C:\Telegram.exe", &wallets));
+        assert!(ignored(r"C:\telegram.exe", &on(&[Kind::Messengers], &[])));
+        // Off, a kind leaves nothing out; a program added by hand stays out either way.
+        assert!(ignored(
+            r"C:\Telegram.exe",
+            &on(&[], &["Telegram.exe".into()])
+        ));
+        // A name in two kinds, or twice in one, is a slip.
+        let all = on(&Kind::ALL, &[]);
+        for (place, name) in all.iter().enumerate() {
+            assert!(name.ends_with(".exe") || name.ends_with('*'), "{name}");
+            assert!(!ignored(name, &all[..place]), "{name}");
+        }
+        assert!(!ignored("*", &["*".into()]));
+    }
+
+    #[test]
     fn private_copies_and_their_programs_are_left_out() {
-        let list = default_ignored_apps();
+        let list = left_out([Kind::Passwords].into_iter(), &[]);
         assert!(ignored(r"C:\Program Files\KeePassXC\keepassxc.exe", &list));
         assert!(!ignored(r"C:\Windows\notepad.exe", &list));
         assert!(!ignored("", &list));

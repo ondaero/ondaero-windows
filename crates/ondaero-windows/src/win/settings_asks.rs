@@ -5,8 +5,8 @@ use windows::Win32::Foundation::{COLORREF, HWND};
 use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING, SW_SHOWNORMAL,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenuEx,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    SW_SHOWNORMAL, TPM_NONOTIFY, TPM_RETURNCMD, TPM_TOPALIGN, TrackPopupMenuEx,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -185,7 +185,7 @@ fn own_colour(owner: Option<HWND>, key: Key) {
 const RECENT: usize = 6;
 
 /// "Add…": the programs that copied lately, then those with a window open now, as a menu under the button (each part
-/// under its heading, as Windows' jump lists have them).
+/// under its heading, as Windows' jump lists have them); then every installed one, and any program by its file.
 fn add_ignored(owner: Option<HWND>) {
     let Some(owner) = owner else {
         return;
@@ -195,7 +195,7 @@ fn add_ignored(owner: Option<HWND>) {
         let copied = app.clips_copied_from();
         Some((
             window.menu_place(Key::AddIgnoredApp, &app.settings)?,
-            app.settings.clipboard_ignored_apps.clone(),
+            app.settings.left_out(),
             copied,
         ))
     })
@@ -218,18 +218,40 @@ fn add_ignored(owner: Option<HWND>) {
     let open: Vec<(String, String)> = super::apps::open_programs()
         .into_iter()
         .filter(|(file, _)| {
-            !ignored.iter().any(|other| other.eq_ignore_ascii_case(file))
+            !crate::clips::ignored(file, &ignored)
                 && !recent
                     .iter()
                     .any(|(have, _)| have.eq_ignore_ascii_case(file))
         })
         .collect();
-    let picked = nested(|| menu(owner, at, &recent, &open));
-    if let Some((file, _)) = picked.and_then(|place| recent.iter().chain(&open).nth(place)) {
+    let file = nested(|| {
+        let mut installed = super::desk::installed_programs();
+        installed.retain(|(file, _)| {
+            !crate::clips::ignored(file, &ignored) && !file.eq_ignore_ascii_case(&own)
+        });
+        match menu(owner, at, &recent, &open, &installed)? {
+            Picked::Listed(place) => recent
+                .iter()
+                .chain(&open)
+                .chain(&installed)
+                .nth(place)
+                .map(|(file, _)| file.clone()),
+            Picked::File => {
+                let path = super::tasks_window::pick_kind_of_file(
+                    owner,
+                    Some((super::ru::tr("Programs").as_ref(), "*.exe")),
+                )?;
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .filter(|name| !name.eq_ignore_ascii_case(&own))
+            }
+        }
+    });
+    if let Some(file) = file {
         with_app(|app| {
             let mut next = app.settings.clone();
             next.clipboard_ignored_apps =
-                crate::clips::ignore_too(&app.settings.clipboard_ignored_apps, file);
+                crate::clips::ignore_too(&app.settings.clipboard_ignored_apps, &file);
             app.adopt(next);
         });
     }
@@ -246,38 +268,68 @@ fn shown(file: &str, name: &str) -> String {
     }
 }
 
+/// What was picked in the Add menu: a program by its place among all it lists, or "Choose a file…".
+enum Picked {
+    Listed(usize),
+    File,
+}
+
+/// The Add menu's "Choose a file…", past any program's place.
+const CHOOSE_FILE: usize = 60_000;
+
 /// The Add menu at `at` on the screen: "Copied from lately" and "Open now", each heading greyed with its programs
-/// under it; the place of the one picked among `recent` then `open`.
+/// under it, the installed ones in a menu of their own, then "Choose a file…"; a program's place is among `recent`,
+/// `open`, then `installed`.
 fn menu(
     owner: HWND,
     at: (i32, i32),
     recent: &[(String, String)],
     open: &[(String, String)],
-) -> Option<usize> {
+    installed: &[(String, String)],
+) -> Option<Picked> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         let mut place = 0usize;
-        for (heading, programs) in [("Copied from lately", recent), ("Open now", open)] {
+        for (heading, programs) in [("Copied from lately", recent), ("Open right now", open)] {
             if programs.is_empty() {
                 continue;
             }
             if place > 0 {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, &HSTRING::from(heading));
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING | MF_GRAYED,
+                0,
+                &HSTRING::from(super::ru::tr(heading).as_ref()),
+            );
             for (file, name) in programs {
                 place += 1;
                 let _ = AppendMenuW(menu, MF_STRING, place, &HSTRING::from(shown(file, name)));
             }
         }
-        if place == 0 {
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING | MF_GRAYED,
-                0,
-                w!("Open the app first, then add it here"),
-            );
+        if place > 0 {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
+        // Destroyed with the menu it hangs from.
+        if !installed.is_empty()
+            && let Ok(all) = CreatePopupMenu()
+        {
+            for (file, name) in installed.iter().take(CHOOSE_FILE - 1 - place) {
+                place += 1;
+                let _ = AppendMenuW(all, MF_STRING, place, &HSTRING::from(shown(file, name)));
+            }
+            let words = HSTRING::from(super::ru::tr("Installed programs").as_ref());
+            if AppendMenuW(menu, MF_POPUP, all.0 as usize, &words).is_err() {
+                let _ = DestroyMenu(all);
+            }
+        }
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CHOOSE_FILE,
+            &HSTRING::from(super::ru::tr("Choose a file\u{2026}").as_ref()),
+        );
         let picked = TrackPopupMenuEx(
             menu,
             (TPM_RETURNCMD | TPM_NONOTIFY | TPM_TOPALIGN).0,
@@ -287,7 +339,11 @@ fn menu(
             None,
         );
         let _ = DestroyMenu(menu);
-        (picked.0 > 0).then(|| picked.0 as usize - 1)
+        match picked.0 as usize {
+            0 => None,
+            CHOOSE_FILE => Some(Picked::File),
+            place => Some(Picked::Listed(place - 1)),
+        }
     }
 }
 
