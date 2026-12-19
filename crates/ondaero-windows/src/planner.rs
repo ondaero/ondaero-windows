@@ -276,7 +276,7 @@ pub enum BoardLook {
     Calendar,
 }
 
-/// A board's filter: none, or one tag, or one kind of date.
+/// One status, date or tag filter, optionally combined with an assignee.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Filter {
     #[default]
@@ -285,6 +285,7 @@ pub enum Filter {
     Overdue,
     NoDate,
     Open,
+    Completed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -786,10 +787,18 @@ impl Board {
 
     /// The tasks of a list or view, open ones first (by due date), done ones last.
     pub fn tasks_in(&self, view: View, today: Day) -> Vec<&Task> {
+        self.tasks_for_filter(view, today, &Filter::Everything)
+    }
+
+    pub fn tasks_for_filter(&self, view: View, today: Day, filter: &Filter) -> Vec<&Task> {
+        // An explicit completed-only filter temporarily overrides the display preference.
+        let show_done = self.prefs.show_done || *filter == Filter::Completed;
         let mut tasks: Vec<&Task> = self
             .tasks
             .iter()
-            .filter(|t| Self::in_view(t, view, today) && (self.prefs.show_done || !t.done))
+            .filter(|t| {
+                Self::in_view(t, view, today) && (show_done || !t.done) && passes(filter, t, today)
+            })
             .collect();
         tasks.sort_by_key(|t| (t.done, !t.pinned, t.due.is_none(), t.due, t.id));
         tasks
@@ -2811,6 +2820,7 @@ pub fn passes(filter: &Filter, task: &Task, today: Day) -> bool {
         Filter::Overdue => !task.done && task.due.is_some_and(|d| d.day < today),
         Filter::NoDate => task.due.is_none(),
         Filter::Open => !task.done,
+        Filter::Completed => task.done,
     }
 }
 
@@ -3777,6 +3787,31 @@ mod tests {
             (out[0]["op"].as_str(), out[0]["id"].as_str()),
             (Some("delete"), Some("t1"))
         );
+    }
+
+    #[test]
+    fn completed_filter_overrides_hidden_cards_without_changing_preferences() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        let view = View::List(board.task(id).unwrap().list);
+        board.task_mut(id).unwrap().done = true;
+        for show in [true, false] {
+            board.prefs.show_done = show;
+            let completed = board.tasks_for_filter(view, today(), &Filter::Completed);
+            assert!(completed.iter().all(|t| t.done));
+            assert!(completed.iter().any(|t| t.id == id));
+            assert!(
+                board
+                    .tasks_for_filter(view, today(), &Filter::Open)
+                    .iter()
+                    .all(|t| !t.done)
+            );
+            assert_eq!(
+                board.tasks_in(view, today()).iter().any(|t| t.id == id),
+                show
+            );
+        }
     }
 
     #[test]

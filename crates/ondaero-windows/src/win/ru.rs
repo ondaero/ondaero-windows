@@ -776,6 +776,7 @@ const LINES: &[(&str, &str)] = &[
     ("Add to", "Добавить в"),
     ("Everything", "Всё"),
     ("Not done", "Не выполненные"),
+    ("Completed only", "Выполненные"),
     ("Overdue", "Просроченные"),
     ("Make it all day", "На весь день"),
     ("Set a time", "Указать время"),

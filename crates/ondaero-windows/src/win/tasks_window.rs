@@ -1948,9 +1948,10 @@ impl TasksWindow {
     }
 
     fn visible_task(&self, t: &planner::Task, today: Day) -> bool {
-        if !planner::passes(&self.filter, t, today) {
-            return false;
-        }
+        planner::passes(&self.filter, t, today) && self.matches_scope(t)
+    }
+
+    fn matches_scope(&self, t: &planner::Task) -> bool {
         if self.scoped() && self.scope.is_some() {
             return self
                 .board
@@ -2683,8 +2684,8 @@ impl TasksWindow {
         let s = p.s;
         let ui = p.ui;
         let today = p.now.day;
-        let mut tasks = self.board.tasks_in(self.view, today);
-        tasks.retain(|t| self.visible_task(t, today));
+        let mut tasks = self.board.tasks_for_filter(self.view, today, &self.filter);
+        tasks.retain(|t| self.matches_scope(t));
         let mut y = top;
         if self.view == View::MyDay {
             // Today's card: the date big, how many are left.
@@ -3138,8 +3139,11 @@ impl TasksWindow {
             .filter(|d| d.active && d.list == id && d.original == list.columns);
         let destination = moving.and_then(|_| self.column_at(self.pointer.0, self.pointer.1));
         let mut grouped = vec![Vec::new(); columns.len()];
-        for task in self.board.tasks_in(View::List(id), today) {
-            if self.visible_task(task, today)
+        for task in self
+            .board
+            .tasks_for_filter(View::List(id), today, &self.filter)
+        {
+            if self.matches_scope(task)
                 && let Some(rows) = grouped.get_mut(task.column)
             {
                 rows.push(task);
@@ -3493,9 +3497,9 @@ impl TasksWindow {
         }
         let tasks: Vec<&planner::Task> = self
             .board
-            .tasks_in(View::Calendar, today)
+            .tasks_for_filter(View::Calendar, today, &self.filter)
             .into_iter()
-            .filter(|t| only.is_none_or(|id| t.list == id) && self.visible_task(t, today))
+            .filter(|t| only.is_none_or(|id| t.list == id) && self.matches_scope(t))
             .filter(|t| {
                 t.due
                     .is_some_and(|d| d.day >= start && d.day < start.add(period))
@@ -4680,6 +4684,18 @@ impl TasksWindow {
         }
     }
 
+    fn filter_options(&self) -> impl Iterator<Item = Filter> {
+        [
+            Filter::Everything,
+            Filter::Open,
+            Filter::Completed,
+            Filter::Overdue,
+            Filter::NoDate,
+        ]
+        .into_iter()
+        .chain(self.board.tags().into_iter().map(Filter::Tag))
+    }
+
     fn pop_items(&self, kind: &PopKind, lang: Lang, twelve: bool) -> Vec<(String, String, bool)> {
         let now = now();
         let today = now.day;
@@ -4870,23 +4886,17 @@ impl TasksWindow {
                     .collect(),
                 None => Vec::new(),
             },
-            PopKind::Filter => {
-                let mut items = vec![
-                    (
-                        tr("Everything"),
-                        String::new(),
-                        self.filter == Filter::Everything,
-                    ),
-                    (tr("Not done"), String::new(), self.filter == Filter::Open),
-                    (tr("Overdue"), String::new(), self.filter == Filter::Overdue),
-                    (tr("No date"), String::new(), self.filter == Filter::NoDate),
-                ];
-                for tag in self.board.tags() {
-                    let on = self.filter == Filter::Tag(tag.clone());
-                    items.push((tag_label(&tag), String::new(), on));
-                }
-                items
-            }
+            PopKind::Filter => self
+                .filter_options()
+                .map(|option| {
+                    let label = if option == Filter::Everything {
+                        tr("Everything")
+                    } else {
+                        filter_name(&option)
+                    };
+                    (label, String::new(), option == self.filter)
+                })
+                .collect(),
         }
     }
 
@@ -7489,19 +7499,8 @@ impl TasksWindow {
                 }
             }
             PopKind::Filter => {
-                self.filter = match index {
-                    0 => Filter::Everything,
-                    1 => Filter::Open,
-                    2 => Filter::Overdue,
-                    3 => Filter::NoDate,
-                    n => self
-                        .board
-                        .tags()
-                        .get(n - 4)
-                        .cloned()
-                        .map(Filter::Tag)
-                        .unwrap_or_default(),
-                };
+                let filter = self.filter_options().nth(index).unwrap_or_default();
+                self.filter = filter;
                 self.scroll = 0.0;
             }
             PopKind::Row(id) => self.quick_action(id, index),
@@ -8866,6 +8865,7 @@ fn filter_name(filter: &Filter) -> String {
     match filter {
         Filter::Everything => tr("Filter"),
         Filter::Open => tr("Not done"),
+        Filter::Completed => tr("Completed only"),
         Filter::Overdue => tr("Overdue"),
         Filter::NoDate => tr("No date"),
         Filter::Tag(tag) => tag_label(tag),
