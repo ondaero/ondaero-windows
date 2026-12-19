@@ -1,0 +1,25 @@
+name: Windows build check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      ONDAERO_TEST_HOME: ${{ github.workspace }}\target\test-home
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build from the lockfile
+        run: ./packaging/windows/Build.ps1
+      - name: Compile and inspect the unsigned installer locally on the runner
+        run: ./packaging/windows/Pack.ps1
+      - name: Run release tests
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc
