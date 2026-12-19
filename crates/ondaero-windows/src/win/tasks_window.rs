@@ -515,6 +515,26 @@ fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
 
 const SYMBOLS: [&str; 8] = ["🚀 ", "📌 ", "🎨 ", "💻 ", "📦 ", "💡 ", "🔥 ", "✅ "];
 
+/// The clients store the chosen icon as a prefix. Split for display only.
+fn list_symbol(name: &str) -> (Option<&str>, &str) {
+    let end = name.find(char::is_whitespace).unwrap_or(name.len());
+    let token = &name[..end];
+    let mut chars = token.chars();
+    // A pasted emoji may include a variation selector, a skin tone or a joined sequence.
+    let base = |c: char| matches!(c, '☀'..='➿' | '🀀'..='🫿' | '⌚' | '⌛' | '⏰' | '⭐' | '⭕');
+    if !chars.next().is_some_and(base) {
+        return (None, name);
+    }
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{fe0f}' | '🏻'..='🏿' => (),
+            '\u{200d}' if chars.next().is_some_and(base) => (),
+            _ => return (None, name),
+        }
+    }
+    (Some(token), name[end..].trim_start())
+}
+
 fn tr(words: &str) -> String {
     super::ru::tr(words).into_owned()
 }
@@ -1322,23 +1342,29 @@ impl TasksWindow {
             let menu = Hit::ListMenu(list.id);
             let lit = p.lit(hit) || p.lit(menu) || p.focus == Some(menu);
             let actions = !mini && !self.list_actions(list.id).is_empty();
-            let r = item(
-                column,
-                if list.kind == Kind::Board {
-                    "isle-board"
-                } else {
-                    list.icon
+            let (symbol, words) = list_symbol(&list.name);
+            let r = column.item();
+            ink.item_with_symbol(
+                r,
+                nav::Item {
+                    icon: if list.kind == Kind::Board {
+                        "isle-board"
+                    } else {
+                        list.icon
+                    },
+                    words: if name == list.name { words } else { name },
+                    depth,
+                    count: if lit && actions {
+                        Some(0)
+                    } else {
+                        count(View::List(list.id))
+                    },
                 },
-                name,
-                hit,
-                self.view == View::List(list.id),
-                depth,
-                if lit && actions {
-                    Some(0) // Keep the same trailing space for the menu as for the count.
-                } else {
-                    count(View::List(list.id))
-                },
+                mini,
+                state(hit, self.view == View::List(list.id)),
+                symbol,
             );
+            p.hit(r, hit);
             if actions {
                 let m = [
                     r[0] + r[2] - 32.0 * s,
@@ -8721,6 +8747,20 @@ pub fn first_place() -> (i32, i32, i32, i32) {
 mod layout_tests {
     use super::*;
 
+    #[test]
+    fn list_icons_do_not_repeat_in_navigation_text() {
+        for prefix in SYMBOLS {
+            let name = format!("{prefix}Список");
+            assert_eq!(list_symbol(&name), (Some(prefix.trim()), "Список"));
+        }
+        for name in ["", "Tasks", "Work 💻", "A team", "📌text", "🔥🔥 Срочно"] {
+            assert_eq!(list_symbol(name), (None, name));
+        }
+        assert_eq!(list_symbol("👩🏽‍💻  Dev"), (Some("👩🏽‍💻"), "Dev"));
+        assert_eq!(list_symbol("❤️ Дом"), (Some("❤️"), "Дом"));
+        assert_eq!(list_symbol("🚀"), (Some("🚀"), ""));
+    }
+
     // Requires Windows Desktop composition. No live hub or profile writes.
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
@@ -8738,6 +8778,15 @@ mod layout_tests {
             })?
         };
         let g = Graphics::new(win::Compositor::new()?)?;
+        for scale in [1., 1.25, 1.5, 2.] {
+            let fonts = nav::Fonts::new(&g, scale)?;
+            for symbol in SYMBOLS {
+                let text = fonts
+                    .list_glyph(&g, symbol.trim(), scale)
+                    .unwrap_or_else(|| panic!("{symbol} exceeds the navigation slot at {scale}"));
+                assert!(text.width > 0. && text.height <= 34. * scale);
+            }
+        }
         let hwnd = unsafe { win::main_window_handle()? };
         let root = g.compositor.CreateContainerVisual()?;
         let mut b = Board::empty();
@@ -8775,6 +8824,28 @@ mod layout_tests {
         w.size = (1440, 900);
         w.go(View::List(personal));
         assert_eq!(w.look(personal), BoardLook::Rows);
+        w.draw(&g, false)?;
+        let plain = w.rect_of(Hit::Nav(View::List(personal)));
+        let nested = w.rect_of(Hit::Nav(View::List(id)));
+        let saved = w.board.lists.clone();
+        for list in &mut w.board.lists {
+            list.name.insert_str(
+                0,
+                if list.id == personal {
+                    "💻 "
+                } else {
+                    "🚀 "
+                },
+            );
+        }
+        w.draw(&g, false)?;
+        assert_eq!(w.rect_of(Hit::Nav(View::List(personal))), plain);
+        assert_eq!(w.rect_of(Hit::Nav(View::List(id))), nested);
+        w.collapsed = true;
+        w.draw(&g, false)?;
+        assert!(w.rect_of(Hit::Nav(View::List(id)))[2] > 0.);
+        w.collapsed = false;
+        w.board.lists = saved;
         w.draw(&g, false)?;
         let switches = [BoardLook::Rows, BoardLook::Columns, BoardLook::Calendar];
         let positions = switches.map(|look| w.rect_of(Hit::Look(look)));
