@@ -195,6 +195,13 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    pub(super) fn list_glyph(&self, graphics: &Graphics, symbol: &str, scale: f64) -> Option<Text> {
+        // Segoe UI Emoji has a wider advance than its em size. At body size
+        // the visible glyph lines up with the 18 DIP navigation icons.
+        let text = Text::new(graphics, symbol, &self.body, 0.).ok()?;
+        (text.width <= (ICON + 4.) * scale).then_some(text)
+    }
+
     pub fn new(graphics: &Graphics, s: f64) -> Result<Self> {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         Ok(Self {
@@ -398,6 +405,17 @@ impl Ink<'_> {
     /// An item: lit when chosen (the accent's mark at its left, its icon in the accent), under the pointer or
     /// pressed; its icon, and unless `mini` its words and count.
     pub fn item(&self, r: [f64; 4], item: Item, mini: bool, state: State) {
+        self.item_with_symbol(r, item, mini, state, None);
+    }
+
+    pub fn item_with_symbol(
+        &self,
+        r: [f64; 4],
+        item: Item,
+        mini: bool,
+        state: State,
+        symbol: Option<&str>,
+    ) {
         let s = self.s;
         let ui = &self.ui;
         self.lit(r, RADIUS * s, state);
@@ -431,10 +449,24 @@ impl Ink<'_> {
         } else {
             ink
         };
-        self.icon(item.icon, gx, r[1] + (r[3] - size) / 2.0, size, glyph);
+        // Use the same slot for both kinds of icon, including the collapsed rail.
+        let painted = symbol
+            .and_then(|value| self.f.list_glyph(self.g, value, s))
+            .is_some_and(|text| {
+                text.draw(
+                    self.c,
+                    gx + (size - text.width) / 2.,
+                    r[1] + (r[3] - text.height) / 2.,
+                    ink,
+                )
+                .is_ok()
+            });
+        if !painted {
+            self.icon(item.icon, gx, r[1] + (r[3] - size) / 2.0, size, glyph);
+        }
         if !mini {
             let count = item.count.filter(|n| *n > 0);
-            let right = if count.is_some() { 36.0 } else { 10.0 } * s;
+            let right = if item.count.is_some() { 36.0 } else { 10.0 } * s;
             let x = r[0] + WORDS * s + indent;
             self.words(item.words, &self.f.body, x, r, ink, r[0] + r[2] - right - x);
             if let Some(n) = count {

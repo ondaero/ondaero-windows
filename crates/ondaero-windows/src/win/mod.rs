@@ -3047,6 +3047,12 @@ impl App {
             }
             // A workspace request's wait is over, whichever half shows.
             // A delete's Undo is over, whichever half shows: it goes to the hub.
+            WM_TIMER if wparam.0 == tasks_window::COLUMN_TIMER => {
+                if self.tasks_window.as_mut().is_some_and(|w| w.column_tick()) {
+                    self.draw_tasks();
+                }
+                return (done, None);
+            }
             WM_TIMER if wparam.0 == tasks_window::UNDO_TIMER => {
                 if let Some(window) = &mut self.tasks_window
                     && window.undo_expired()
@@ -3603,12 +3609,23 @@ impl App {
                 true
             }
             WM_LBUTTONUP => {
+                let (x, y) = point(lparam);
+                window.release(x, y);
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                let (x, y) = point(lparam);
-                window.release(x, y);
                 true
+            }
+            WM_CAPTURECHANGED => window.cancel_drag(),
+            windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
+                if lparam.0 & 0xFFFF == 1 && window.column_cursor() =>
+            {
+                unsafe {
+                    let _ = SetCursor(
+                        LoadCursorW(None, windows::Win32::UI::WindowsAndMessaging::IDC_SIZEWE).ok(),
+                    );
+                }
+                return Some(LRESULT(1));
             }
             WM_RBUTTONDOWN => return done,
             WM_RBUTTONUP => {
@@ -3635,7 +3652,8 @@ impl App {
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-                window.wheel(delta, message == WM_MOUSEHWHEEL)
+                let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+                window.wheel(delta, message == WM_MOUSEHWHEEL, shift)
             }
             windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
                 if lparam.0 & 0xFFFF == 1 && window.wants_text_cursor() =>

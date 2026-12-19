@@ -4,7 +4,7 @@
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
-use ondaero_assistant::answer::{self, Answer, SCHEMA};
+use ondaero_assistant::answer::{self, Answer};
 use ondaero_assistant::provider::EFFORT;
 use serde_json::{Value, json};
 
@@ -86,7 +86,8 @@ impl<R: BufRead, W: Write> Server<R, W> {
         instructions: &str,
         resume: Option<&str>,
     ) -> Result<Self, String> {
-        let schema = serde_json::from_str(&strict(SCHEMA)?).map_err(|e| e.to_string())?;
+        let schema = serde_json::from_str(&strict(&super::tasks::answer_schema())?)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             events: Events::new(reader),
             writer,
@@ -305,7 +306,7 @@ fn step(item: &Value) -> Option<String> {
 }
 
 /// Its answer; without the JSON asked for, the text as said, as the other AIs' (see `answer::from_text`).
-fn parse_answer(text: &str) -> Result<Answer, String> {
+pub(super) fn parse_answer(text: &str) -> Result<Answer, String> {
     let Ok(mut value) = serde_json::from_str::<Value>(text.trim()) else {
         if text.trim().is_empty() {
             return Err("codex answered nothing".into());
@@ -365,7 +366,16 @@ fn salvage(written: &str) -> Option<String> {
     // A field cut off (a key without its value) is dropped back to the comma before it.
     for _ in 0..8 {
         let whole = closed(text);
-        if serde_json::from_str::<Value>(&whole).is_ok() {
+        if let Ok(value) = serde_json::from_str::<Value>(&whole) {
+            // Closing truncated JSON may lose the destination or part of a batch.
+            if value["actions"].as_array().is_some_and(|actions| {
+                actions
+                    .iter()
+                    .any(|a| super::tasks::KINDS.contains(&a["type"].as_str().unwrap_or_default()))
+            }) && serde_json::from_str::<Value>(written).is_err()
+            {
+                return None;
+            }
             return Some(whole);
         }
         text = text[..text.rfind(',')?].trim_end();
@@ -381,6 +391,11 @@ fn strict(schema: &str) -> Result<String, String> {
         let Some(object) = node.as_object_mut() else {
             return;
         };
+        if let Some(variants) = object.get_mut("anyOf").and_then(Value::as_array_mut) {
+            for variant in variants {
+                tighten(variant);
+            }
+        }
         let required: Vec<String> = object
             .get("required")
             .and_then(Value::as_array)
@@ -395,7 +410,11 @@ fn strict(schema: &str) -> Result<String, String> {
                 for (key, property) in properties.iter_mut() {
                     tighten(property);
                     if !required.contains(key) {
-                        if let Some(kind) = property.get("type").cloned() {
+                        if let Some(options) =
+                            property.get_mut("anyOf").and_then(Value::as_array_mut)
+                        {
+                            options.push(json!({"type":"null"}));
+                        } else if let Some(kind) = property.get("type").cloned() {
                             property["type"] = Value::Array(vec![kind, Value::from("null")]);
                         }
                         // A field that may be null may not also be held to a list of values.
@@ -611,6 +630,15 @@ mod tests {
             sent[3]["params"]["outputSchema"]["additionalProperties"],
             false
         );
+        let task = &sent[3]["params"]["outputSchema"]["properties"]["actions"]["items"]["anyOf"][1]
+            ["properties"];
+        assert!(
+            task["type"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("update_task"))
+        );
+        assert!(task.get("list").is_some());
         // What it asked of Isle was refused, under its own id.
         assert_eq!(sent[4]["id"], "ask-9");
         assert!(sent[4]["error"]["message"].is_string());
@@ -679,13 +707,50 @@ mod tests {
 
     #[test]
     fn makes_the_schema_strict() {
-        let strict: Value = serde_json::from_str(&strict(SCHEMA).unwrap()).unwrap();
+        let strict: Value =
+            serde_json::from_str(&strict(&crate::ai::tasks::answer_schema()).unwrap()).unwrap();
         assert_eq!(strict["additionalProperties"], false);
         assert_eq!(
             strict["properties"]["listen"]["type"],
             json!(["boolean", "null"])
         );
-        let item = &strict["properties"]["actions"]["items"];
+        let variants = &strict["properties"]["actions"]["items"]["anyOf"];
+        let task = &variants[1];
+        let fields = &task["properties"];
+        assert_eq!(task["additionalProperties"], false);
+        assert_eq!(
+            task["required"].as_array().unwrap().len(),
+            fields.as_object().unwrap().len()
+        );
+        for kind in crate::ai::tasks::KINDS {
+            assert!(
+                fields["type"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(kind))
+            );
+            assert!(
+                !variants[0]["properties"]["type"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(kind))
+            );
+        }
+        for field in [
+            "list",
+            "column",
+            "space",
+            "note",
+            "due",
+            "time",
+            "assignees",
+            "subtasks",
+            "ids",
+        ] {
+            assert!(fields.get(field).is_some(), "{field}");
+        }
+        assert_eq!(fields["column"]["anyOf"][2]["type"], "null");
+        let item = &variants[0];
         assert_eq!(item["additionalProperties"], false);
         let fields = item["properties"].as_object().unwrap().len();
         assert!(fields > 15 && item["required"].as_array().unwrap().len() == fields);
@@ -695,6 +760,18 @@ mod tests {
         assert_eq!(
             item["properties"]["terms"]["type"],
             json!(["array", "null"])
+        );
+    }
+
+    #[test]
+    fn never_recover_a_partial_task_without_its_destination() {
+        assert!(
+            salvage(r#"{"say":"ok","actions":[{"type":"add_task","title":"Report","list":"#)
+                .is_none()
+        );
+        assert!(
+            salvage(r#"{"say":"ok","actions":[{"type":"move_task","id":"T21","list":"L1"#)
+                .is_none()
         );
     }
 

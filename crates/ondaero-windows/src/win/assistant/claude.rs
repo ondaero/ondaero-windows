@@ -25,7 +25,7 @@ impl Claude {
     /// Starts Claude Code for `request`.
     pub fn start(request: &Request, child: &Arc<Mutex<Option<Child>>>) -> Result<Self, String> {
         let mut command = engine::command(&request.launch, &request.workspace);
-        command.args(shared::arguments(&request.instructions));
+        command.args(crate::ai::claude_arguments(&request.instructions));
         if let Some(sign_in) = &request.sign_in {
             command.arg("--settings").arg(sign_in);
         }

@@ -349,6 +349,8 @@ pub struct Board {
     pub team: Option<TeamCapabilities>,
     /// The tasks and lists as the hub last had them, by id here: what `changes` compares with.
     told_tasks: HashMap<u32, Value>,
+    // The hub left these cards unassigned. They appear in the first column.
+    implicit_column: HashSet<u32>,
     told_lists: HashMap<u32, Value>,
     /// The day `my_day` was last read for.
     today: Option<Day>,
@@ -1020,6 +1022,39 @@ impl Board {
             })
     }
 
+    /// Move by insertion, preserving the identity of every column and task.
+    pub fn move_column(&mut self, list: u32, from: usize, to: usize) -> bool {
+        if from == to || !self.columns_editable(list) || !self.online || !self.board_columns() {
+            return false;
+        }
+        let Some(board) = self.lists.iter_mut().find(|l| l.id == list) else {
+            return false;
+        };
+        if from >= board.columns.len() || to >= board.columns.len() {
+            return false;
+        }
+        let column = board.columns.remove(from);
+        board.columns.insert(to, column);
+        for task in self.tasks.iter_mut().filter(|t| t.list == list) {
+            // The normal wire comparison maps null to the first column. If that
+            // slot changes, explicitly send its original ID for unassigned cards.
+            if task.column == 0
+                && (from == 0 || to == 0)
+                && self.implicit_column.contains(&task.id)
+                && let Some(told) = self.told_tasks.get_mut(&task.id)
+            {
+                told["column_id"] = Value::Null;
+            }
+            task.column = match task.column {
+                i if i == from => to,
+                i if from < i && i <= to => i - 1,
+                i if to <= i && i < from => i + 1,
+                i => i,
+            };
+        }
+        true
+    }
+
     /// A column after the board's last; whether it was added.
     pub fn add_column(&mut self, list: u32, name: &str) -> bool {
         let Some(name) = column_name(name) else {
@@ -1417,6 +1452,7 @@ impl Board {
             email_invites: false,
             team: None,
             told_tasks: HashMap::new(),
+            implicit_column: HashSet::new(),
             told_lists: HashMap::new(),
             today: None,
             layouts: HashMap::new(),
@@ -1665,6 +1701,7 @@ impl Board {
     fn prune_workspace_state(&mut self) {
         let visible: HashSet<_> = self.tasks.iter().map(|t| t.id).collect();
         let remote: HashSet<_> = self.tasks.iter().map(|t| &t.hub).collect();
+        self.implicit_column.retain(|id| visible.contains(id));
         self.comments.retain(|id, _| visible.contains(id));
         self.private_plans.retain(|id, _| remote.contains(id));
         self.private_plan_pending
@@ -1904,6 +1941,11 @@ impl Board {
             return;
         };
         let told = task_wire(task, &text(value, "list_id"), self.column_wire(task), clock);
+        if value["column_id"].is_null() {
+            self.implicit_column.insert(id);
+        } else {
+            self.implicit_column.remove(&id);
+        }
         self.told_tasks.insert(id, told);
     }
 
@@ -1911,6 +1953,7 @@ impl Board {
     pub fn hub_task_gone(&mut self, hub: &str) {
         if let Some(id) = self.task_by_hub(hub) {
             self.tasks.retain(|t| t.id != id);
+            self.implicit_column.remove(&id);
             self.told_tasks.remove(&id);
             self.comments.remove(&id);
         }
@@ -2404,6 +2447,9 @@ impl Board {
             put["done_at_ms"] = json!(task.done_at_ms);
             put["updated_ms"] = json!(now_ms);
             out.push(json!({"t": "task", "op": "put", "task": put}));
+            if wire["column_id"].is_string() {
+                self.implicit_column.remove(&id);
+            }
             self.told_tasks.insert(id, wire);
         }
         self.tasks
@@ -3956,6 +4002,49 @@ mod tests {
     }
 
     #[test]
+    fn reordered_columns_keep_cards_on_both_clients() {
+        let mut message = columns_welcome();
+        let mut extra = message["tasks"][0].clone();
+        extra["id"] = json!("implicit");
+        extra["column_id"] = Value::Null;
+        message["tasks"].as_array_mut().unwrap().push(extra);
+        let mut a = Board::empty();
+        a.hub_welcome(&message, &clock());
+        let mut b = a.clone();
+        let list = list_of(&a, "l2");
+        let report = a.task_by_hub("t1").unwrap();
+        let other = a.task_by_hub("implicit").unwrap();
+        assert!(!a.move_column(list, 0, 0));
+        assert!(!a.move_column(list, 3, 0));
+        assert!(a.changes(1, &clock(), &mut fresh_ids()).is_empty());
+        assert!(a.move_column(list, 0, 2));
+        let out = a.changes(2, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["list"]["columns"][2]["id"], "c1");
+        assert_eq!(out[1]["task"]["id"], "implicit");
+        assert_eq!(out[1]["task"]["column_id"], "c1");
+        b.hub_list(&out[0]["list"]);
+        b.hub_task(&out[1]["task"], &clock());
+        for board in [&mut a, &mut b] {
+            assert_eq!(column_names(board, list), ["Doing", "Done", "To do"]);
+            assert_eq!(board.task(report).unwrap().column, 0);
+            assert_eq!(board.task(other).unwrap().column, 2);
+            assert_eq!(
+                board.tasks.len(),
+                message["tasks"].as_array().unwrap().len()
+            );
+            assert!(board.changes(3, &clock(), &mut fresh_ids()).is_empty());
+        }
+        assert!(b.move_column(list, 2, 0));
+        let out = b.changes(4, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        a.hub_list(&out[0]["list"]);
+        assert_eq!(a.task(report).unwrap().column, 1);
+        assert_eq!(a.task(other).unwrap().column, 0);
+        assert_eq!(column_names(&a, list), ["To do", "Doing", "Done"]);
+    }
+
+    #[test]
     fn a_viewer_changes_no_columns() {
         let mut board = Board::empty();
         let mut welcome = columns_welcome();
@@ -3964,6 +4053,7 @@ mod tests {
         board.hub_welcome(&welcome, &clock());
         let groceries = list_of(&board, "l3");
         assert!(!board.columns_editable(groceries));
+        assert!(!board.move_column(groceries, 0, 1));
         assert!(!board.add_column(groceries, "Later"));
         assert!(!board.rename_column(groceries, 0, "Want"));
         assert!(!board.column_deletable(groceries, 0));

@@ -5,7 +5,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ondaero_assistant::answer::{self, Answer, SCHEMA};
+use ondaero_assistant::answer::{self, Answer};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -74,7 +74,7 @@ pub fn arguments(model: &str, resume: Option<&str>) -> Vec<String> {
         "stream-json",
         "--disable-slash-commands",
         "--json-schema",
-        SCHEMA,
+        &super::tasks::answer_schema(),
     ]
     .map(str::to_owned)
     .into();
@@ -353,7 +353,16 @@ mod tests {
                 .any(|w| w == ["--model", "Orchestrator (Argon)"])
         );
         assert!(picked.windows(2).any(|w| w == ["--conversation", "0a1b"]));
-        serde_json::from_str::<Value>(SCHEMA).unwrap();
+        let schema: Value = serde_json::from_str(
+            &plain[plain.iter().position(|s| s == "--json-schema").unwrap() + 1],
+        )
+        .unwrap();
+        assert!(
+            schema["properties"]["actions"]["items"]["anyOf"][1]["properties"]["type"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::from("move_task"))
+        );
     }
 
     #[test]

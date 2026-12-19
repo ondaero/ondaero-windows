@@ -401,6 +401,21 @@ impl App {
                     Err(why) => failed(why),
                 }
             }
+            "add_task"
+                if [
+                    "list",
+                    "space",
+                    "column",
+                    "assignees",
+                    "subtasks",
+                    "note",
+                    "due",
+                ]
+                .iter()
+                .any(|key| !action[*key].is_null()) =>
+            {
+                failed("the planner is unavailable; no personal task was created")
+            }
             "add_task" => match self.todo_add(&text("text")) {
                 Ok(id) => done(format!("added as [#{id}]")),
                 Err(why) => failed(why),

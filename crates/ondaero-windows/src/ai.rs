@@ -638,7 +638,7 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
          tags, note, important, my_day, subtasks: [titles], space}}: all but title optional; note is the task's \
          notes (several lines are fine). Without a list it goes to the space named (a team: its first board), else \
          to a list shared with the people it is assigned to, so a task for someone (\"give Anna…\", \"for the \
-         team…\") lands where they see it; else the user's own first list. A board's column by its name\n\
+         team…\") lands where they see it; else the user's own first list. A board's column by its name. When the user names a team or board, always give its exact list ID from context. If unclear or unavailable, ask instead of adding to Personal. Use null for unused fields, never empty placeholders\n\
          - update_task {{id, any of title, list, column, due (\"\" clears it), time, assignees (the whole set), \
          assign / unassign (people added or taken off), tags (the whole set), add_tags / remove_tags, note (replaces \
          it), note_append (a line added under it), remind: YYYY-MM-DD HH:MM (\"\" clears it), repeat: never | daily | \
@@ -726,6 +726,29 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
     )
 }
 
+/// Only substitute the planner-aware schema; leave Claude's tool restrictions intact.
+pub fn claude_arguments(instructions: &str) -> Vec<String> {
+    // Only Claude passes both instructions and the schema on the Windows command line.
+    // Keep a short preview of installed apps there. find_apps still searches the full list.
+    let mut job = String::new();
+    for line in instructions.split_inclusive('\n') {
+        if line.starts_with("Installed apps") && line.encode_utf16().count() > 550 {
+            let preview = line.chars().take(480).collect::<String>();
+            job.push_str(preview.rsplit_once(", ").map_or("", |(names, _)| names));
+            job.push_str("... (use find_apps for more).\n");
+        } else {
+            job.push_str(line);
+        }
+    }
+    let mut args = ondaero_assistant::claude::arguments(&job);
+    let index = args
+        .iter()
+        .position(|arg| arg == "--json-schema")
+        .expect("Claude schema argument");
+    args[index + 1] = tasks::answer_schema();
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,7 +789,12 @@ mod tests {
         let job = instructions(true, &apps);
         assert!(job.contains("Installed apps (some; find_apps finds the others): 0 Contoso"));
         let program = format!("C:\\Users\\{}\\.local\\bin\\claude.exe", "a".repeat(200));
-        let length = command_line(&program, &ondaero_assistant::claude::arguments(&job));
+        let args = claude_arguments(&job);
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--json-schema" && w[1].contains("move_task"))
+        );
+        let length = command_line(&program, &args);
         // Windows cuts it at 32,767; a third to spare for what a later version adds.
         assert!(length < 22_000, "{length}");
         // A few apps are all named.
