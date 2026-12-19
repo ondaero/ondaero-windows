@@ -245,6 +245,11 @@ const PATTERNS: &[(&str, &str)] = &[
 ];
 
 const STARTS: &[(&str, &str)] = &[
+    ("Phone \u{2022} ", "Телефон \u{2022} "),
+    ("Tablet \u{2022} ", "Планшет \u{2022} "),
+    ("Windows \u{2022} ", "Windows \u{2022} "),
+    ("Linux \u{2022} ", "Linux \u{2022} "),
+    ("Device \u{2022} ", "Устройство \u{2022} "),
     ("Sending to ", "Отправляю на "),
     ("Receiving from ", "Принимаю от "),
     ("Sent to ", "Отправлено на "),
@@ -537,18 +542,15 @@ const LINES: &[(&str, &str)] = &[
         "У всех участников исчезнут списки, задачи, комментарии и файлы. Отменить нельзя.",
     ),
     (
-        "Type the exact workspace name to delete it",
-        "Введите точное название пространства",
+        "I understand, delete it for everyone",
+        "Понимаю, удалить у всех",
     ),
+    ("Tick the box above first", "Сначала поставьте галочку выше"),
     ("Workspace deleted", "Пространство удалено"),
     ("Workspace renamed", "Пространство переименовано"),
     (
         "Deletion failed. Check the workspace and try again.",
         "Удаление не выполнено. Проверьте пространство и повторите.",
-    ),
-    (
-        "The workspace name does not match",
-        "Название пространства не совпадает",
     ),
     ("Try again later", "Повторите позже"),
     ("Lists", "Списки"),
@@ -1590,6 +1592,21 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Never keep copies from", "Не сохранять копии из"),
     ("Never Keep Copies From", "Не сохранять копии из"),
+    ("online", "в сети"),
+    ("offline", "не в сети"),
+    ("this computer", "этот компьютер"),
+    ("member \u{2022} online", "участник \u{2022} в сети"),
+    ("member \u{2022} offline", "участник \u{2022} не в сети"),
+    (
+        "member \u{2022} this computer",
+        "участник \u{2022} этот компьютер",
+    ),
+    ("Earlier sign-ins", "Прежние входы"),
+    ("Remove earlier sign-ins?", "Удалить прежние входы?"),
+    (
+        "Another device with the same name, if you have one, will have to sign in again",
+        "Если у вас есть второе устройство с таким же именем, на нём придётся войти заново",
+    ),
     ("Copies kept earlier", "Сохранённые раньше копии"),
     (
         "The history still has some from the programs above",

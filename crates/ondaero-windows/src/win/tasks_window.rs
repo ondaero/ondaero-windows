@@ -118,6 +118,10 @@ enum Hit {
     ManageSpace(usize),
     EmptyList(usize),
     PreviewSpace,
+    /// A workspace's menu: deleting it, asked first.
+    DeleteSpace(usize),
+    /// The tick that says everyone losing the workspace is understood.
+    DialogSure,
     Symbol(usize),
     People(usize),
     AddPeople(u32),
@@ -400,6 +404,7 @@ pub struct TasksWindow {
     picker: Option<Picker>,
     dialog: Option<Dialog>,
     dialog_pick: usize,
+    dialog_sure: bool,
     edit: Option<Edit>,
     /// The workspace being created, by its request's id, and since when.
     creating_workspace: Option<(String, Instant)>,
@@ -752,6 +757,7 @@ impl TasksWindow {
             picker: None,
             dialog: None,
             dialog_pick: 0,
+            dialog_sure: false,
             edit: None,
             creating_workspace: None,
             high_surrogate: None,
@@ -981,6 +987,7 @@ impl TasksWindow {
             }
             if self.board.team.is_some_and(|v| v.space_manage) {
                 actions.push(("Manage workspace", Hit::ManageSpace(i)));
+                actions.push(("Delete workspace", Hit::DeleteSpace(i)));
             }
         }
         actions
@@ -5051,7 +5058,8 @@ impl TasksWindow {
                 (
                     tr("Delete workspace"),
                     format!(
-                        "{} {} · {} {}\n{}\n{}\n{}",
+                        "\u{201C}{}\u{201D}\n{} {} · {} {}\n{}",
+                        v["name"].as_str().unwrap_or_default(),
                         tr("Lists"),
                         v["lists"],
                         tr("Tasks"),
@@ -5059,8 +5067,6 @@ impl TasksWindow {
                         tr(
                             "Everyone loses the lists, tasks, comments and files. This cannot be undone."
                         ),
-                        tr("Type the exact workspace name to delete it"),
-                        v["name"].as_str().unwrap_or_default()
                     ),
                     "Delete",
                 )
@@ -5130,7 +5136,7 @@ impl TasksWindow {
             ),
         };
         let height = match dialog {
-            Dialog::DeleteSpace => 390.0,
+            Dialog::DeleteSpace => 290.0,
             Dialog::ManageSpace => 300.0,
             Dialog::EmptyList => 245.0,
             Dialog::CreateView => 330.0,
@@ -5210,15 +5216,46 @@ impl TasksWindow {
                     inner,
                 );
             }
-            Dialog::ManageSpace | Dialog::EmptyList | Dialog::DeleteSpace => {
+            Dialog::DeleteSpace => {
+                let r = [x, y, inner, 36. * s];
+                if p.lit(Hit::DialogSure) {
+                    p.fill(r, RADIUS * s, ui.card_hover);
+                }
+                let b = [x + 8. * s, y + 9. * s, 18. * s, 18. * s];
+                if self.dialog_sure {
+                    p.fill(b, 5. * s, ui.accent);
+                    p.icon(
+                        "isle-check-symbolic",
+                        b[0] + 2. * s,
+                        b[1] + 2. * s,
+                        14. * s,
+                        ui.on_accent,
+                    );
+                } else {
+                    p.stroke_width(b, 5. * s, ui.accent, 1.5 * s);
+                }
+                let left = x + 36. * s;
+                p.text_mid(
+                    &tr("I understand, delete it for everyone"),
+                    &p.f.body,
+                    left,
+                    r,
+                    ui.text,
+                    x + inner - left - 8. * s,
+                );
+                p.hit(r, Hit::DialogSure);
+                p.ring_if(Hit::DialogSure, r, RADIUS * s);
+                if let Some((Edit::Dialog, words)) = self.error {
+                    p.text(words, &p.f.small, x, y + 42. * s, ui.accent_error(), inner);
+                }
+            }
+            Dialog::ManageSpace | Dialog::EmptyList => {
                 let f = [x, y, inner, 36. * s];
                 p.field(f, &self.text, "", self.edit == Some(Edit::Dialog));
                 p.hit(f, Hit::DialogField);
                 y += 40. * s;
-                if dialog != Dialog::DeleteSpace {
-                    p.symbols([x, y, inner, 36. * s]);
-                    y += 38. * s;
-                }
+                p.symbols([x, y, inner, 36. * s]);
+                y += 38. * s;
                 if dialog == Dialog::ManageSpace {
                     p.pill_button(
                         [x, y, inner, 34. * s],
@@ -5258,12 +5295,14 @@ impl TasksWindow {
             Hit::DialogNo,
             false,
         );
-        p.pill_button(
+        let deleting = dialog == Dialog::DeleteSpace;
+        p.pill_button_of(
             [x + inner - bw, foot, bw, 34.0 * s],
             "",
             yes,
             Hit::DialogYes,
-            true,
+            !deleting || self.dialog_sure,
+            deleting && self.dialog_sure,
         );
     }
 
@@ -6301,10 +6340,11 @@ impl TasksWindow {
                         {
                             self.managed_space = v.clone();
                             self.dialog = Some(Dialog::DeleteSpace);
+                            self.dialog_sure = false;
                             self.text.clear();
                             self.error = None;
-                            self.edit = Some(Edit::Dialog);
-                            self.focus = Some(Hit::DialogField);
+                            self.edit = None;
+                            self.focus = Some(Hit::DialogSure);
                         }
                         None
                     }
@@ -6689,7 +6729,16 @@ impl TasksWindow {
                     .as_str()
                     .unwrap_or_default()
                     .to_owned();
-                let name = self.text.trim().to_owned();
+                let deleting = dialog == Dialog::DeleteSpace;
+                // The hub checks the name and the revision: a workspace changed since it was shown is not deleted.
+                let name = if deleting {
+                    self.managed_space["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    self.text.trim().to_owned()
+                };
                 if name.is_empty() {
                     self.error = Some((Edit::Dialog, "Type a name first"));
                     return;
@@ -6708,9 +6757,8 @@ impl TasksWindow {
                     self.error = Some((Edit::Dialog, "Connect to your hub first"));
                     return;
                 }
-                let deleting = dialog == Dialog::DeleteSpace;
-                if deleting && self.managed_space["name"] != self.text {
-                    self.error = Some((Edit::Dialog, "The workspace name does not match"));
+                if deleting && !self.dialog_sure {
+                    self.error = Some((Edit::Dialog, "Tick the box above first"));
                     return;
                 }
                 if self.request_team(if deleting{"space_delete"}else{"space_rename"},serde_json::json!({"space_id":space,"name":name,"revision":self.managed_space["revision"]})){
@@ -7230,6 +7278,15 @@ impl TasksWindow {
                     self.over = Some(Over::Dialog);
                     self.focus = Some(Hit::DialogField);
                 }
+            }
+            // What it holds is asked of the hub first; its answer opens the question.
+            Hit::DeleteSpace(i) => {
+                self.activate(Hit::ManageSpace(i), keyboard);
+                self.activate(Hit::PreviewSpace, keyboard);
+            }
+            Hit::DialogSure => {
+                self.dialog_sure = !self.dialog_sure;
+                self.error = None;
             }
             Hit::PreviewSpace => {
                 if self.dialog == Some(Dialog::ManageSpace)
@@ -8605,6 +8662,19 @@ impl Painter<'_> {
     }
 
     fn pill_button(&self, r: [f64; 4], icon: &'static str, label: &str, hit: Hit, on: bool) {
+        self.pill_button_of(r, icon, label, hit, on, hit == Hit::Delete);
+    }
+
+    /// The same, `grave` (red) for one that deletes.
+    fn pill_button_of(
+        &self,
+        r: [f64; 4],
+        icon: &'static str,
+        label: &str,
+        hit: Hit,
+        on: bool,
+        grave: bool,
+    ) {
         let s = self.s;
         let ui = self.ui;
         self.fill(r, 9.0 * s, if on { ui.nav_on } else { ui.card });
@@ -8612,7 +8682,7 @@ impl Painter<'_> {
             self.fill(r, 9.0 * s, ui.card_hover);
         }
         self.stroke(r, 9.0 * s, ui.stroke);
-        let ink = if hit == Hit::Delete {
+        let ink = if grave {
             ui.accent_error()
         } else if on {
             ui.accent
@@ -8638,7 +8708,7 @@ impl Painter<'_> {
                 x,
                 r[1] + (r[3] - 16.0 * s) / 2.0,
                 16.0 * s,
-                if hit == Hit::Delete { ink } else { ui.accent },
+                if grave { ink } else { ui.accent },
             );
             x += iw + gap;
         }
@@ -9236,10 +9306,12 @@ mod layout_tests {
         w.dialog_yes();
         assert_eq!(w.board.outbox.last().unwrap()["op"], "space_preview");
         w.draw(&g, false)?;
-        for unit in "🚀 Studio".encode_utf16() {
-            w.typed_unit(unit);
-        }
+        assert_eq!(w.focus, Some(Hit::DialogSure));
+        w.key(VK_SPACE.0, false, false);
+        assert!(w.dialog_sure);
+        w.draw(&g, false)?;
         w.dialog_yes();
+        assert_eq!(w.board.outbox.last().unwrap()["name"], "🚀 Studio");
         assert_eq!(w.board.outbox.last().unwrap()["op"], "space_delete");
         assert_eq!(w.board.outbox.last().unwrap()["revision"], "v1");
         w.team_request = None;

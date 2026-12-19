@@ -47,6 +47,12 @@ pub(super) fn press(key: Key) {
                 off_hub(device.id, false);
             }
         }
+        Key::EarlierSignIns => {
+            let devices = panel::hub_note().devices;
+            for place in panel::earlier_sign_ins(&devices) {
+                off_hub(devices[place].id.clone(), false);
+            }
+        }
         Key::ApiToken(place) => {
             if let Some(key) = panel::hub_note()
                 .keys

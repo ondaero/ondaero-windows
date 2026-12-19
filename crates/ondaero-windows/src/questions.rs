@@ -45,6 +45,11 @@ pub fn question(key: Key) -> Option<Question> {
             "It stops syncing at once; to come back it needs a new code",
             "Remove",
         ),
+        Key::EarlierSignIns => (
+            "Remove earlier sign-ins?",
+            "Another device with the same name, if you have one, will have to sign in again",
+            "Remove",
+        ),
         Key::LeaveHub => (
             "Sign out of this hub?",
             "Your tasks stay on the hub. This computer stops syncing and keeps only its own",

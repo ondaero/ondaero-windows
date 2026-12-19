@@ -225,6 +225,8 @@ pub enum Key {
     InviteCode,
     InviteQr,
     HubDevice(usize),
+    /// The records earlier sign-ins left (`earlier_sign_ins`), removed together once asked.
+    EarlierSignIns,
     /// An account's API key (its place in the list); what a new one may do, and how long it works.
     ApiToken(usize),
     ApiAccess,
@@ -951,6 +953,31 @@ pub struct HubDevice {
     pub role: String,
     pub online: bool,
     pub me: bool,
+    /// When the hub last heard from it (ms), 0 where it doesn't say.
+    pub seen: i64,
+}
+
+/// The records left by earlier sign-ins of a device (their places in `devices`): each sign-in is a new device to the
+/// hub, so one offline with the name, kind and role of another that is online or was seen later is most likely the
+/// same one, signed in again.
+pub fn earlier_sign_ins(devices: &[HubDevice]) -> Vec<usize> {
+    let same = |a: &HubDevice, b: &HubDevice| {
+        !a.name.is_empty() && a.name == b.name && a.kind == b.kind && a.role == b.role
+    };
+    devices
+        .iter()
+        .enumerate()
+        .filter(|(i, old)| {
+            !old.online
+                && !old.me
+                && devices.iter().enumerate().any(|(j, new)| {
+                    *i != j
+                        && same(old, new)
+                        && (new.online || new.me || (new.seen, j) > (old.seen, *i))
+                })
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// A device asking to join (`join_request`), for an owner to answer: its name and system, the number it shows, and
@@ -1282,6 +1309,7 @@ fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
                 role: "owner".into(),
                 online: true,
                 me: true,
+                seen: 9,
             },
             HubDevice {
                 id: "d2".into(),
@@ -1290,6 +1318,7 @@ fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
                 role: "owner".into(),
                 online: false,
                 me: false,
+                seen: 5,
             },
         ],
         ..HubNote::default()
@@ -1904,10 +1933,12 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
             rows: person_rows(note),
         });
     }
-    let rows: Vec<Row> = note
+    let earlier = earlier_sign_ins(&note.devices);
+    let mut rows: Vec<Row> = note
         .devices
         .iter()
         .enumerate()
+        .filter(|(place, _)| !earlier.contains(place))
         .map(|(place, device)| Row {
             key: Key::HubDevice(place),
             title: kept(&device.name),
@@ -1934,6 +1965,24 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
             },
         })
         .collect();
+    if !earlier.is_empty() {
+        let mut names: Vec<&str> = earlier
+            .iter()
+            .map(|place| note.devices[*place].name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        rows.push(Row {
+            key: Key::EarlierSignIns,
+            title: "Earlier sign-ins",
+            subtitle: kept(&names.join(", ")),
+            control: if owner {
+                Control::Button("Remove\u{2026}")
+            } else {
+                Control::Note
+            },
+        });
+    }
     if !rows.is_empty() {
         groups.push(Group {
             title: "Devices",
@@ -3106,6 +3155,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::InviteCode
         | Key::InviteQr
         | Key::HubDevice(_)
+        | Key::EarlierSignIns
         | Key::ApiToken(_)
         | Key::LeaveHub
         | Key::SignOut
@@ -3601,6 +3651,53 @@ mod tests {
         let picked = choose(&settings, Key::VoiceModel, names, 1);
         assert_eq!(picked.voice_codex_model, "gpt-6-astra");
         assert_eq!(picked.voice_claude_model, settings.voice_claude_model);
+    }
+
+    #[test]
+    fn a_phone_signed_in_again_is_one_device_and_its_old_record_goes_by_itself() {
+        let phone = |id: &str, name: &str, online, seen| HubDevice {
+            id: id.into(),
+            name: name.into(),
+            kind: "phone".into(),
+            role: "owner".into(),
+            online,
+            me: false,
+            seen,
+        };
+        let old = phone("a", "Pixel", false, 10);
+        assert!(earlier_sign_ins(std::slice::from_ref(&old)).is_empty());
+        assert_eq!(
+            earlier_sign_ins(&[old.clone(), phone("b", "Pixel", true, 0)]),
+            [0]
+        );
+        // Both offline, the one seen last is the phone; seen alike, only one is left out.
+        assert_eq!(
+            earlier_sign_ins(&[phone("b", "Pixel", false, 20), old.clone()]),
+            [1]
+        );
+        assert_eq!(earlier_sign_ins(&[old.clone(), old.clone()]), [0]);
+        // Two online are two devices, and so are other names and kinds.
+        let on = phone("b", "Pixel", true, 1);
+        assert!(earlier_sign_ins(&[on.clone(), on.clone()]).is_empty());
+        let tablet = HubDevice {
+            kind: "tablet".into(),
+            ..on.clone()
+        };
+        assert!(earlier_sign_ins(&[old.clone(), tablet, phone("c", "Galaxy", true, 1)]).is_empty());
+        let note = HubNote {
+            hub: Some("Ondaero".into()),
+            role: "owner".into(),
+            online: true,
+            devices: vec![old, on],
+            ..HubNote::default()
+        };
+        let rows = devices_groups(&note)
+            .into_iter()
+            .find(|group| group.title == "Devices")
+            .unwrap()
+            .rows;
+        let keys: Vec<Key> = rows.iter().map(|row| row.key).collect();
+        assert_eq!(keys, [Key::HubDevice(1), Key::EarlierSignIns]);
     }
 
     #[test]

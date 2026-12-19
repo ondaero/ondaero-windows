@@ -62,6 +62,8 @@ pub struct Service {
     pub peers: BTreeMap<String, (String, String, bool)>,
     /// Each device's role at the hub ("owner" or "member"), by id.
     pub roles: BTreeMap<String, String>,
+    /// When the hub last heard from each (ms).
+    pub seen: BTreeMap<String, i64>,
     /// Commands already run, by id, the newest last: one delivered twice runs once.
     done: std::collections::VecDeque<String>,
     /// Files sent and received, the last kept in transfers.json.
@@ -552,6 +554,7 @@ impl App {
                     .unwrap_or_else(|| "owner".into()),
                 online: *online,
                 me: *id == self.sync.me,
+                seen: self.sync.seen.get(id).copied().unwrap_or_default(),
             })
             .collect();
         let online = self.sync.online();
@@ -654,6 +657,7 @@ impl App {
                     .map_or(0, |server| server - now_ms());
                 self.sync.names.clear();
                 self.sync.roles.clear();
+                self.sync.seen.clear();
                 self.sync.peers.clear();
                 for device in message["devices"].as_array().into_iter().flatten() {
                     self.sync_device(device);
@@ -726,6 +730,7 @@ impl App {
                 let id = text("id");
                 self.sync.names.remove(&id);
                 self.sync.roles.remove(&id);
+                self.sync.seen.remove(&id);
                 self.sync.peers.remove(&id);
                 if self.sync.media.remove(&id).is_some() {
                     self.playing_changed();
@@ -820,6 +825,8 @@ impl App {
             self.sync.names.insert(id.to_owned(), name.to_owned());
             let role = device["role"].as_str().unwrap_or("owner");
             self.sync.roles.insert(id.to_owned(), role.to_owned());
+            let seen = device["last_seen_ms"].as_i64().unwrap_or_default();
+            self.sync.seen.insert(id.to_owned(), seen);
             if device["legacy"].as_bool() != Some(true) {
                 let kind = device["kind"].as_str().unwrap_or_default().to_owned();
                 let online = device["online"].as_bool().unwrap_or(false);

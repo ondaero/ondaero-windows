@@ -430,7 +430,18 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         ) => symbolic("isle-link"),
         Key::Entry(_) | Key::ApproveWho | Key::InviteSpace => symbolic("isle-text"),
         Key::Say(_) => symbolic("isle-info-symbolic"),
-        Key::HubDevice(_) => symbolic("isle-laptop-symbolic"),
+        Key::HubDevice(place) => symbolic(
+            match crate::panel::hub_note()
+                .devices
+                .get(place)
+                .map(|device| device.kind.as_str())
+            {
+                Some("phone" | "android") => "isle-smartphone-symbolic",
+                Some("tablet") => "isle-tablet-symbolic",
+                _ => "isle-laptop-symbolic",
+            },
+        ),
+        Key::EarlierSignIns => symbolic("isle-reset"),
         Key::ApiToken(_) => symbolic("isle-link"),
         Key::ApiAccess => symbolic("isle-text"),
         Key::ApiDays => symbolic("isle-timer-symbolic"),
