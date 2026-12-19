@@ -22,6 +22,9 @@ pub(super) fn press(key: Key) {
         Key::ClearClipboard => {
             with_app(App::clips_clear);
         }
+        Key::ClearLeftOut => {
+            with_app(App::clips_clear_left_out);
+        }
         Key::ClearChat => {
             with_app(|app| {
                 app.assistant_clear();
@@ -352,12 +355,14 @@ impl App {
     pub(super) fn settings_notes(&mut self) -> bool {
         let update = self.updates.note();
         let chat = !self.assistant.chat.items.is_empty();
+        let left_out_kept = self.clips_left_out_kept();
         let now = (super::island::now_ms() / 1000).max(0) as u64;
         let offset = super::shelf::history::clock_offset() / 1000;
         let (agents_found, agents_refused) = self.agents.noted();
         panel::note(|notes| {
             notes.update = update;
             notes.chat = chat;
+            notes.left_out_kept = left_out_kept;
             notes.now = now;
             notes.offset = offset;
             notes.agents_found = agents_found;

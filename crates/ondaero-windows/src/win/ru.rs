@@ -1590,6 +1590,19 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Never keep copies from", "Не сохранять копии из"),
     ("Never Keep Copies From", "Не сохранять копии из"),
+    ("Copies kept earlier", "Сохранённые раньше копии"),
+    (
+        "The history still has some from the programs above",
+        "В истории остались копии из программ выше",
+    ),
+    (
+        "Clear copies from these programs?",
+        "Удалить копии из этих программ?",
+    ),
+    (
+        "They go from the history for good; pinned items stay",
+        "Они удалятся из истории насовсем; закреплённое останется",
+    ),
     ("Password managers", "Менеджеры паролей"),
     (
         "KeePass, Bitwarden, 1Password, Proton Pass and others",

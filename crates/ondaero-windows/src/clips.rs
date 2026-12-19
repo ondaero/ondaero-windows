@@ -150,6 +150,11 @@ pub fn ignored(app: &str, ignored: &[String]) -> bool {
         })
 }
 
+/// Whether `item` was kept before its program was left out, and may go: pinned, it was kept on purpose and stays.
+pub fn kept_before(item: &ClipItem, left_out: &[String]) -> bool {
+    !item.pinned && ignored(&item.app_id, left_out)
+}
+
 /// A copy's words as a reminder's title: their first line with anything on it, without the spaces round it, at
 /// most 120 characters (clips.js's "Add to Reminders"); nothing for words that are all blank.
 pub fn reminder_title(words: &str) -> Option<String> {
@@ -688,6 +693,26 @@ mod tests {
         assert_eq!(thumb_size(272, 56, 2.0), Some((136.0, 28.0)));
         assert_eq!(thumb_size(32, 32, 3.0), Some((16.0, 16.0)));
         assert_eq!(thumb_size(0, 10, 1.0), None);
+    }
+
+    #[test]
+    fn copies_kept_before_go_but_pinned_ones_and_other_programs_stay() {
+        let mut history = ClipboardHistory::default();
+        let mut add = |text: &str, app: &str| {
+            let clip = ondaero_core::clipboard::Clip::from_text(text).unwrap();
+            history.add(clip, app, 1).id
+        };
+        add("one", r"C:\Apps\Telegram.exe");
+        let pinned = add("two", r"C:\Apps\telegram.exe");
+        let other = add("three", r"C:\Windows\notepad.exe");
+        let unknown = add("four", "");
+        history.set_pinned(pinned, true).unwrap();
+        let out = left_out([Kind::Messengers].into_iter(), &[]);
+        history.retain(|item| !kept_before(item, &out));
+        let mut left: Vec<u64> = history.items().iter().map(|item| item.id).collect();
+        left.sort_unstable();
+        assert_eq!(left, [pinned, other, unknown]);
+        assert!(!history.items().iter().any(|item| kept_before(item, &out)));
     }
 
     #[test]

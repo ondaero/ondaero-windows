@@ -20,6 +20,11 @@ pub fn question(key: Key) -> Option<Question> {
             "Everything you copied goes; pinned items stay",
             "Clear history",
         ),
+        Key::ClearLeftOut => (
+            "Clear copies from these programs?",
+            "They go from the history for good; pinned items stay",
+            "Clear",
+        ),
         Key::ClearAppUsage => (
             "Clear app usage?",
             "Every app\u{2019}s time recorded so far goes; this can\u{2019}t be undone",
@@ -82,6 +87,7 @@ mod tests {
     fn only_what_cannot_be_undone_is_asked_and_its_button_names_it() {
         for key in [
             Key::ClearClipboard,
+            Key::ClearLeftOut,
             Key::ClearAppUsage,
             Key::ClearChat,
             Key::ResetSettings,

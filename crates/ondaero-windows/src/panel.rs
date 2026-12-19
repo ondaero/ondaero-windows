@@ -202,6 +202,8 @@ pub enum Key {
     /// copies are never kept, by its place there; and one of the programs open now onto it.
     ClearClipboard,
     IgnoredApp(usize),
+    /// A button: what the history holds from them since before they were on it, cleared (once asked whether to).
+    ClearLeftOut,
     /// A whole kind of program whose copies are never kept.
     IgnoredKind(crate::clips::Kind),
     /// The Devices page (`devices_groups`): Welcome again (no hub), the hub as it stands, a new code and its QR
@@ -267,6 +269,8 @@ pub struct Notes {
     pub offset: i64,
     pub report_copied: bool,
     pub chat: bool,
+    /// The clipboard's history still holds copies from programs left out since.
+    pub left_out_kept: bool,
     pub agents_found: [bool; 2],
     pub agents_refused: [Option<String>; 2],
 }
@@ -840,6 +844,14 @@ fn clipboard(settings: &Settings) -> Vec<Group> {
         subtitle: "An open or installed one, or its file",
         control: Control::Button("Add\u{2026}"),
     });
+    if notes().left_out_kept {
+        never.push(Row {
+            key: Key::ClearLeftOut,
+            title: "Copies kept earlier",
+            subtitle: "The history still has some from the programs above",
+            control: Control::Button("Clear\u{2026}"),
+        });
+    }
     vec![
         Group {
             title: "Clipboard",
@@ -3079,6 +3091,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         | Key::ResetPageOrder
         | Key::ResetSettings
         | Key::ClearClipboard
+        | Key::ClearLeftOut
         | Key::IgnoredApp(_)
         | Key::AddIgnoredApp
         | Key::ClearChat
@@ -3759,9 +3772,20 @@ mod tests {
         note(|notes| {
             notes.update.updating = crate::updating::Updating::Out("9.9.9".into());
             notes.chat = true;
+            notes.left_out_kept = true;
             notes.report_copied = false;
         });
         let settings = Settings::default();
+        // Copies from a program left out since have a button to clear them, only while there are any.
+        let clears = || {
+            groups(Section::Pages, &settings)
+                .iter()
+                .flat_map(|group| &group.rows)
+                .any(|row| row.key == Key::ClearLeftOut)
+        };
+        assert!(clears());
+        note(|notes| notes.left_out_kept = false);
+        assert!(!clears());
         let row = |section, key| {
             groups(section, &settings)
                 .into_iter()

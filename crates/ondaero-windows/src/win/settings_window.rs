@@ -377,7 +377,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             crate::clips::Kind::Remote => "isle-laptop-symbolic",
             crate::clips::Kind::Messengers => "isle-chat",
         }),
-        Key::ClearClipboard | Key::ClearChat => symbolic("isle-trash"),
+        Key::ClearClipboard | Key::ClearLeftOut | Key::ClearChat => symbolic("isle-trash"),
         Key::AddIgnoredApp => symbolic("isle-plus-symbolic"),
         Key::AboutAi(_) => symbolic("isle-info-symbolic"),
         Key::Update => symbolic("isle-update-symbolic"),

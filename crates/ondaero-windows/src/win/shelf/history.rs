@@ -463,6 +463,28 @@ impl App {
         self.clips_ask(ClipAsk::ClearAll);
     }
 
+    /// Whether the history holds copies from programs left out since they were kept (pinned ones aside).
+    pub(in crate::win) fn clips_left_out_kept(&self) -> bool {
+        let out = self.settings.left_out();
+        let items = self.shelf.history.items.items();
+        items
+            .iter()
+            .any(|item| crate::clips::kept_before(item, &out))
+    }
+
+    /// Settings' "Copies kept earlier": those copies cleared.
+    pub(in crate::win) fn clips_clear_left_out(&mut self) {
+        let out = self.settings.left_out();
+        let history = &mut self.shelf.history;
+        let gone = history
+            .items
+            .retain(|item| !crate::clips::kept_before(item, &out));
+        history.forget(&gone);
+        history.save();
+        self.clips_sync();
+        self.draw_settings();
+    }
+
     /// An arrow key in the search: the card before or after the one chosen (`moveSelection`).
     pub(in crate::win) fn clips_choose(&mut self, step: i32) {
         if self.island.shelf.clips.choose(step) {
