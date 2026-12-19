@@ -156,6 +156,9 @@ enum Hit {
     Check(u32),
     Row(u32),
     RowMenu(u32),
+    CardDay(u32),
+    CardDue(u32),
+    CardAssign(u32),
     /// A list's ⋯ in the menu, under the pointer: its menu.
     ListMenu(u32),
     /// A row's own delete, beside its ⋯ under the pointer.
@@ -2669,7 +2672,7 @@ impl TasksWindow {
         let strip = self.strip.get();
         self.strip_top.set(top);
         let column_width = strip.pitch - 16. * s;
-        let card_h = 76. * s;
+        let card_h = 104. * s;
 
         let mut most: f64 = 0.;
         // A single display column keeps the list usable without writing to the hub.
@@ -2886,6 +2889,58 @@ impl TasksWindow {
                     p.text_center(tag, &p.f.tiny, t, ui.secondary);
                     bx += tw + 4.0 * s;
                 }
+                let writable = self.board.task_writable(task.id);
+                let mut x = r[0] + 8. * s;
+                for (action, icon, active, available) in [
+                    (
+                        Hit::CardDay(task.id),
+                        "isle-sun-symbolic",
+                        task.my_day,
+                        self.board.may_plan_my_day(task.id),
+                    ),
+                    (
+                        Hit::CardDue(task.id),
+                        "isle-calendar",
+                        task.due.is_some(),
+                        writable,
+                    ),
+                    (
+                        Hit::CardAssign(task.id),
+                        "isle-people",
+                        !task.assignees.is_empty(),
+                        writable && !self.board.assignable(task.list).is_empty(),
+                    ),
+                ] {
+                    if !available {
+                        continue;
+                    }
+                    let b = [x, r[1] + 68. * s, 32. * s, 30. * s];
+                    if active || p.lit(action) {
+                        p.fill(b, 7. * s, ui.nav_on);
+                    }
+                    p.icon(
+                        icon,
+                        x + 8. * s,
+                        b[1] + 7. * s,
+                        16. * s,
+                        if active || p.lit(action) {
+                            ui.accent
+                        } else {
+                            ui.secondary
+                        },
+                    );
+                    p.hit(b, action);
+                    p.ring_if(action, b, 7. * s);
+                    x += 36. * s;
+                }
+                let more = Hit::RowMenu(task.id);
+                let b = [r[0] + r[2] - 40. * s, r[1] + 68. * s, 32. * s, 30. * s];
+                if p.lit(more) {
+                    p.fill(b, 7. * s, ui.nav_on);
+                }
+                p.text_center("\u{22EF}", &p.f.body, b, ui.secondary);
+                p.hit(b, more);
+                p.ring_if(more, b, 7. * s);
                 y += card_h + 8.0 * s;
             }
             let add = [cx + 12.0 * s, y, column_width - 24.0 * s, 36.0 * s];
@@ -7362,6 +7417,20 @@ impl TasksWindow {
                 }
                 self.open_task(id, Some(hit));
             }
+            Hit::CardDay(id) => self.change_my_day(id, None),
+            Hit::CardDue(id) | Hit::CardAssign(id) => {
+                if !self.board.task_writable(id) {
+                    return;
+                }
+                let under = self.rect_of(hit);
+                let kind = if hit == Hit::CardDue(id) {
+                    PopKind::Due
+                } else {
+                    PopKind::Assign
+                };
+                self.open_task(id, Some(Hit::Row(id)));
+                self.open_pop(kind, under, Some(Hit::Row(id)));
+            }
             Hit::RowMenu(id) => {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::Row(id), under, Some(Hit::Row(id)));
@@ -8767,6 +8836,31 @@ mod layout_tests {
         assert_eq!(w.rect_of(Hit::Column(1)), second_col);
         assert!(w.wheel(120, false, false));
         w.draw(&g, false)?;
+        let was_planned = w.board.task(first).unwrap().my_day;
+        for action in [Hit::CardDay(first), Hit::CardDue(first)] {
+            let b = w.rect_of(action);
+            assert!(b[2] > 0.);
+            let x = (b[0] + 12.) as i32;
+            let y = (b[1] + 12.) as i32;
+            w.press(x, y);
+            w.release(x, y);
+            if action == Hit::CardDay(first) {
+                assert_ne!(w.board.task(first).unwrap().my_day, was_planned);
+                assert!(w.board.task(first).unwrap().due.is_none());
+            } else {
+                assert!(matches!(
+                    w.pop.as_ref().map(|p| &p.kind),
+                    Some(PopKind::Due)
+                ));
+                w.pick(1);
+                assert_eq!(
+                    w.board.task(first).unwrap().due.unwrap().day,
+                    now().day.add(1)
+                );
+                w.close_side(false);
+            }
+            w.draw(&g, false)?;
+        }
         let row = w.rect_of(Hit::Row(first));
         assert!(row[2] > 0.);
         let (rx, ry) = (
