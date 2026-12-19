@@ -1,0 +1,367 @@
+repository,current_path,candidate_path,vs_Isle_1.8.6,vs_original_c231ab6,vs_windows_import_db11361,same_Rust_content_in_Isle_LF
+ondaero-windows,.cargo/config.toml,.cargo/config.toml,different,different,identical,
+ondaero-windows,.editorconfig,.editorconfig,identical,identical,CRLF only,
+ondaero-windows,.gitignore,.gitignore,different,different,identical,
+ondaero-windows,Cargo.lock,Cargo.lock,different,different,different,
+ondaero-windows,Cargo.toml,Cargo.toml,different,different,different,
+ondaero-windows,LICENSE,LICENSE,identical,identical,CRLF only,
+ondaero-windows,README.md,README.md,different,different,different,
+ondaero-windows,crates/ondaero-windows/Cargo.toml,crates/isle-windows/Cargo.toml,different,different,different,
+ondaero-windows,crates/ondaero-windows/build.rs,crates/isle-windows/build.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/agents.rs,crates/isle-windows/src/agents.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/ai.rs,crates/isle-windows/src/ai.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/ai/agy.rs,crates/isle-windows/src/ai/agy.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/ai/codex.rs,crates/isle-windows/src/ai/codex.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/ai/context.rs,crates/isle-windows/src/ai/context.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/ai/events.rs,crates/isle-windows/src/ai/events.rs,identical,identical,CRLF only,crates/isle-windows/src/ai/events.rs
+ondaero-windows,crates/ondaero-windows/src/ai/files.rs,crates/isle-windows/src/ai/files.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/ai/lookup.rs,crates/isle-windows/src/ai/lookup.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/ai/models.rs,crates/isle-windows/src/ai/models.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/ai/share.rs,crates/isle-windows/src/ai/share.rs,identical,identical,CRLF only,crates/isle-windows/src/ai/share.rs
+ondaero-windows,crates/ondaero-windows/src/ai/tasks.rs,crates/isle-windows/src/ai/tasks.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/ai/think.rs,crates/isle-windows/src/ai/think.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/apps.rs,crates/isle-windows/src/apps.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/aura.rs,crates/isle-windows/src/aura.rs,identical,identical,CRLF only,crates/isle-windows/src/aura.rs
+ondaero-windows,crates/ondaero-windows/src/battery.rs,crates/isle-windows/src/battery.rs,identical,identical,CRLF only,crates/isle-windows/src/battery.rs
+ondaero-windows,crates/ondaero-windows/src/bot.rs,crates/isle-windows/src/bot.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/calendar.rs,crates/isle-windows/src/calendar.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/call.rs,crates/isle-windows/src/call.rs,identical,identical,CRLF only,crates/isle-windows/src/call.rs
+ondaero-windows,crates/ondaero-windows/src/cava.rs,crates/isle-windows/src/cava.rs,identical,identical,CRLF only,crates/isle-windows/src/cava.rs
+ondaero-windows,crates/ondaero-windows/src/clips.rs,crates/isle-windows/src/clips.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/clock.rs,crates/isle-windows/src/clock.rs,identical,identical,CRLF only,crates/isle-windows/src/clock.rs
+ondaero-windows,crates/ondaero-windows/src/cloud.rs,crates/isle-windows/src/cloud.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/desk.rs,crates/isle-windows/src/desk.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/devices.rs,crates/isle-windows/src/devices.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/drop_light.rs,crates/isle-windows/src/drop_light.rs,identical,identical,CRLF only,crates/isle-windows/src/drop_light.rs
+ondaero-windows,crates/ondaero-windows/src/edit.rs,crates/isle-windows/src/edit.rs,identical,identical,CRLF only,crates/isle-windows/src/edit.rs
+ondaero-windows,crates/ondaero-windows/src/fetch.rs,crates/isle-windows/src/fetch.rs,identical,identical,CRLF only,crates/isle-windows/src/fetch.rs
+ondaero-windows,crates/ondaero-windows/src/focus.rs,crates/isle-windows/src/focus.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/header.rs,crates/isle-windows/src/header.rs,identical,identical,CRLF only,crates/isle-windows/src/header.rs
+ondaero-windows,crates/ondaero-windows/src/home.rs,crates/isle-windows/src/home.rs,identical,identical,CRLF only,crates/isle-windows/src/home.rs
+ondaero-windows,crates/ondaero-windows/src/layout.rs,crates/isle-windows/src/layout.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/line.rs,crates/isle-windows/src/line.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/local_tasks.rs,crates/isle-windows/src/local_tasks.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/look.rs,crates/isle-windows/src/look.rs,identical,identical,CRLF only,crates/isle-windows/src/look.rs
+ondaero-windows,crates/ondaero-windows/src/lyrics.rs,crates/isle-windows/src/lyrics.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/main.rs,crates/isle-windows/src/main.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/media.rs,crates/isle-windows/src/media.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/motion.rs,crates/isle-windows/src/motion.rs,identical,identical,CRLF only,crates/isle-windows/src/motion.rs
+ondaero-windows,crates/ondaero-windows/src/notifications.rs,crates/isle-windows/src/notifications.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/onboarding.rs,crates/isle-windows/src/onboarding.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/osd.rs,crates/isle-windows/src/osd.rs,identical,identical,CRLF only,crates/isle-windows/src/osd.rs
+ondaero-windows,crates/ondaero-windows/src/package.rs,crates/isle-windows/src/package.rs,different,different,identical,
+ondaero-windows,crates/ondaero-windows/src/panel.rs,crates/isle-windows/src/panel.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/people_files.rs,crates/isle-windows/src/people_files.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/planner.rs,crates/isle-windows/src/planner.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/privacy.rs,crates/isle-windows/src/privacy.rs,identical,identical,CRLF only,crates/isle-windows/src/privacy.rs
+ondaero-windows,crates/ondaero-windows/src/push.rs,crates/isle-windows/src/push.rs,identical,identical,CRLF only,crates/isle-windows/src/push.rs
+ondaero-windows,crates/ondaero-windows/src/questions.rs,crates/isle-windows/src/questions.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/reminders.rs,crates/isle-windows/src/reminders.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/report.rs,crates/isle-windows/src/report.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/settings.rs,crates/isle-windows/src/settings.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/shape.rs,crates/isle-windows/src/shape.rs,identical,identical,CRLF only,crates/isle-windows/src/shape.rs
+ondaero-windows,crates/ondaero-windows/src/share/files.rs,crates/isle-windows/src/share/files.rs,identical,identical,CRLF only,crates/isle-windows/src/share/files.rs
+ondaero-windows,crates/ondaero-windows/src/share/http.rs,crates/isle-windows/src/share/http.rs,identical,identical,CRLF only,crates/isle-windows/src/share/http.rs
+ondaero-windows,crates/ondaero-windows/src/share/mod.rs,crates/isle-windows/src/share/mod.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/share/server.rs,crates/isle-windows/src/share/server.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/share/session.rs,crates/isle-windows/src/share/session.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/shelf.rs,crates/isle-windows/src/shelf.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/spring.rs,crates/isle-windows/src/spring.rs,identical,identical,CRLF only,crates/isle-windows/src/spring.rs
+ondaero-windows,crates/ondaero-windows/src/swipe.rs,crates/isle-windows/src/swipe.rs,identical,identical,CRLF only,crates/isle-windows/src/swipe.rs
+ondaero-windows,crates/ondaero-windows/src/sync.rs,crates/isle-windows/src/sync.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/text_glow.rs,crates/isle-windows/src/text_glow.rs,identical,identical,CRLF only,crates/isle-windows/src/text_glow.rs
+ondaero-windows,crates/ondaero-windows/src/timer.rs,crates/isle-windows/src/timer.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/toast.rs,crates/isle-windows/src/toast.rs,identical,identical,CRLF only,crates/isle-windows/src/toast.rs
+ondaero-windows,crates/ondaero-windows/src/transfers.rs,crates/isle-windows/src/transfers.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/typing.rs,crates/isle-windows/src/typing.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/updating.rs,crates/isle-windows/src/updating.rs,different,identical,identical,
+ondaero-windows,crates/ondaero-windows/src/usage.rs,crates/isle-windows/src/usage.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/voice.rs,crates/isle-windows/src/voice.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/welcome.rs,crates/isle-windows/src/welcome.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/account.rs,crates/isle-windows/src/win/account.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/agents/hook.rs,crates/isle-windows/src/win/agents/hook.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/agents/mod.rs,crates/isle-windows/src/win/agents/mod.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/agents/pipe.rs,crates/isle-windows/src/win/agents/pipe.rs,identical,identical,CRLF only,crates/isle-windows/src/win/agents/pipe.rs
+ondaero-windows,crates/ondaero-windows/src/win/agents/service.rs,crates/isle-windows/src/win/agents/service.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/alert.rs,crates/isle-windows/src/win/alert.rs,identical,identical,CRLF only,crates/isle-windows/src/win/alert.rs
+ondaero-windows,crates/ondaero-windows/src/win/apps.rs,crates/isle-windows/src/win/apps.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/act.rs,crates/isle-windows/src/win/assistant/act.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/agent.rs,crates/isle-windows/src/win/assistant/agent.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/agy.rs,crates/isle-windows/src/win/assistant/agy.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/claude.rs,crates/isle-windows/src/win/assistant/claude.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/codex.rs,crates/isle-windows/src/win/assistant/codex.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/context.rs,crates/isle-windows/src/win/assistant/context.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/engine.rs,crates/isle-windows/src/win/assistant/engine.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/mod.rs,crates/isle-windows/src/win/assistant/mod.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/assistant/models.rs,crates/isle-windows/src/win/assistant/models.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/audio.rs,crates/isle-windows/src/win/audio.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/aura.rs,crates/isle-windows/src/win/aura.rs,identical,identical,CRLF only,crates/isle-windows/src/win/aura.rs
+ondaero-windows,crates/ondaero-windows/src/win/battery.rs,crates/isle-windows/src/win/battery.rs,identical,identical,CRLF only,crates/isle-windows/src/win/battery.rs
+ondaero-windows,crates/ondaero-windows/src/win/behaviour.rs,crates/isle-windows/src/win/behaviour.rs,identical,identical,CRLF only,crates/isle-windows/src/win/behaviour.rs
+ondaero-windows,crates/ondaero-windows/src/win/bot.rs,crates/isle-windows/src/win/bot.rs,identical,identical,CRLF only,crates/isle-windows/src/win/bot.rs
+ondaero-windows,crates/ondaero-windows/src/win/calendar.rs,crates/isle-windows/src/win/calendar.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/call.rs,crates/isle-windows/src/win/call.rs,different,identical,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/capslock.rs,crates/isle-windows/src/win/capslock.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/chimes.rs,crates/isle-windows/src/win/chimes.rs,identical,identical,CRLF only,crates/isle-windows/src/win/chimes.rs
+ondaero-windows,crates/ondaero-windows/src/win/connectivity.rs,crates/isle-windows/src/win/connectivity.rs,identical,identical,CRLF only,crates/isle-windows/src/win/connectivity.rs
+ondaero-windows,crates/ondaero-windows/src/win/copies.rs,crates/isle-windows/src/win/copies.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/decision.rs,crates/isle-windows/src/win/decision.rs,identical,identical,CRLF only,crates/isle-windows/src/win/decision.rs
+ondaero-windows,crates/ondaero-windows/src/win/desk/apps.rs,crates/isle-windows/src/win/desk/apps.rs,different,identical,identical,
+ondaero-windows,crates/ondaero-windows/src/win/desk/command.rs,crates/isle-windows/src/win/desk/command.rs,identical,identical,CRLF only,crates/isle-windows/src/win/desk/command.rs
+ondaero-windows,crates/ondaero-windows/src/win/desk/look.rs,crates/isle-windows/src/win/desk/look.rs,different,identical,identical,
+ondaero-windows,crates/ondaero-windows/src/win/desk/mod.rs,crates/isle-windows/src/win/desk/mod.rs,different,identical,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/desk/probe.rs,crates/isle-windows/src/win/desk/probe.rs,identical,identical,CRLF only,crates/isle-windows/src/win/desk/probe.rs
+ondaero-windows,crates/ondaero-windows/src/win/desk/reg.rs,crates/isle-windows/src/win/desk/reg.rs,identical,identical,CRLF only,crates/isle-windows/src/win/desk/reg.rs
+ondaero-windows,crates/ondaero-windows/src/win/desk/switches.rs,crates/isle-windows/src/win/desk/switches.rs,different,identical,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/desk/window.rs,crates/isle-windows/src/win/desk/window.rs,different,identical,identical,
+ondaero-windows,crates/ondaero-windows/src/win/desk/wmi.rs,crates/isle-windows/src/win/desk/wmi.rs,identical,identical,CRLF only,crates/isle-windows/src/win/desk/wmi.rs
+ondaero-windows,crates/ondaero-windows/src/win/devices.rs,crates/isle-windows/src/win/devices.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/dongles.rs,crates/isle-windows/src/win/dongles.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/field.rs,crates/isle-windows/src/win/field.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/files_view.rs,crates/isle-windows/src/win/files_view.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/focus.rs,crates/isle-windows/src/win/focus.rs,identical,identical,CRLF only,crates/isle-windows/src/win/focus.rs
+ondaero-windows,crates/ondaero-windows/src/win/fullscreen.rs,crates/isle-windows/src/win/fullscreen.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/gcal.rs,crates/isle-windows/src/win/gcal.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/glass.rs,crates/isle-windows/src/win/glass.rs,identical,identical,CRLF only,crates/isle-windows/src/win/glass.rs
+ondaero-windows,crates/ondaero-windows/src/win/graphics.rs,crates/isle-windows/src/win/graphics.rs,identical,identical,CRLF only,crates/isle-windows/src/win/graphics.rs
+ondaero-windows,crates/ondaero-windows/src/win/http.rs,crates/isle-windows/src/win/http.rs,identical,identical,CRLF only,crates/isle-windows/src/win/http.rs
+ondaero-windows,crates/ondaero-windows/src/win/hub_chat.rs,crates/isle-windows/src/win/hub_chat.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/icons.rs,crates/isle-windows/src/win/icons.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/identity.rs,crates/isle-windows/src/win/identity.rs,identical,identical,CRLF only,crates/isle-windows/src/win/identity.rs
+ondaero-windows,crates/ondaero-windows/src/win/island.rs,crates/isle-windows/src/win/island.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/joining.rs,crates/isle-windows/src/win/joining.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/lyrics.rs,crates/isle-windows/src/win/lyrics.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/media.rs,crates/isle-windows/src/win/media.rs,identical,identical,CRLF only,crates/isle-windows/src/win/media.rs
+ondaero-windows,crates/ondaero-windows/src/win/mixer.rs,crates/isle-windows/src/win/mixer.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/mod.rs,crates/isle-windows/src/win/mod.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/nav.rs,crates/isle-windows/src/win/nav.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/notifications.rs,crates/isle-windows/src/win/notifications.rs,different,identical,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/onboarding.rs,crates/isle-windows/src/win/onboarding.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/osd.rs,crates/isle-windows/src/win/osd.rs,identical,identical,CRLF only,crates/isle-windows/src/win/osd.rs
+ondaero-windows,crates/ondaero-windows/src/win/pages/apps.rs,crates/isle-windows/src/win/pages/apps.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/pages/calendar.rs,crates/isle-windows/src/win/pages/calendar.rs,different,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/pages/call.rs,crates/isle-windows/src/win/pages/call.rs,identical,identical,CRLF only,crates/isle-windows/src/win/pages/call.rs
+ondaero-windows,crates/ondaero-windows/src/win/pages/devices.rs,crates/isle-windows/src/win/pages/devices.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/home.rs,crates/isle-windows/src/win/pages/home.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/mixer.rs,crates/isle-windows/src/win/pages/mixer.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/mod.rs,crates/isle-windows/src/win/pages/mod.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/music.rs,crates/isle-windows/src/win/pages/music.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/notifications.rs,crates/isle-windows/src/win/pages/notifications.rs,identical,identical,CRLF only,crates/isle-windows/src/win/pages/notifications.rs
+ondaero-windows,crates/ondaero-windows/src/win/pages/reminders.rs,crates/isle-windows/src/win/pages/reminders.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/reply.rs,crates/isle-windows/src/win/pages/reply.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/shelf.rs,crates/isle-windows/src/win/pages/shelf.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/pages/shelf/clips.rs,crates/isle-windows/src/win/pages/shelf/clips.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/pages/shelf/glow.rs,crates/isle-windows/src/win/pages/shelf/glow.rs,identical,identical,CRLF only,crates/isle-windows/src/win/pages/shelf/glow.rs
+ondaero-windows,crates/ondaero-windows/src/win/pages/shelf/phone.rs,crates/isle-windows/src/win/pages/shelf/phone.rs,identical,identical,CRLF only,crates/isle-windows/src/win/pages/shelf/phone.rs
+ondaero-windows,crates/ondaero-windows/src/win/pages/timer.rs,crates/isle-windows/src/win/pages/timer.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/pages/usage.rs,crates/isle-windows/src/win/pages/usage.rs,identical,identical,CRLF only,crates/isle-windows/src/win/pages/usage.rs
+ondaero-windows,crates/ondaero-windows/src/win/paint.rs,crates/isle-windows/src/win/paint.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/paths.rs,crates/isle-windows/src/win/paths.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/phonecall.rs,crates/isle-windows/src/win/phonecall.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/privacy.rs,crates/isle-windows/src/win/privacy.rs,different,identical,identical,
+ondaero-windows,crates/ondaero-windows/src/win/reminders.rs,crates/isle-windows/src/win/reminders.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/remote.rs,crates/isle-windows/src/win/remote.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/report.rs,crates/isle-windows/src/win/report.rs,identical,identical,CRLF only,crates/isle-windows/src/win/report.rs
+ondaero-windows,crates/ondaero-windows/src/win/ru.rs,crates/isle-windows/src/win/ru.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/secret.rs,crates/isle-windows/src/win/secret.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/selection.rs,crates/isle-windows/src/win/selection.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/settings_asks.rs,crates/isle-windows/src/win/settings_asks.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/settings_window.rs,crates/isle-windows/src/win/settings_window.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/shelf.rs,crates/isle-windows/src/win/shelf.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/shelf/clipboard.rs,crates/isle-windows/src/win/shelf/clipboard.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/shelf/history.rs,crates/isle-windows/src/win/shelf/history.rs,crate text only,crate text only,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/shelf/os.rs,crates/isle-windows/src/win/shelf/os.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/shelf/phone.rs,crates/isle-windows/src/win/shelf/phone.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/shelf/previews.rs,crates/isle-windows/src/win/shelf/previews.rs,identical,identical,CRLF only,crates/isle-windows/src/win/shelf/previews.rs
+ondaero-windows,crates/ondaero-windows/src/win/shortcuts.rs,crates/isle-windows/src/win/shortcuts.rs,identical,identical,CRLF only,crates/isle-windows/src/win/shortcuts.rs
+ondaero-windows,crates/ondaero-windows/src/win/space.rs,crates/isle-windows/src/win/space.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/sync.rs,crates/isle-windows/src/win/sync.rs,no path,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/tasks_hub.rs,crates/isle-windows/src/win/tasks_hub.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/tasks_window.rs,crates/isle-windows/src/win/tasks_window.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/text.rs,crates/isle-windows/src/win/text.rs,different,identical,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/theme.rs,crates/isle-windows/src/win/theme.rs,identical,identical,CRLF only,crates/isle-windows/src/win/theme.rs
+ondaero-windows,crates/ondaero-windows/src/win/toasts.rs,crates/isle-windows/src/win/toasts.rs,identical,identical,CRLF only,crates/isle-windows/src/win/toasts.rs
+ondaero-windows,crates/ondaero-windows/src/win/tray.rs,crates/isle-windows/src/win/tray.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/updates.rs,crates/isle-windows/src/win/updates.rs,different,different,CRLF only,
+ondaero-windows,crates/ondaero-windows/src/win/usage.rs,crates/isle-windows/src/win/usage.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/voice.rs,crates/isle-windows/src/win/voice.rs,different,different,different,
+ondaero-windows,crates/ondaero-windows/src/win/wave.rs,crates/isle-windows/src/win/wave.rs,identical,identical,CRLF only,crates/isle-windows/src/win/wave.rs
+ondaero-windows,crates/ondaero-windows/src/win/welcome_window.rs,crates/isle-windows/src/win/welcome_window.rs,no path,no path,no path,
+ondaero-windows,crates/ondaero-windows/src/win/zone.rs,crates/isle-windows/src/win/zone.rs,no path,no path,no path,
+ondaero-windows,docs/tasks-map.md,docs/tasks-map.md,no path,no path,no path,
+ondaero-windows,install-local.ps1,install-local.ps1,no path,different,identical,
+ondaero-windows,packaging/windows/icons.py,packaging/windows/icons.py,different,different,different,
+ondaero-windows,packaging/windows/identity/AppxManifest.xml,packaging/windows/identity/AppxManifest.xml,different,different,identical,
+ondaero-windows,packaging/windows/identity/Assets/Square150x150Logo.png,packaging/windows/identity/Assets/Square150x150Logo.png,different,different,different,
+ondaero-windows,packaging/windows/identity/Assets/Square44x44Logo.png,packaging/windows/identity/Assets/Square44x44Logo.png,different,different,different,
+ondaero-windows,packaging/windows/identity/Assets/StoreLogo.png,packaging/windows/identity/Assets/StoreLogo.png,different,different,different,
+ondaero-windows,packaging/windows/notices/NOTICE-bloub.txt,gnome-extension/NOTICE-bloub.txt,different,different,no path,
+ondaero-windows,packaging/windows/notices/NOTICE-hairline-icons.txt,gnome-extension/NOTICE-hairline-icons.txt,identical,identical,no path,
+ondaero-windows,packaging/windows/notices/NOTICE-lucide.txt,gnome-extension/NOTICE-lucide.txt,different,different,no path,
+ondaero-windows,packaging/windows/notices/NOTICE-open-bot-avatar.txt,gnome-extension/NOTICE-open-bot-avatar.txt,different,different,no path,
+ondaero-windows,packaging/windows/ondaero-small.svg,packaging/windows/ondaero-small.svg,no path,no path,no path,
+ondaero-windows,packaging/windows/ondaero.ico,packaging/windows/isle.ico,different,different,different,
+ondaero-windows,packaging/windows/ondaero.iss,packaging/windows/isle.iss,different,different,different,
+ondaero-windows,packaging/windows/ondaero.svg,packaging/windows/isle.svg,different,different,different,
+ondaero-windows,packaging/windows/tray-dark.ico,packaging/windows/tray-dark.ico,no path,no path,no path,
+ondaero-windows,packaging/windows/tray-dark.svg,packaging/windows/tray-dark.svg,no path,no path,no path,
+ondaero-windows,packaging/windows/tray-light.ico,packaging/windows/tray-light.ico,no path,no path,no path,
+ondaero-windows,packaging/windows/tray-light.svg,packaging/windows/tray-light.svg,no path,no path,no path,
+ondaero-windows,packaging/windows/wizard/large-202.png,packaging/windows/wizard/large-202.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/large-269.png,packaging/windows/wizard/large-269.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/large-336.png,packaging/windows/wizard/large-336.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/large-403.png,packaging/windows/wizard/large-403.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/large-430.png,packaging/windows/wizard/large-430.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/large-498.png,packaging/windows/wizard/large-498.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/large-534.png,packaging/windows/wizard/large-534.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/small-116.png,packaging/windows/wizard/small-116.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/small-124.png,packaging/windows/wizard/small-124.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/small-143.png,packaging/windows/wizard/small-143.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/small-159.png,packaging/windows/wizard/small-159.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/small-58.png,packaging/windows/wizard/small-58.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/small-77.png,packaging/windows/wizard/small-77.png,different,different,different,
+ondaero-windows,packaging/windows/wizard/small-97.png,packaging/windows/wizard/small-97.png,different,different,different,
+ondaero-core,.editorconfig,.editorconfig,identical,identical,n/a,
+ondaero-core,.gitignore,.gitignore,different,different,n/a,
+ondaero-core,Cargo.lock,Cargo.lock,different,different,n/a,
+ondaero-core,Cargo.toml,Cargo.toml,different,different,n/a,
+ondaero-core,LICENSE,LICENSE,identical,identical,n/a,
+ondaero-core,README.md,README.md,different,different,n/a,
+ondaero-core,crates/ondaero-assistant/Cargo.toml,crates/isle-assistant/Cargo.toml,different,different,n/a,
+ondaero-core,crates/ondaero-assistant/src/answer.rs,crates/isle-assistant/src/answer.rs,identical,identical,n/a,crates/isle-assistant/src/answer.rs
+ondaero-core,crates/ondaero-assistant/src/claude.rs,crates/isle-assistant/src/claude.rs,identical,identical,n/a,crates/isle-assistant/src/claude.rs
+ondaero-core,crates/ondaero-assistant/src/lib.rs,crates/isle-assistant/src/lib.rs,identical,identical,n/a,crates/isle-assistant/src/lib.rs
+ondaero-core,crates/ondaero-assistant/src/models.rs,crates/isle-assistant/src/models.rs,identical,identical,n/a,crates/isle-assistant/src/models.rs
+ondaero-core,crates/ondaero-assistant/src/provider.rs,crates/isle-assistant/src/provider.rs,identical,identical,n/a,crates/isle-assistant/src/provider.rs
+ondaero-core,crates/ondaero-assistant/src/request.rs,crates/isle-assistant/src/request.rs,identical,identical,n/a,crates/isle-assistant/src/request.rs
+ondaero-core,crates/ondaero-core/Cargo.toml,crates/isle-core/Cargo.toml,different,different,n/a,
+ondaero-core,crates/ondaero-core/assets/botMascots.js,gnome-extension/src/botMascots.js,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-agy.svg,gnome-extension/icons/isle-agy.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-airplane-symbolic.svg,gnome-extension/icons/isle-airplane-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-apps-fill.svg,gnome-extension/icons/isle-apps-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-apps.svg,gnome-extension/icons/isle-apps.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-backward-symbolic.svg,gnome-extension/icons/isle-backward-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-battery-low-symbolic.svg,gnome-extension/icons/isle-battery-low-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-battery-symbolic.svg,gnome-extension/icons/isle-battery-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-bell-fill.svg,gnome-extension/icons/isle-bell-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-bell.svg,gnome-extension/icons/isle-bell.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-bluetooth-off-symbolic.svg,gnome-extension/icons/isle-bluetooth-off-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-bluetooth-symbolic.svg,gnome-extension/icons/isle-bluetooth-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-bolt.svg,gnome-extension/icons/isle-bolt.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-calendar-fill.svg,gnome-extension/icons/isle-calendar-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-calendar.svg,gnome-extension/icons/isle-calendar.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-capslock-symbolic.svg,gnome-extension/icons/isle-capslock-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-capture.svg,gnome-extension/icons/isle-capture.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-check-symbolic.svg,gnome-extension/icons/isle-check-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-chevron-down-symbolic.svg,gnome-extension/icons/isle-chevron-down-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-chevron-left-symbolic.svg,gnome-extension/icons/isle-chevron-left-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-chevron-right-symbolic.svg,gnome-extension/icons/isle-chevron-right-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-chevron-up-symbolic.svg,gnome-extension/icons/isle-chevron-up-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-claude.svg,gnome-extension/icons/isle-claude.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-clipboard.svg,gnome-extension/icons/isle-clipboard.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-clock-symbolic.svg,gnome-extension/icons/isle-clock-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-close-symbolic.svg,gnome-extension/icons/isle-close-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-display-symbolic.svg,gnome-extension/icons/isle-display-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-edit-symbolic.svg,gnome-extension/icons/isle-edit-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-file.svg,gnome-extension/icons/isle-file.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-forward-symbolic.svg,gnome-extension/icons/isle-forward-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-gamepad-symbolic.svg,gnome-extension/icons/isle-gamepad-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-gauge-fill.svg,gnome-extension/icons/isle-gauge-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-gauge.svg,gnome-extension/icons/isle-gauge.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-globe.svg,gnome-extension/icons/isle-globe.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-grok.svg,gnome-extension/icons/isle-grok.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-headphones-fill.svg,gnome-extension/icons/isle-headphones-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-headphones-symbolic.svg,gnome-extension/icons/isle-headphones-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-headphones.svg,gnome-extension/icons/isle-headphones.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-home-fill.svg,gnome-extension/icons/isle-home-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-home.svg,gnome-extension/icons/isle-home.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-image.svg,gnome-extension/icons/isle-image.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-info-symbolic.svg,gnome-extension/icons/isle-info-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-keyboard-symbolic.svg,gnome-extension/icons/isle-keyboard-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-laptop-symbolic.svg,gnome-extension/icons/isle-laptop-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-link.svg,gnome-extension/icons/isle-link.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-lock-symbolic.svg,gnome-extension/icons/isle-lock-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-lyrics-fill.svg,gnome-extension/icons/isle-lyrics-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-lyrics.svg,gnome-extension/icons/isle-lyrics.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-mic-off-symbolic.svg,gnome-extension/icons/isle-mic-off-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-mic-symbolic.svg,gnome-extension/icons/isle-mic-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-minus-symbolic.svg,gnome-extension/icons/isle-minus-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-moon.svg,gnome-extension/icons/isle-moon.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-mouse-symbolic.svg,gnome-extension/icons/isle-mouse-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-music-fill.svg,gnome-extension/icons/isle-music-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-music.svg,gnome-extension/icons/isle-music.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-open-symbolic.svg,gnome-extension/icons/isle-open-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-openai.svg,gnome-extension/icons/isle-openai.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-opencode.svg,gnome-extension/icons/isle-opencode.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-output-fill.svg,gnome-extension/icons/isle-output-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-output.svg,gnome-extension/icons/isle-output.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-pause-symbolic.svg,gnome-extension/icons/isle-pause-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-phone-fill.svg,gnome-extension/icons/isle-phone-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-phone-symbolic.svg,gnome-extension/icons/isle-phone-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-phone.svg,gnome-extension/icons/isle-phone.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-pin-fill.svg,gnome-extension/icons/isle-pin-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-pin.svg,gnome-extension/icons/isle-pin.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-play-symbolic.svg,gnome-extension/icons/isle-play-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-plus-symbolic.svg,gnome-extension/icons/isle-plus-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-qwen.svg,gnome-extension/icons/isle-qwen.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-record-symbolic.svg,gnome-extension/icons/isle-record-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-reset.svg,gnome-extension/icons/isle-reset.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-save-symbolic.svg,gnome-extension/icons/isle-save-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-search.svg,gnome-extension/icons/isle-search.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-send-symbolic.svg,gnome-extension/icons/isle-send-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-settings.svg,gnome-extension/icons/isle-settings.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-shelf-fill.svg,gnome-extension/icons/isle-shelf-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-shelf.svg,gnome-extension/icons/isle-shelf.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-smartphone-symbolic.svg,gnome-extension/icons/isle-smartphone-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-sparkle-symbolic.svg,gnome-extension/icons/isle-sparkle-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-0-symbolic.svg,gnome-extension/icons/isle-speaker-0-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-1-symbolic.svg,gnome-extension/icons/isle-speaker-1-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-2-symbolic.svg,gnome-extension/icons/isle-speaker-2-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-3-symbolic.svg,gnome-extension/icons/isle-speaker-3-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-device-symbolic.svg,gnome-extension/icons/isle-speaker-device-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-off-symbolic.svg,gnome-extension/icons/isle-speaker-off-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-wave-1-symbolic.svg,gnome-extension/icons/isle-speaker-wave-1-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-wave-2-symbolic.svg,gnome-extension/icons/isle-speaker-wave-2-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-speaker-wave-3-symbolic.svg,gnome-extension/icons/isle-speaker-wave-3-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-stop-symbolic.svg,gnome-extension/icons/isle-stop-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-sun-min-symbolic.svg,gnome-extension/icons/isle-sun-min-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-sun-symbolic.svg,gnome-extension/icons/isle-sun-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-sunset-symbolic.svg,gnome-extension/icons/isle-sunset-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-tablet-symbolic.svg,gnome-extension/icons/isle-tablet-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-tasks-fill.svg,gnome-extension/icons/isle-tasks-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-tasks.svg,gnome-extension/icons/isle-tasks.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-terminal-symbolic.svg,gnome-extension/icons/isle-terminal-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-text.svg,gnome-extension/icons/isle-text.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-timer-fill.svg,gnome-extension/icons/isle-timer-fill.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-timer-symbolic.svg,gnome-extension/icons/isle-timer-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-timer.svg,gnome-extension/icons/isle-timer.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-touchpad-off-symbolic.svg,gnome-extension/icons/isle-touchpad-off-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-touchpad-symbolic.svg,gnome-extension/icons/isle-touchpad-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-trash.svg,gnome-extension/icons/isle-trash.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-update-symbolic.svg,gnome-extension/icons/isle-update-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-video-off-symbolic.svg,gnome-extension/icons/isle-video-off-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-video-symbolic.svg,gnome-extension/icons/isle-video-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-warning-symbolic.svg,gnome-extension/icons/isle-warning-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-wifi-off-symbolic.svg,gnome-extension/icons/isle-wifi-off-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/icons/isle-wifi-symbolic.svg,gnome-extension/icons/isle-wifi-symbolic.svg,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/assets/palette.js,gnome-extension/src/palette.js,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/build.rs,crates/isle-core/build.rs,no path,no path,n/a,
+ondaero-core,crates/ondaero-core/src/agents/hooks.rs,crates/isle-core/src/agents/hooks.rs,identical,identical,n/a,crates/isle-core/src/agents/hooks.rs
+ondaero-core,crates/ondaero-core/src/agents/mod.rs,crates/isle-core/src/agents/mod.rs,different,identical,n/a,
+ondaero-core,crates/ondaero-core/src/agents/payload.rs,crates/isle-core/src/agents/payload.rs,different,different,n/a,
+ondaero-core,crates/ondaero-core/src/app_usage.rs,crates/isle-core/src/app_usage.rs,identical,identical,n/a,crates/isle-core/src/app_usage.rs
+ondaero-core,crates/ondaero-core/src/assets.rs,crates/isle-core/src/assets.rs,no path,no path,n/a,
+ondaero-core,crates/ondaero-core/src/battery.rs,crates/isle-core/src/battery.rs,identical,identical,n/a,crates/isle-core/src/battery.rs
+ondaero-core,crates/ondaero-core/src/calendar.rs,crates/isle-core/src/calendar.rs,different,identical,n/a,
+ondaero-core,crates/ondaero-core/src/clipboard.rs,crates/isle-core/src/clipboard.rs,identical,identical,n/a,crates/isle-core/src/clipboard.rs
+ondaero-core,crates/ondaero-core/src/lib.rs,crates/isle-core/src/lib.rs,different,different,n/a,
+ondaero-core,crates/ondaero-core/src/lrc.rs,crates/isle-core/src/lrc.rs,identical,identical,n/a,crates/isle-core/src/lrc.rs
+ondaero-core,crates/ondaero-core/src/pomodoro.rs,crates/isle-core/src/pomodoro.rs,identical,identical,n/a,crates/isle-core/src/pomodoro.rs
+ondaero-core,crates/ondaero-core/src/release.rs,crates/isle-core/src/release.rs,different,different,n/a,
+ondaero-core,crates/ondaero-core/src/reminders.rs,crates/isle-core/src/reminders.rs,identical,identical,n/a,crates/isle-core/src/reminders.rs
+ondaero-core,crates/ondaero-core/src/share_page.html,crates/isle-core/src/share_page.html,identical,identical,n/a,
+ondaero-core,crates/ondaero-core/src/shelf.rs,crates/isle-core/src/shelf.rs,identical,identical,n/a,crates/isle-core/src/shelf.rs
+ondaero-core,crates/ondaero-core/src/speech.rs,crates/isle-core/src/speech.rs,identical,identical,n/a,crates/isle-core/src/speech.rs
+ondaero-core,crates/ondaero-core/src/todo.rs,crates/isle-core/src/todo.rs,different,identical,n/a,
+ondaero-core,crates/ondaero-core/src/track.rs,crates/isle-core/src/track.rs,identical,identical,n/a,crates/isle-core/src/track.rs
+ondaero-core,crates/ondaero-core/src/voice.rs,crates/isle-core/src/voice.rs,identical,identical,n/a,crates/isle-core/src/voice.rs
