@@ -510,6 +510,11 @@ pub(super) fn with_hub<T>(
 
 // The island
 
+/// Words onto the clipboard of this person's own device `to`.
+pub(super) fn send_text(to: &str, text: &str) {
+    send(&json!({"t": "command", "to": to, "name": "clip", "args": {"text": text}}));
+}
+
 impl App {
     /// What came from the server.
     pub(super) fn sync_message(&mut self) {

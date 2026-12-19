@@ -16,6 +16,8 @@ pub(super) enum Page {
     #[default]
     List,
     People,
+    /// Who gets the copied text (`State::text`).
+    Text,
     Blocked,
     /// Asked again before a file that can run a program is taken.
     Risk(u64),
@@ -29,6 +31,8 @@ pub(super) enum Press {
     Show(Page),
     To(u64),
     Take(u64),
+    /// Words received, on the clipboard again.
+    Copy(u64),
     Decline(u64),
     Cancel(u64),
     /// The yes of `Page::Risk` and `Page::Block`.
@@ -39,8 +43,15 @@ pub(super) enum Press {
 #[derive(Default)]
 pub(super) struct State {
     pub page: Page,
+    /// The clipboard's words as Send text was pressed: those shown are those sent.
+    pub text: String,
     pub scroll: f64,
     pub limit: Cell<f64>,
+}
+
+/// What a transfer is called in the list.
+fn file_words(name: &str, text: bool) -> &str {
+    if text { "Text" } else { name }
 }
 
 impl TasksWindow {
@@ -60,6 +71,21 @@ impl TasksWindow {
     }
 
     fn files_page(&mut self, page: Page) {
+        if page == Page::Text {
+            match crate::win::shelf::clipboard::words_to_send() {
+                Ok(words) => {
+                    self.board.files.trouble = None;
+                    self.files.text = words;
+                }
+                Err(why) => {
+                    self.board.files.trouble = Some(why);
+                    self.files_page(Page::List);
+                    return;
+                }
+            }
+        } else {
+            self.files.text.clear();
+        }
         self.files.page = page;
         self.files.scroll = 0.0;
         self.focus = Some(Hit::FilesPress(match page {
@@ -84,7 +110,13 @@ impl TasksWindow {
                 if self.over != Some(Over::Files) {
                     self.open_files();
                 }
+                let text = std::mem::take(&mut self.files.text);
+                let words = self.files.page == Page::Text;
                 self.files_page(Page::List);
+                if words {
+                    self.board.offer_text(to, name, text, false);
+                    return;
+                }
                 let Some(path) = pick_file(self.hwnd) else {
                     return;
                 };
@@ -97,6 +129,18 @@ impl TasksWindow {
                     } else {
                         self.files_take(item);
                     }
+                }
+            }
+            Press::Copy(at) => {
+                let book = &mut self.board.files;
+                let words = book
+                    .by_key(at)
+                    .and_then(|item| book.texts.get(&item.id))
+                    .cloned();
+                if let Some(words) = words
+                    && crate::win::shelf::clipboard::put_text(self.hwnd, &words).is_none()
+                {
+                    book.trouble = Some("The clipboard is busy. Try again.");
                 }
             }
             Press::Decline(at) => self.files_answer(at, Answer::Decline),
@@ -131,11 +175,7 @@ impl TasksWindow {
     }
 
     fn files_take(&mut self, item: Item) {
-        let book = &mut self.board.files;
-        if (item.waits() || book.here(&item)) && book.busy.insert(item.id.clone()) {
-            book.trouble = None;
-            self.board.asks.push(Ask::Take { item });
-        }
+        self.board.take_offer(item);
     }
 
     fn files_answer(&mut self, at: u64, answer: Answer) {
@@ -181,6 +221,7 @@ impl TasksWindow {
         let title = match self.files.page {
             Page::List => "Files",
             Page::People => "Who gets the file?",
+            Page::Text => "Who gets the text?",
             Page::Blocked => "You take no files from",
             Page::Risk(_) => "Accept a file that can run a program?",
             Page::Block(_) => "Take no more files?",
@@ -199,11 +240,7 @@ impl TasksWindow {
             return;
         }
         if self.files.page == Page::List {
-            let half = if book.blocked.is_empty() {
-                w
-            } else {
-                (w - 8. * s) / 2.
-            };
+            let half = (w - 8. * s) / 2.;
             p.pill_button(
                 [x, y, half, 36. * s],
                 "isle-send-symbolic",
@@ -211,9 +248,17 @@ impl TasksWindow {
                 press(Press::Show(Page::People)),
                 true,
             );
+            p.pill_button(
+                [x + half + 8. * s, y, half, 36. * s],
+                "isle-text",
+                "Send copied text",
+                press(Press::Show(Page::Text)),
+                true,
+            );
             if !book.blocked.is_empty() {
+                y += 44. * s;
                 p.pill_button(
-                    [x + half + 8. * s, y, half, 36. * s],
+                    [x, y, w, 36. * s],
                     "isle-people",
                     "Blocked people",
                     press(Press::Show(Page::Blocked)),
@@ -233,12 +278,23 @@ impl TasksWindow {
         if let Some(trouble) = book.trouble {
             y += p.wrapped(trouble, &p.f.small, x, y, w, ui.accent_error()) + 10. * s;
         }
+        if self.files.page == Page::Text {
+            let words = crate::people_files::glimpse(&self.files.text, 200);
+            y += p.wrapped(
+                &format!("\u{201C}{words}\u{201D}"),
+                &p.f.small,
+                x,
+                y,
+                w,
+                ui.secondary,
+            ) + 12. * s;
+        }
         let body = [x - 4. * s, y, w + 8. * s, r[1] + r[3] - 14. * s - y];
         p.clip(body);
         let top = y - self.files.scroll;
         let mut y = top;
         match self.files.page {
-            Page::People => self.draw_files_people(p, x, &mut y, w),
+            Page::People | Page::Text => self.draw_files_people(p, x, &mut y, w),
             Page::Blocked => {
                 for (id, name) in &book.blocked {
                     let line = [x, y, w, 40. * s];
@@ -266,7 +322,7 @@ impl TasksWindow {
                 }
                 for (_, file, person) in &book.sending {
                     p.text(
-                        file,
+                        file_words(file, file == crate::people_files::TEXT_NAME),
                         &p.f.body,
                         x + 6. * s,
                         y + 6. * s,
@@ -346,9 +402,17 @@ impl TasksWindow {
                 item.status,
                 crate::people_files::Status::Offered | crate::people_files::Status::Accepted
             );
-        let side = (cancel || book.here(item)) && !busy;
+        let words_here = item.is_text().then(|| book.texts.get(&item.id)).flatten();
+        let side = (cancel || book.here(item) || words_here.is_some()) && !busy;
         let room = w - 36. * s - if side { 116. * s } else { 0.0 };
-        p.text(&item.name, &p.f.body, inner, y + 8. * s, ui.text, room);
+        p.text(
+            file_words(&item.name, item.is_text()),
+            &p.f.body,
+            inner,
+            y + 8. * s,
+            ui.text,
+            room,
+        );
         let who = tr(if item.incoming {
             "from {name}"
         } else {
@@ -375,9 +439,22 @@ impl TasksWindow {
             p.text(words, &p.f.small, inner, below, ui.secondary, w - 36. * s);
             below += 18. * s;
         }
+        if let Some(words) = words_here {
+            let words = crate::people_files::glimpse(words, 240);
+            below += p.wrapped(
+                &words,
+                &p.f.body,
+                inner,
+                below + 2. * s,
+                w - 36. * s,
+                ui.text,
+            ) + 6. * s;
+        }
         if side {
             let button = [x + w - 112. * s, y + 12. * s, 110. * s, 32. * s];
-            if cancel {
+            if words_here.is_some() {
+                p.pill_button(button, "", "Copy", press(Press::Copy(at)), false);
+            } else if cancel {
                 p.pill_button(button, "", "Take back", press(Press::Cancel(at)), false);
             } else {
                 p.pill_button(button, "", "Download", press(Press::Take(at)), true);
@@ -398,7 +475,11 @@ impl TasksWindow {
             below += 4. * s;
             let wide = (w - 36. * s - 16. * s) / 3.;
             for (i, (words, what, on)) in [
-                ("Accept", Press::Take(at), true),
+                (
+                    if item.is_text() { "Copy" } else { "Accept" },
+                    Press::Take(at),
+                    true,
+                ),
                 ("Decline", Press::Decline(at), false),
                 ("Block sender", Press::Show(Page::Block(at)), false),
             ]

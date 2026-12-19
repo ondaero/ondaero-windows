@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::App;
 use crate::layout::State;
-use crate::settings::{AutoHide, Monitor};
+use crate::settings::{AutoHide, Edge, Monitor};
 
 /// The pointer resting on a tab; the closed island off the pointer a while (auto-hide).
 pub const HOVER_TAB_TIMER: usize = 7;
@@ -172,10 +172,16 @@ impl App {
         let Some((x, y)) = Self::cursor() else {
             return;
         };
-        let (left, right) = self.island.span();
-        let against = y == self.island.display.top && (left..right).contains(&x);
+        let against = self.island.against((x, y));
         let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
-        if self.push.moved(now, mouse.lLastX, mouse.lLastY, against) {
+        // Into the island's edge, whichever it is, as up into the top.
+        let (dx, dy) = match self.island.side {
+            Edge::Top => (mouse.lLastX, mouse.lLastY),
+            Edge::Bottom => (mouse.lLastX, mouse.lLastY.saturating_neg()),
+            Edge::Left => (mouse.lLastY, mouse.lLastX),
+            Edge::Right => (mouse.lLastY, mouse.lLastX.saturating_neg()),
+        };
+        if self.push.moved(now, dx, dy, against) {
             super::island::frames::event("pushed at the top edge");
             self.reveal();
         }
@@ -234,10 +240,9 @@ impl App {
         match self.settings.auto_hide {
             AutoHide::Off => false,
             AutoHide::Always => true,
-            AutoHide::Windows => {
-                let (left, right) = self.island.span();
-                self.fullscreen.reaches_top(left, right)
-            }
+            AutoHide::Windows => self
+                .fullscreen
+                .reaches(self.island.side, self.island.along()),
         }
     }
 
@@ -283,6 +288,9 @@ impl App {
     /// An alert while a full-screen app hides the island: with `alerts-over-fullscreen`, the island comes out for
     /// it (and hides again once alerts are done). Whether it is out.
     pub(super) fn surface(&mut self) -> bool {
+        if !self.settings.island_on {
+            return false;
+        }
         if !self.island.hidden {
             return !self.alerts_held();
         }

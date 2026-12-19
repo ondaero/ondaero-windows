@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 use ondaero_core::shelf::{Shelf, ShelfItem};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget, RegisterDragDrop,
 };
@@ -265,11 +264,20 @@ impl App {
                     .find(|item| item.uri == uri)
                     .map_or_else(|| file_name(&uri).to_owned(), |item| item.name.clone());
                 let peers = self.shelf_peers();
-                self.island.shelf.send(Some(Sending { uri, name, peers }));
+                self.island.shelf.send(Some(Sending {
+                    uri,
+                    text: None,
+                    name,
+                    peers,
+                }));
                 self.shelf_redraw();
             }
             Ask::SendTo(to) => {
                 if let Some(sending) = self.island.shelf.sending.take() {
+                    if let Some(text) = sending.text {
+                        self.shelf_send_text(text, &to);
+                        return;
+                    }
                     self.shelf_send(path_from_uri(&sending.uri).into_iter().collect(), &to);
                 }
                 self.shelf_redraw();
@@ -353,6 +361,28 @@ impl App {
         true
     }
 
+    /// Copied words sent to `to`: onto the clipboard of one's own device, or offered to a person.
+    fn shelf_send_text(&mut self, text: String, to: &To) {
+        let Some(peer) = self.shelf_peers().into_iter().find(|peer| peer.to == *to) else {
+            self.shelf_say("Not there any more: try again");
+            return;
+        };
+        let words = match to {
+            To::Device(id) => {
+                super::sync::send_text(id, &text);
+                "Text sent to {name}"
+            }
+            To::Person(id) => {
+                self.planner_mut()
+                    .offer_text(id.clone(), peer.name.clone(), text, true);
+                self.tasks_tell();
+                self.draw_tasks();
+                "Sending to {name}\u{2026}"
+            }
+        };
+        self.shelf_say(&super::ru::tr(words).replace("{name}", &peer.name));
+    }
+
     /// How an offer made from the Shelf went: in its hint while it is on show, else on the island.
     pub(super) fn shelf_offered(&mut self, file: &str, person: &str, why: Option<&'static str>) {
         let title = match why {
@@ -379,7 +409,16 @@ impl App {
                 "isle-warning-symbolic"
             }),
             title,
-            subtitle: why.map_or_else(|| file.to_owned(), |why| super::ru::tr(why).into_owned()),
+            subtitle: why.map_or_else(
+                || {
+                    if file == crate::people_files::TEXT_NAME {
+                        super::ru::tr("Text").into_owned()
+                    } else {
+                        file.to_owned()
+                    }
+                },
+                |why| super::ru::tr(why).into_owned(),
+            ),
             tone: Some(if why.is_none() {
                 crate::look::GREEN
             } else {
@@ -918,10 +957,7 @@ impl App {
         if !settled || self.island.state != State::Open {
             return None;
         }
-        let mut at = POINT { x, y };
-        unsafe {
-            let _ = ScreenToClient(self.island.hwnd, &mut at);
-        }
+        let at = self.island.screen_to_inner(POINT { x, y });
         match self.island.hit(at.x, at.y) {
             Some(Action::Shelf(ask @ (Ask::SendTo(_) | Ask::SendMore))) => Some(ask),
             _ => None,
@@ -1045,7 +1081,7 @@ impl App {
             if GetCursorPos(&mut at).is_err() {
                 return 0.0;
             }
-            let _ = ScreenToClient(self.island.hwnd, &mut at);
+            let at = self.island.screen_to_inner(at);
             let Some(shape) = self.island.shape_box() else {
                 return 0.0;
             };
@@ -1139,7 +1175,7 @@ mod tests {
             for y in (shape.top..shape.bottom).step_by(4) {
                 for x in (shape.left..shape.right).step_by(4) {
                     if app.island.hit(x, y).is_some_and(|action| wanted(&action)) {
-                        let mut at = POINT { x, y };
+                        let mut at = app.island.outer(POINT { x, y });
                         unsafe {
                             let _ = ClientToScreen(app.island.hwnd, &mut at);
                         }
@@ -1162,10 +1198,10 @@ mod tests {
         let data = os::shell_data(&path.to_string_lossy()).unwrap();
         let (target, beside) = with_app(|app| {
             let shape = app.island.shape_box().unwrap();
-            let mut at = POINT {
+            let mut at = app.island.outer(POINT {
                 x: (shape.left + shape.right) / 2,
                 y: shape.top + 2,
-            };
+            });
             unsafe {
                 let _ = ClientToScreen(app.island.hwnd, &mut at);
             }
@@ -1298,5 +1334,410 @@ mod tests {
         assert_eq!(offered().len(), before + 3);
         with_app(super::super::App::finish);
         super::super::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    /// The whole app's island at each edge of the main display, its data in `ONDAERO_TEST_HOME`; the pointer is not
+    /// moved. With `ONDAERO_TEST_SHOTS`, pictures of it are asked for (`picture`).
+    #[test]
+    #[ignore = "needs a desktop nobody is using meanwhile: ONDAERO_TEST_HOME"]
+    fn the_island_works_at_every_edge() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowRect, IsWindowVisible, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MOUSEMOVE,
+        };
+
+        use crate::settings::{EDGES, Edge};
+
+        let home = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = super::super::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false,
+                "hide_in_fullscreen": false, "open_on_hover": false, "new_song_alert": false, "alert_power": false, "alert_bluetooth": false,
+                "alert_bluetooth_battery": false, "alert_network": false, "alert_caps_lock": false,
+                "replace_osd": false, "notifications_muted": true, "agent_alerts_claude": false,
+                "agent_alerts_codex": false, "event_alerts": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            super::super::RoInitialize(super::super::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = super::super::start().unwrap();
+            super::super::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        // What of the island's window takes the pointer, on the screen.
+        let on_screen = || {
+            // (At rest: while it springs, as for an alert of this computer's own, the region is wider than it.)
+            for _ in 0..50 {
+                if !with_app(|app| app.island.moving()).unwrap() {
+                    break;
+                }
+                run_for(100);
+            }
+            with_app(|app| {
+                let (mut window, mut region) = (RECT::default(), RECT::default());
+                unsafe {
+                    GetWindowRect(app.island.hwnd, &mut window).unwrap();
+                    GetWindowRgnBox(app.island.hwnd, &mut region);
+                }
+                (
+                    [
+                        window.left + region.left,
+                        window.top + region.top,
+                        window.left + region.right,
+                        window.top + region.bottom,
+                    ],
+                    app.island.display,
+                )
+            })
+            .unwrap()
+        };
+        // Closed and at rest, whatever this computer tells of meanwhile, or its own pointer opened.
+        let close = || {
+            for _ in 0..40 {
+                with_app(|app| {
+                    if app.island.state != State::Closed {
+                        app.island.go(&app.graphics, State::Closed, &app.settings);
+                    }
+                });
+                run_for(500);
+                if with_app(|app| app.island.state == State::Closed && !app.island.moving())
+                    .unwrap()
+                {
+                    return;
+                }
+            }
+            panic!("not closed: {:?}", with_app(|app| app.island.state));
+        };
+        let shot = |name: &str| picture(name, with_app(|app| app.island.hwnd).unwrap());
+        let near = |edge: Edge, at: [i32; 4], display: RECT, most: i32| {
+            let (off, along, middle) = match edge {
+                Edge::Top => (
+                    at[1] - display.top,
+                    at[0] + at[2],
+                    display.left + display.right,
+                ),
+                Edge::Left => (at[0] - display.left, 0, 0),
+                Edge::Right => (display.right - at[2], 0, 0),
+                // Above the taskbar.
+                Edge::Bottom => (
+                    display.bottom - at[3],
+                    at[0] + at[2],
+                    display.left + display.right,
+                ),
+            };
+            let hidden = with_app(|app| app.island.hidden);
+            assert!(
+                (-2..=most).contains(&off),
+                "{edge:?} {at:?} off by {off}, hidden {hidden:?}"
+            );
+            assert!((along - middle).abs() <= 4, "{edge:?} {at:?}");
+        };
+        for edge in EDGES {
+            with_app(|app| {
+                let next = crate::settings::Settings {
+                    island_edge: edge,
+                    ..app.settings.clone()
+                };
+                app.adopt(next);
+            });
+            run_for(700);
+            close();
+            let (closed, display) = on_screen();
+            near(edge, closed, display, 160);
+            let (across, down) = (closed[2] - closed[0], closed[3] - closed[1]);
+            match edge {
+                Edge::Top | Edge::Bottom => assert!(across > down, "{edge:?} {closed:?}"),
+                Edge::Left | Edge::Right => assert!(down > across, "{edge:?} {closed:?}"),
+            }
+            shot(&format!("{edge:?}-closed"));
+            // (A press elsewhere on this computer closes it, as it should: opened again.)
+            let mut open = closed;
+            for _ in 0..5 {
+                with_app(|app| app.open());
+                run_for(1200);
+                open = on_screen().0;
+                if with_app(|app| app.island.state == State::Open).unwrap() {
+                    break;
+                }
+                eprintln!("{edge:?}: closed again by this computer");
+            }
+            assert_eq!(
+                with_app(|app| app.island.state),
+                Some(State::Open),
+                "{edge:?}"
+            );
+            near(edge, open, display, 160);
+            assert!(open[3] - open[1] > closed[3] - closed[1]);
+            assert!(open[0] >= display.left - 2 && open[2] <= display.right + 2);
+            assert!(open[1] >= display.top - 2 && open[3] <= display.bottom + 2);
+            shot(&format!("{edge:?}-open"));
+            // A click lands on what is under it: the Shelf's tab, pressed where it is on the screen.
+            // (An alert of this computer's own may be in the tabs' place, or the island closed again, the pointer
+            // being elsewhere: opened anew until the tab is there.)
+            let mut tab = None;
+            for _ in 0..20 {
+                with_app(|app| {
+                    if app.island.state != State::Open {
+                        app.open();
+                    }
+                });
+                run_for(500);
+                tab = find(|action| matches!(action, Action::Tab(Kind::Shelf)));
+                if tab.is_some() {
+                    break;
+                }
+            }
+            let tab = tab.unwrap_or_else(|| {
+                panic!("{edge:?}: no tab, {:?}", with_app(|app| app.island.state))
+            });
+            with_app(|app| {
+                let mut at = POINT { x: tab.x, y: tab.y };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut at);
+                    let place = LPARAM(((at.y << 16) | (at.x & 0xFFFF)) as isize);
+                    for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                        PostMessageW(Some(app.island.hwnd), message, WPARAM(0), place).unwrap();
+                    }
+                }
+            });
+            run_for(700);
+            assert_eq!(with_app(|app| app.island.page()), Some(Kind::Shelf));
+            close();
+            // Hidden by auto-hide, a strip at the very edge is left to point at.
+            // (This computer's own pointer on it brings it out, as it should: put away again.)
+            let mut strip = open;
+            for _ in 0..5 {
+                with_app(|app| {
+                    app.settings.auto_hide = crate::settings::AutoHide::Always;
+                    app.island.tucked = true;
+                    app.island.go(&app.graphics, State::Closed, &app.settings);
+                });
+                run_for(800);
+                strip = on_screen().0;
+                if with_app(|app| app.island.tucked).unwrap() {
+                    break;
+                }
+                eprintln!("{edge:?}: brought out by {:?}", super::super::App::cursor());
+            }
+            near(edge, strip, display, 120);
+            let thin = match edge {
+                Edge::Top | Edge::Bottom => strip[3] - strip[1],
+                Edge::Left | Edge::Right => strip[2] - strip[0],
+            };
+            assert!(
+                thin <= 6,
+                "{edge:?} {strip:?}, tucked {:?}, the real pointer at {:?}",
+                with_app(|app| app.island.tucked),
+                super::super::App::cursor()
+            );
+            with_app(|app| {
+                app.settings.auto_hide = crate::settings::AutoHide::Off;
+                app.island.tucked = false;
+                app.island.go(&app.graphics, State::Closed, &app.settings);
+            });
+            run_for(800);
+        }
+        // Dragged by the mouse from each edge to the next, through the window's own messages (the pointer pretended).
+        let display = on_screen().1;
+        let mouse = |message: u32, at: (i32, i32)| {
+            with_app(|app| {
+                super::super::PRETEND.with(|cursor| cursor.set(Some(at)));
+                let mut at = POINT { x: at.0, y: at.1 };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut at);
+                    let place = LPARAM(((at.y << 16) | (at.x & 0xFFFF)) as isize);
+                    PostMessageW(Some(app.island.hwnd), message, WPARAM(0), place).unwrap();
+                }
+            });
+            run_for(60);
+        };
+        let middle = (
+            (display.left + display.right) / 2,
+            (display.top + display.bottom) / 2,
+        );
+        for (edge, to) in [
+            (Edge::Left, (display.left + 30, middle.1)),
+            (Edge::Bottom, (middle.0, display.bottom - 60)),
+            (Edge::Right, (display.right - 30, middle.1)),
+            (Edge::Top, (middle.0, display.top + 20)),
+        ] {
+            close();
+            let (at, _) = on_screen();
+            let from = ((at[0] + at[2]) / 2, (at[1] + at[3]) / 2);
+            mouse(WM_LBUTTONDOWN, from);
+            for step in 1..=10 {
+                let part = |a: i32, b: i32| a + (b - a) * step / 10;
+                mouse(WM_MOUSEMOVE, (part(from.0, to.0), part(from.1, to.1)));
+            }
+            // Held, it is under the pointer.
+            let (held, _) = on_screen();
+            assert!(
+                held[0] <= to.0 && to.0 <= held[2],
+                "{edge:?} {held:?} {to:?}"
+            );
+            assert!(
+                held[1] <= to.1 && to.1 <= held[3],
+                "{edge:?} {held:?} {to:?}"
+            );
+            mouse(WM_LBUTTONUP, to);
+            run_for(1200);
+            assert_eq!(with_app(|app| app.settings.island_edge), Some(edge));
+            assert!(with_app(|app| app.grab.is_none()).unwrap());
+            near(edge, on_screen().0, display, 160);
+        }
+        super::super::PRETEND.with(|cursor| cursor.set(None));
+        // Off: nothing of it on the screen, and back as it was.
+        let seen =
+            || with_app(|app| unsafe { IsWindowVisible(app.island.hwnd) }.as_bool()).unwrap();
+        for on in [false, true] {
+            with_app(|app| {
+                let next = crate::settings::Settings {
+                    island_on: on,
+                    ..app.settings.clone()
+                };
+                app.adopt(next);
+            });
+            run_for(500);
+            assert_eq!(seen(), on);
+        }
+        with_app(super::super::App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    /// Another person's words, from their offer on the island to the clipboard (which a test leaves alone) and the list
+    /// of files; as `a_file_let_go_on_a_person_is_offered_to_them`, with the other's token in `ONDAERO_TEST_OTHER`.
+    #[test]
+    #[ignore = "needs a desktop and a test hub: ONDAERO_TEST_HOME, ONDAERO_TEST_CLOUD, ONDAERO_TEST_TOKEN, ONDAERO_TEST_OTHER"]
+    fn words_from_a_person_come_to_the_clipboard() {
+        use crate::win::{remote, secret, sync};
+
+        let home = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = super::super::paths::roaming();
+        assert!(dir.starts_with(&home));
+        let cloud = std::env::var("ONDAERO_TEST_CLOUD").unwrap();
+        let cloud = crate::cloud::Endpoint::parse(&cloud).unwrap();
+        let other = home.join("other");
+        for (dir, token) in [(&dir, "ONDAERO_TEST_TOKEN"), (&other, "ONDAERO_TEST_OTHER")] {
+            std::fs::create_dir_all(dir).unwrap();
+            cloud.hub("", "", "").save(dir).unwrap();
+            assert!(secret::keep(dir, &std::env::var(token).unwrap()));
+        }
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "hide_in_fullscreen": false,
+                "onboarding_done": true, "island_edge": "right", "agent_alerts_claude": false,
+                "agent_alerts_codex": false, "alert_bluetooth": false,
+                "alert_bluetooth_battery": false, "new_song_alert": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            super::super::RoInitialize(super::super::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = super::super::start().unwrap();
+            super::super::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let wait = |what: &str, seen: &dyn Fn(&mut super::super::App) -> bool| {
+            // (What the island tells of already may come first.)
+            for _ in 0..200 {
+                if with_app(|app| seen(app)).unwrap() {
+                    return;
+                }
+                run_for(200);
+            }
+            panic!(
+                "{what}: {:?}",
+                with_app(|app| (
+                    app.island.state,
+                    app.island.alerts.shown.as_ref().map(|a| (
+                        a.title.clone(),
+                        a.id.clone(),
+                        a.action.clone()
+                    )),
+                    app.planner_now()
+                        .map(|b| (b.files.ready, b.files.items.clone())),
+                ))
+            );
+        };
+        wait("the hub told of no one", &|app| {
+            !app.shelf_peers().is_empty()
+        });
+        run_for(1500);
+        let words = "Адрес офиса: ул. Садовая, 5, второй этаж";
+        let sent = sync::with_hub(&other, |host, port, pin, token| {
+            Some(remote::offer_text(host, port, pin, token, "u1", words))
+        })
+        .unwrap()
+        .unwrap();
+        let id = sent["id"].as_str().unwrap().to_owned();
+        let key = crate::people_files::key(&id);
+        let offered = Action::PeopleText(key);
+        wait("no alert of it", &|app| {
+            app.island
+                .alerts
+                .shown
+                .as_ref()
+                .and_then(|alert| alert.action.as_ref())
+                .is_some_and(|(_, action)| *action == offered)
+        });
+        run_for(700);
+        picture("offer", with_app(|app| app.island.hwnd).unwrap());
+        with_app(|app| app.act(Action::PeopleText(key)));
+        wait("not taken", &|app| {
+            app.planner_now()
+                .is_some_and(|board| board.files.texts.get(&id).map(String::as_str) == Some(words))
+        });
+        run_for(900);
+        picture("taken", with_app(|app| app.island.hwnd).unwrap());
+        if std::env::var_os("ONDAERO_TEST_SHOTS").is_some() {
+            with_app(|app| app.act(Action::PeopleFiles));
+            run_for(2000);
+            if let Some(hwnd) = with_app(|app| app.shell.as_ref().map(|s| s.hwnd)).unwrap() {
+                picture("files", hwnd);
+            }
+        }
+        with_app(super::super::App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    /// With `ONDAERO_TEST_SHOTS`, waits for a picture of `hwnd` (told of in `shot.txt`) to be taken.
+    fn picture(name: &str, hwnd: windows::Win32::Foundation::HWND) {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
+        if std::env::var_os("ONDAERO_TEST_SHOTS").is_none() {
+            return;
+        }
+        let (mut window, mut region) = (RECT::default(), RECT::default());
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut window).unwrap();
+            if GetWindowRgnBox(hwnd, &mut region).0 == 0 {
+                region.right = window.right - window.left;
+                region.bottom = window.bottom - window.top;
+            }
+        }
+        let file = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap()).join("shot.txt");
+        // The window itself is to be pictured (PrintWindow), not the screen: what else is there is the person's own.
+        let place = format!(
+            "{name} {} {} {} {} {} {} {}",
+            hwnd.0 as isize,
+            window.right - window.left,
+            window.bottom - window.top,
+            region.left,
+            region.top,
+            region.right,
+            region.bottom
+        );
+        std::fs::write(file.with_extension("part"), place).unwrap();
+        std::fs::rename(file.with_extension("part"), &file).unwrap();
+        for _ in 0..80 {
+            if !file.exists() {
+                break;
+            }
+            run_for(100);
+        }
     }
 }

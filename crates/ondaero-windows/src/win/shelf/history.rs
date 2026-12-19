@@ -364,6 +364,27 @@ impl App {
                 self.shelf_redraw();
             }
             ClipAsk::Shelve(id) => self.clips_shelve(id),
+            ClipAsk::Send(id) => {
+                let words = self
+                    .shelf
+                    .history
+                    .items
+                    .get(id)
+                    .and_then(|item| match &item.clip {
+                        Clip::Text { text } | Clip::Link { text } => Some(text.clone()),
+                        _ => None,
+                    });
+                if let Some(words) = words {
+                    let peers = self.shelf_peers();
+                    self.island.shelf.send(Some(super::Sending {
+                        uri: String::new(),
+                        name: crate::people_files::glimpse(&words, 40),
+                        text: Some(words),
+                        peers,
+                    }));
+                }
+                self.shelf_redraw();
+            }
             // Its first line with words, at most 120 characters, as a reminder (clips.js's "Add to Reminders").
             ClipAsk::Remind(id) => {
                 let title = self

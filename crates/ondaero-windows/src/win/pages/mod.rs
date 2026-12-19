@@ -188,6 +188,8 @@ pub enum Action {
     Settings,
     /// Files from people: the Tasks window's Files.
     PeopleFiles,
+    /// Words someone offers, by `people_files::key`: taken onto the clipboard.
+    PeopleText(u64),
     Capture,
     /// The alert on show: the page it is about.
     OpenAlert,

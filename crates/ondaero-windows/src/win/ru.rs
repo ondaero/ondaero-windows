@@ -1000,6 +1000,54 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Take no more files?", "Больше не принимать файлы?"),
     ("Send a file", "Отправить файл"),
+    ("Send copied text", "Отправить текст"),
+    ("Who gets the text?", "Кому отправить текст?"),
+    ("Text", "Текст"),
+    (
+        "The clipboard is busy. Try again.",
+        "Буфер обмена занят. Попробуйте ещё раз.",
+    ),
+    (
+        "What is copied is marked private (a password, perhaps), so it is not sent.",
+        "Скопированное помечено как личное (возможно, это пароль), поэтому не отправлено.",
+    ),
+    (
+        "The copied text is too long to send. Send it as a file.",
+        "Скопированный текст слишком длинный. Отправьте его файлом.",
+    ),
+    (
+        "There is no text on the clipboard. Copy some first.",
+        "В буфере обмена нет текста. Сначала скопируйте его.",
+    ),
+    (
+        "{name} wants to send you text",
+        "{name} хочет передать вам текст",
+    ),
+    (
+        "Copy puts it on your clipboard",
+        "Нажмите «Копировать», и он окажется в буфере обмена",
+    ),
+    (
+        "Text from {name} is on your clipboard",
+        "Текст в буфере обмена. Отправитель: {name}",
+    ),
+    ("Text from {name}", "Текст. Отправитель: {name}"),
+    ("Text sent to {name}", "Текст отправлен: {name}"),
+    ("Dock", "Dock"),
+    ("Show the Dock", "Показывать Dock"),
+    (
+        "Off: Tasks and the icon by the clock stay; news comes from Windows",
+        "Без него остаются задачник и значок у часов, новости покажет Windows",
+    ),
+    ("Place", "Место"),
+    (
+        "Or drag the island to an edge of the screen",
+        "Или перетащите остров к краю экрана",
+    ),
+    ("Top", "Сверху"),
+    ("Left", "Слева"),
+    ("Right", "Справа"),
+    ("Bottom", "Снизу"),
     ("Blocked people", "Заблокированные"),
     (
         "Up to 25 MB each. The file is handed over only after the person accepts it; an offer waits for 24 hours.",
@@ -1276,7 +1324,7 @@ const LINES: &[(&str, &str)] = &[
     ("Pill", "Капсула"),
     ("Small tab", "Маленький язычок"),
     ("Top bar", "Верхняя панель"),
-    ("Window at the top", "Окно сверху"),
+    ("Window beside it", "Окно рядом"),
     ("Over windows", "Поверх окон"),
     ("Its own space", "Своё место"),
     (
@@ -1730,8 +1778,8 @@ const LINES: &[(&str, &str)] = &[
         "Скрывать закрытый остров; наведите на его место, чтобы вернуть",
     ),
     (
-        "Leave a small tab at the top when the island hides",
-        "Оставлять маленький язычок сверху, когда остров скрыт",
+        "Leave a small tab at the edge when the island hides",
+        "Оставлять маленький язычок у края, когда остров скрыт",
     ),
     ("Hide in full screen", "Скрывать в полноэкранном режиме"),
     ("Reveal in full screen", "Показывать в полноэкранном режиме"),
@@ -1740,8 +1788,8 @@ const LINES: &[(&str, &str)] = &[
         "Не мешать играм, видео и всему полноэкранному",
     ),
     (
-        "Push the pointer up against the top of a full-screen app to show the island",
-        "Упритесь указателем в верх полноэкранного приложения, чтобы показать остров",
+        "Push the pointer against the island\u{2019}s edge over a full-screen app to show it",
+        "Прижмите указатель к краю, где остров, чтобы показать его поверх полноэкранного приложения",
     ),
     ("Switch tabs on hover", "Переключать вкладки при наведении"),
     (

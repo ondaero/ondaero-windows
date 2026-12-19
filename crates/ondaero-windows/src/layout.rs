@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 zickrian
 
-use crate::settings::{Settings, Shape};
+use crate::settings::{Edge, Settings, Shape};
 use crate::shape::Outline;
 
 /// What the island shows.
@@ -26,7 +26,7 @@ pub const VOICE_TOP: f64 = 6.0;
 /// The assistant's size for a view `width` wide and `height` tall below its top (voice.js's `preferredWidth` and
 /// `fit`).
 pub fn voice(settings: &Settings, width: f64, height: f64) -> Target {
-    let pill = settings.shape == Shape::Pill;
+    let pill = settings.shown_shape() == Shape::Pill;
     let gap = pill.then_some(PILL_GAP);
     Target {
         width: 2.0 * (width / 2.0).round(),
@@ -92,10 +92,32 @@ pub fn notification_growth(height: f64, available: f64) -> f64 {
         * NOTIFICATION_STEP
 }
 
-pub fn small_tab(shape: Shape) -> Target {
+/// The closed island at the display's left or right is a column this wide, its rows in from its ends by the padding
+/// and this far apart.
+pub const COLUMN_WIDTH: f64 = 40.0;
+pub const COLUMN_PADDING: f64 = 12.0;
+pub const COLUMN_SPACING: f64 = 8.0;
+
+/// That column, for rows and their padding `content` tall.
+pub fn column(content: f64) -> Target {
     Target {
-        width: 64.0,
-        height: 6.0,
+        width: COLUMN_WIDTH,
+        height: PILL_CLOSED_GAP + content.max(COLUMN_WIDTH),
+        radius: COLUMN_WIDTH / 2.0,
+        shoulder: 0.0,
+        gap: Some(PILL_CLOSED_GAP),
+    }
+}
+
+pub fn small_tab(shape: Shape, edge: Edge) -> Target {
+    // Along its edge: upright at the sides.
+    let (width, height) = match edge {
+        Edge::Top | Edge::Bottom => (64.0, 6.0),
+        Edge::Left | Edge::Right => (6.0, 64.0),
+    };
+    Target {
+        width,
+        height,
         radius: 3.0,
         shoulder: 0.0,
         gap: (shape == Shape::Pill).then_some(0.0),
@@ -242,7 +264,7 @@ pub fn window(settings: &Settings, display: (f64, f64), home: Option<&[[f64; 2]]
     let Some(cards) = home else {
         return (w, h);
     };
-    let shoulder = match settings.shape {
+    let shoulder = match settings.shown_shape() {
         Shape::Pill => 0.0,
         Shape::Notch => OPEN_SHOULDER,
     };
@@ -274,7 +296,7 @@ pub const NOTCH_SPACE_GAP: f64 = 4.0;
 /// How tall the top of the display kept for the island is (Settings' "Its own space"): the closed notch and a
 /// little under it, or the pill with as much room below it as above, so a window's top edge never touches it.
 pub fn space_height(settings: &Settings) -> f64 {
-    match settings.shape {
+    match settings.shown_shape() {
         Shape::Pill => 2.0 * PILL_CLOSED_GAP + PILL_HEIGHT,
         Shape::Notch => CLOSED_HEIGHT + NOTCH_SPACE_GAP,
     }
@@ -283,7 +305,7 @@ pub fn space_height(settings: &Settings) -> f64 {
 /// The size `state` takes with `settings`, `content` the width its contents ask for (the closed island's and an
 /// alert's grow with what they show; the open island's is fixed, and wider only for a page that asks: the lyrics).
 pub fn target(state: State, settings: &Settings, content: f64) -> Target {
-    let pill = settings.shape == Shape::Pill;
+    let pill = settings.shown_shape() == Shape::Pill;
     match state {
         State::Closed if pill => Target {
             width: content.max(PILL_CLOCK),
@@ -387,6 +409,33 @@ pub fn room(settings: &Settings) -> (f64, f64) {
         (widest + 2.0 * OPEN_SHOULDER) * overshoot + 2.0,
         tallest * overshoot + 2.0,
     )
+}
+
+/// How far the island, laid out as at the top (`outline`, in a window of `room` pixels), is moved in its window to be
+/// at `edge`: its gap kept from that edge, in the middle along it. It grows away from the edge.
+pub fn shift(edge: Edge, outline: &Outline, room: (f64, f64)) -> (f64, f64) {
+    let gap = outline.pill.map_or(0.0, |(gap, _)| gap);
+    let middle = (room.1 - gap - outline.bottom) / 2.0;
+    match edge {
+        Edge::Top => (0.0, 0.0),
+        Edge::Bottom => (0.0, room.1 - outline.bottom - gap),
+        Edge::Left => (gap - outline.left, middle),
+        Edge::Right => (room.0 - gap - outline.right, middle),
+    }
+}
+
+/// Where the island's window of `room` pixels goes on a display: `area` (left, top, right, bottom) is what the island
+/// may use of it.
+pub fn seat(edge: Edge, area: [i32; 4], room: (i32, i32)) -> (i32, i32) {
+    let [left, top, right, bottom] = area;
+    let across = left + (right - left - room.0) / 2;
+    let down = (top + (bottom - top - room.1) / 2).max(top);
+    match edge {
+        Edge::Top => (across, top),
+        Edge::Bottom => (across, bottom - room.1),
+        Edge::Left => (left, down),
+        Edge::Right => (right - room.0, down),
+    }
 }
 
 /// How far below its display's top (`top`) the island's window hangs, in pixels: from where the work area begins, below
@@ -1055,5 +1104,38 @@ mod tests {
         const { assert!(SONG_ALERT_LEAST < ALERT_MAX_WIDTH) };
         // Every other alert as its words make it.
         assert_eq!(alert_width(186.0, false), 186.0);
+    }
+
+    #[test]
+    fn at_each_edge_the_island_keeps_its_gap_from_it() {
+        let area = [0, 0, 1920, 1040];
+        let room = (700, 400);
+        for (width, height) in [(116.0, 31.0), (600.0, 260.0)] {
+            let outline = outline(width, height, 14.0, 0.0, Some(8.0), f64::from(room.0), 1.0);
+            let (gap, _) = outline.pill.unwrap();
+            for edge in crate::settings::EDGES {
+                let at = seat(edge, area, room);
+                let by = shift(edge, &outline, (f64::from(room.0), f64::from(room.1)));
+                let (l, t, r, b) = outline.bounds();
+                let on_screen = [
+                    f64::from(at.0) + by.0 + l,
+                    f64::from(at.1) + by.1 + t,
+                    f64::from(at.0) + by.0 + r,
+                    f64::from(at.1) + by.1 + b,
+                ];
+                let middle = (
+                    (on_screen[0] + on_screen[2]) / 2.0,
+                    (on_screen[1] + on_screen[3]) / 2.0,
+                );
+                let (from_edge, along, centre) = match edge {
+                    Edge::Top => (on_screen[1], middle.0, 960.0),
+                    Edge::Bottom => (1040.0 - on_screen[3], middle.0, 960.0),
+                    Edge::Left => (on_screen[0], middle.1, 520.0),
+                    Edge::Right => (1920.0 - on_screen[2], middle.1, 520.0),
+                };
+                assert!((from_edge - gap).abs() < 0.01, "{edge:?} {from_edge}");
+                assert!((along - centre).abs() <= 1.0, "{edge:?} {along}");
+            }
+        }
     }
 }

@@ -15,6 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, IsZoomed, PostMessageW, WINEVENT_OUTOFCONTEXT, WS_CAPTION, WS_THICKFRAME,
 };
 
+use crate::settings::Edge;
+
 /// What Windows sends the island's window: app-bar news (full screen on or off) and a window come to the front.
 pub const APPBAR_MESSAGE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 pub const FOREGROUND_MESSAGE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
@@ -95,9 +97,9 @@ impl Fullscreen {
         }
     }
 
-    /// Whether the window in front reaches the top of the island's display under it (maximized, snapped, or moved up
+    /// Whether the window in front reaches the island's edge of its display beside it (maximized, snapped, or moved
     /// there), as GNOME's auto-hide "windows" asks; never a full-screen one (it hides the island anyway), the desktop.
-    pub fn reaches_top(&self, left: i32, right: i32) -> bool {
+    pub fn reaches(&self, edge: Edge, (from, to): (i32, i32)) -> bool {
         let front = unsafe { GetForegroundWindow() };
         if front.0.is_null() || front == self.hwnd || is_desktop(front) || self.now() {
             return false;
@@ -127,7 +129,14 @@ impl Fullscreen {
         let work = info.rcWork;
         // Its top within a few pixels of the work area's (a maximized window's frame overhangs it), across the
         // island's span.
-        rect.top <= work.top + 8 && rect.left < right && rect.right > left && rect.bottom > work.top
+        let across = rect.left < to && rect.right > from;
+        let down = rect.top < to && rect.bottom > from;
+        match edge {
+            Edge::Top => rect.top <= work.top + 8 && across && rect.bottom > work.top,
+            Edge::Bottom => rect.bottom >= work.bottom - 8 && across && rect.top < work.bottom,
+            Edge::Left => rect.left <= work.left + 8 && down && rect.right > work.left,
+            Edge::Right => rect.right >= work.right - 8 && down && rect.left < work.right,
+        }
     }
 
     /// Whether what is full screen has the display to itself (a game in exclusive full screen, a presentation): nothing

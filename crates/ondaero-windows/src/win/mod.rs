@@ -212,6 +212,10 @@ struct App {
     pressed: Option<(pages::Rect, pages::Action)>,
     /// A slider held and dragged (the song's place, the volume): it follows the pointer until let go.
     slide: Option<Slide>,
+    /// The island pressed where it can be dragged by, and dragged since.
+    grab: Option<Grab>,
+    /// What a click on the notification area's last message does (with the island off).
+    tray_does: Option<Action>,
     /// A copy of the island on each other display (Settings → Display → All displays), and whether the island was
     /// brought to a copy's display (it goes back once used).
     copies: Vec<copies::Copy>,
@@ -616,6 +620,8 @@ unsafe fn start() -> windows::core::Result<App> {
         copies: Vec::new(),
         pointed: false,
         pressed: None,
+        grab: None,
+        tray_does: None,
         slide: None,
         logos_found: std::sync::Arc::default(),
         logos_asked: Vec::new(),
@@ -974,14 +980,115 @@ fn show_menu(at: Option<POINT>) {
     }
 }
 
+/// How far the pointer goes with the island pressed before it is a drag, not a click (CSS px).
+const GRAB_AFTER: f64 = 8.0;
+
+#[cfg(test)]
+thread_local! {
+    /// Where a test says the pointer is: the person's own is never moved.
+    static PRETEND: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The island held by the pointer: where on the screen it was pressed, and whether it is being dragged.
+struct Grab {
+    from: (i32, i32),
+    moving: bool,
+}
+
+/// Dragging the island to another edge of its display.
+impl App {
+    fn grab_start(&mut self) {
+        let Some(from) = Self::cursor() else { return };
+        self.grab = Some(Grab {
+            from,
+            moving: false,
+        });
+        unsafe {
+            let _ = KillTimer(Some(self.island.hwnd), OPEN_TIMER);
+            SetCapture(self.island.hwnd);
+        }
+    }
+
+    fn grab_moved(&mut self) {
+        let Some(at) = Self::cursor() else { return };
+        let after = GRAB_AFTER * self.scale();
+        let Some(grab) = &mut self.grab else { return };
+        if !grab.moving {
+            let gone = f64::from(at.0 - grab.from.0).hypot(f64::from(at.1 - grab.from.1));
+            if gone < after {
+                return;
+            }
+            grab.moving = true;
+            self.pressed = None;
+            if self.island.state != State::Closed {
+                self.island
+                    .go(&self.graphics, State::Closed, &self.settings);
+                self.follow_ticks();
+            }
+        }
+        self.island.carry(&self.graphics, Some(at), &self.settings);
+    }
+
+    /// Let go: at the edge nearest the pointer, kept there from now on (`keep`), or back where it was.
+    fn grab_end(&mut self, keep: bool) {
+        let Some(grab) = self.grab.take() else { return };
+        if !grab.moving {
+            return;
+        }
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        let display = self.island.display;
+        if keep && let Some(at) = Self::cursor() {
+            let edge = crate::settings::Edge::nearest(
+                at,
+                [display.left, display.top, display.right, display.bottom],
+            );
+            if edge != self.settings.island_edge {
+                self.settings.island_edge = edge;
+                self.save_soon();
+                self.draw_settings();
+            }
+        }
+        self.island.carry(&self.graphics, None, &self.settings);
+        self.replace();
+        self.follow_top();
+        self.tracking = false;
+        self.over = false;
+        self.still_at = Self::cursor();
+        self.pointer_gone();
+    }
+}
+
 impl App {
     fn handle(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> (Option<LRESULT>, Then) {
         let done = (Some(LRESULT(0)), Then::Nothing);
+        // The window's point as the island counts, whichever edge it is at.
+        let lparam = match message {
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP => {
+                let (x, y) = self.island.inner(point(lparam));
+                LPARAM((((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF)) as isize)
+            }
+            _ => lparam,
+        };
         // Typing on the island (`field`): keys, presses in a field, the keyboard taken and given back.
         if let Some(result) = self.field_message(message, wparam, lparam) {
             return (Some(result), Then::Nothing);
         }
         match message {
+            WM_MOUSEMOVE if self.grab.is_some() => {
+                self.grab_moved();
+                done
+            }
+            WM_CAPTURECHANGED if self.grab.is_some() => {
+                // Taken away mid-drag (the screen locked): back where it was.
+                self.grab_end(false);
+                done
+            }
+            WM_LBUTTONUP if self.grab.as_ref().is_some_and(|grab| grab.moving) => {
+                self.grab_end(true);
+                done
+            }
             WM_MOUSEMOVE if self.slide.is_some() => {
                 self.slide_to(point(lparam).0, false);
                 done
@@ -1154,6 +1261,15 @@ impl App {
                 self.shelf_press(x, y);
                 // A click is a press and its release on the same target, as Windows' own buttons have it.
                 self.pressed = self.island.target_at(x, y);
+                // Closed, or open by the empty part of its header, it can be dragged to another edge.
+                if self.pressed.is_none()
+                    && !self.island.voice.picking()
+                    && (self.island.state == State::Closed
+                        || (self.island.state == State::Open
+                            && self.island.over_header(f64::from(x), f64::from(y))))
+                {
+                    self.grab_start();
+                }
                 let held = match &self.pressed {
                     Some((_, Action::Seek(_))) => Some(Slide::Seek),
                     Some((_, Action::Music(pages::music::Ask::Level(_)))) => Some(Slide::Level),
@@ -1207,6 +1323,12 @@ impl App {
                     }
                 }
                 self.shelf_release();
+                if self.grab.take().is_some() {
+                    // Let go where it was pressed: a click.
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                }
                 let (x, y) = point(lparam);
                 let pressed = self.pressed.take();
                 if self.island.state == State::Closed {
@@ -1236,9 +1358,7 @@ impl App {
                     x: (lparam.0 & 0xFFFF) as i16 as i32,
                     y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
                 };
-                unsafe {
-                    let _ = ScreenToClient(self.island.hwnd, &mut at);
-                }
+                at = self.island.screen_to_inner(at);
                 if self.alert_wheel(delta) {
                     return done;
                 }
@@ -1301,9 +1421,7 @@ impl App {
                     x: (lparam.0 & 0xFFFF) as i16 as i32,
                     y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
                 };
-                unsafe {
-                    let _ = ScreenToClient(self.island.hwnd, &mut at);
-                }
+                at = self.island.screen_to_inner(at);
                 self.shelf_wheel(-delta, at.x, at.y);
                 done
             }
@@ -1684,6 +1802,13 @@ impl App {
                     }
                     // Version 4: the menu's anchor (the pointer, or the icon for the keyboard's Shift+F10) in
                     // wParam, on the screen.
+                    tray::MESSAGE_CLICKED => {
+                        match self.tray_does.take() {
+                            Some(action) => self.act(action),
+                            None => self.open_tasks(),
+                        }
+                        done
+                    }
                     windows::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU => {
                         let at = POINT {
                             x: (wparam.0 & 0xFFFF) as i16 as i32,
@@ -1848,6 +1973,11 @@ impl App {
     /// unseen, else Home; with Home turned off, the page last shown.
     fn open(&mut self) {
         use crate::home::Landing;
+        // With the island off, Tasks is what Ondaero opens.
+        if !self.settings.island_on {
+            self.open_tasks();
+            return;
+        }
         let pages = self.island.available();
         let unseen = self.island.notifications.list.borrow().unseen()
             && pages.contains(&pages::Kind::Notifications);
@@ -1932,6 +2062,10 @@ impl App {
             }
             Action::Music(ask) => self.music_ask(ask),
             Action::Settings => self.open_settings(),
+            Action::PeopleText(at) => {
+                self.alert_done();
+                self.take_text(at);
+            }
             Action::PeopleFiles => {
                 self.alert_done();
                 self.open_people_files();
@@ -2258,6 +2392,15 @@ impl App {
     /// Shows `alert` (or lets it wait its turn), and its time.
     fn post(&mut self, alert: Alert) {
         let millis = alert.millis;
+        // Without the island, what matters is said by Windows' own notification.
+        if !self.settings.island_on {
+            if !alert.passing() && alert.decision.is_none() {
+                self.tray
+                    .say(&ru::tr(&alert.title), &ru::tr(&alert.subtitle));
+                self.tray_does = alert.action.map(|(_, action)| action);
+            }
+            return;
+        }
         // Hidden by a full-screen app: out for it only if Settings asks (`alerts-over-fullscreen`); else it waits
         // until the app is gone, unless it only passes (controller.js's `_post`).
         if !self.surface() {
@@ -2311,15 +2454,17 @@ impl App {
         self.hang();
         let full = self.settings.hide_in_fullscreen && self.fullscreen.now();
         // Out for alerts over the app: it stays out until they are done (`resurface`).
-        if full && self.surfaced {
+        if full && self.surfaced && self.settings.island_on {
             return;
         }
         // Brought out by a push (`raw_motion`): it stays until the pointer has left it (`unreveal_timer`).
         self.revealed &= full;
-        let hide = full && !self.revealed;
+        let off = !self.settings.island_on;
+        let hide = off || (full && !self.revealed);
         // Hidden, it waits for a push up against the top of the screen where Settings asks, unless the app has the
         // display to itself.
-        let lurk = hide && self.settings.reveal_in_fullscreen && !self.fullscreen.exclusive();
+        let lurk =
+            !off && hide && self.settings.reveal_in_fullscreen && !self.fullscreen.exclusive();
         if (hide, lurk) != (self.island.hidden, self.lurking) {
             island::frames::event(&format!(
                 "full screen: hidden {hide}, waiting at the edge {lurk}"
@@ -2405,7 +2550,10 @@ impl App {
     /// let go otherwise.
     fn follow_space(&mut self) {
         let display = self.island.display;
-        let want = (self.settings.reserve_top && display.right > display.left).then(|| {
+        let keeps = self.settings.reserve_top
+            && self.settings.island_on
+            && self.settings.island_edge == crate::settings::Edge::Top;
+        let want = (keeps && display.right > display.left).then(|| {
             let height = crate::layout::space_height(&self.settings) * self.island.scale();
             (display, height.round() as i32)
         });
@@ -2415,6 +2563,10 @@ impl App {
 
     /// The pointer's place on the screen, if Windows says.
     fn cursor() -> Option<(i32, i32)> {
+        #[cfg(test)]
+        if let Some(at) = PRETEND.get() {
+            return Some(at);
+        }
         let mut at = POINT::default();
         unsafe { GetCursorPos(&mut at) }.ok().map(|()| (at.x, at.y))
     }
@@ -2473,7 +2625,7 @@ impl App {
             if GetCursorPos(&mut at).is_err() {
                 return false;
             }
-            let _ = ScreenToClient(self.island.hwnd, &mut at);
+            let at = self.island.screen_to_inner(at);
             self.island.contains(at.x, at.y)
         }
     }
@@ -2491,6 +2643,7 @@ impl App {
             Choice::HideInFullscreen => {
                 self.settings.hide_in_fullscreen = !self.settings.hide_in_fullscreen
             }
+            Choice::IslandOn => self.settings.island_on = !self.settings.island_on,
             Choice::StartWithWindows => tray::set_starts_with_windows(!tray::starts_with_windows()),
             Choice::SendToPhone => self.send_clipboard_to_phone(),
             Choice::Quit => {
@@ -2539,7 +2692,7 @@ impl App {
                     s.split_pills,
                 ),
                 (s.show_date, s.island_clock, s.song_title),
-                (s.reserve_top, s.island_monitor),
+                (s.reserve_top, s.island_monitor, s.island_edge, s.island_on),
                 // The pages and Home's cards: the window is as wide as Home can grow with them (`home::window`).
                 (s.hidden_pages.clone(), s.home_cards.clone()),
             )

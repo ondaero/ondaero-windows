@@ -74,6 +74,37 @@ pub enum Monitor {
     All,
 }
 
+/// The edge of its display the island keeps to, in the middle of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    #[default]
+    Top,
+    Left,
+    Right,
+    Bottom,
+}
+
+pub const EDGES: [Edge; 4] = [Edge::Top, Edge::Left, Edge::Right, Edge::Bottom];
+
+impl Edge {
+    /// The edge nearest the point (`x`, `y`) of a display (left, top, right, bottom), each way as a share of its
+    /// size: a wide display's sides are as easy to reach as its top.
+    pub fn nearest((x, y): (i32, i32), [left, top, right, bottom]: [i32; 4]) -> Self {
+        let share = |from: i32, size: i32| f64::from(from) / f64::from(size.max(1));
+        let (w, h) = (right - left, bottom - top);
+        [
+            (share(y - top, h), Self::Top),
+            (share(x - left, w), Self::Left),
+            (share(right - x, w), Self::Right),
+            (share(bottom - y, h), Self::Bottom),
+        ]
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(Self::Top, |(_, edge)| edge)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Shape {
@@ -133,6 +164,10 @@ pub struct Settings {
     pub look: Look,
     pub glass_tint: u8,
     pub shape: Shape,
+    /// The island on the screen at all; off, Tasks' window and the notification area's icon are what is left.
+    pub island_on: bool,
+    /// The edge of the display it is at: a notch only hangs from the top, at the others it is a pill (`shown_shape`).
+    pub island_edge: Edge,
     /// The second and third activities in pills of their own at the closed island's right edge (GNOME's
     /// `split-pills`; only with the pill shape).
     pub split_pills: bool,
@@ -311,6 +346,8 @@ impl Default for Settings {
             look: Look::Black,
             glass_tint: 0,
             shape: Shape::Notch,
+            island_on: true,
+            island_edge: Edge::Top,
             clock_format: ClockFormat::Windows,
             language: Language::System,
             window_theme: WindowTheme::System,
@@ -414,6 +451,15 @@ impl Settings {
     }
 
     /// From `text`: what it has, the rest at its defaults; anything that isn't settings, all at their defaults.
+    /// The shape the island has where it is now.
+    pub fn shown_shape(&self) -> Shape {
+        if self.island_edge == Edge::Top {
+            self.shape
+        } else {
+            Shape::Pill
+        }
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::read(without_bom(text));
         settings.glass_tint = settings.glass_tint.min(100);
@@ -992,5 +1038,36 @@ mod tests {
             assert!(!path.with_extension("json.unreadable").exists());
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_island_let_go_takes_the_nearest_edge() {
+        let display = [0, 0, 1920, 1080];
+        for (at, edge) in [
+            ((960, 20), Edge::Top),
+            ((960, 1050), Edge::Bottom),
+            ((60, 500), Edge::Left),
+            ((1880, 500), Edge::Right),
+            // Off the display, past an edge.
+            ((-30, 700), Edge::Left),
+        ] {
+            assert_eq!(Edge::nearest(at, display), edge);
+        }
+    }
+
+    #[test]
+    fn settings_from_before_keep_the_island_on_and_at_the_top() {
+        let old = Settings::parse(r#"{"shape": "notch"}"#);
+        assert!(old.island_on);
+        assert_eq!(
+            (old.island_edge, old.shown_shape()),
+            (Edge::Top, Shape::Notch)
+        );
+        // At a side it is a pill, and the notch comes back with the top.
+        let side = Settings::parse(r#"{"shape": "notch", "island_edge": "left"}"#);
+        assert_eq!(
+            (side.shown_shape(), side.shape),
+            (Shape::Pill, Shape::Notch)
+        );
     }
 }

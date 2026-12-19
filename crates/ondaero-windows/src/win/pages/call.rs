@@ -105,6 +105,8 @@ pub struct CallPage {
     pub preview: bool,
     island: HWND,
     live: RefCell<Option<Live>>,
+    /// How far the island's drawing is moved in its window (`Island::outer`): Windows' live copy is not drawn with it.
+    pub shift: Cell<(i32, i32)>,
     /// Whether the frame being drawn placed the live copy (else it goes once the frame is done).
     placed: Cell<bool>,
     /// The app's icon on the island's device: which icon, on which device.
@@ -124,6 +126,7 @@ impl CallPage {
             preview,
             island,
             live: RefCell::default(),
+            shift: Cell::default(),
             placed: Cell::new(false),
             icon: RefCell::default(),
         }
@@ -405,10 +408,10 @@ impl CallPage {
                 | DWM_TNP_VISIBLE
                 | DWM_TNP_SOURCECLIENTAREAONLY,
             rcDestination: RECT {
-                left: rect.x.round() as i32,
-                top: rect.y.round() as i32,
-                right: rect.right().round() as i32,
-                bottom: rect.bottom().round() as i32,
+                left: rect.x.round() as i32 + self.shift.get().0,
+                top: rect.y.round() as i32 + self.shift.get().1,
+                right: rect.right().round() as i32 + self.shift.get().0,
+                bottom: rect.bottom().round() as i32 + self.shift.get().1,
             },
             rcSource: RECT {
                 left: left.round() as i32,

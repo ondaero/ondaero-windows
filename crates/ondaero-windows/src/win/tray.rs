@@ -10,8 +10,9 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::Controls::LoadIconWithScaleDown;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICON_VERSION_4, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, HICON, HMENU, LoadIconW,
@@ -25,6 +26,8 @@ use crate::settings::{Look, Settings, Shape};
 
 /// What the icon sends the island's window: a click, a right-click.
 pub const TRAY_MESSAGE: u32 = WM_APP + 2;
+/// Of those: the message it showed was clicked (NIN_BALLOONUSERCLICK).
+pub const MESSAGE_CLICKED: u32 = 0x0400 + 5;
 const ICON_ID: u32 = 1;
 
 /// The menu's choices.
@@ -40,6 +43,8 @@ pub enum Choice {
     Shape(Shape),
     HideInFullscreen,
     OpenOnHover,
+    /// The island on the screen, or Tasks alone.
+    IslandOn,
     StartWithWindows,
     /// The clipboard's text or link, sent to the phone.
     SendToPhone,
@@ -58,6 +63,7 @@ const CHOICES: &[(u32, Choice)] = &[
     (40, Choice::OpenOnHover),
     (41, Choice::HideInFullscreen),
     (42, Choice::StartWithWindows),
+    (43, Choice::IslandOn),
     (50, Choice::SendToPhone),
     (99, Choice::Quit),
 ];
@@ -125,6 +131,24 @@ impl Tray {
         data
     }
 
+    /// Windows' own notification, from the icon: `title` over `text`.
+    pub fn say(&self, title: &str, text: &str) {
+        let mut data = self.data();
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        // Windows shows nothing without text: a title alone is the text.
+        let (title, text) = if text.is_empty() {
+            ("Ondaero", title)
+        } else {
+            (title, text)
+        };
+        fill(&mut data.szInfoTitle, title);
+        fill(&mut data.szInfo, text);
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+
     /// The window the menu belongs to.
     pub fn menu_owner(&self) -> HWND {
         self.hwnd
@@ -166,6 +190,7 @@ pub fn menu(
                 item(menu, 3, &format!("Update to Isle {version}"), false);
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            item(menu, 43, "Show the Dock", settings.island_on);
             let look = submenu().ok()?;
             item(look, 10, "Black", settings.look == Look::Black);
             item(look, 11, "Glass", settings.look == Look::Glass);
@@ -206,6 +231,21 @@ pub fn menu(
                 .map(|&(_, choice)| choice)
         }
     }
+}
+
+/// `words` into one of Windows' fixed places for text, as many whole characters as fit before its end mark.
+fn fill(place: &mut [u16], words: &str) {
+    let mut at = 0;
+    for c in words.chars() {
+        let mut pair = [0u16; 2];
+        let units = c.encode_utf16(&mut pair);
+        if at + units.len() >= place.len() {
+            break;
+        }
+        place[at..at + units.len()].copy_from_slice(units);
+        at += units.len();
+    }
+    place[at] = 0;
 }
 
 impl Drop for Tray {

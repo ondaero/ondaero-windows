@@ -55,7 +55,7 @@ use crate::layout::{self, HEADER, PAGE_INSET, PILL_GAP, PILL_HEADER_TOP, State, 
 use crate::look::{self, PILL_EDGE, Paint};
 use crate::motion::{Curve, Ease, Lift, Views};
 use crate::privacy::{self, Dots};
-use crate::settings::{Look, Settings, Shape};
+use crate::settings::{Edge, Look, Settings, Shape};
 use crate::spring::{GENTLE, ISLAND, Spring};
 
 /// The gear's icon (GEAR_ICON in widgets.js) and the nav's (expanded.js); how wide each of the header's parts is
@@ -159,6 +159,17 @@ enum Lead {
     Dot,
     /// A call's green phone.
     Call,
+}
+
+/// One row of the closed island as a column.
+#[derive(Debug, Clone, PartialEq)]
+enum Row {
+    Lead,
+    Moon,
+    /// Words, their style and how white they are.
+    Words(String, Style, f64),
+    End,
+    Dots,
 }
 
 impl Lead {
@@ -443,6 +454,14 @@ pub struct Island {
     /// Up in the screen's edge the same way, but waiting there over a full-screen app for the pointer
     /// (`reveal-in-fullscreen`): the island's own, never a copy's (its display may have no such app).
     pub edge: bool,
+    /// The edge of its display it is at.
+    pub side: Edge,
+    /// How far what it draws is moved in its window to be there (`layout::shift`), in whole pixels: everything it knows
+    /// of itself (its outline, what a click lands on) is as if it hung from the top.
+    shift: (i32, i32),
+    /// Where its window is at rest, and while it is dragged, where instead.
+    seat: (i32, i32),
+    carried: Option<(i32, i32)>,
     /// The display it is on, when it follows the window in use (`island-monitor`); none: the main one.
     pub monitor: Option<windows::Win32::Graphics::Gdi::HMONITOR>,
     /// The display it is on, as last placed (the strip kept for it is at its top).
@@ -579,7 +598,11 @@ impl Island {
             // Settled with the first `place`.
             paint: look::paint(settings.look, settings.glass_tint),
             look: settings.look,
-            shape: settings.shape,
+            shape: settings.shown_shape(),
+            side: settings.island_edge,
+            shift: (0, 0),
+            seat: (0, 0),
+            carried: None,
             hours,
             show_date: settings.show_date,
             now,
@@ -700,13 +723,15 @@ impl Island {
             .then(|| home_cards(settings));
         let (w, h) = layout::window(settings, (width / scale, height / scale), home.as_deref());
         let room = layout::pixels((w, h), scale, (width, height));
-        let x = rect.left + ((rect.right - rect.left) - room.0) / 2;
+        self.side = settings.island_edge;
+        self.seat = self.seated(info.rcWork, room);
+        let at = self.carried.unwrap_or(self.seat);
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
-                x,
-                rect.top + self.below,
+                at.0,
+                at.1,
                 room.0,
                 room.1,
                 SWP_NOACTIVATE | SWP_NOOWNERZORDER,
@@ -720,7 +745,11 @@ impl Island {
         self.wanted = (settings.look, settings.glass_tint);
         self.home.tint = settings.glass_tint;
         self.settle_look();
-        self.shape = settings.shape;
+        self.shape = if self.carried.is_some() {
+            Shape::Pill
+        } else {
+            settings.shown_shape()
+        };
         self.show_date = settings.show_date;
         let clock_to = if settings.island_clock { 1.0 } else { 0.0 };
         if self.closed_fx.clock_shown.to != clock_to {
@@ -759,10 +788,113 @@ impl Island {
         Ok(())
     }
 
+    /// Where its window goes: at the top, as far down as it hangs; at the other edges, clear of the taskbar and of what
+    /// else is kept there (`work`).
+    fn seated(&self, work: RECT, room: (i32, i32)) -> (i32, i32) {
+        let display = self.display;
+        let area = if self.side == Edge::Top {
+            [
+                display.left,
+                display.top + self.below,
+                display.right,
+                display.bottom,
+            ]
+        } else {
+            [work.left, work.top, work.right, work.bottom]
+        };
+        layout::seat(self.side, area, room)
+    }
+
+    /// Dragged: its middle under the screen's point `at`, floating; let go (None), back at its edge.
+    pub fn carry(&mut self, graphics: &Graphics, at: Option<(i32, i32)>, settings: &Settings) {
+        let was = self.carried.is_some();
+        let outline = self.target_outline();
+        let gap = outline.pill.map_or(0.0, |(gap, _)| gap);
+        self.carried = at.map(|(x, y)| {
+            (
+                x - self.shift.0 - ((outline.left + outline.right) / 2.0).round() as i32,
+                y - self.shift.1 - ((gap + outline.bottom) / 2.0).round() as i32,
+            )
+        });
+        if was != self.carried.is_some() {
+            let _ = self.place(graphics, settings);
+            self.go(graphics, self.state, settings);
+            let _ = self.draw(graphics);
+        } else if let Some((x, y)) = self.carried {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+                );
+            }
+        }
+    }
+
+    /// The window's point as the island counts (as if it hung from the top).
+    pub fn inner(&self, (x, y): (i32, i32)) -> (i32, i32) {
+        (x - self.shift.0, y - self.shift.1)
+    }
+
+    /// The screen's point as the island counts.
+    pub fn screen_to_inner(&self, mut at: POINT) -> POINT {
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut at);
+        }
+        let (x, y) = self.inner((at.x, at.y));
+        POINT { x, y }
+    }
+
+    /// The island's point as its window counts (what Windows is told: the input method's window, a live picture).
+    pub fn outer(&self, at: POINT) -> POINT {
+        POINT {
+            x: at.x + self.shift.0,
+            y: at.y + self.shift.1,
+        }
+    }
+
     /// Hung under the toolbars other apps keep at the top of its display, a closed pill in their middle where it fits
     /// (`layout::below_bars`); at the top itself while something is `full` screen there, which they go under.
     pub fn hang(&mut self, full: bool, own: Option<i32>) {
+        if self.carried.is_some() {
+            return;
+        }
         let display = self.display;
+        if self.side != Edge::Top {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let monitor = unsafe { MonitorFromRect(&display, MONITOR_DEFAULTTONEAREST) };
+            if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool()
+                || info.rcMonitor != display
+            {
+                return;
+            }
+            self.below = 0;
+            // Over something full screen, at the display's own edge: the taskbar is under it.
+            let work = if full { display } else { info.rcWork };
+            let seat = self.seated(work, self.room);
+            if seat != self.seat {
+                self.seat = seat;
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        None,
+                        seat.0,
+                        seat.1,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER,
+                    );
+                }
+            }
+            return;
+        }
         let (below, on_bar) = if full {
             (0, false)
         } else {
@@ -787,7 +919,8 @@ impl Island {
             return;
         }
         self.below = below;
-        let x = display.left + ((display.right - display.left) - self.room.0) / 2;
+        self.seat = self.seated(display, self.room);
+        let (x, y) = self.seat;
         let order = if on_bar {
             SET_WINDOW_POS_FLAGS(0)
         } else {
@@ -798,7 +931,7 @@ impl Island {
                 self.hwnd,
                 Some(HWND_TOPMOST),
                 x,
-                display.top + below,
+                y,
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | order,
@@ -964,7 +1097,7 @@ impl Island {
     /// The size `state` takes, its width fitted to what it shows.
     fn target_for(&self, graphics: &Graphics, state: State, settings: &Settings) -> Target {
         if state == State::Closed && self.tucked && !self.edge && settings.small_tab {
-            return layout::small_tab(settings.shape);
+            return layout::small_tab(settings.shown_shape(), settings.island_edge);
         }
         let closed = self.closed_width(graphics).unwrap_or(0.0) / self.scale;
         // An alert's size, measured only for one.
@@ -989,6 +1122,9 @@ impl Island {
             }
         };
         let mut target = layout::target(state, settings, content);
+        if state == State::Closed && self.upright() {
+            target = layout::column(self.column_height(graphics) / self.scale);
+        }
         // Home a row of cards taller for each row past the first (`crate::home::rows`).
         if state == State::Open && self.page == Kind::Home {
             target.height +=
@@ -1341,7 +1477,7 @@ impl Island {
                 windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut at)
                     .ok()
                     .map(|()| {
-                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut at);
+                        let at = self.screen_to_inner(at);
                         (at.x, at.y)
                     })
             };
@@ -1735,7 +1871,7 @@ impl Island {
         }
     }
 
-    fn over_header(&self, x: f64, y: f64) -> bool {
+    pub fn over_header(&self, x: f64, y: f64) -> bool {
         let outline = self.outline();
         let top = self.header_top();
         x >= outline.left && x <= outline.right && y >= top && y <= top + HEADER * self.scale
@@ -1760,9 +1896,42 @@ impl Island {
             unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rect) };
         let outline = self.outline();
         (
-            rect.left + outline.left.round() as i32,
-            rect.left + outline.right.round() as i32,
+            rect.left + self.shift.0 + outline.left.round() as i32,
+            rect.left + self.shift.0 + outline.right.round() as i32,
         )
+    }
+
+    /// The island's span up and down the screen, in screen pixels.
+    fn rise(&self) -> (i32, i32) {
+        let mut rect = RECT::default();
+        let _ =
+            unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rect) };
+        let (_, top, _, bottom) = self.outline().bounds();
+        (
+            rect.top + self.shift.1 + top.round() as i32,
+            rect.top + self.shift.1 + bottom.round() as i32,
+        )
+    }
+
+    /// Where it is along its edge: across the screen at the top and bottom, down it at the sides.
+    pub fn along(&self) -> (i32, i32) {
+        match self.side {
+            Edge::Top | Edge::Bottom => self.span(),
+            Edge::Left | Edge::Right => self.rise(),
+        }
+    }
+
+    /// Whether the screen's point is hard against its display's edge, beside the island.
+    pub fn against(&self, (x, y): (i32, i32)) -> bool {
+        let display = self.display;
+        let (from, to) = self.along();
+        let (at_edge, along) = match self.side {
+            Edge::Top => (y == display.top, x),
+            Edge::Bottom => (y == display.bottom - 1, x),
+            Edge::Left => (x == display.left, y),
+            Edge::Right => (x == display.right - 1, y),
+        };
+        at_edge && (from..to).contains(&along)
     }
 
     /// The pointer moved on the island (or left it): what it lights may change. Whether to draw again.
@@ -2406,12 +2575,23 @@ impl Island {
         self.place_bars(graphics, closed_at, closed_height * scale, open_shown, away)?;
         let lit = self.lit(holes, now);
         self.light(graphics, &outline, lit);
+        let shift = self.shift_of(&outline);
+        self.shift = (shift.0.round() as i32, shift.1.round() as i32);
         self.clip(&outline);
         // Auto-hide: drawn up into the screen's edge by as much of its height (whole pixels), faded.
         let (lift, opacity) = self.lift.at(now);
+        let shift = self.shift_of(&outline);
+        let away = |length: f64| (lift * length.ceil()).round();
+        let (left, _, right, _) = outline.bounds();
+        let (x, y) = match self.side {
+            Edge::Top => (shift.0, shift.1 - away(bottom)),
+            Edge::Bottom => (shift.0, shift.1 + away(bottom)),
+            Edge::Left => (shift.0 - away(right - left + PILL_GAP * scale), shift.1),
+            Edge::Right => (shift.0 + away(right - left + PILL_GAP * scale), shift.1),
+        };
         let _ = self.root.SetOffset(Vector3 {
-            x: 0.0,
-            y: -(lift * bottom.ceil()).round() as f32,
+            x: x as f32,
+            y: y as f32,
             z: 0.0,
         });
         let _ = self.root.SetOpacity(opacity as f32);
@@ -2625,7 +2805,13 @@ impl Island {
             Kind::Mixer => self.mixer.draw(cx, area),
             Kind::Reply => self.reply.draw(cx, area),
             Kind::Usage => self.usage.draw(cx, area),
-            Kind::Call => self.call.draw(cx, area),
+            Kind::Call => {
+                let shift = self.shift_of(&self.outline());
+                self.call
+                    .shift
+                    .set((shift.0.round() as i32, shift.1.round() as i32));
+                self.call.draw(cx, area);
+            }
         }
     }
 
@@ -2773,9 +2959,20 @@ impl Island {
             let row = BAR_REST.len() as f64 * BAR_WIDTH * scale
                 + (BAR_REST.len() - 1) as f64 * BAR_SPACING * scale;
             let right = self.closed_ends(graphics)[1].0;
+            let in_column = self
+                .upright()
+                .then(|| self.column_rows(graphics, outline))
+                .and_then(|rows| rows.into_iter().find(|(row, _)| *row == Row::End));
+            let (start, middle) = match in_column {
+                Some((_, y)) => ((outline.left + outline.right - row) / 2.0, y),
+                None => (
+                    outline.right - right - self.dots_room() - row,
+                    (top + closed_bottom.min(outline.bottom)) / 2.0,
+                ),
+            };
             (
-                outline.right - right - self.dots_room() - row,
-                (top + closed_bottom.min(outline.bottom)) / 2.0 + shift,
+                start,
+                middle + shift,
                 (self.signs().bars * scale).round().max(1.0),
                 // Come in as a sign does.
                 *alpha * self.closed_fx.end_in.value(Instant::now()),
@@ -2868,6 +3065,17 @@ impl Island {
     }
 
     /// The pointer goes to the island only within its shape (a pixel wider, for its soft edge).
+    /// How far `outline` is moved in the window to be at its edge: to the pixel at rest, so what it shows stays sharp.
+    fn shift_of(&self, outline: &crate::shape::Outline) -> (f64, f64) {
+        let room = (f64::from(self.room.0), f64::from(self.room.1));
+        let (x, y) = layout::shift(self.side, outline, room);
+        if self.moving() {
+            (x, y)
+        } else {
+            (x.round(), y.round())
+        }
+    }
+
     fn clip(&mut self, outline: &crate::shape::Outline) {
         let tucked = self.state == State::Closed && self.lift.away(Instant::now());
         // While the shape springs (opening, closing, growing for an alert): a box round where it is and where it goes,
@@ -2886,17 +3094,34 @@ impl Island {
             // all the window takes, 2 px tall, as wide as the island was.
             let strip = (2.0 * self.scale).round().max(1.0) as i32;
             let (left, right) = (outline.left.round() as i32, outline.right.round() as i32);
+            let (top, bottom) = (0, outline.bottom.round() as i32);
+            // The window's far sides, as the island counts.
+            let (near, far) = (self.inner((0, 0)), self.inner(self.room));
+            let (l, t, r, b) = match self.side {
+                Edge::Top => (left, 0, right, strip),
+                Edge::Bottom => (left, far.1 - strip, right, far.1),
+                Edge::Left => (near.0, top, near.0 + strip, bottom),
+                Edge::Right => (far.0 - strip, top, far.0, bottom),
+            };
             vec![
-                [(left, 0), (right, 0), (right, strip), (left, strip)]
+                [(l, t), (r, t), (r, b), (l, b)]
                     .into_iter()
                     .map(|(x, y)| POINT { x, y })
                     .collect(),
             ]
         } else {
+            let side = self.side;
+            let reach = |at: Edge, o: &crate::shape::Outline| {
+                1.0 + if side == at {
+                    o.pill.map_or(0.0, |(gap, _)| gap)
+                } else {
+                    0.0
+                }
+            };
             let grown = |o: &crate::shape::Outline| crate::shape::Outline {
-                left: o.left - 1.0,
-                right: o.right + 1.0,
-                bottom: o.bottom + 1.0,
+                left: o.left - reach(Edge::Left, o),
+                right: o.right + reach(Edge::Right, o),
+                bottom: o.bottom + reach(Edge::Bottom, o),
                 radius: o.radius + 1.0,
                 // A pill's gap above it is its own too, up to the screen's edge: a pointer slammed to the top
                 // over it opens it, and resting there keeps it open.
@@ -2945,12 +3170,21 @@ impl Island {
                     |(l, t, r, b), (x, y)| (l.min(x), t.min(y), r.max(x), b.max(y)),
                 )
             };
-            let (a, z) = (bounds(outline), bounds(&self.target_outline()));
+            let target = self.target_outline();
+            let moved = |(l, t, r, b): (f64, f64, f64, f64), (x, y): (f64, f64)| {
+                (l + x, t + y, r + x, b + y)
+            };
+            let (a, z) = (
+                moved(bounds(outline), self.shift_of(outline)),
+                moved(bounds(&target), self.shift_of(&target)),
+            );
             let wanted = (
                 (a.0.min(z.0) - margin).floor() as i32,
                 // From the screen's edge for a pill too (its gap above is its own).
-                if outline.pill.is_some() {
+                if outline.pill.is_some() && self.side == Edge::Top {
                     0
+                } else if outline.pill.is_some() {
+                    (a.1.min(z.1) - margin).floor() as i32
                 } else {
                     a.1.min(z.1).max(0.0).floor() as i32
                 },
@@ -2982,7 +3216,7 @@ impl Island {
             return;
         }
         self.region_box = None;
-        let points = self.shape_points.clone();
+        let points: Vec<POINT> = self.shape_points.iter().map(|&p| self.outer(p)).collect();
         // The same shape as last time (a redraw at rest, a frame that moved less than a pixel): nothing to do.
         if points == self.region {
             return;
@@ -3046,10 +3280,176 @@ impl Island {
         }
     }
 
+    /// Whether the closed island stands as a column: at the display's left or right.
+    fn upright(&self) -> bool {
+        matches!(self.side, Edge::Left | Edge::Right)
+    }
+
+    /// The column's rows from the top, each with its height in pixels and the space before it: the lead's sign, the
+    /// moon, the day a word a line, the time with its hours over its minutes, what ends it, and the privacy dots.
+    fn column(&self, graphics: &Graphics) -> Vec<(Row, f64, f64)> {
+        let scale = self.scale;
+        let line = |words: &str, style| {
+            self.texts
+                .line(graphics, words, style)
+                .map_or(0.0, |text| text.height)
+        };
+        let (lead, end, _) = self.closed_state();
+        let art = self.signs().art * scale;
+        let apart = (layout::COLUMN_SPACING * scale).round();
+        let mut rows = Vec::new();
+        if lead != Lead::Nothing {
+            rows.push((Row::Lead, art, apart));
+        }
+        if self.quiet() {
+            rows.push((Row::Moon, MOON * scale, apart));
+        }
+        let mut words = |text: &str, style, opacity| {
+            for (at, word) in text.split([' ', ':']).filter(|w| !w.is_empty()).enumerate() {
+                let space = if at == 0 { apart } else { 0.0 };
+                rows.push((
+                    Row::Words(word.to_owned(), style, opacity),
+                    line(word, style),
+                    space,
+                ));
+            }
+        };
+        if self.show_date && lead.leaves_date() {
+            words(&clock::short_day(self.now), Style::ClockSmall, 0.7);
+        }
+        let (time, meridiem) = self.hours.time(self.now);
+        words(&time, Style::Clock, 1.0);
+        if !meridiem.is_empty() {
+            rows.push((
+                Row::Words(meridiem.to_owned(), Style::ClockSmall, 0.72),
+                line(meridiem, Style::ClockSmall),
+                0.0,
+            ));
+        }
+        match end {
+            End::Nothing => {}
+            End::Minutes => rows.push((Row::End, line("0", Style::Countdown), apart)),
+            _ => rows.push((Row::End, art, apart)),
+        }
+        if self.dots.any() {
+            rows.push((Row::Dots, privacy::DOT * scale, apart));
+        }
+        if let Some(first) = rows.first_mut() {
+            first.2 = 0.0;
+        }
+        rows
+    }
+
+    /// The column's height in pixels, its ends' padding with it.
+    fn column_height(&self, graphics: &Graphics) -> f64 {
+        let rows: f64 = self
+            .column(graphics)
+            .iter()
+            .map(|(_, height, space)| height + space)
+            .sum();
+        rows + 2.0 * (layout::COLUMN_PADDING * self.scale).round()
+    }
+
+    /// Each row of the column laid out in `outline`, with its middle down the window.
+    fn column_rows(&self, graphics: &Graphics, outline: &crate::shape::Outline) -> Vec<(Row, f64)> {
+        let mut y = outline.pill.map_or(0.0, |(gap, _)| gap)
+            + (layout::COLUMN_PADDING * self.scale).round();
+        self.column(graphics)
+            .into_iter()
+            .map(|(row, height, space)| {
+                y += space + height;
+                (row, y - height / 2.0)
+            })
+            .collect()
+    }
+
+    /// The closed island at the display's left or right: what it shows along the top, one under another.
+    fn draw_column(
+        &self,
+        cx: &Cx,
+        outline: &crate::shape::Outline,
+        (lead, end): (Lead, End),
+        now_ms: i64,
+    ) {
+        let scale = self.scale;
+        let middle = (outline.left + outline.right) / 2.0;
+        let side = self.signs().art * scale;
+        let [(left, _), (right, _)] = self.closed_ends(cx.graphics);
+        let shown = cx.alpha
+            * self.closed_fx.clock_alpha.value(cx.now)
+            * self.closed_fx.clock_shown.value(cx.now);
+        // The signs draw themselves at the ends of an island: each given one whose end puts it in the middle here.
+        let ends = |from: f64, to: f64| crate::shape::Outline {
+            left: from,
+            right: to,
+            split: None,
+            ..*outline
+        };
+        for (row, y) in self.column_rows(cx.graphics, outline) {
+            match row {
+                Row::Lead => {
+                    let at = ends(middle - side / 2.0 - left, outline.right);
+                    self.draw_signs(cx, &at, false, (lead, End::Nothing, None), now_ms, y);
+                }
+                Row::End => {
+                    let width = match end {
+                        End::Minutes => self
+                            .countdown(cx.graphics)
+                            .map_or(0.0, |(words, after)| words.width - after),
+                        _ => side,
+                    };
+                    let at = ends(
+                        outline.left,
+                        middle + width / 2.0 + right + self.dots_room(),
+                    );
+                    self.draw_signs(cx, &at, false, (Lead::Nothing, end, None), now_ms, y);
+                }
+                Row::Dots => {
+                    let square = side.max(self.dots.width() * scale);
+                    let at = ends(outline.left, middle + square / 2.0 + right);
+                    let nothing = (Lead::Nothing, End::Nothing, None);
+                    self.draw_signs(cx, &at, true, nothing, now_ms, y);
+                }
+                Row::Moon => {
+                    let moon = MOON * scale;
+                    Cx {
+                        alpha: shown,
+                        ..*cx
+                    }
+                    .icon(
+                        "isle-moon",
+                        middle - moon / 2.0,
+                        y - moon / 2.0,
+                        moon,
+                        MOON_OPACITY,
+                    );
+                }
+                Row::Words(words, style, opacity) => {
+                    if let Some(text) = cx.line(&words, style) {
+                        let _ = text.draw(
+                            cx.context,
+                            (middle - text.width / 2.0).round(),
+                            y - text.height / 2.0,
+                            Cx {
+                                alpha: shown,
+                                ..*cx
+                            }
+                            .white(opacity),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// The second and third activities' signs for capsules of their own, with Split pills on the pill shape
     /// (compact.js's `_secondary` and `_tertiary`): the activities after the leading one, in order — a call's.
     fn closed_split(&self) -> Option<(End, Option<End>)> {
-        if self.shape != Shape::Pill || !self.last_settings.split_pills || self.tucked {
+        if self.shape != Shape::Pill
+            || !self.last_settings.split_pills
+            || self.tucked
+            || self.upright()
+        {
             return None;
         }
         let music =
@@ -3304,6 +3704,10 @@ impl Island {
         (lead, end, split): (Lead, End, Option<(End, Option<End>)>),
         now_ms: i64,
     ) {
+        if self.upright() {
+            self.draw_column(cx, outline, (lead, end), now_ms);
+            return;
+        }
         // The first capsule alone takes the clock and the ends' signs when others split off at the right.
         let main = crate::shape::Outline {
             right: outline.right - outline.split.map_or(0.0, |split| split.width()),
@@ -3342,14 +3746,7 @@ impl Island {
             middle_y,
             lead,
         );
-        self.draw_signs(
-            cx,
-            &main,
-            closed_bottom,
-            (lead, end, capsules),
-            now_ms,
-            middle_y,
-        );
+        self.draw_signs(cx, &main, true, (lead, end, capsules), now_ms, middle_y);
     }
 
     /// The closed island's clock, centred: the day (when there is room), the time and its AM or PM, on one
@@ -3414,12 +3811,12 @@ impl Island {
     }
 
     /// The closed island's signs beside its clock (or the song's title): the lead at the left, what ends it at the
-    /// right, and the privacy dots.
+    /// right, and (`dots`) the privacy dots.
     fn draw_signs(
         &self,
         cx: &Cx,
         outline: &crate::shape::Outline,
-        _closed_bottom: f64,
+        dots: bool,
         (lead, end, capsules): (Lead, End, Option<Capsules>),
         now_ms: i64,
         middle_y: f64,
@@ -3583,7 +3980,7 @@ impl Island {
         }
         // The privacy dots at the right end: after its sign, or alone in the middle of the end's square (or of
         // their own width, past it).
-        if self.dots.any() {
+        if dots && self.dots.any() {
             let width = self.dots.width() * scale;
             let edge = outline.right - right;
             let mut x = if end == End::Nothing {
@@ -3619,7 +4016,7 @@ impl Island {
     /// and leads the closed island (compact.js's `_showsSong`).
     fn song_words(&self) -> Option<(String, String)> {
         // The song before, while it fades out: its width too, until the next takes its place.
-        if let Some(going) = self.closed_fx.going() {
+        if let Some(going) = self.closed_fx.going().filter(|_| !self.upright()) {
             return going.words.clone();
         }
         self.live_song_words()
@@ -3628,7 +4025,11 @@ impl Island {
     /// The song's title and artist in the clock's place, as the song is now.
     fn live_song_words(&self) -> Option<(String, String)> {
         let playing = self.music.playing.as_ref()?;
-        (self.song_title && playing.playing && self.closed_shows().0 == Lead::Cover)
+        // (A column has no room for them.)
+        (self.song_title
+            && !self.upright()
+            && playing.playing
+            && self.closed_shows().0 == Lead::Cover)
             .then(|| (playing.song.title.clone(), playing.song.artist.clone()))
     }
 

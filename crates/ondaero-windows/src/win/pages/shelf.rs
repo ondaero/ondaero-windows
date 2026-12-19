@@ -157,7 +157,9 @@ pub struct Peer {
 /// A file to be sent: which, and the devices online and the people to choose from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sending {
+    /// A file; or words copied, in its place.
     pub uri: String,
+    pub text: Option<String>,
     pub name: String,
     pub peers: Vec<Peer>,
 }
@@ -431,6 +433,7 @@ impl ShelfPage {
             tab
         };
         if tab != self.tab {
+            self.sending = None;
             self.tab = tab;
             self.tab_at = Some(Instant::now());
         }
@@ -766,7 +769,12 @@ impl ShelfPage {
             .unwrap_or(1.0);
         let cx = faded(cx, fade);
         match self.tab {
-            Tab::Clipboard => self.clips.draw(&cx, view),
+            Tab::Clipboard => {
+                self.clips.draw(&cx, view);
+                if let Some(sending) = &self.sending {
+                    draw_sending(&cx, view, sending, self.names_page);
+                }
+            }
             Tab::Files => self.draw_files(&cx, view),
             Tab::Transfers => self.draw_transfers(&cx, view),
             Tab::Phone => self.phone.draw(&cx, view),

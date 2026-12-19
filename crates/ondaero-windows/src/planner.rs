@@ -532,6 +532,30 @@ impl Board {
         self.asks.push(Ask::Offer { number, to, path });
     }
 
+    /// Words to be offered to the person `to`, called `name`; as `offer_file`.
+    pub fn offer_text(&mut self, to: String, name: String, text: String, aloud: bool) {
+        let book = &mut self.files;
+        book.trouble = None;
+        let number = book.number();
+        if aloud {
+            book.aloud.insert(number);
+        }
+        book.sending
+            .push((number, crate::people_files::TEXT_NAME.to_owned(), name));
+        self.asks.push(Ask::OfferText { number, to, text });
+    }
+
+    /// An offer said yes to, or one accepted here and not fetched yet. Whether it was asked for now.
+    pub fn take_offer(&mut self, item: crate::people_files::Item) -> bool {
+        let book = &mut self.files;
+        if (item.waits() || book.here(&item)) && book.busy.insert(item.id.clone()) {
+            book.trouble = None;
+            self.asks.push(Ask::Take { item });
+            return true;
+        }
+        false
+    }
+
     /// Made-up tasks around `today`, for the tests.
     #[cfg(test)]
     pub fn demo(today: Day) -> Self {
@@ -1305,6 +1329,12 @@ pub enum Ask {
         number: u64,
         to: String,
         path: std::path::PathBuf,
+    },
+    /// Words offered to a person, as a file of their own.
+    OfferText {
+        number: u64,
+        to: String,
+        text: String,
     },
     /// An offer said yes to (if it still waits), fetched, checked and saved.
     Take {

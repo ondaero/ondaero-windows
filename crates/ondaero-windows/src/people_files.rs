@@ -4,12 +4,18 @@
 //! offers to and from this person as the hub tells them, and the words for how each stands. A file is taken only
 //! after a yes here; names and places are other people's words, shown as text.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
 /// The cloud hub's most for one file.
 pub const MOST: u64 = 25 * 1024 * 1024;
+
+/// Words for a person go as a small text file called this: an Ondaero that knows it shows the words and puts them on
+/// the clipboard, any other saves an ordinary file.
+pub const TEXT_NAME: &str = "ondaero-text.txt";
+/// The most of them, in bytes.
+pub const TEXT_MOST: usize = ondaero_core::clipboard::MAX_TEXT_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -102,10 +108,29 @@ impl Item {
         })
     }
 
+    /// Words rather than a file.
+    pub fn is_text(&self) -> bool {
+        self.name == TEXT_NAME && self.size <= TEXT_MOST as u64
+    }
+
     /// Waits for this person's yes or no.
     pub fn waits(&self) -> bool {
         self.incoming && self.status == Status::Offered
     }
+}
+
+/// The first of some words, on one line: for an alert and the list.
+pub fn glimpse(words: &str, most: usize) -> String {
+    let mut line = words
+        .split_whitespace()
+        .map(plain)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.chars().count() > most {
+        line = line.chars().take(most).collect::<String>() + "\u{2026}";
+    }
+    line
 }
 
 /// A number that stands for an id on screen: it stays the same when the list around it changes, so a click never
@@ -134,6 +159,8 @@ pub struct Book {
     last: u64,
     /// Transfers being answered or fetched here now.
     pub busy: HashSet<String>,
+    /// Words received since Ondaero started, by their transfer: kept nowhere else.
+    pub texts: HashMap<String, String>,
     /// How the last thing asked went, if it did not go.
     pub trouble: Option<&'static str>,
     /// Offers the island has told of already.
@@ -331,6 +358,18 @@ mod tests {
         let mut tricky = wire("a", true, "offered");
         tricky["name"] = json!("photo\u{202e}gnp.exe");
         assert_eq!(Item::of(&tricky).unwrap().name, "photognp.exe");
+    }
+
+    #[test]
+    fn words_go_by_their_file_s_name_and_size() {
+        let mut words = wire("a", true, "offered");
+        words["name"] = json!(TEXT_NAME);
+        assert!(Item::of(&words).unwrap().is_text());
+        words["size"] = json!(TEXT_MOST + 1);
+        assert!(!Item::of(&words).unwrap().is_text());
+        assert!(!Item::of(&wire("b", true, "offered")).unwrap().is_text());
+        assert_eq!(glimpse(" a\n\u{202e} b  c", 9), "a b c");
+        assert_eq!(glimpse("abcdef", 3), "abc\u{2026}");
     }
 
     #[test]

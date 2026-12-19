@@ -8665,6 +8665,23 @@ mod layout_tests {
                 w.focusable()
                     .contains(&Hit::FilesPress(Press::To(key("0"))))
             );
+            // Copied text to a person (the clipboard itself is not touched here).
+            w.board.asks.clear();
+            w.files.page = Page::Text;
+            w.files.text = "Some copied words ".repeat(60);
+            w.draw(&g, false)?;
+            assert!(
+                w.targets
+                    .borrow()
+                    .iter()
+                    .skip(w.modal_from.get())
+                    .all(|(r, _)| inside(*r))
+            );
+            w.activate(Hit::FilesPress(Press::To(key("0"))), true);
+            assert!(matches!(&w.board.asks[0], Ask::OfferText { to, text, .. }
+                if to == "0" && text.starts_with("Some copied")));
+            assert!(w.files.page == Page::List && w.files.text.is_empty());
+            w.draw(&g, false)?;
             w.close_over(true);
         }
         w.board.asks.clear();

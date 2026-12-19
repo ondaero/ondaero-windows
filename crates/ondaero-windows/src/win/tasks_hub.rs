@@ -111,6 +111,7 @@ impl App {
         let board = self.planner_mut();
         let mut refused = None;
         let mut offered = None;
+        let mut came = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -143,7 +144,12 @@ impl App {
             "comment" => board.hub_comment(&message["comment"]),
             "comments" => board.hub_comments(&text("task_id"), &message["items"]),
             "people_transfer" => board.files.put(&message["transfer"]),
-            PEOPLE_FILE => offered = people_file(board, message),
+            PEOPLE_FILE => {
+                offered = people_file(board, message);
+                if let Some(words) = message["text"].as_str() {
+                    came = Some((text("id"), words.to_owned()));
+                }
+            }
             FILE_REFUSED => {
                 let words = match message["status"].as_u64() {
                     Some(413) => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
@@ -176,6 +182,9 @@ impl App {
             let why = self.planner_mut().files.trouble;
             self.shelf_offered(&file, &person, why);
         }
+        if let Some((id, words)) = came {
+            self.text_came(id, words);
+        }
         let offers = self.planner_mut().files.news();
         for offer in &offers {
             self.offer_came(offer);
@@ -197,6 +206,25 @@ impl App {
 
     /// Someone offers a file: said on the island, and kept in Tasks' notifications. Nothing is taken before a yes.
     fn offer_came(&mut self, offer: &Item) {
+        if offer.is_text() {
+            let title = super::ru::tr("{name} wants to send you text")
+                .replace("{name}", &offer.person_name);
+            self.planner_mut().note(title.clone(), None);
+            self.post(super::alert::Alert {
+                key: "people-file",
+                id: offer.id.clone(),
+                lead: super::alert::Lead::Icon("isle-text"),
+                title,
+                subtitle: super::ru::tr("Copy puts it on your clipboard").into_owned(),
+                action: Some((
+                    "Copy",
+                    super::pages::Action::PeopleText(crate::people_files::key(&offer.id)),
+                )),
+                millis: 20_000,
+                ..Default::default()
+            });
+            return;
+        }
         let title =
             super::ru::tr("{name} wants to send you a file").replace("{name}", &offer.person_name);
         let mut subtitle = format!(
@@ -220,6 +248,48 @@ impl App {
             subtitle,
             action: Some(("Show", super::pages::Action::PeopleFiles)),
             millis: 12_000,
+            ..Default::default()
+        });
+    }
+
+    /// Yes to the words someone offers, from the island or a notification.
+    pub(super) fn take_text(&mut self, at: u64) {
+        let board = self.planner_mut();
+        if let Some(item) = board.files.by_key(at).cloned()
+            && item.is_text()
+        {
+            board.take_offer(item);
+        }
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// Someone's words are here: on the clipboard, and their beginning on the island.
+    fn text_came(&mut self, id: String, words: String) {
+        let copied = super::shelf::clipboard::put_text(self.island.hwnd, &words).is_some();
+        let files = &mut self.planner_mut().files;
+        let name = files
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.person_name.clone())
+            .unwrap_or_default();
+        let subtitle = crate::people_files::glimpse(&words, 80);
+        files.texts.insert(id.clone(), words);
+        self.post(super::alert::Alert {
+            key: "people-file",
+            id,
+            lead: super::alert::Lead::Icon("isle-check-symbolic"),
+            title: super::ru::tr(if copied {
+                "Text from {name} is on your clipboard"
+            } else {
+                "Text from {name}"
+            })
+            .replace("{name}", &name),
+            subtitle,
+            tone: Some(crate::look::GREEN),
+            action: Some(("Show", super::pages::Action::PeopleFiles)),
+            millis: 8000,
             ..Default::default()
         });
     }
@@ -347,6 +417,19 @@ fn take(dir: &std::path::Path, item: &Item) -> Value {
     {
         return json!({"t": PEOPLE_FILE, "id": item.id, "status": status});
     }
+    if item.is_text() {
+        let words = with_hub(dir, |host, port, pin, token| {
+            super::remote::take_text(host, port, pin, token, &item.id, &item.sha256)
+        });
+        return match words {
+            Some(Some(words)) => {
+                let _ = people_request(dir, "POST", &path("received"));
+                json!({"t": PEOPLE_FILE, "id": item.id, "text": words})
+            }
+            Some(None) => json!({"t": PEOPLE_FILE, "id": item.id, "broken": true}),
+            None => json!({"t": PEOPLE_FILE, "id": item.id, "status": 0}),
+        };
+    }
     let reporter = super::sync::Reporter::new("in", &item.name, &item.person_name);
     reporter.tell("going", 0, item.size, "");
     let saved = with_hub(dir, |host, port, pin, token| {
@@ -377,6 +460,14 @@ fn take(dir: &std::path::Path, item: &Item) -> Value {
             json!({"t": PEOPLE_FILE, "id": item.id, "status": 0})
         }
     }
+}
+
+/// How an offer went, told to the app's own thread.
+fn offered(number: u64, send: impl FnOnce() -> Option<Result<Value, u16>>) {
+    super::sync::tell(match send().unwrap_or(Err(0)) {
+        Ok(transfer) => json!({"t": PEOPLE_FILE, "number": number, "transfer": transfer}),
+        Err(status) => json!({"t": PEOPLE_FILE, "number": number, "status": status}),
+    });
 }
 
 /// A file put on a task, opened or taken off, or one between people, on a thread of its own.
@@ -431,20 +522,25 @@ fn files(ask: Ask) {
                     }
                 }
             }
-            Ask::Offer { number, to, path } => {
-                let answer = with_hub(&dir, |host, port, pin, token| {
+            Ask::Offer { number, to, path } => offered(number, || {
+                with_hub(&dir, |host, port, pin, token| {
                     match super::remote::offer(host, port, pin, token, &to, &path) {
                         Err(0) => None,
                         other => Some(other),
                     }
-                });
-                super::sync::tell(match answer.unwrap_or(Err(0)) {
-                    Ok(transfer) => {
-                        json!({"t": PEOPLE_FILE, "number": number, "transfer": transfer})
-                    }
-                    Err(status) => json!({"t": PEOPLE_FILE, "number": number, "status": status}),
-                });
-            }
+                })
+            }),
+            Ask::OfferText { number, to, text } => offered(number, || {
+                with_hub(
+                    &dir,
+                    |host, port, pin, token| match super::remote::offer_text(
+                        host, port, pin, token, &to, &text,
+                    ) {
+                        Err(0) => None,
+                        other => Some(other),
+                    },
+                )
+            }),
             Ask::Take { item } => super::sync::tell(take(&dir, &item)),
             Ask::Answer { id, answer } => {
                 let path = format!("/v1/transfers/{id}/{}", answer.path());
@@ -599,6 +695,33 @@ mod tests {
             )["status"],
             409
         );
+
+        // Words: offered as a file of their own, read by the other, and left on neither disk.
+        let words = "Привет \u{1F680}\nsecond line";
+        let sent = with_hub(&mine, |host, port, pin, token| {
+            Some(super::super::remote::offer_text(
+                host, port, pin, token, "u2", words,
+            ))
+        })
+        .unwrap()
+        .unwrap();
+        let item = list(&other)
+            .into_iter()
+            .find(|i| i.id == sent["id"].as_str().unwrap())
+            .unwrap();
+        assert!(item.waits() && item.is_text());
+        assert_eq!(take(&other, &item)["text"], words);
+        let done = list(&mine).into_iter().find(|i| i.id == item.id).unwrap();
+        assert_eq!(done.status, Status::Done);
+        let left = std::fs::read_dir(std::env::temp_dir().join("Ondaero"))
+            .map(|found| {
+                found
+                    .flatten()
+                    .filter(|f| f.file_name().to_string_lossy().starts_with("text-"))
+                    .count()
+            })
+            .unwrap_or(0);
+        assert_eq!(left, 0);
 
         let id = send("b.txt", "x").unwrap()["id"]
             .as_str()

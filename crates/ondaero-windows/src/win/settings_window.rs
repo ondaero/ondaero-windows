@@ -320,9 +320,12 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::AgentCodex => ("isle-openai", true),
         Key::Look => symbolic("isle-image"),
         Key::GlassTint | Key::TopBar => symbolic("isle-sun-symbolic"),
-        Key::Shape | Key::IslandMonitor | Key::ReserveTop | Key::SplitPills => {
-            symbolic("isle-display-symbolic")
-        }
+        Key::Shape
+        | Key::IslandMonitor
+        | Key::ReserveTop
+        | Key::SplitPills
+        | Key::IslandOn
+        | Key::IslandEdge => symbolic("isle-display-symbolic"),
         Key::UseSelection | Key::Language => symbolic("isle-text"),
         Key::WindowTheme => symbolic("isle-sun-symbolic"),
         Key::TasksOpens => symbolic("isle-tasks"),
@@ -504,9 +507,12 @@ fn arrow_rects(right: f64, y: f64, s: f64) -> [[f64; 4]; 2] {
 /// A tile's size and the gaps between tiles (across, down) for `tiles`.
 fn tile_size(tiles: Tiles) -> ((f64, f64), (f64, f64)) {
     match tiles {
-        Tiles::Look | Tiles::Shape | Tiles::Display | Tiles::AutoHide | Tiles::Space => {
-            (ISLAND_TILE, (ISLAND_GAP, ISLAND_GAP))
-        }
+        Tiles::Look
+        | Tiles::Shape
+        | Tiles::Display
+        | Tiles::AutoHide
+        | Tiles::Space
+        | Tiles::Edge => (ISLAND_TILE, (ISLAND_GAP, ISLAND_GAP)),
         Tiles::BotShape | Tiles::BotColor => ((BOT_TILE, BOT_TILE), (BOT_GAP, BOT_GAP)),
     }
 }
@@ -2244,6 +2250,45 @@ fn draw_tile(
                     color(0.0, 0.0, 0.0, 0.85),
                 );
             }
+            if let Ok(label) = Text::new(cx.graphics, name, label_font, 0.0) {
+                let _ = label.draw(
+                    context,
+                    x + (w - label.width) / 2.0,
+                    y + h - 6.0 * s - label.height,
+                    ui.text,
+                );
+            }
+        }
+        Tiles::Edge => {
+            let screen = [x + 6.0 * s, y + 6.0 * s, w - 12.0 * s, 56.0 * s];
+            let _ = paint::gradient_pill(
+                context,
+                screen,
+                4.0 * s,
+                color(0.16, 0.33, 0.62, 1.0),
+                color(0.36, 0.58, 0.86, 1.0),
+            );
+            // The closed island at that edge, in the middle of it.
+            let (iw, ih, gap) = (24.0 * s, 7.0 * s, 3.0 * s);
+            let (across, down) = (
+                screen[0] + (screen[2] - iw) / 2.0,
+                screen[1] + (screen[3] - ih) / 2.0,
+            );
+            let (ix, iy) = match crate::settings::EDGES[index.min(3)] {
+                crate::settings::Edge::Top => (across, screen[1] + gap),
+                crate::settings::Edge::Left => (screen[0] + gap, down),
+                crate::settings::Edge::Right => (screen[0] + screen[2] - gap - iw, down),
+                crate::settings::Edge::Bottom => (across, screen[1] + screen[3] - gap - ih),
+            };
+            let _ = paint::pill(
+                context,
+                ix,
+                iy,
+                iw,
+                ih,
+                ih / 2.0,
+                color(0.04, 0.04, 0.05, 1.0),
+            );
             if let Ok(label) = Text::new(cx.graphics, name, label_font, 0.0) {
                 let _ = label.draw(
                     context,

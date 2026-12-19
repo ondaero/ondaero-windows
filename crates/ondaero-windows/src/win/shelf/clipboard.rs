@@ -257,6 +257,22 @@ fn text() -> Option<String> {
     (text.len() <= MAX_TEXT_BYTES).then_some(text)
 }
 
+/// The clipboard's words as they can be sent to someone, or why not.
+pub fn words_to_send() -> Result<String, &'static str> {
+    let open = Open::clipboard(None).ok_or("The clipboard is busy. Try again.")?;
+    if private() {
+        return Err("What is copied is marked private (a password, perhaps), so it is not sent.");
+    }
+    let has = available(u32::from(CF_UNICODETEXT.0));
+    let words = text();
+    drop(open);
+    match words {
+        Some(words) if !words.trim().is_empty() => Ok(words),
+        None if has => Err("The copied text is too long to send. Send it as a file."),
+        _ => Err("There is no text on the clipboard. Copy some first."),
+    }
+}
+
 /// Whether the copy on the clipboard is marked private.
 fn private() -> bool {
     PRIVATE_FORMATS.iter().any(|name| {
@@ -628,6 +644,11 @@ fn put(hwnd: HWND, formats: &[(u32, Vec<u8>)]) -> Option<u32> {
 
 /// Puts `text` back on the clipboard.
 pub fn put_text(hwnd: HWND, text: &str) -> Option<u32> {
+    // The whole app in a test: the person's own clipboard is left alone.
+    #[cfg(test)]
+    if std::env::var_os("ONDAERO_TEST_HOME").is_some() {
+        return Some(0);
+    }
     let mut bytes: Vec<u8> = text
         .encode_utf16()
         .chain(std::iter::once(0))

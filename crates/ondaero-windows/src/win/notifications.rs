@@ -601,7 +601,8 @@ impl App {
         // Open (or the assistant open), the page shows them; hidden behind something full screen, only if Settings
         // brings alerts out over it (`alerts-over-fullscreen`).
         let can_show = !matches!(self.island.state, State::Open | State::Voice)
-            && (!self.island.hidden || self.settings.alerts_over_fullscreen);
+            && (!self.island.hidden
+                || (self.settings.alerts_over_fullscreen && self.settings.island_on));
         let on_page = self.island.showing() == Some(Kind::Notifications);
         // As the service stands: access taken back since, Windows' list reads empty.
         let reach = self.notifications.recheck();

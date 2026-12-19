@@ -82,8 +82,8 @@ impl App {
     /// Whether a full-screen app covers each copy's display (asked as the island asks for its own).
     pub(super) fn copies_fullscreen(&mut self) {
         for copy in &mut self.copies {
-            copy.covered =
-                self.settings.hide_in_fullscreen && self.fullscreen.over(copy.island.hwnd);
+            copy.covered = !self.settings.island_on
+                || (self.settings.hide_in_fullscreen && self.fullscreen.over(copy.island.hwnd));
         }
     }
 

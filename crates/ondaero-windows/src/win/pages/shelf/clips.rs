@@ -95,6 +95,8 @@ pub enum ClipAsk {
     Shelve(u64),
     /// Its words' first line as a reminder.
     Remind(u64),
+    /// Its words to a person, or to another device.
+    Send(u64),
     Remove(u64),
     /// Show only one kind, or every kind.
     Filter(Option<&'static str>),
@@ -1256,6 +1258,7 @@ impl ClipsView {
             buttons.push(("isle-shelf", ClipAsk::Shelve(item.id)));
         } else {
             buttons.push(("isle-tasks", ClipAsk::Remind(item.id)));
+            buttons.push(("isle-send-symbolic", ClipAsk::Send(item.id)));
         }
         buttons.push(("isle-close-symbolic", ClipAsk::Remove(item.id)));
         let size = cx.px(ACTION_ICON + 2.0 * ACTION_PADDING);

@@ -8,7 +8,6 @@ use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
-use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
     SetClipboardData,
@@ -1299,8 +1298,8 @@ impl App {
         let mut at = POINT::default();
         unsafe {
             GetCursorPos(&mut at).ok()?;
-            let _ = ScreenToClient(self.island.hwnd, &mut at);
         }
+        let at = self.island.screen_to_inner(at);
         let over = self.typing.dragging
             || self
                 .island
@@ -1482,15 +1481,19 @@ impl App {
             return;
         };
         let hwnd = self.island.hwnd;
-        let at = POINT {
-            x: caret.x.round() as i32,
-            y: caret.y.round() as i32,
+        let outer = |x: f64, y: f64| {
+            self.island.outer(POINT {
+                x: x.round() as i32,
+                y: y.round() as i32,
+            })
         };
+        let at = outer(caret.x, caret.y);
+        let end = outer(caret.right(), caret.bottom());
         let area = RECT {
             left: at.x,
             top: at.y,
-            right: caret.right().round() as i32,
-            bottom: caret.bottom().round() as i32,
+            right: end.x,
+            bottom: end.y,
         };
         unsafe {
             let context = ImmGetContext(hwnd);

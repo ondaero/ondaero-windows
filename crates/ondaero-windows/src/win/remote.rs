@@ -163,6 +163,60 @@ pub fn take_offer(
     Some(None)
 }
 
+/// As `take_offer`, for words: read and checked, and left nowhere on the disk. `Some(None)` if they are not what was
+/// sent, or not text.
+pub fn take_text(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    id: &str,
+    sha256: &str,
+) -> Option<Option<String>> {
+    if !plain_id(id) {
+        return None;
+    }
+    let folder = text_folder();
+    let at = format!("/v1/transfers/{id}/content");
+    let name = crate::people_files::TEXT_NAME;
+    let path = fetch_at(host, port, pin, token, &at, &folder, name, &|_, _| {});
+    let text = path.map(|path| {
+        file_is(&path, sha256)
+            .then(|| std::fs::read(&path).ok())
+            .flatten()
+            .filter(|bytes| bytes.len() <= crate::people_files::TEXT_MOST)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+    text
+}
+
+/// Words offered to a person (`offer`), their file gone again once the hub has it.
+pub fn offer_text(
+    host: &str,
+    port: u16,
+    pin: &Arc<Pin>,
+    token: &str,
+    to: &str,
+    text: &str,
+) -> Result<serde_json::Value, u16> {
+    let folder = text_folder();
+    let path = folder.join(crate::people_files::TEXT_NAME);
+    let answer = std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&path, text))
+        .map_err(|_| 1)
+        .and_then(|()| offer(host, port, pin, token, to, &path));
+    let _ = std::fs::remove_dir_all(&folder);
+    answer
+}
+
+/// A folder of this account's own, for one text on its way.
+fn text_folder() -> PathBuf {
+    std::env::temp_dir()
+        .join("Ondaero")
+        .join(format!("text-{}", super::tasks_hub::new_id()))
+}
+
 /// Whether the file's SHA-256 is `sha256` (hex).
 fn file_is(path: &Path, sha256: &str) -> bool {
     let Ok(mut file) = std::fs::File::open(path) else {

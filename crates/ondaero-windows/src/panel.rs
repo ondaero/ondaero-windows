@@ -5,7 +5,9 @@ use ondaero_assistant::provider::Provider;
 
 use crate::clock::Seconds;
 use crate::onboarding::{Act, Entry};
-use crate::settings::{AutoHide, ClockFormat, Look, Monitor, Settings, Shape, UsageLayout};
+use crate::settings::{
+    AutoHide, ClockFormat, EDGES, Edge, Look, Monitor, Settings, Shape, UsageLayout,
+};
 
 /// A section on the left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +129,9 @@ pub enum Key {
     IslandClock,
     ShowDate,
     ReserveTop,
+    /// The island on the screen at all, and the edge it is at.
+    IslandOn,
+    IslandEdge,
     /// The strip "Its own space" keeps, from glass to black (GNOME's Top bar).
     TopBar,
     OpenOnHover,
@@ -2085,6 +2090,8 @@ pub enum Tiles {
     AutoHide,
     /// Windows under the island, or below it (the top kept for it).
     Space,
+    /// The island at each edge of the screen.
+    Edge,
     BotShape,
     BotColor,
 }
@@ -2144,14 +2151,24 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                     control: Control::Slider("Clear", "Dark"),
                 });
             }
+            let top = settings.island_edge == Edge::Top;
             look.push(Row {
-                key: Key::Shape,
-                title: "Shape",
-                subtitle: "Joined to the top of the screen, or floating free",
-                control: Control::Picker(&["Notch", "Pill"], Tiles::Shape),
+                key: Key::IslandEdge,
+                title: "Place",
+                subtitle: "Or drag the island to an edge of the screen",
+                control: Control::Picker(&["Top", "Left", "Right", "Bottom"], Tiles::Edge),
             });
+            // Only at the top is there a notch to be.
+            if top {
+                look.push(Row {
+                    key: Key::Shape,
+                    title: "Shape",
+                    subtitle: "Joined to the top of the screen, or floating free",
+                    control: Control::Picker(&["Notch", "Pill"], Tiles::Shape),
+                });
+            }
             // Only a floating pill splits (prefs.js's `split.visible = !notch`).
-            if settings.shape == Shape::Pill {
+            if settings.shown_shape() == Shape::Pill {
                 look.push(Row {
                     key: Key::SplitPills,
                     title: "Split pills",
@@ -2193,14 +2210,16 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 subtitle: "Rest the pointer on a tab to turn to its page",
                 control: Control::Switch,
             });
-            behaviour.push(Row {
-                key: Key::ReserveTop,
-                title: "Windows and the island",
-                subtitle: "Its own space: windows stay below the island, as below a notch",
-                control: Control::Picker(&["Over windows", "Its own space"], Tiles::Space),
-            });
+            if top {
+                behaviour.push(Row {
+                    key: Key::ReserveTop,
+                    title: "Windows and the island",
+                    subtitle: "Its own space: windows stay below the island, as below a notch",
+                    control: Control::Picker(&["Over windows", "Its own space"], Tiles::Space),
+                });
+            }
             // Only while there is a strip to shade, right below the choice that keeps it.
-            if settings.reserve_top {
+            if top && settings.reserve_top {
                 behaviour.push(Row {
                     key: Key::TopBar,
                     title: "Top bar",
@@ -2212,7 +2231,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 key: Key::AutoHide,
                 title: "Auto-hide",
                 subtitle: "Hide the closed island; point at its place to bring it back",
-                control: Control::Picker(&["Off", "Always", "Window at the top"], Tiles::AutoHide),
+                control: Control::Picker(&["Off", "Always", "Window beside it"], Tiles::AutoHide),
             });
             // The wait counts wherever the island hides on its own (prefs.js's `hideDelay`).
             if settings.auto_hide != AutoHide::Off {
@@ -2225,7 +2244,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 behaviour.push(Row {
                     key: Key::SmallTab,
                     title: "Small tab",
-                    subtitle: "Leave a small tab at the top when the island hides",
+                    subtitle: "Leave a small tab at the edge when the island hides",
                     control: Control::Switch,
                 });
             }
@@ -2248,7 +2267,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 behaviour.push(Row {
                     key: Key::RevealInFullscreen,
                     title: "Reveal in full screen",
-                    subtitle: "Push the pointer up against the top of a full-screen app to show the island",
+                    subtitle: "Push the pointer against the island\u{2019}s edge over a full-screen app to show it",
                     control: Control::Switch,
                 });
                 behaviour.push(Row {
@@ -2300,7 +2319,17 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 subtitle: "While music plays, the song\u{2019}s title and artist take the clock\u{2019}s place",
                 control: Control::Switch,
             });
-            vec![
+            let on = settings.island_on;
+            let mut groups = vec![
+                Group {
+                    title: "Dock",
+                    rows: vec![Row {
+                        key: Key::IslandOn,
+                        title: "Show the Dock",
+                        subtitle: "Off: Tasks and the icon by the clock stay; news comes from Windows",
+                        control: Control::Switch,
+                    }],
+                },
                 Group {
                     title: "Window",
                     rows: vec![
@@ -2353,7 +2382,10 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                         },
                     ],
                 },
-            ]
+            ];
+            // Without the island, nothing of how it looks and behaves.
+            groups.retain(|group| on || !matches!(group.title, "Look" | "Clock" | "Behaviour"));
+            groups
         }
         Section::Calendar => {
             // GNOME's Alerts → Calendar and Timer, and Pages → World Clocks; the minutes only while alerts are on.
@@ -2953,6 +2985,13 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         Key::ShowAmPm => Value::On(settings.show_am_pm),
         Key::IslandClock => Value::On(settings.island_clock),
         Key::ReserveTop => Value::Chosen(usize::from(settings.reserve_top)),
+        Key::IslandOn => Value::On(settings.island_on),
+        Key::IslandEdge => Value::Chosen(
+            EDGES
+                .iter()
+                .position(|edge| *edge == settings.island_edge)
+                .unwrap_or(0),
+        ),
         Key::TopBar => Value::Level(settings.top_bar_opacity),
         Key::ShowDate => Value::On(settings.show_date),
         Key::OpenOnHover => Value::On(settings.open_on_hover),
@@ -3154,6 +3193,8 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
         (Key::ShowAmPm, Value::On(on)) => next.show_am_pm = on,
         (Key::IslandClock, Value::On(on)) => next.island_clock = on,
         (Key::ReserveTop, Value::Chosen(i)) => next.reserve_top = i == 1,
+        (Key::IslandOn, Value::On(on)) => next.island_on = on,
+        (Key::IslandEdge, Value::Chosen(i)) => next.island_edge = EDGES[i.min(3)],
         (Key::TopBar, Value::Level(level)) => {
             next.top_bar_opacity = crate::settings::top_bar(level)
         }
@@ -3373,7 +3414,13 @@ mod tests {
         let keys: Vec<_> = look.rows.iter().map(|r| r.key).collect();
         assert_eq!(
             keys,
-            [Key::Look, Key::Shape, Key::CaptureButton, Key::IconOnlyTabs]
+            [
+                Key::Look,
+                Key::IslandEdge,
+                Key::Shape,
+                Key::CaptureButton,
+                Key::IconOnlyTabs
+            ]
         );
         let row = &look.rows[keys.len() - 1];
         assert_eq!(
