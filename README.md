@@ -63,6 +63,10 @@ Windows Settings → Apps → Installed apps → Ondaero → Uninstall.
 
 ## Происхождение и лицензия
 
+История исходников и проверка изменений · [Project origin](docs/PROJECT_ORIGIN.md) ·
+[Ondaero and Isle](docs/ISLE_COMPARISON.md) · [Architecture](docs/ARCHITECTURE.md) ·
+[Upstream review policy](docs/UPSTREAM_POLICY.md) · [Source map](docs/signpath/README.md)
+
 Основано на **[Isle](https://github.com/zickrian/isle)** © zickrian и участники проекта (GPL-3.0-or-later) и
 изменено для Ondaero. Распространяется на тех же условиях — [GPL-3.0-or-later](LICENSE). Ondaero — независимый
 проект и не связан с авторами Isle.
