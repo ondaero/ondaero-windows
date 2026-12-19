@@ -27,12 +27,12 @@ Ondaero is an independently developed, cross-platform project for managing tasks
 Windows 10 version 2004 or later, or Windows 11, on x64. Download the setup executable and its matching `.sha256` file from the [same GitHub release](https://github.com/ondaero/ondaero-windows/releases).
 
 > [!IMPORTANT]
-> **The v0.7.7 installer is unsigned.** Windows may show “Unknown publisher”. A checksum checks file integrity. It cannot establish publisher identity. Keep Windows security protections enabled. See the [Code signing policy](https://ondaero.com/code-signing).
+> **The v0.7.8 installer is unsigned.** Windows may show “Unknown publisher”. A checksum checks file integrity. It cannot establish publisher identity. Keep Windows security protections enabled. See the [Code signing policy](https://ondaero.com/code-signing).
 
-For [v0.7.7](https://github.com/ondaero/ondaero-windows/releases/tag/v0.7.7), open PowerShell in the download folder and run
+For [v0.7.8](https://github.com/ondaero/ondaero-windows/releases/tag/v0.7.8), open PowerShell in the download folder and run
 
 ```powershell
-$file = '.\ondaero-0.7.7-windows-x64-setup.exe'
+$file = '.\ondaero-0.7.8-windows-x64-setup.exe'
 $expected = ((Get-Content -Raw "$file.sha256").Trim() -split '\s+')[0]
 $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
 if ($actual -ne $expected) { throw 'Checksum mismatch. Do not run the installer.' }
