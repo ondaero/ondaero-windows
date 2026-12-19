@@ -171,6 +171,12 @@ enum Hit {
     SuggestAdd(u32),
     Look(BoardLook),
     MakeBoard,
+    /// The page's title, a list's name: renamed in its place.
+    HeadName(u32),
+    /// The workspace's name under it: its name changed, by its owner.
+    HeadSpace(u32),
+    /// The list's ⋯ among its tools.
+    HeadMenu(u32),
     FilterButton,
     ClearDone,
     CalToday,
@@ -255,6 +261,8 @@ enum Edit {
     NewTeamList(u32),
     /// A list's new name, typed where its name was.
     RenameList(u32),
+    /// The same, typed in the page's title.
+    HeadName(u32),
     NewWorkspace,
     InviteEmail(u32),
     ClaimEmailInvite,
@@ -290,6 +298,8 @@ enum PopKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ListAction {
     Rename,
+    /// Its workspace's name.
+    RenameSpace,
     ClearDone,
     Delete,
 }
@@ -993,10 +1003,29 @@ impl TasksWindow {
         actions
     }
 
+    /// The workspace `list` is in, by its place among the shared ones, if this person may rename it.
+    fn space_renamable(&self, list: u32) -> Option<usize> {
+        let list = self.board.list(list)?;
+        let able = list.kind == Kind::Board
+            && !list.space.starts_with("board:")
+            && self.board.teams()
+            && self.board.team.is_some_and(|team| team.space_manage)
+            && self.board.role(&list.space) == "owner";
+        able.then(|| {
+            self.board
+                .shared_spaces()
+                .iter()
+                .position(|space| space.id == list.space)
+        })?
+    }
+
     fn list_actions(&self, list: u32) -> Vec<ListAction> {
         let mut actions = Vec::new();
         if self.board.list_renamable(list) {
             actions.push(ListAction::Rename);
+        }
+        if self.space_renamable(list).is_some() {
+            actions.push(ListAction::RenameSpace);
         }
         if !self
             .board
@@ -1953,6 +1982,16 @@ impl TasksWindow {
         }
     }
 
+    /// How wide a row of `items` needs to be: as its longest name asks, not the whole page.
+    fn chips_width(&self, p: &Painter, items: &[(String, Hit, bool)], most: f64) -> f64 {
+        let s = p.s;
+        let one = items
+            .iter()
+            .map(|(name, ..)| p.measure(name, &p.f.body) + 46.0 * s)
+            .fold(104.0 * s, f64::max);
+        (items.len() as f64 * (one + 6.0 * s) - 6.0 * s).min(most)
+    }
+
     fn draw_scopes(&self, p: &Painter, x: f64, mut y: f64, width: f64) -> f64 {
         let s = p.s;
         if self.scoped() {
@@ -2029,10 +2068,256 @@ impl TasksWindow {
                     ));
                 }
             }
-            self.choices(p, [x, y, width, 32. * s], &options, false);
+            self.choices(
+                p,
+                [x, y, self.chips_width(p, &options, width), 32. * s],
+                &options,
+                false,
+            );
             y += TOOLS * s;
         }
         y
+    }
+
+    /// A list's page title and the line under it, at (`x`, the top): its name pressed to rename it there, its
+    /// workspace's (by the owner) for that one's.
+    fn draw_head(&self, p: &Painter, id: u32, x: f64, title: &str, sub: &str, most: f64) {
+        let s = p.s;
+        let ui = p.ui;
+        if self.edit == Some(Edit::HeadName(id)) {
+            let r = [
+                x,
+                nav::PAGE_TOP * s - 4.0 * s,
+                most.min(460.0 * s),
+                34.0 * s,
+            ];
+            p.field(r, &self.text, "List name, then Enter", true);
+            let (words, ink) = match self.error {
+                Some((Edit::HeadName(_), words)) => (words, ui.accent_error()),
+                _ => ("Enter saves, Esc leaves it as it was", ui.secondary),
+            };
+            p.text(
+                words,
+                &p.f.small,
+                x,
+                nav::SUBTITLE_AT * s + 1.0 * s,
+                ink,
+                most,
+            );
+            return;
+        }
+        let pencil = 15.0 * s;
+        let renamable = self.board.list_renamable(id);
+        let room = if renamable { most - 30.0 * s } else { most };
+        p.ink().title(x, 0.0, title, "", room);
+        if renamable {
+            let hit = Hit::HeadName(id);
+            let end = x + p.measure(title, &p.f.nav.title).min(room);
+            let r = [
+                x - 6.0 * s,
+                nav::PAGE_TOP * s - 2.0 * s,
+                end - x + 34.0 * s,
+                30.0 * s,
+            ];
+            if p.lit(hit) {
+                // Under the words: drawn again over it.
+                p.fill(r, RADIUS * s, ui.nav_hover);
+                p.ink().title(x, 0.0, title, "", room);
+            }
+            p.icon(
+                "isle-pencil",
+                end + 8.0 * s,
+                r[1] + (r[3] - pencil) / 2.0,
+                pencil,
+                if p.lit(hit) { ui.accent } else { ui.secondary },
+            );
+            p.hit(r, hit);
+            p.ring_if(hit, r, RADIUS * s);
+        }
+        let y = nav::SUBTITLE_AT * s;
+        let space = self
+            .board
+            .list(id)
+            .map(|l| self.board.space_name(&l.space))
+            .unwrap_or_default();
+        let hit = Hit::HeadSpace(id);
+        match sub.strip_prefix(&space) {
+            Some(rest) if !space.is_empty() && self.space_renamable(id).is_some() => {
+                let wide = p.measure(&space, &p.f.small).min(most * 0.6);
+                let r = [x - 4.0 * s, y - 2.0 * s, wide + 22.0 * s, 20.0 * s];
+                if p.lit(hit) {
+                    p.fill(r, 5.0 * s, ui.nav_hover);
+                }
+                let ink = if p.lit(hit) { ui.accent } else { ui.secondary };
+                p.text(&space, &p.f.small, x, y, ink, wide + 1.0 * s);
+                p.icon(
+                    "isle-pencil",
+                    x + wide + 4.0 * s,
+                    y + 2.0 * s,
+                    11.0 * s,
+                    ink,
+                );
+                p.hit(r, hit);
+                p.ring_if(hit, r, 5.0 * s);
+                let after = x + wide + 22.0 * s;
+                p.text(
+                    rest.trim_start(),
+                    &p.f.small,
+                    after,
+                    y,
+                    ui.secondary,
+                    (most - (after - x)).max(0.0),
+                );
+            }
+            _ => {
+                p.text(sub, &p.f.small, x, y, ui.secondary, most);
+            }
+        }
+    }
+
+    /// A list's tools in one line: how it is shown, as one switch; what is done in it; at the right end who is in it
+    /// and the rest in a menu. What does not fit goes on the next line. Where they end.
+    fn draw_list_tools(&self, p: &Painter, id: u32, x: f64, top: f64, width: f64) -> f64 {
+        let s = p.s;
+        let ui = p.ui;
+        let h = 32.0 * s;
+        let gap = 8.0 * s;
+        let look = self.look(id);
+        let looks = [
+            (BoardLook::Rows, "List", "isle-list"),
+            (BoardLook::Columns, "Board", "isle-board"),
+            (BoardLook::Calendar, "Calendar", "isle-calendar"),
+        ];
+        let segment = |name: &str| p.measure(&tr(name), &p.f.body) + 44.0 * s;
+        let whole: f64 = looks.iter().map(|(_, name, _)| segment(name)).sum();
+        // Too narrow for the words: the icons alone.
+        let worded = whole <= width;
+        let whole = if worded { whole } else { 3.0 * 40.0 * s };
+        p.fill([x, top, whole, h], 9.0 * s, ui.control);
+        p.stroke([x, top, whole, h], 9.0 * s, ui.stroke);
+        let mut sx = x;
+        for (l, name, icon) in looks {
+            let wide = if worded { segment(name) } else { 40.0 * s };
+            let r = [sx, top, wide, h];
+            let hit = Hit::Look(l);
+            let inner = [
+                r[0] + 3.0 * s,
+                r[1] + 3.0 * s,
+                r[2] - 6.0 * s,
+                r[3] - 6.0 * s,
+            ];
+            let on = look == l;
+            if on {
+                p.fill(inner, 7.0 * s, ui.card);
+                p.stroke(inner, 7.0 * s, ui.stroke);
+            } else if p.lit(hit) {
+                p.fill(inner, 7.0 * s, ui.nav_hover);
+            }
+            let ink = if on { ui.accent } else { ui.text };
+            p.icon(icon, sx + 12.0 * s, top + 8.0 * s, 16.0 * s, ink);
+            if worded {
+                p.text_mid(name, &p.f.body, sx + 34.0 * s, r, ink, wide - 36.0 * s);
+            }
+            p.hit(r, hit);
+            p.ring_if(hit, inner, 7.0 * s);
+            sx += wide;
+        }
+
+        // (words, icon, what it does, whether it is on)
+        type Tool = (String, &'static str, Hit, bool);
+        let mut left: Vec<Tool> = Vec::new();
+        let mut right: Vec<Tool> = Vec::new();
+        if self.assignee.is_some() || self.filter != Filter::Everything {
+            left.push((tr("Reset filters"), "", Hit::ResetFilters, false));
+        }
+        left.insert(
+            0,
+            (
+                filter_name(&self.filter),
+                "isle-filter",
+                Hit::FilterButton,
+                self.filter != Filter::Everything,
+            ),
+        );
+        if look == BoardLook::Columns && self.board.columns_editable(id) {
+            let bare = self.board.list(id).is_some_and(|l| l.columns.is_empty());
+            left.push(if bare {
+                (
+                    tr("Set up columns"),
+                    "isle-plus-symbolic",
+                    Hit::MakeBoard,
+                    false,
+                )
+            } else {
+                (
+                    tr("Add column"),
+                    "isle-plus-symbolic",
+                    Hit::AddColumn,
+                    self.edit == Some(Edit::Column),
+                )
+            });
+        }
+        if let Some(list) = self.board.list(id)
+            && list.kind == Kind::Board
+        {
+            right.push((tr("Members"), "isle-people", Hit::BoardTeam(id), false));
+            if self.board_capable() && self.board.teams() && self.board.role(&list.space) == "owner"
+            {
+                right.push((
+                    tr("Invite to board"),
+                    "isle-invite",
+                    Hit::InviteBoard(id),
+                    false,
+                ));
+            }
+        }
+        if !self.list_actions(id).is_empty() {
+            right.push(("\u{22EF}".to_owned(), "", Hit::HeadMenu(id), false));
+        }
+        let wide = |(words, icon, ..): &Tool| {
+            if words.is_empty() {
+                40.0 * s
+            } else {
+                (p.measure(words, &p.f.body) + if icon.is_empty() { 24.0 } else { 46.0 } * s)
+                    .min(width)
+            }
+        };
+        let (mut tx, mut ty) = (x + whole + 2.0 * gap, top);
+        let put = |tool: &Tool, tx: &mut f64, ty: &mut f64| {
+            let w = wide(tool);
+            if *tx > x && *tx + w > x + width + 0.5 {
+                *tx = x;
+                *ty += TOOLS * s;
+            }
+            p.pill_button([*tx, *ty, w, h], tool.1, &tool.0, tool.2, tool.3);
+            *tx += w + gap;
+        };
+        for tool in &left {
+            put(tool, &mut tx, &mut ty);
+        }
+        let long = |right: &[Tool]| right.iter().map(|tool| wide(tool) + gap).sum::<f64>() - gap;
+        // Short of room on the line, the right end's say it with their icons alone, the last first.
+        for i in (0..right.len()).rev() {
+            if tx + long(&right) <= x + width {
+                break;
+            }
+            if !right[i].1.is_empty() {
+                right[i].0.clear();
+            }
+        }
+        let rest = long(&right);
+        if !right.is_empty() {
+            if tx > x && tx + rest > x + width {
+                tx = x;
+                ty += TOOLS * s;
+            } else {
+                tx = x + width - rest;
+            }
+            for tool in &right {
+                put(tool, &mut tx, &mut ty);
+            }
+        }
+        ty + TOOLS * s
     }
 
     fn draw_middle(&self, p: &Painter) {
@@ -2073,9 +2358,19 @@ impl TasksWindow {
             },
             _ => String::new(),
         };
-        // The page's title as Settings' pages have theirs.
-        p.ink().title(x, 0.0, &title, &sub, title_width);
+        // The page's title as Settings' pages have theirs; a list's is pressed to rename it.
+        match self.view {
+            View::List(id) => self.draw_head(p, id, x, &title, &sub, title_width),
+            _ => p.ink().title(x, 0.0, &title, &sub, title_width),
+        }
         let mut top = HEAD * s + 8.0 * s;
+        let list = match self.view {
+            View::List(id) => Some(id),
+            _ => None,
+        };
+        if let Some(id) = list {
+            top = self.draw_list_tools(p, id, x, top + 4.0 * s, width);
+        }
         top = self.draw_scopes(p, x, top, width);
         let tools = [x, top, width, 32.0 * s];
         let mut tx = x;
@@ -2092,28 +2387,10 @@ impl TasksWindow {
             p.pill_button(r, icon, label, hit, on);
             tx += width + 8.0 * s;
         };
-        if let View::List(id) = self.view
-            && self.board.list(id).is_some_and(|l| l.kind == Kind::Board)
-        {
-            tool("Members", "isle-people", Hit::BoardTeam(id), false);
-            if self.board_capable()
-                && self.board.teams()
-                && self
-                    .board
-                    .list(id)
-                    .is_some_and(|l| self.board.role(&l.space) == "owner")
-            {
-                tool(
-                    "Invite to board",
-                    "isle-invite",
-                    Hit::InviteBoard(id),
-                    false,
-                );
-            }
-        }
-        if self.assignee.is_some()
-            || self.filter != Filter::Everything
-            || (self.scoped() && self.scope.is_some())
+        if list.is_none()
+            && (self.assignee.is_some()
+                || self.filter != Filter::Everything
+                || (self.scoped() && self.scope.is_some()))
         {
             tool("Reset filters", "", Hit::ResetFilters, false);
         }
@@ -2133,45 +2410,7 @@ impl TasksWindow {
                 }
                 tool("Add", "isle-plus-symbolic", Hit::CalAdd, false);
             }
-            View::List(id) => {
-                let look = self.look(id);
-                for (l, name, icon) in [
-                    (BoardLook::Rows, "List", "isle-list"),
-                    (BoardLook::Columns, "Board", "isle-board"),
-                    (BoardLook::Calendar, "Calendar", "isle-calendar"),
-                ] {
-                    tool(name, icon, Hit::Look(l), look == l);
-                }
-                if look == BoardLook::Columns
-                    && self.board.columns_editable(id)
-                    && self
-                        .board
-                        .list(id)
-                        .is_some_and(|list| list.columns.is_empty())
-                {
-                    tool(
-                        "Set up columns",
-                        "isle-plus-symbolic",
-                        Hit::MakeBoard,
-                        false,
-                    );
-                } else if look == BoardLook::Columns && self.board.columns_editable(id) {
-                    tool(
-                        "Add column",
-                        "isle-plus-symbolic",
-                        Hit::AddColumn,
-                        self.edit == Some(Edit::Column),
-                    );
-                }
-                let filter = filter_name(&self.filter);
-                tool(
-                    &filter,
-                    "isle-filter",
-                    Hit::FilterButton,
-                    self.filter != Filter::Everything,
-                );
-                tool("Clear completed", "", Hit::ClearDone, false);
-            }
+            View::List(_) => {}
             _ => {
                 if self.view == View::All {
                     for (pc, label, tag) in [
@@ -2200,7 +2439,11 @@ impl TasksWindow {
                 tool("Clear completed", "", Hit::ClearDone, false);
             }
         }
-        top = ty + TOOLS * s + 6.0 * s;
+        top = if list.is_some() {
+            top + 6.0 * s
+        } else {
+            ty + TOOLS * s + 6.0 * s
+        };
         let quick = matches!(self.view, View::MyDay | View::All | View::Custom(_))
             || (matches!(self.view, View::List(_)) && self.board_shown().is_none());
         let quick_top = top;
@@ -4411,6 +4654,7 @@ impl TasksWindow {
                 .map(|action| {
                     let words = match action {
                         ListAction::Rename => "Rename list",
+                        ListAction::RenameSpace => "Workspace name\u{2026}",
                         ListAction::ClearDone => "Clear completed",
                         ListAction::Delete => "Delete list\u{2026}",
                     };
@@ -4513,10 +4757,12 @@ impl TasksWindow {
             y = (pop.under[1] - height - 4.0 * s).max(8.0 * s);
         }
         // Open navigation menus beside the rail, leaving the team names visible.
-        let sidebar = matches!(
-            pop.kind,
-            PopKind::Spaces | PopKind::Workspace(_) | PopKind::ListMenu(_)
-        );
+        let sidebar = match pop.kind {
+            PopKind::Spaces | PopKind::Workspace(_) => true,
+            // A list's opens from its tools too.
+            PopKind::ListMenu(_) => pop.under[0] < self.menu_width(),
+            _ => false,
+        };
         if sidebar {
             let rail = if self.menu_over && self.narrow() {
                 nav::WIDTH * s
@@ -6137,6 +6383,15 @@ impl TasksWindow {
             return;
         }
         match edit {
+            // A click elsewhere keeps a name typed in the title, as one in a task's does.
+            Edit::HeadName(id) => {
+                if self.board.list_renamable(id)
+                    && !text.trim().is_empty()
+                    && let Some(list) = self.board.lists.iter_mut().find(|l| l.id == id)
+                {
+                    list.name = text.trim().to_owned();
+                }
+            }
             Edit::Title => {
                 if let (Some(id), false) = (task, text.trim().is_empty())
                     && let Some(t) = self.board.task_mut(id)
@@ -6624,7 +6879,7 @@ impl TasksWindow {
                     self.error = Some((edit, "This list cannot be added to this workspace"));
                 }
             }
-            Edit::RenameList(id) => {
+            Edit::RenameList(id) | Edit::HeadName(id) => {
                 let name = self.text.trim().to_owned();
                 if name.is_empty() {
                     self.error = Some((edit, "Type a name first"));
@@ -6634,7 +6889,11 @@ impl TasksWindow {
                     }
                     self.edit = None;
                     self.text.clear();
-                    self.focus = Some(Hit::Nav(View::List(id)));
+                    self.focus = Some(if edit == Edit::HeadName(id) {
+                        Hit::HeadName(id)
+                    } else {
+                        Hit::Nav(View::List(id))
+                    });
                 }
             }
             Edit::NewList => match self.board.add_list(&self.text) {
@@ -7044,8 +7303,15 @@ impl TasksWindow {
                         .list(id)
                         .map(|l| l.name.clone())
                         .unwrap_or_default();
-                    self.start_edit(Edit::RenameList(id), name);
+                    // Typed where the name is looked at: the open list's in its title.
+                    let edit = if self.view == View::List(id) {
+                        Edit::HeadName(id)
+                    } else {
+                        Edit::RenameList(id)
+                    };
+                    self.start_edit(edit, name);
                 }
+                Some(ListAction::RenameSpace) => self.activate(Hit::HeadSpace(id), keyboard),
                 Some(ListAction::ClearDone) => self.clear_done(View::List(id)),
                 Some(ListAction::Delete) => {
                     self.dialog = Some(Dialog::DeleteList(id));
@@ -7228,7 +7494,20 @@ impl TasksWindow {
                     );
                 }
             }
-            Hit::ListMenu(id) => {
+            Hit::HeadName(id) => {
+                if let Some(list) = self.board.list(id)
+                    && self.board.list_renamable(id)
+                {
+                    let name = list.name.clone();
+                    self.start_edit(Edit::HeadName(id), name);
+                }
+            }
+            Hit::HeadSpace(id) => {
+                if let Some(i) = self.space_renamable(id) {
+                    self.activate(Hit::ManageSpace(i), keyboard);
+                }
+            }
+            Hit::ListMenu(id) | Hit::HeadMenu(id) => {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::ListMenu(id), under, Some(hit));
             }
@@ -8023,6 +8302,7 @@ impl TasksWindow {
                     Edit::Note => Hit::Note,
                     Edit::NewList => Hit::NewList,
                     Edit::RenameList(id) => Hit::Nav(View::List(id)),
+                    Edit::HeadName(id) => Hit::HeadName(id),
                     Edit::NewTeamList(anchor) => Hit::NewTeamList(anchor),
                     Edit::NewWorkspace => Hit::NewWorkspace,
                     Edit::InviteEmail(anchor) => Hit::InviteEmail(anchor),
@@ -8950,6 +9230,37 @@ mod layout_tests {
         w.activate(Hit::Look(BoardLook::Rows), true);
         assert!(w.board_shown().is_none());
         w.go(View::List(id));
+        // Its name is changed where it is read: Enter and a click elsewhere keep it, Esc and no name don't.
+        w.draw(&g, false)?;
+        assert!(w.rect_of(Hit::HeadName(id))[2] > 0.);
+        let name = |w: &TasksWindow| w.board.list(id).unwrap().name.clone();
+        for (typed, enter, kept) in [
+            ("Launch day", true, "Launch day"),
+            ("  Launch ", false, "Launch"),
+            ("", false, "Launch"),
+        ] {
+            w.activate(Hit::HeadName(id), false);
+            assert_eq!(w.edit, Some(Edit::HeadName(id)));
+            w.text = typed.into();
+            w.draw(&g, false)?;
+            if enter {
+                w.commit();
+            } else {
+                w.finish_edit(true);
+            }
+            assert_eq!(name(&w), kept);
+            assert!(w.edit.is_none());
+        }
+        w.activate(Hit::HeadName(id), false);
+        w.text = "Not this".into();
+        w.key(VK_ESCAPE.0, false, false);
+        assert_eq!(name(&w), "Launch");
+        // The workspace's, by its owner alone.
+        w.activate(Hit::HeadSpace(id), false);
+        assert_eq!(w.dialog, Some(Dialog::ManageSpace));
+        assert_eq!(w.text, "Studio");
+        w.close_over(false);
+        assert!(w.space_renamable(personal).is_none());
         let original = w.board.clone();
         for i in 0..8 {
             assert!(w.board.add_column(id, &format!("Column {i}")));

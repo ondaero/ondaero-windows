@@ -25,6 +25,49 @@ pub enum WindowTheme {
     Dark,
 }
 
+/// The colour of Ondaero's window and Dock: the app's own, Windows' accent, or one of the phone app's (its `Accent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowColor {
+    /// Ondaero's own in the window; the Dock keeps Windows' accent.
+    #[default]
+    Ondaero,
+    Windows,
+    Blue,
+    Green,
+    Indigo,
+    Orange,
+    Pink,
+    Graphite,
+}
+
+/// Them all, in the order Settings shows them.
+pub const WINDOW_COLORS: [WindowColor; 8] = [
+    WindowColor::Ondaero,
+    WindowColor::Windows,
+    WindowColor::Blue,
+    WindowColor::Green,
+    WindowColor::Indigo,
+    WindowColor::Orange,
+    WindowColor::Pink,
+    WindowColor::Graphite,
+];
+
+impl WindowColor {
+    /// The colour itself, as on the phone; none for the two that depend on more than the choice.
+    pub fn rgb(self) -> Option<u32> {
+        match self {
+            WindowColor::Ondaero | WindowColor::Windows => None,
+            WindowColor::Blue => Some(0x0a_84_ff),
+            WindowColor::Green => Some(0x30_d1_58),
+            WindowColor::Indigo => Some(0x5e_5c_e6),
+            WindowColor::Orange => Some(0xff_9f_0a),
+            WindowColor::Pink => Some(0xff_37_5f),
+            WindowColor::Graphite => Some(0x8e_8e_93),
+        }
+    }
+}
+
 /// The view Tasks opens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -180,6 +223,8 @@ pub struct Settings {
     pub clock_format: ClockFormat,
     pub language: Language,
     pub window_theme: WindowTheme,
+    /// The colour of its buttons, marks and tints, and of the Dock's.
+    pub window_color: WindowColor,
     pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
@@ -356,6 +401,7 @@ impl Default for Settings {
             clock_format: ClockFormat::Windows,
             language: Language::System,
             window_theme: WindowTheme::System,
+            window_color: WindowColor::Ondaero,
             tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,

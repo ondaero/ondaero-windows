@@ -121,6 +121,7 @@ pub enum Key {
     Language,
     /// The window light or dark (Tasks and Settings).
     WindowTheme,
+    WindowColor,
     TasksOpens,
     TasksCompleted,
     /// Seconds on the clock (GNOME's `clock-seconds`).
@@ -431,6 +432,11 @@ const SHAPE_NAMES: [&str; 25] = [
     "Watering can",
 ];
 /// Natural, then Isle's colours (bot.js's COLORS), then one of the user's own (prefs.js's `customColor`).
+/// `settings::WINDOW_COLORS` by name.
+const WINDOW_COLOR_NAMES: [&str; 8] = [
+    "Ondaero", "Windows", "Blue", "Green", "Indigo", "Orange", "Pink", "Graphite",
+];
+
 const COLOR_NAMES: [&str; 13] = [
     "Natural: each object\u{2019}s own colours",
     "Cloud",
@@ -2196,6 +2202,8 @@ pub enum Tiles {
     Edge,
     BotShape,
     BotColor,
+    /// The window's colours, each a dot with its name.
+    WindowColor,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2446,6 +2454,12 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                             title: "Theme",
                             subtitle: "Light or dark for Tasks and Settings",
                             control: Control::Choice(&["As Windows", "Light", "Dark"]),
+                        },
+                        Row {
+                            key: Key::WindowColor,
+                            title: "Colour",
+                            subtitle: "Buttons, marks and tints, in this window and the Dock",
+                            control: Control::Picker(&WINDOW_COLOR_NAMES, Tiles::WindowColor),
                         },
                     ],
                 },
@@ -3073,6 +3087,12 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
             crate::settings::WindowTheme::Light => 1,
             crate::settings::WindowTheme::Dark => 2,
         }),
+        Key::WindowColor => Value::Chosen(
+            crate::settings::WINDOW_COLORS
+                .iter()
+                .position(|color| *color == settings.window_color)
+                .unwrap_or(0),
+        ),
         Key::TasksOpens => Value::Chosen(match settings.tasks.opens {
             crate::settings::TasksOpens::MyDay => 0,
             crate::settings::TasksOpens::Next7 => 1,
@@ -3284,6 +3304,10 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
                 crate::settings::WindowTheme::Dark,
             ][i.min(2)];
         }
+        (Key::WindowColor, Value::Chosen(i)) => {
+            let colors = crate::settings::WINDOW_COLORS;
+            next.window_color = colors[i.min(colors.len() - 1)];
+        }
         (Key::TasksOpens, Value::Chosen(i)) => {
             next.tasks.opens = [
                 crate::settings::TasksOpens::MyDay,
@@ -3456,6 +3480,27 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_colour_is_set_kept_and_ondaeros_own_at_first() {
+        let start = Settings::default();
+        assert_eq!(value(Key::WindowColor, &start, false), Value::Chosen(0));
+        assert_eq!(
+            WINDOW_COLOR_NAMES.len(),
+            crate::settings::WINDOW_COLORS.len()
+        );
+        for (i, color) in crate::settings::WINDOW_COLORS.into_iter().enumerate() {
+            let next = set(&start, Key::WindowColor, Value::Chosen(i));
+            assert_eq!(next.window_color, color);
+            let read = Settings::parse(&serde_json::to_string(&next).unwrap());
+            assert_eq!(value(Key::WindowColor, &read, false), Value::Chosen(i));
+        }
+        // A file from before it.
+        assert_eq!(
+            Settings::parse(r#"{"window_theme": "dark"}"#).window_color,
+            start.window_color
+        );
+    }
 
     #[test]
     fn a_pick_from_a_menu_is_what_the_menu_showed() {

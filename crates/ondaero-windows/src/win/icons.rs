@@ -62,6 +62,7 @@ macro_rules! symbol {
 }
 
 static WINDOW_ICONS: &[(&str, &str)] = &[
+    ("isle-pencil", symbol!("M4 20h4L19 9l-4-4L4 16v4 M13 7l4 4")),
     (
         "isle-people",
         symbol!(

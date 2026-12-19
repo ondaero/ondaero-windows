@@ -477,13 +477,15 @@ unsafe fn start() -> windows::core::Result<App> {
     let graphics = Graphics::new(Compositor::new()?)?;
     // The AIs are looked for on the PATH as Windows has it now, not only as it was when Isle started.
     crate::ai::path_also_from(paths::path_now);
-    // Windows' own looks, the island's from its first frame: the user's accent, and menus dark with Windows.
-    theme::follow_looks();
     theme::menus_follow_windows();
     let settings_path = settings_path();
     let (settings, settings_writable) = Settings::load(&settings_path);
     ru::choose(settings.language);
     nav::set_dark(window_dark(&settings));
+    // Windows' own looks, the island's from its first frame: the accent (the user's, or the one chosen in Settings),
+    // and menus dark with Windows.
+    nav::set_color(settings.window_color);
+    theme::follow_looks();
     if !settings_writable {
         crate::report::trouble(
             "The settings couldn\u{2019}t be read; they are not saved until Isle starts again",
@@ -2714,9 +2716,19 @@ impl App {
         // The window's theme and the Tasks page: both halves of the window take them at once.
         let tasks =
             (next.window_theme, next.tasks) != (self.settings.window_theme, self.settings.tasks);
+        let recolored = next.window_color != self.settings.window_color;
         let before = std::mem::replace(&mut self.settings, next);
+        if recolored {
+            nav::set_color(self.settings.window_color);
+            if theme::follow_looks() {
+                let copies = self.copies.iter_mut().map(|copy| &mut copy.island);
+                for island in std::iter::once(&mut self.island).chain(copies) {
+                    island.restyle(&self.graphics);
+                }
+            }
+        }
         self.island.notifications.muted = self.settings.notifications_muted;
-        if tasks {
+        if tasks || recolored {
             nav::set_dark(window_dark(&self.settings));
             let prefs = tasks_prefs(&self.settings);
             if let Some(window) = &mut self.tasks_window {

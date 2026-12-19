@@ -327,7 +327,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         | Key::IslandOn
         | Key::IslandEdge => symbolic("isle-display-symbolic"),
         Key::UseSelection | Key::Language => symbolic("isle-text"),
-        Key::WindowTheme => symbolic("isle-sun-symbolic"),
+        Key::WindowTheme | Key::WindowColor => symbolic("isle-sun-symbolic"),
         Key::TasksOpens => symbolic("isle-tasks"),
         Key::TasksCompleted => symbolic("isle-check-symbolic"),
         Key::ClockFormat
@@ -521,6 +521,9 @@ fn arrow_rects(right: f64, y: f64, s: f64) -> [[f64; 4]; 2] {
     ]
 }
 
+/// A window colour's tile: its dot, its name under it.
+const COLOR_TILE: (f64, f64) = (84.0, 68.0);
+
 /// A tile's size and the gaps between tiles (across, down) for `tiles`.
 fn tile_size(tiles: Tiles) -> ((f64, f64), (f64, f64)) {
     match tiles {
@@ -530,6 +533,7 @@ fn tile_size(tiles: Tiles) -> ((f64, f64), (f64, f64)) {
         | Tiles::AutoHide
         | Tiles::Space
         | Tiles::Edge => (ISLAND_TILE, (ISLAND_GAP, ISLAND_GAP)),
+        Tiles::WindowColor => (COLOR_TILE, (BOT_GAP, BOT_GAP)),
         Tiles::BotShape | Tiles::BotColor => ((BOT_TILE, BOT_TILE), (BOT_GAP, BOT_GAP)),
     }
 }
@@ -2372,6 +2376,25 @@ fn draw_tile(
                 );
             }
         }
+        Tiles::WindowColor => {
+            let colors = crate::settings::WINDOW_COLORS;
+            let dot = nav::shown_color(colors[index.min(colors.len() - 1)], nav::dark());
+            let _ = paint::circle(
+                context,
+                x + w / 2.0,
+                y + 26.0 * s,
+                13.0 * s,
+                color(dot[0], dot[1], dot[2], 1.0),
+            );
+            if let Ok(label) = Text::fitted(cx.graphics, name, label_font, 0.0, w - 4.0 * s) {
+                let _ = label.draw(
+                    context,
+                    x + (w - label.width) / 2.0,
+                    y + h - 8.0 * s - label.height,
+                    ui.text,
+                );
+            }
+        }
         // A colour of one's own not yet picked: the sign that one can be (prefs.js's `customIcon`).
         Tiles::BotColor
             if panel::asks_colour(Key::BotColor, index)
@@ -3031,7 +3054,12 @@ pub fn high_contrast() -> bool {
 
 /// Windows' accent colour, lighter in dark mode as Windows' own controls take it.
 pub(super) fn accent() -> D2D1_COLOR_F {
-    let pick = if dark_mode() {
+    accent_for(dark_mode())
+}
+
+/// The same, as it is on a dark or a light window.
+pub(super) fn accent_for(dark: bool) -> D2D1_COLOR_F {
+    let pick = if dark {
         UIColorType::AccentLight2
     } else {
         UIColorType::AccentDark1

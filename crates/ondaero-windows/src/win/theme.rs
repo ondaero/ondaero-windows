@@ -34,6 +34,11 @@ pub fn follow_looks() -> bool {
         return accent | contrast;
     }
     let contrast = look::set_contrast(None);
+    // A colour chosen in Settings is the Dock's too.
+    if let Some(hex) = super::nav::chosen_color().rgb() {
+        let fill = [hex >> 16 & 255, hex >> 8 & 255, hex & 255].map(|c| f64::from(c) / 255.0);
+        return look::set_accent(fill, None) | contrast;
+    }
     let Ok(shade) = UISettings::new().and_then(|ui| ui.GetColorValue(UIColorType::AccentLight2))
     else {
         return contrast;

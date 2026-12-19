@@ -12,10 +12,74 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext5;
 use windows::core::Result;
 
+use crate::settings::{WINDOW_COLORS, WindowColor};
+
 use super::graphics::Graphics;
 use super::icons::Icons;
 use super::paint::{self, Format, Text};
 use super::settings_window::{Palette, dark_mode, high_contrast, ring};
+
+/// The window's colour as chosen (`set_color`), one of `settings::WINDOW_COLORS` by its place there.
+static COLOR: AtomicU8 = AtomicU8::new(0);
+
+/// The colour both halves of the window take, as Settings has it.
+pub fn set_color(color: WindowColor) {
+    let at = WINDOW_COLORS.iter().position(|c| *c == color).unwrap_or(0);
+    COLOR.store(at as u8, Ordering::Relaxed);
+}
+
+/// The colour chosen.
+pub fn chosen_color() -> WindowColor {
+    WINDOW_COLORS[usize::from(COLOR.load(Ordering::Relaxed)).min(WINDOW_COLORS.len() - 1)]
+}
+
+/// `color` as the window shows it, light or dark: dark or light enough to read as words on its cards.
+pub fn shown_color(color: WindowColor, dark: bool) -> [f64; 3] {
+    let given = match color {
+        WindowColor::Ondaero => return rgb(if dark { 0x89_93_ff } else { 0x50_5a_ca }),
+        WindowColor::Windows => {
+            let c = super::settings_window::accent_for(dark);
+            [c.r, c.g, c.b].map(f64::from)
+        }
+        _ => rgb(color.rgb().unwrap_or(0x50_5a_ca)),
+    };
+    readable(given, dark)
+}
+
+fn rgb(hex: u32) -> [f64; 3] {
+    [hex >> 16 & 255, hex >> 8 & 255, hex & 255].map(|c| f64::from(c) / 255.0)
+}
+
+fn mixed(from: [f64; 3], to: [f64; 3], t: f64) -> [f64; 3] {
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t)
+}
+
+/// How far apart two colours are to the eye (WCAG's contrast): 4.5 and more reads as small words.
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (a, b) = (crate::look::luminance(a), crate::look::luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `color` moved towards black (white in the dark) by as little as makes it read on the window's own colour, a
+/// chosen item's tint (`TINT` of it) included.
+fn readable(color: [f64; 3], dark: bool) -> [f64; 3] {
+    let end = if dark { [1.0; 3] } else { [0.0; 3] };
+    let mut t = 0.0;
+    loop {
+        let now = mixed(color, end, t);
+        if t >= 1.0 || contrast(now, mixed(ground(dark), now, TINT)) >= 4.5 {
+            return now;
+        }
+        t += 0.02;
+    }
+}
+
+fn ground(dark: bool) -> [f64; 3] {
+    rgb(if dark { 0x101116 } else { 0xf7f8fa })
+}
+
+/// How much of the colour is in what is chosen, over the window's own.
+const TINT: f64 = 0.14;
 
 /// Ondaero Web surfaces, shared by Tasks and Settings. System high contrast takes priority.
 pub fn window_colors(dark: bool) -> Palette {
@@ -44,6 +108,25 @@ pub fn window_colors(dark: bool) -> Palette {
     ui.nav_on = pair(0x25283e, 0xe2e6fa);
     ui.nav_hover = pair(0x1d1e27, 0xe9ebf4);
     ui.card_hover = pair(0x262832, 0xeef1fb);
+    let chosen = chosen_color();
+    if chosen != WindowColor::Ondaero {
+        let accent = shown_color(chosen, dark);
+        let ink = |c: [f64; 3]| paint::color(c[0], c[1], c[2], 1.0);
+        ui.accent = ink(accent);
+        let night = rgb(0x101116);
+        ui.on_accent = ink(if contrast(accent, [1.0; 3]) >= contrast(accent, night) {
+            [1.0; 3]
+        } else {
+            night
+        });
+        ui.nav_on = ink(mixed(ground(dark), accent, TINT));
+        ui.nav_hover = ink(mixed(ground(dark), accent, 0.07));
+        ui.card_hover = ink(mixed(
+            rgb(if dark { 0x17_18_1e } else { 0xff_ff_ff }),
+            accent,
+            0.08,
+        ));
+    }
     ui
 }
 
@@ -593,6 +676,28 @@ impl Ink<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_colour_reads_in_light_and_dark() {
+        for dark in [false, true] {
+            for color in WINDOW_COLORS {
+                if color == WindowColor::Windows {
+                    continue;
+                }
+                let accent = shown_color(color, dark);
+                assert!(contrast(accent, ground(dark)) >= 4.5, "{color:?}");
+                let least = if color == WindowColor::Ondaero {
+                    4.0
+                } else {
+                    4.5
+                };
+                let chosen = mixed(ground(dark), accent, TINT);
+                assert!(contrast(accent, chosen) >= least, "{color:?}");
+            }
+        }
+        // One that reads as it is stays as it is.
+        assert_eq!(shown_color(WindowColor::Orange, true), rgb(0xff9f0a));
+    }
 
     #[test]
     fn items_labels_and_separators_stack_down_the_navigation() {
