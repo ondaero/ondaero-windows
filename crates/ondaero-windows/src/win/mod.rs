@@ -3107,21 +3107,32 @@ impl App {
         let asked = self.tasks_window.as_mut().map(|window| {
             (
                 std::mem::take(&mut window.wants_settings),
-                std::mem::take(&mut window.wants_tasks_page),
                 std::mem::take(&mut window.wants_devices),
+                (window.wants_done.take(), window.wants_start.take()),
             )
         });
-        if let Some((true, tasks_page, devices)) = asked {
+        // What its page's menu set, kept as Settings' Tasks page keeps it.
+        if let Some((_, _, (done, start))) = asked
+            && (done.is_some() || start.is_some())
+        {
+            use crate::{planner::View, settings::TasksOpens};
+            let mut next = self.settings.clone();
+            if let Some(done) = done {
+                next.tasks.show_completed = done;
+            }
+            match start {
+                Some(View::MyDay) => next.tasks.opens = TasksOpens::MyDay,
+                Some(View::Next7) => next.tasks.opens = TasksOpens::Next7,
+                Some(View::All) => next.tasks.opens = TasksOpens::All,
+                _ => {}
+            }
+            self.adopt(next);
+            self.draw_tasks();
+        }
+        if let Some((true, devices, _)) = asked {
             self.show_mode(Mode::Settings);
-            // The gear in Tasks opens Settings on its Tasks page.
-            if (tasks_page || devices)
-                && let Some(window) = &mut self.settings_window
-            {
-                window.show_section(if devices {
-                    crate::panel::Section::Devices
-                } else {
-                    crate::panel::Section::Tasks
-                });
+            if devices && let Some(window) = &mut self.settings_window {
+                window.show_section(crate::panel::Section::Devices);
                 self.draw_settings();
             }
         }

@@ -171,6 +171,9 @@ enum Hit {
     SuggestAdd(u32),
     Look(BoardLook),
     MakeBoard,
+    /// The words being typed: kept as Enter does, or let go as Esc does.
+    EditSave,
+    EditCancel,
     /// The page's title, a list's name: renamed in its place.
     HeadName(u32),
     /// The workspace's name under it: its name changed, by its owner.
@@ -290,6 +293,8 @@ enum PopKind {
     /// A board's column's menu (its header's ⋯, or a right click on it).
     ColumnMenu(usize),
     Filter,
+    /// What can be set of the page in sight (the gear).
+    Page,
     Stage,
     Assign,
 }
@@ -302,6 +307,30 @@ enum ListAction {
     RenameSpace,
     ClearDone,
     Delete,
+}
+
+/// What the gear offers on a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PageAction {
+    ShowDone,
+    /// The view Tasks opens on.
+    Start,
+    Suggestions,
+    Period(u8),
+    Filter,
+    ClearDone,
+    List(ListAction),
+}
+
+impl ListAction {
+    fn words(self) -> &'static str {
+        match self {
+            Self::Rename => "Rename list",
+            Self::RenameSpace => "Workspace name\u{2026}",
+            Self::ClearDone => "Clear completed",
+            Self::Delete => "Delete list\u{2026}",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -382,7 +411,9 @@ pub struct TasksWindow {
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
     pub wants_settings: bool,
     /// And on its Tasks page (the gear in Tasks' top bar).
-    pub wants_tasks_page: bool,
+    /// Asked for in the page's menu, and kept with the settings: done tasks shown, the view Tasks opens on.
+    pub wants_done: Option<bool>,
+    pub wants_start: Option<View>,
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
     size: (u32, u32),
@@ -407,6 +438,8 @@ pub struct TasksWindow {
     side: Side,
     expanded: bool,
     row_click: Option<(Instant, u32, f64, f64)>,
+    /// A click on a column's name: a second one there renames it.
+    head_click: Option<(Instant, usize, f64, f64)>,
     /// What the task was opened from: the focus goes back there when it closes.
     opened_from: Option<Hit>,
     over: Option<Over>,
@@ -456,6 +489,8 @@ pub struct TasksWindow {
     pan: Cell<f64>,
     strip: Cell<BoardStrip>,
     strip_top: Cell<f64>,
+    /// The cards added since the board was opened: first in their column, under where they were typed.
+    fresh: Vec<u32>,
     pan_start: f64,
     menu_scroll: f64,
     /// How far the open task is scrolled, and how far it can be.
@@ -737,7 +772,8 @@ impl TasksWindow {
             files: files_view::State::default(),
             hwnd,
             wants_settings: false,
-            wants_tasks_page: false,
+            wants_done: None,
+            wants_start: None,
             visual,
             surface,
             size: (1, 1),
@@ -761,6 +797,7 @@ impl TasksWindow {
             side: Side::Nothing,
             expanded: false,
             row_click: None,
+            head_click: None,
             opened_from: None,
             over: None,
             pop: None,
@@ -802,6 +839,7 @@ impl TasksWindow {
             pan: Cell::new(0.),
             strip: Cell::default(),
             strip_top: Cell::new(0.),
+            fresh: Vec::new(),
             pan_start: 0.,
             menu_scroll: 0.0,
             panel_scroll: 0.0,
@@ -1036,6 +1074,54 @@ impl TasksWindow {
         }
         if self.board.list_deletable(list) {
             actions.push(ListAction::Delete);
+        }
+        actions
+    }
+
+    /// What can be set of the page in sight: its words, what it does, and whether it is on.
+    fn page_actions(&self) -> Vec<(&'static str, PageAction, bool)> {
+        let mut actions = Vec::new();
+        if self.view == View::Calendar {
+            for (n, name) in [(1, "Day"), (3, "3 days"), (7, "Week")] {
+                actions.push((name, PageAction::Period(n), self.period == n));
+            }
+        }
+        if self.view == View::MyDay {
+            actions.push((
+                "Suggestions",
+                PageAction::Suggestions,
+                self.side == Side::Suggestions,
+            ));
+        }
+        actions.push((
+            "Show completed tasks",
+            PageAction::ShowDone,
+            self.board.prefs.show_done,
+        ));
+        if matches!(self.view, View::MyDay | View::Next7 | View::All) {
+            actions.push((
+                "Open Tasks on this page",
+                PageAction::Start,
+                self.board.prefs.start_view == self.view,
+            ));
+        }
+        if !matches!(self.view, View::Calendar | View::Next7) {
+            actions.push((
+                "Filter\u{2026}",
+                PageAction::Filter,
+                self.filter != Filter::Everything,
+            ));
+        }
+        if let View::List(id) = self.view {
+            actions.extend(
+                self.list_actions(id)
+                    .into_iter()
+                    .map(|action| (action.words(), PageAction::List(action), false)),
+            );
+        } else if matches!(self.view, View::MyDay | View::All)
+            && !self.board.completed_in(self.view, now().day).is_empty()
+        {
+            actions.push(("Clear completed", PageAction::ClearDone, false));
         }
         actions
     }
@@ -1355,7 +1441,14 @@ impl TasksWindow {
         );
         p.hit(nav::collapse_button(s), Hit::Collapse);
         // Settings stay at the foot; the rest scrolls above them.
-        let body = nav::body(w, h, s);
+        // Files stay in sight at the foot, over Settings: the lists scroll above both.
+        let files_h = if self.board.files.ready {
+            (nav::ITEM + nav::GAP) * s
+        } else {
+            0.0
+        };
+        let mut body = nav::body(w, h, s);
+        body[3] = (body[3] - files_h).max(0.0);
         p.clip(body);
         let mut column = nav::Column::new(w, nav::FIRST * s - self.menu_scroll, s);
         let item = |column: &mut nav::Column,
@@ -1444,6 +1537,12 @@ impl TasksWindow {
             ) {
                 p.symbols(column.item());
             }
+            let yes = match edit {
+                Edit::RenameList(_) => "Save",
+                Edit::ClaimEmailInvite => "Join",
+                _ => "Create",
+            };
+            self.entry_buttons(p, column.item(), yes);
             if let Some((failed, words)) = self.error
                 && failed == edit
             {
@@ -1606,17 +1705,13 @@ impl TasksWindow {
         if self.lists_open {
             for list in self.board.lists.iter().filter(|l| l.kind == Kind::Personal) {
                 if self.edit == Some(Edit::RenameList(list.id)) && !mini {
-                    field(
-                        &mut column,
-                        Edit::RenameList(list.id),
-                        "List name, then Enter",
-                    );
+                    field(&mut column, Edit::RenameList(list.id), "List name");
                 } else {
                     list_item(&mut column, list, &list.name, list.depth);
                 }
             }
             if self.edit == Some(Edit::NewList) && !mini {
-                field(&mut column, Edit::NewList, "List name, then Enter");
+                field(&mut column, Edit::NewList, "List name");
             } else if mini {
                 item(
                     &mut column,
@@ -1655,11 +1750,7 @@ impl TasksWindow {
                 note(&mut column, "This hub does not support shared spaces.");
             }
             if self.edit == Some(Edit::NewWorkspace) && !mini {
-                field(
-                    &mut column,
-                    Edit::NewWorkspace,
-                    "Workspace name, then Enter",
-                );
+                field(&mut column, Edit::NewWorkspace, "Workspace name");
             } else if self.board.teams() {
                 if self.creating_workspace.is_some() {
                     note(&mut column, "Creating workspace…");
@@ -1722,7 +1813,7 @@ impl TasksWindow {
                 if let Some(list) = anchor {
                     let edit = Edit::NewTeamList(list.id);
                     if self.edit == Some(edit) && !mini {
-                        field(&mut column, edit, "List name, then Enter");
+                        field(&mut column, edit, "List name");
                     }
                 } else {
                     if self.people.as_ref() == Some(&space.id) && !mini {
@@ -1751,11 +1842,7 @@ impl TasksWindow {
                 }
                 for list in lists {
                     if self.edit == Some(Edit::RenameList(list.id)) && !mini {
-                        field(
-                            &mut column,
-                            Edit::RenameList(list.id),
-                            "List name, then Enter",
-                        );
+                        field(&mut column, Edit::RenameList(list.id), "List name");
                     } else {
                         // The server names the initial board after the space. Keep its real name for editing.
                         let name = if single && list.name == space.name {
@@ -1768,22 +1855,9 @@ impl TasksWindow {
                 }
             }
         }
-        if self.board.files.ready || self.board.hub_chat() {
+        if self.board.hub_chat() {
             let y = column.room(18. * s);
             p.fill([16. * s, y + 8. * s, w - 32. * s, s], 0., ui.stroke);
-        }
-        if self.board.files.ready {
-            item(
-                &mut column,
-                "isle-send-symbolic",
-                "Files",
-                Hit::Files,
-                false,
-                0,
-                Some(self.board.files.waiting()).filter(|waiting| *waiting > 0),
-            );
-        }
-        if self.board.hub_chat() {
             item(
                 &mut column,
                 "isle-chat",
@@ -1807,7 +1881,18 @@ impl TasksWindow {
         }
         p.unclip();
         let (line, foot) = nav::foot(w, h, s);
-        ink.separator(line);
+        ink.separator([line[0], line[1] - files_h, line[2], line[3]]);
+        if self.board.files.ready {
+            item(
+                &mut nav::Column::new(w, foot[1] - files_h, s),
+                "isle-send-symbolic",
+                "Files",
+                Hit::Files,
+                false,
+                0,
+                Some(self.board.files.waiting()).filter(|waiting| *waiting > 0),
+            );
+        }
         ink.item(
             foot,
             nav::Item {
@@ -1982,6 +2067,80 @@ impl TasksWindow {
         }
     }
 
+    /// The buttons that keep (`yes`) and let go of what is typed, side by side across `r`.
+    fn entry_buttons(&self, p: &Painter, r: [f64; 4], yes: &str) {
+        let s = p.s;
+        let half = ((r[2] - 8.0 * s) / 2.0).min(130.0 * s);
+        for (i, (words, hit)) in [(yes, Hit::EditSave), ("Cancel", Hit::EditCancel)]
+            .into_iter()
+            .enumerate()
+        {
+            let b = [r[0] + i as f64 * (half + 8.0 * s), r[1], half, r[3]];
+            if hit == Hit::EditSave {
+                p.fill(b, RADIUS * s, p.ui.accent);
+                if p.lit(hit) {
+                    p.stroke_width(b, RADIUS * s, p.ui.text, 1.5 * s);
+                }
+                p.text_center(&tr(words), &p.f.body, b, p.ui.on_accent);
+                p.hit(b, hit);
+                p.ring_if(hit, b, RADIUS * s);
+            } else {
+                p.pill_button(b, "", words, hit, false);
+            }
+        }
+    }
+
+    /// The field typed in, with its buttons at its right: in words, or as icons where it is narrow. What was wrong
+    /// with nothing typed is said in its place.
+    fn entry(&self, p: &Painter, r: [f64; 4], hint: &str, yes: &str, under: Option<Hit>) {
+        let s = p.s;
+        let worded = r[2] >= 430.0 * s;
+        let h = (r[3] - 4.0 * s).min(36.0 * s);
+        let buttons = if worded { 208.0 * s } else { 2.0 * h + 4.0 * s };
+        let field = [r[0], r[1], r[2] - buttons - 6.0 * s, r[3]];
+        let hint = match self.error {
+            Some((failed, words)) if self.edit == Some(failed) => words,
+            _ => hint,
+        };
+        p.field(field, &self.text, hint, true);
+        if let Some(hit) = under {
+            p.hit(field, hit);
+        }
+        let x = field[0] + field[2] + 6.0 * s;
+        let y = r[1] + (r[3] - h) / 2.0;
+        if worded {
+            self.entry_buttons(p, [x, y, buttons, h], yes);
+            return;
+        }
+        for (i, (icon, hit)) in [
+            ("isle-check-symbolic", Hit::EditSave),
+            ("isle-close-symbolic", Hit::EditCancel),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = [x + i as f64 * (h + 4.0 * s), y, h, h];
+            let (fill, ink) = if hit == Hit::EditSave {
+                (p.ui.accent, p.ui.on_accent)
+            } else if p.lit(hit) {
+                (p.ui.nav_on, p.ui.text)
+            } else {
+                (p.ui.control, p.ui.text)
+            };
+            p.fill(b, 7.0 * s, fill);
+            let size = (h * 0.5).min(14.0 * s);
+            p.icon(
+                icon,
+                b[0] + (h - size) / 2.0,
+                y + (h - size) / 2.0,
+                size,
+                ink,
+            );
+            p.hit(b, hit);
+            p.ring_if(hit, b, 7.0 * s);
+        }
+    }
+
     /// How wide a row of `items` needs to be: as its longest name asks, not the whole page.
     fn chips_width(&self, p: &Painter, items: &[(String, Hit, bool)], most: f64) -> f64 {
         let s = p.s;
@@ -2091,19 +2250,7 @@ impl TasksWindow {
                 most.min(460.0 * s),
                 34.0 * s,
             ];
-            p.field(r, &self.text, "List name, then Enter", true);
-            let (words, ink) = match self.error {
-                Some((Edit::HeadName(_), words)) => (words, ui.accent_error()),
-                _ => ("Enter saves, Esc leaves it as it was", ui.secondary),
-            };
-            p.text(
-                words,
-                &p.f.small,
-                x,
-                nav::SUBTITLE_AT * s + 1.0 * s,
-                ink,
-                most,
-            );
+            self.entry(p, r, "List name", "Save", Some(Hit::HeadName(id)));
             return;
         }
         let pencil = 15.0 * s;
@@ -2458,12 +2605,8 @@ impl TasksWindow {
             self.strip.set(strip);
             self.pan.set(self.pan.get().min(strip.limit));
             if self.edit == Some(Edit::Column) {
-                p.field(
-                    [x, top, width.min(396. * s), 36. * s],
-                    &self.text,
-                    "Column name, then Enter",
-                    true,
-                );
+                let r = [x, top, width.min(560. * s), 36. * s];
+                self.entry(p, r, "Column name", "Create", None);
                 p.symbols([x, top + 40. * s, width.min(396. * s), 34. * s]);
                 top += 82. * s;
             }
@@ -2503,8 +2646,8 @@ impl TasksWindow {
                 _ => "Add a task · tomorrow 09:30 #work @pc",
             };
             let editing = self.edit == Some(Edit::Quick);
-            p.field(r, if editing { &self.text } else { "" }, hint, editing);
             if !editing {
+                p.field(r, "", hint, false);
                 p.icon(
                     "isle-plus-symbolic",
                     r[0] + 10.0 * s,
@@ -2514,12 +2657,17 @@ impl TasksWindow {
                 );
             }
             p.hit(r, Hit::Quick);
+            if editing {
+                self.entry(p, r, hint, "Add", None);
+            }
             p.ring_if(Hit::Quick, r, RADIUS * s);
-            if let Some((Edit::Quick, words)) = self.error {
+            if let Some((Edit::Quick, words)) = self.error
+                && !self.text.is_empty()
+            {
                 let words = tr(words);
                 let wide = p.measure(&words, &p.f.small) + 16.0 * s;
                 let e = [
-                    r[0] + r[2] - wide - 8.0 * s,
+                    r[0] + r[2] - wide - 228.0 * s,
                     r[1] + (r[3] - 22.0 * s) / 2.0,
                     wide,
                     22.0 * s,
@@ -2605,10 +2753,7 @@ impl TasksWindow {
                         "Choose another filter, or show everything.",
                     )
                 }
-                _ => (
-                    "No tasks here yet",
-                    "Type a title above and press Enter to add one.",
-                ),
+                _ => ("No tasks here yet", "Type a title above to add one."),
             };
             return y - top
                 + p.ink()
@@ -2880,8 +3025,11 @@ impl TasksWindow {
             let number = day.number();
             let hit = Hit::QuickDay(number);
             if self.edit == Some(Edit::QuickDay(number)) {
-                p.field(add, &self.text, "Title, then Enter", true);
-                if let Some((Edit::QuickDay(_), words)) = self.error {
+                p.hit(add, hit);
+                self.entry(p, add, "Task title", "Add", None);
+                if let Some((Edit::QuickDay(_), words)) = self.error
+                    && !self.text.is_empty()
+                {
                     p.text_right(
                         words,
                         &p.f.small,
@@ -2910,8 +3058,10 @@ impl TasksWindow {
                     add[2] - 60.0 * s,
                 );
             }
-            p.hit(add, hit);
-            p.ring_if(hit, add, RADIUS * s);
+            if self.edit != Some(Edit::QuickDay(number)) {
+                p.hit(add, hit);
+                p.ring_if(hit, add, RADIUS * s);
+            }
             y += height + 12.0 * s;
         }
         y - top
@@ -3001,13 +3151,27 @@ impl TasksWindow {
                 continue;
             }
             let cards = &mut grouped[i];
-            cards.sort_by_key(|t| t.done);
+            // Those just added first, then the pinned, the dated by date, and the rest, the newest above.
+            cards.sort_by_key(|t| {
+                let fresh = self.fresh.contains(&t.id);
+                let due = t.due.filter(|_| !fresh);
+                (
+                    t.done,
+                    !fresh,
+                    !t.pinned && !fresh,
+                    due.is_none(),
+                    due,
+                    std::cmp::Reverse(t.id),
+                )
+            });
+            let adding = self.edit == Some(Edit::QuickColumn(i));
+            let add_h = if adding { 84. } else { 44. } * s;
             let header = if self.edit == Some(Edit::RenameColumn(i)) {
-                80. * s
+                122. * s
             } else {
                 44. * s
             };
-            let height = header + cards.len() as f64 * (card_h + 8. * s) + 48. * s;
+            let height = header + add_h + cards.len() as f64 * (card_h + 8. * s) + 4. * s;
             // Short columns stay at the top when their taller neighbour scrolls.
             let top = top - self.scroll.min((height + 16. * s - (bottom - top)).max(0.));
             let col = [cx, top, column_width, height];
@@ -3046,7 +3210,7 @@ impl TasksWindow {
                         32.0 * s,
                     ],
                     &self.text,
-                    "Column name, then Enter",
+                    "Column name",
                     true,
                 );
             } else {
@@ -3108,8 +3272,45 @@ impl TasksWindow {
             }
             if self.edit == Some(Edit::RenameColumn(i)) {
                 p.symbols([cx + 6. * s, top + 42. * s, column_width - 12. * s, 34. * s]);
+                let r = [cx + 8. * s, top + 80. * s, column_width - 16. * s, 32. * s];
+                self.entry_buttons(p, r, "Save");
             }
             let mut y = top + header;
+            // A new task is written above the rest, where it then is.
+            let add = [cx + 12.0 * s, y, column_width - 24.0 * s, 36.0 * s];
+            p.fill(add, RADIUS * s, ui.control);
+            let hit = Hit::QuickColumn(i);
+            if adding {
+                let hint = match self.error {
+                    Some((Edit::QuickColumn(_), words)) => words,
+                    _ => "Task title",
+                };
+                p.field(add, &self.text, hint, true);
+                let r = [add[0], add[1] + 40.0 * s, add[2], 34.0 * s];
+                self.entry_buttons(p, r, "Add");
+            } else {
+                if p.lit(hit) {
+                    p.fill(add, RADIUS * s, ui.nav_hover);
+                }
+                p.icon(
+                    "isle-plus-symbolic",
+                    add[0] + 8.0 * s,
+                    add[1] + 10.0 * s,
+                    16.0 * s,
+                    ui.accent,
+                );
+                p.text_mid(
+                    "Add task",
+                    &p.f.body,
+                    add[0] + 32.0 * s,
+                    add,
+                    ui.accent,
+                    add[2] - 40.0 * s,
+                );
+            }
+            p.hit(add, hit);
+            p.ring_if(hit, add, RADIUS * s);
+            y += add_h;
             for &task in cards.iter() {
                 let r = [cx + 12.0 * s, y, column_width - 24.0 * s, card_h];
                 let hit = Hit::Row(task.id);
@@ -3237,33 +3438,6 @@ impl TasksWindow {
                 p.ring_if(more, b, 7. * s);
                 y += card_h + 8.0 * s;
             }
-            let add = [cx + 12.0 * s, y, column_width - 24.0 * s, 36.0 * s];
-            p.fill(add, RADIUS * s, ui.control);
-            let hit = Hit::QuickColumn(i);
-            if self.edit == Some(Edit::QuickColumn(i)) {
-                p.field(add, &self.text, "Title, then Enter", true);
-            } else {
-                if p.lit(hit) {
-                    p.fill(add, RADIUS * s, ui.nav_hover);
-                }
-                p.icon(
-                    "isle-plus-symbolic",
-                    add[0] + 8.0 * s,
-                    add[1] + 10.0 * s,
-                    16.0 * s,
-                    ui.accent,
-                );
-                p.text_mid(
-                    "Add task",
-                    &p.f.body,
-                    add[0] + 32.0 * s,
-                    add,
-                    ui.accent,
-                    add[2] - 40.0 * s,
-                );
-            }
-            p.hit(add, hit);
-            p.ring_if(hit, add, RADIUS * s);
             most = most.max(height);
         }
         most
@@ -3920,14 +4094,21 @@ impl TasksWindow {
                 }
                 tx += tw + 6.0 * s;
             }
-            if tx + 140. * s > x + inner {
+            if tx
+                + if self.edit == Some(Edit::Tag) {
+                    200.
+                } else {
+                    140.
+                } * s
+                > x + inner
+            {
                 tx = x;
                 y += 30. * s;
             }
             if self.edit == Some(Edit::Tag) {
-                let t = [tx, y, 140.0 * s, 24.0 * s];
-                p.field(t, &self.text, "Tag", true);
-                tx += 146.0 * s;
+                let t = [tx, y, (200.0 * s).min(x + inner - tx), 28.0 * s];
+                self.entry(p, t, "Tag", "Add", None);
+                tx += 206.0 * s;
             } else {
                 let label = tr("+ Tag");
                 let tw = p.measure(&label, &p.f.small) + 20.0 * s;
@@ -3972,13 +4153,9 @@ impl TasksWindow {
         };
         section(x, &mut y, inner, "isle-list", "Notes", !split);
         if self.edit == Some(Edit::Note) && inner > 260. * s {
-            p.text_right(
-                "Ctrl+Enter · Save",
-                &p.f.small,
-                x + inner,
-                [x, y, inner, 22. * s],
-                ui.secondary,
-            );
+            let wide = p.measure(&tr("Save"), &p.f.body) + 24. * s;
+            let b = [x + inner - wide, y - 4. * s, wide, 26. * s];
+            p.pill_button(b, "", "Save", Hit::EditSave, true);
         }
         y += 26. * s;
         let active = self.edit == Some(Edit::Note);
@@ -4095,7 +4272,7 @@ impl TasksWindow {
             }
             let title = [x + 22. * s, y, inner - 54. * s, 30. * s];
             if self.edit == Some(Edit::RenameStep(i)) && self.step_id == sub.id {
-                p.field(title, &self.text, "Subtask, then Enter", true);
+                self.entry(p, title, "Subtask", "Save", None);
             } else {
                 let tw = p.text_mid(
                     &sub.title,
@@ -4113,8 +4290,10 @@ impl TasksWindow {
                 let check = [r[0], y, 28. * s, r[3]];
                 p.hit(check, hit);
                 p.ring_if(hit, check, 4. * s);
-                p.hit(title, Hit::SubTitle(i));
-                p.ring_if(Hit::SubTitle(i), title, 4. * s);
+                if self.edit != Some(Edit::RenameStep(i)) || self.step_id != sub.id {
+                    p.hit(title, Hit::SubTitle(i));
+                    p.ring_if(Hit::SubTitle(i), title, 4. * s);
+                }
                 p.remove_button(
                     [r[0] + r[2] - 30.0 * s, y + 3.0 * s, 26.0 * s, 24.0 * s],
                     Hit::SubRemove(i),
@@ -4125,7 +4304,8 @@ impl TasksWindow {
         if writable && task.subtasks.len() < 100 {
             let sr = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
             if self.edit == Some(Edit::Subtask) {
-                p.field(sr, &self.text, "Subtask, then Enter", true);
+                p.hit(sr, Hit::SubAdd);
+                self.entry(p, sr, "Subtask", "Add", None);
             } else {
                 if p.lit(Hit::SubAdd) {
                     p.fill(sr, 4.0 * s, ui.nav_hover);
@@ -4133,8 +4313,10 @@ impl TasksWindow {
                 p.icon("isle-plus-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
                 p.text_mid("Add subtask", &p.f.body, x + 26.0 * s, sr, ui.accent, inner);
             }
-            p.hit(sr, Hit::SubAdd);
-            p.ring_if(Hit::SubAdd, sr, 4.0 * s);
+            if self.edit != Some(Edit::Subtask) {
+                p.hit(sr, Hit::SubAdd);
+                p.ring_if(Hit::SubAdd, sr, 4.0 * s);
+            }
             y += 40.0 * s;
         } else {
             y += 12. * s;
@@ -4255,7 +4437,8 @@ impl TasksWindow {
                 let cr = [x - 6.0 * s, y, inner + 12.0 * s, 32.0 * s];
                 p.fill(cr, 10. * s, ui.control);
                 if self.edit == Some(Edit::Comment) {
-                    p.field(cr, &self.text, "Comment, then Enter", true);
+                    p.hit(cr, Hit::CommentAdd);
+                    self.entry(p, cr, "Write a comment", "Send", None);
                 } else {
                     if p.lit(Hit::CommentAdd) {
                         p.fill(cr, 4.0 * s, ui.nav_hover);
@@ -4272,8 +4455,10 @@ impl TasksWindow {
                         inner,
                     );
                 }
-                p.hit(cr, Hit::CommentAdd);
-                p.ring_if(Hit::CommentAdd, cr, 4.0 * s);
+                if self.edit != Some(Edit::Comment) {
+                    p.hit(cr, Hit::CommentAdd);
+                    p.ring_if(Hit::CommentAdd, cr, 4.0 * s);
+                }
                 y += 34.0 * s;
             }
             discussion_end = y;
@@ -4651,15 +4836,12 @@ impl TasksWindow {
             PopKind::ListMenu(id) => self
                 .list_actions(*id)
                 .into_iter()
-                .map(|action| {
-                    let words = match action {
-                        ListAction::Rename => "Rename list",
-                        ListAction::RenameSpace => "Workspace name\u{2026}",
-                        ListAction::ClearDone => "Clear completed",
-                        ListAction::Delete => "Delete list\u{2026}",
-                    };
-                    (tr(words), String::new(), false)
-                })
+                .map(|action| (tr(action.words()), String::new(), false))
+                .collect(),
+            PopKind::Page => self
+                .page_actions()
+                .into_iter()
+                .map(|(words, _, on)| (tr(words), String::new(), on))
                 .collect(),
             PopKind::Stage => task
                 .and_then(|t| {
@@ -4724,6 +4906,7 @@ impl TasksWindow {
             PopKind::Repeat => Some("Repeat"),
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter"),
+            PopKind::Page => Some("This page"),
             PopKind::Stage => Some("Column"),
             PopKind::Assign => Some("Assigned to"),
             PopKind::Spaces
@@ -5003,7 +5186,7 @@ impl TasksWindow {
                 p.field(
                     field,
                     if active { &self.text } else { "" },
-                    "Email address, then Enter",
+                    "Email address",
                     active,
                 );
                 p.hit(field, Hit::InviteEmail(anchor));
@@ -6002,6 +6185,7 @@ impl TasksWindow {
         {
             self.pressed = None;
             self.row_click = None;
+            self.head_click = None;
             if self.board_shown() == Some(drag.list)
                 && self
                     .board
@@ -6070,8 +6254,34 @@ impl TasksWindow {
             return;
         }
         let hit = self.hit_at(x, y);
+        let head = self.head_click.take();
         if hit.is_some() && hit == self.pressed.take() {
             let hit = hit.unwrap_or(Hit::Scrim);
+            if let Hit::Column(i) | Hit::ColumnHead(i) = hit
+                && y < self.rect_of(Hit::Column(i))[1] + 44. * self.scale()
+                && self.edit.is_none()
+                && let Some(list) = self.board_shown()
+                && self.board.columns_editable(list)
+                && let Some(name) = self
+                    .board
+                    .list(list)
+                    .and_then(|l| l.columns.get(i))
+                    .map(|c| c.name.clone())
+            {
+                let twice = head.is_some_and(|(at, column, px, py)| {
+                    column == i
+                        && at.elapsed().as_millis()
+                            <= unsafe {
+                                windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime()
+                            } as u128
+                        && (x - px).abs().max((y - py).abs()) <= 4. * self.scale()
+                });
+                if twice {
+                    self.start_edit(Edit::RenameColumn(i), name);
+                    return;
+                }
+                self.head_click = Some((Instant::now(), i, x, y));
+            }
             if let Hit::Row(id) = hit {
                 self.row_click = Some((Instant::now(), id, x, y));
             }
@@ -6229,6 +6439,9 @@ impl TasksWindow {
             self.focus = Some(Hit::Nav(view));
         } else {
             self.finish_edit(true);
+        }
+        if self.view != view {
+            self.fresh.clear();
         }
         self.assignee = None;
         self.pages = [0; 2];
@@ -6784,13 +6997,18 @@ impl TasksWindow {
                 }
             }
             Edit::QuickColumn(column) => {
-                if let Some(list) = self.board_shown()
-                    && self
-                        .board
-                        .quick_add(&self.text, list, column, None, false, now().day)
-                        .is_some()
-                {
-                    self.text.clear();
+                if let Some(list) = self.board_shown() {
+                    let added =
+                        self.board
+                            .quick_add(&self.text, list, column, None, false, now().day);
+                    match added {
+                        Some(id) => {
+                            self.fresh.push(id);
+                            self.text.clear();
+                            self.error = None;
+                        }
+                        None => self.error = Some((edit, need_title)),
+                    }
                 }
             }
             Edit::Column => {
@@ -6801,6 +7019,8 @@ impl TasksWindow {
                     self.scroll = 0.;
                     self.edit = None;
                     self.text.clear();
+                } else {
+                    self.error = Some((edit, "Type a name first"));
                 }
             }
             Edit::RenameColumn(column) => {
@@ -7138,6 +7358,32 @@ impl TasksWindow {
         }
     }
 
+    fn list_action(&mut self, id: u32, action: ListAction, keyboard: bool) {
+        match action {
+            ListAction::Rename => {
+                let name = self
+                    .board
+                    .list(id)
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                // Typed where the name is looked at: the open list's in its title.
+                let edit = if self.view == View::List(id) {
+                    Edit::HeadName(id)
+                } else {
+                    Edit::RenameList(id)
+                };
+                self.start_edit(edit, name);
+            }
+            ListAction::RenameSpace => self.activate(Hit::HeadSpace(id), keyboard),
+            ListAction::ClearDone => self.clear_done(View::List(id)),
+            ListAction::Delete => {
+                self.dialog = Some(Dialog::DeleteList(id));
+                self.over = Some(Over::Dialog);
+                self.focus = Some(Hit::DialogNo);
+            }
+        }
+    }
+
     fn pick(&mut self, index: usize) {
         let Some(pop) = self.pop.clone() else {
             return;
@@ -7296,27 +7542,22 @@ impl TasksWindow {
                     self.activate(*hit, keyboard);
                 }
             }
-            PopKind::ListMenu(id) => match self.list_actions(id).get(index) {
-                Some(ListAction::Rename) => {
-                    let name = self
-                        .board
-                        .list(id)
-                        .map(|l| l.name.clone())
-                        .unwrap_or_default();
-                    // Typed where the name is looked at: the open list's in its title.
-                    let edit = if self.view == View::List(id) {
-                        Edit::HeadName(id)
-                    } else {
-                        Edit::RenameList(id)
-                    };
-                    self.start_edit(edit, name);
+            PopKind::ListMenu(id) => {
+                if let Some(action) = self.list_actions(id).get(index) {
+                    self.list_action(id, *action, keyboard);
                 }
-                Some(ListAction::RenameSpace) => self.activate(Hit::HeadSpace(id), keyboard),
-                Some(ListAction::ClearDone) => self.clear_done(View::List(id)),
-                Some(ListAction::Delete) => {
-                    self.dialog = Some(Dialog::DeleteList(id));
-                    self.over = Some(Over::Dialog);
-                    self.focus = Some(Hit::DialogNo);
+            }
+            PopKind::Page => match self.page_actions().get(index).map(|(_, action, _)| *action) {
+                Some(PageAction::ShowDone) => self.wants_done = Some(!self.board.prefs.show_done),
+                Some(PageAction::Start) => self.wants_start = Some(self.view),
+                Some(PageAction::Suggestions) => self.activate(Hit::Suggest, keyboard),
+                Some(PageAction::Period(n)) => self.activate(Hit::CalPeriod(n), keyboard),
+                Some(PageAction::Filter) => self.open_pop(PopKind::Filter, pop.under, pop.from),
+                Some(PageAction::ClearDone) => self.clear_done(self.view),
+                Some(PageAction::List(action)) => {
+                    if let View::List(id) = self.view {
+                        self.list_action(id, action, keyboard);
+                    }
                 }
                 None => {}
             },
@@ -7494,6 +7735,7 @@ impl TasksWindow {
                     );
                 }
             }
+            Hit::HeadName(id) if self.edit == Some(Edit::HeadName(id)) => {}
             Hit::HeadName(id) => {
                 if let Some(list) = self.board.list(id)
                     && self.board.list_renamable(id)
@@ -7737,13 +7979,24 @@ impl TasksWindow {
                 self.focus = Some(Hit::FeedClear);
             }
             Hit::AppSettings => self.wants_settings = true,
-            Hit::Gear => {
-                self.wants_settings = true;
-                self.wants_tasks_page = true;
+            // What can be set of the page in sight; the app's own settings are at the menu's foot.
+            Hit::Gear => self.open_pop(PopKind::Page, self.rect_of(hit), Some(hit)),
+            Hit::EditSave => self.commit(),
+            Hit::EditCancel => {
+                self.key(VK_ESCAPE.0, false, false);
+                self.ringed = keyboard;
             }
+            // A click in the field already typed in leaves its words.
+            Hit::Quick if self.edit == Some(Edit::Quick) => {}
+            Hit::QuickDay(n) if self.edit == Some(Edit::QuickDay(n)) => {}
+            Hit::QuickColumn(i) if self.edit == Some(Edit::QuickColumn(i)) => {}
             Hit::Quick => self.start_edit(Edit::Quick, String::new()),
             Hit::QuickDay(n) => self.start_edit(Edit::QuickDay(n), String::new()),
-            Hit::QuickColumn(i) => self.start_edit(Edit::QuickColumn(i), String::new()),
+            Hit::QuickColumn(i) => {
+                self.start_edit(Edit::QuickColumn(i), String::new());
+                // Where it is typed is at the column's top.
+                self.scroll = 0.;
+            }
             Hit::Pan(right) => {
                 self.pan_column(right);
             }
@@ -9306,6 +9559,83 @@ mod layout_tests {
         assert_eq!(w.rect_of(Hit::Column(1)), second_col);
         assert!(w.wheel(120, false, false));
         w.draw(&g, false)?;
+        // The gear sets the page in sight, and never opens the app's settings.
+        w.activate(Hit::Gear, false);
+        assert!(!w.wants_settings);
+        w.draw(&g, false)?;
+        assert_eq!(w.over, Some(Over::Pop));
+        let pick = |w: &TasksWindow, action: PageAction| {
+            let found = w.page_actions().iter().position(|(_, a, _)| *a == action);
+            Hit::Pop(found.expect("offered"))
+        };
+        let shown = w.board.prefs.show_done;
+        w.activate(pick(&w, PageAction::ShowDone), false);
+        assert_eq!(w.wants_done.take(), Some(!shown));
+        w.activate(Hit::Gear, false);
+        w.activate(pick(&w, PageAction::List(ListAction::Rename)), false);
+        assert_eq!(w.edit, Some(Edit::HeadName(id)));
+        w.activate(Hit::EditCancel, false);
+        // A task is written above the cards and is then the first of them, with the buttons alone.
+        w.activate(Hit::QuickColumn(0), false);
+        w.draw(&g, false)?;
+        let field = w.rect_of(Hit::QuickColumn(0));
+        let newest = w.board.tasks.last().unwrap().id;
+        assert!(field[2] > 0. && field[1] < w.rect_of(Hit::Row(newest))[1]);
+        let click = |w: &mut TasksWindow, hit: Hit| {
+            let b = w.rect_of(hit);
+            assert!(b[2] > 0., "{hit:?}");
+            let (x, y) = ((b[0] + b[2] / 2.) as i32, (b[1] + b[3] / 2.) as i32);
+            w.press(x, y);
+            w.release(x, y);
+        };
+        click(&mut w, Hit::EditSave);
+        assert!(matches!(w.error, Some((Edit::QuickColumn(0), _))));
+        w.text = "On top".into();
+        click(&mut w, Hit::QuickColumn(0));
+        assert_eq!(w.text, "On top", "a click in the field leaves its words");
+        click(&mut w, Hit::EditSave);
+        let added = w.board.tasks.last().unwrap().id;
+        assert_eq!(w.board.task(added).unwrap().title, "On top");
+        w.draw(&g, false)?;
+        assert!(w.rect_of(Hit::Row(added))[1] < w.rect_of(Hit::Row(newest))[1]);
+        click(&mut w, Hit::EditCancel);
+        assert!(w.edit.is_none());
+        w.board.tasks.retain(|t| t.id != added);
+        // A column, too, by its button; cancelled, there is none.
+        let columns = |w: &TasksWindow| w.board.list(id).unwrap().columns.len();
+        let had = columns(&w);
+        for (end, more) in [(Hit::EditCancel, 0), (Hit::EditSave, 1)] {
+            w.activate(Hit::AddColumn, false);
+            w.text = "Extra".into();
+            w.draw(&g, false)?;
+            click(&mut w, end);
+            assert_eq!(columns(&w), had + more);
+            assert!(w.edit.is_none());
+        }
+        assert!(w.board.delete_column(id, had).is_some());
+        // Two clicks on a column's name rename it; one does not.
+        w.pan.set(0.);
+        w.draw(&g, false)?;
+        let name = w.board.list(id).unwrap().columns[0].name.clone();
+        let head = w.rect_of(Hit::ColumnHead(0));
+        let (x, y) = (head[0] as i32 + 60, head[1] as i32 + 20);
+        w.press(x, y);
+        w.release(x, y);
+        assert!(w.edit.is_none());
+        w.press(x, y);
+        w.release(x, y);
+        assert_eq!(w.edit, Some(Edit::RenameColumn(0)));
+        assert_eq!(w.text, name);
+        w.text = "Renamed".into();
+        w.draw(&g, false)?;
+        click(&mut w, Hit::EditSave);
+        assert_eq!(w.board.list(id).unwrap().columns[0].name, "Renamed");
+        assert!(w.board.rename_column(id, 0, &name));
+        w.pan.set(0.);
+        w.draw(&g, false)?;
+        // Pinned, the oldest is in sight again.
+        w.board.task_mut(first).unwrap().pinned = true;
+        w.draw(&g, false)?;
         let was_planned = w.board.task(first).unwrap().my_day;
         for action in [Hit::CardDay(first), Hit::CardDue(first)] {
             let b = w.rect_of(action);
@@ -9704,6 +10034,12 @@ mod layout_tests {
             g.resize(&w.surface, width, height)?;
             w.size = (width, height);
             w.draw(&g, false)?;
+            let (files, settings) = (w.rect_of(Hit::Files), w.rect_of(Hit::AppSettings));
+            assert!(files[3] > 0. && files[1] + files[3] < settings[1]);
+            assert!(
+                settings[1] - files[1] < 40. * w.scale(),
+                "right over Settings"
+            );
             w.activate(Hit::Files, true);
             w.draw(&g, false)?;
             assert!(
