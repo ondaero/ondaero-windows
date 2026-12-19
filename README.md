@@ -1,5 +1,11 @@
 # Ondaero для Windows
 
+[Download Windows x64](https://github.com/ondaero/ondaero-windows/releases) · [Code signing policy](docs/CODE_SIGNING.md) · [Privacy policy](docs/PRIVACY.md)
+
+Ondaero for Windows brings shared tasks, reminders, file transfers and phone notifications to the desktop.
+The v0.7.7 installer is unsigned. Review the privacy policy before launch. To remove the app, open
+Windows Settings → Apps → Installed apps → Ondaero → Uninstall.
+
 «Остров» вверху экрана Windows 10 и 11 — часть экосистемы [Ondaero](https://github.com/ondaero/ondaero).
 
 Музыка с текстом песни в такт, звонки и сообщения с телефона (принять, без звука, отклонить, ответить), таймер
