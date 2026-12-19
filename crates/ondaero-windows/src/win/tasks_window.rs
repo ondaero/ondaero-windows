@@ -150,6 +150,7 @@ enum Hit {
     Thumb,
     /// A board's column, where a card can be dropped.
     Column(usize),
+    ColumnHead(usize),
     /// A column's ⋯ on its header, under the pointer: its menu.
     ColumnMenu(usize),
     Check(u32),
@@ -221,7 +222,12 @@ impl Hit {
     fn stops(self) -> bool {
         !matches!(
             self,
-            Hit::Scrim | Hit::Track | Hit::Thumb | Hit::Column(_) | Hit::CalSlot(..)
+            Hit::Scrim
+                | Hit::Track
+                | Hit::Thumb
+                | Hit::ColumnHead(_)
+                | Hit::Column(_)
+                | Hit::CalSlot(..)
         )
     }
 }
@@ -340,6 +346,16 @@ mod hosted_chat;
 #[path = "files_view.rs"]
 mod files_view;
 
+struct ColumnDrag {
+    list: u32,
+    from: usize,
+    // Invalidate a gesture if another client edited the columns mid-drag.
+    original: Vec<planner::Column>,
+    active: bool,
+}
+
+pub const COLUMN_TIMER: usize = 991;
+
 pub struct TasksWindow {
     hub_chat: hosted_chat::Chat,
     hub_chat_scroll: f64,
@@ -414,12 +430,14 @@ pub struct TasksWindow {
     pressed: Option<Hit>,
     press_at: (f64, f64),
     dragging: Option<u32>,
+    column_drag: Option<ColumnDrag>,
     pointer: (f64, f64),
     focus: Option<Hit>,
     ringed: bool,
     scroll: f64,
     pan: Cell<f64>,
     strip: Cell<BoardStrip>,
+    strip_top: Cell<f64>,
     pan_start: f64,
     menu_scroll: f64,
     /// How far the open task is scrolled, and how far it can be.
@@ -719,12 +737,14 @@ impl TasksWindow {
             pressed: None,
             press_at: (0.0, 0.0),
             dragging: None,
+            column_drag: None,
             pointer: (0.0, 0.0),
             focus: None,
             ringed: false,
             scroll: 0.0,
             pan: Cell::new(0.),
             strip: Cell::default(),
+            strip_top: Cell::new(0.),
             pan_start: 0.,
             menu_scroll: 0.0,
             panel_scroll: 0.0,
@@ -1200,16 +1220,24 @@ impl TasksWindow {
                     Over::Files => self.draw_files(&p),
                 }
             }
-            if let Some(id) = self.dragging
-                && let Some(task) = self.board.task(id)
-            {
+            let preview = self
+                .dragging
+                .and_then(|id| self.board.task(id))
+                .map(|task| &task.title)
+                .or_else(|| {
+                    self.column_drag
+                        .as_ref()
+                        .filter(|d| d.active)
+                        .map(|d| &d.original[d.from].name)
+                });
+            if let Some(title) = preview {
                 let (x, y) = self.pointer;
                 let r = [x - 110.0 * s, y - 18.0 * s, 220.0 * s, 36.0 * s];
                 p.fill(r, RADIUS * s, ui.card);
                 p.fill(r, RADIUS * s, paint::color(0.5, 0.5, 0.5, 0.15));
                 p.stroke(r, RADIUS * s, ui.accent);
                 p.text_mid(
-                    &task.title,
+                    title,
                     &fonts.body,
                     r[0] + 12.0 * s,
                     r,
@@ -2639,6 +2667,7 @@ impl TasksWindow {
             return 0.0;
         };
         let strip = self.strip.get();
+        self.strip_top.set(top);
         let column_width = strip.pitch - 16. * s;
         let card_h = 76. * s;
 
@@ -2654,6 +2683,13 @@ impl TasksWindow {
             &list.columns[..]
         };
         let editable = self.board.columns_editable(id) && !list.columns.is_empty();
+        let movable =
+            editable && self.board.online && self.board.board_columns() && columns.len() > 1;
+        let moving = self
+            .column_drag
+            .as_ref()
+            .filter(|d| d.active && d.list == id && d.original == list.columns);
+        let destination = moving.and_then(|_| self.column_at(self.pointer.0, self.pointer.1));
         let mut grouped = vec![Vec::new(); columns.len()];
         for task in self.board.tasks_in(View::List(id), today) {
             if self.visible_task(task, today)
@@ -2678,13 +2714,29 @@ impl TasksWindow {
             // Short columns stay at the top when their taller neighbour scrolls.
             let top = top - self.scroll.min((height + 16. * s - (bottom - top)).max(0.));
             let col = [cx, top, column_width, height];
-            let dropping = self.dragging.is_some() && inside(col, self.pointer.0, self.pointer.1);
+            let dropping = destination == Some(i)
+                || (self.dragging.is_some() && inside(col, self.pointer.0, self.pointer.1));
             p.fill(col, 16. * s, if dropping { ui.nav_on } else { ui.card });
             p.stroke(
                 col,
                 RADIUS * s,
                 if dropping { ui.accent } else { ui.stroke },
             );
+            if let Some(d) = moving
+                && destination == Some(i)
+                && i != d.from
+            {
+                let edge = if i < d.from {
+                    cx + 1. * s
+                } else {
+                    cx + column_width - 4. * s
+                };
+                p.fill(
+                    [edge, top + 10. * s, 3. * s, height - 20. * s],
+                    1.5 * s,
+                    ui.accent,
+                );
+            }
             p.hit(col, Hit::Column(i));
             // Its header: the name (a field while it is renamed), and the count; its ⋯ under the pointer.
             let menu = Hit::ColumnMenu(i);
@@ -2706,7 +2758,18 @@ impl TasksWindow {
                     2 => color(0.15, 0.75, 0.66, 1.),
                     _ => ui.accent,
                 };
-                p.circle(cx + 17. * s, top + 22. * s, 4. * s, dot);
+                if movable {
+                    p.hit([cx, top, column_width, header], Hit::ColumnHead(i));
+                }
+                if movable && (p.lit(Hit::ColumnHead(i)) || moving.is_some_and(|d| d.from == i)) {
+                    for dx in [14., 20.] {
+                        for dy in [16., 22., 28.] {
+                            p.circle(cx + dx * s, top + dy * s, 1.7 * s, dot);
+                        }
+                    }
+                } else {
+                    p.circle(cx + 17. * s, top + 22. * s, 4. * s, dot);
+                }
                 p.text(
                     &column.name,
                     &p.f.head,
@@ -2721,8 +2784,11 @@ impl TasksWindow {
                     28.0 * s,
                     26.0 * s,
                 ];
-                let shown =
-                    editable && (p.lit(Hit::Column(i)) || p.lit(menu) || p.focus == Some(menu));
+                let shown = editable
+                    && (p.lit(Hit::Column(i))
+                        || p.lit(Hit::ColumnHead(i))
+                        || p.lit(menu)
+                        || p.focus == Some(menu));
                 if shown {
                     p.fill(m, 4.0 * s, if p.lit(menu) { ui.nav_on } else { ui.control });
                     p.text_center("\u{22EF}", &p.f.body, m, ui.text);
@@ -5402,10 +5468,91 @@ impl TasksWindow {
             .filter(|h| *h != Hit::Scrim.not_scrim())
     }
 
+    fn column_at(&self, x: f64, y: f64) -> Option<usize> {
+        let strip = self.strip.get();
+        if strip.pitch <= 0. || self.over.is_some() || self.menu_over || self.side_open() {
+            return None;
+        }
+        let (left, right) = self.middle();
+        let start = left + PAD * self.scale();
+        let top = self.strip_top.get();
+        if x < start || x >= right - PAD * self.scale() || y < top || y >= f64::from(self.size.1) {
+            return None;
+        }
+        let index = ((x - start + self.pan.get()) / strip.pitch).floor() as usize;
+        let l = self.board.list(self.board_shown()?)?;
+        (index < l.columns.len()).then_some(index)
+    }
+
+    pub fn column_tick(&mut self) -> bool {
+        if !self.column_drag.as_ref().is_some_and(|d| d.active) {
+            return false;
+        }
+        let (x, y) = self.pointer;
+        let (left, right) = self.middle();
+        if x < left || x > right || y < 0. || y > f64::from(self.size.1) {
+            return false;
+        }
+        let edge = (PAD + 32.) * self.scale();
+        let amount = if x < left + edge {
+            -12.
+        } else if x > right - edge {
+            12.
+        } else {
+            return false;
+        };
+        self.pan_to(self.pan.get() + amount * self.scale())
+    }
+
+    fn end_column_drag(&mut self) -> Option<ColumnDrag> {
+        let drag = self.column_drag.take()?;
+        if drag.active {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
+                    Some(self.hwnd),
+                    COLUMN_TIMER,
+                );
+            }
+        }
+        Some(drag)
+    }
+
+    pub fn cancel_drag(&mut self) -> bool {
+        let column = self.end_column_drag().is_some();
+        let task = self.dragging.take().is_some();
+        if column || task {
+            self.pressed = None;
+            self.row_click = None;
+        }
+        column || task
+    }
+
+    pub fn column_cursor(&self) -> bool {
+        self.column_drag.is_some() || matches!(self.hover, Some(Hit::ColumnHead(_)))
+    }
+
     /// The pointer moved; whether to draw again.
     pub fn pointer(&mut self, x: i32, y: i32, held: bool) -> bool {
         let (x, y) = (f64::from(x), f64::from(y));
         self.pointer = (x, y);
+        let distance = (x - self.press_at.0).hypot(y - self.press_at.1);
+        let threshold = 6. * self.scale();
+        if held && let Some(drag) = self.column_drag.as_mut() {
+            if !drag.active && distance > threshold {
+                drag.active = true;
+                self.row_click = None;
+                self.hover = None;
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::SetTimer(
+                        Some(self.hwnd),
+                        COLUMN_TIMER,
+                        20,
+                        None,
+                    );
+                }
+            }
+            return drag.active;
+        }
         if held && self.pressed == Some(Hit::Thumb) {
             let strip = self.strip.get();
             return self
@@ -5416,8 +5563,7 @@ impl TasksWindow {
             && let Some(Hit::Row(id)) = self.pressed
             && self.board.task_writable(id)
             && self.strip.get().pitch > 0.
-            && ((x - self.press_at.0).powi(2) + (y - self.press_at.1).powi(2)).sqrt()
-                > 6.0 * self.scale()
+            && distance > threshold
         {
             self.dragging = Some(id);
         }
@@ -5443,7 +5589,22 @@ impl TasksWindow {
 
     pub fn press(&mut self, x: i32, y: i32) {
         let (x, y) = (f64::from(x), f64::from(y));
+        self.cancel_drag();
         self.pressed = self.hit_at(x, y);
+        if let Some(Hit::ColumnHead(from)) = self.pressed
+            && let Some(list) = self.board_shown()
+            && let Some(board) = self.board.list(list)
+            && from < board.columns.len()
+            && self.edit.is_none()
+            && !self.side_open()
+        {
+            self.column_drag = Some(ColumnDrag {
+                list,
+                from,
+                original: board.columns.clone(),
+                active: false,
+            });
+        }
         self.press_at = (x, y);
         self.pan_start = self.pan.get();
         self.ringed = false;
@@ -5452,6 +5613,29 @@ impl TasksWindow {
     /// The button let go: what was pressed and let go on, done.
     pub fn release(&mut self, x: i32, y: i32) {
         let (x, y) = (f64::from(x), f64::from(y));
+        if let Some(drag) = self.end_column_drag()
+            && drag.active
+        {
+            self.pressed = None;
+            self.row_click = None;
+            if self.board_shown() == Some(drag.list)
+                && self
+                    .board
+                    .list(drag.list)
+                    .is_some_and(|l| l.columns == drag.original)
+                && let Some(to) = self.column_at(x, y)
+                && self.board.move_column(drag.list, drag.from, to)
+            {
+                self.focus = Some(Hit::ColumnMenu(to));
+                let pitch = self.strip.get().pitch;
+                let (left, right) = self.middle();
+                let start = to as f64 * pitch;
+                let last =
+                    start + pitch - 16. * self.scale() - (right - left - 2. * PAD * self.scale());
+                self.pan_to(self.pan.get().max(last).min(start));
+            }
+            return;
+        }
         if let Some(id) = self.dragging.take() {
             self.row_click = None;
             let column = self
@@ -5557,7 +5741,7 @@ impl TasksWindow {
                 );
                 true
             }
-            Hit::Column(i) | Hit::ColumnMenu(i)
+            Hit::Column(i) | Hit::ColumnHead(i) | Hit::ColumnMenu(i)
                 if i != usize::MAX
                     && self
                         .board_shown()
@@ -5651,6 +5835,7 @@ impl TasksWindow {
     }
 
     fn go(&mut self, view: View) {
+        self.cancel_drag();
         // A change of list must not leave the previous space's editor on screen.
         if let Side::Task(id) = self.side
             && (self.view != view
@@ -7152,7 +7337,7 @@ impl TasksWindow {
                 self.open_pop(PopKind::ColumnMenu(i), under, Some(hit));
             }
 
-            Hit::Column(_) => {}
+            Hit::Column(_) | Hit::ColumnHead(_) => {}
             Hit::Check(id) => {
                 if !self.board.task_writable(id) {
                     return;
@@ -7204,7 +7389,7 @@ impl TasksWindow {
                 if let View::List(list) = self.view {
                     self.board.choose_layout(list, look);
                     self.pan.set(0.);
-                    self.dragging = None;
+                    self.cancel_drag();
                     self.scroll = 0.0;
                     if look == BoardLook::Calendar {
                         self.cal_start = self.period_start(today);
@@ -7658,7 +7843,7 @@ impl TasksWindow {
         let _ = today;
         if key == VK_ESCAPE.0 {
             self.ringed = true;
-            if self.dragging.take().is_some() {
+            if self.cancel_drag() {
             } else if self.over.is_some() {
                 self.close_over(true);
             } else if let Some(edit) = self.edit {
@@ -8491,6 +8676,7 @@ mod layout_tests {
         b.email_invites = true;
         b.team = Some(planner::TeamCapabilities {
             team: true,
+            board_columns: true,
             board_invites: true,
             space_manage: true,
             invite_email: true,
@@ -8596,6 +8782,39 @@ mod layout_tests {
         w.release(dx, dy);
         assert_eq!(w.board.task(first).unwrap().column, 1);
         w.toast = None;
+        w.draw(&g, false)?;
+        let head = w.rect_of(Hit::ColumnHead(0));
+        assert!(head[2] > 0.);
+        let hx = (head[0] + 80.) as i32;
+        let hy = (head[1] + 20.) as i32;
+        w.press(hx, hy);
+        w.pointer(dx, dy, true);
+        w.draw(&g, false)?;
+        w.release(dx, dy);
+        assert_eq!(w.board.list(id).unwrap().columns[1].name, "Column 0");
+        assert_eq!(w.board.task(first).unwrap().column, 0);
+        assert_eq!(w.board.task(second).unwrap().column, 1);
+        w.draw(&g, false)?;
+        w.press(hx, hy);
+        w.pointer(dx, dy, true);
+        w.key(VK_ESCAPE.0, false, false);
+        w.release(dx, dy);
+        assert_eq!(w.board.list(id).unwrap().columns[1].name, "Column 0");
+        // A different device changing a column while the mouse is down cancels our move.
+        w.press(hx, hy);
+        w.pointer(dx, dy, true);
+        assert_eq!(w.column_at(dx as f64, dy as f64), Some(1));
+        assert!(w.board.rename_column(id, 1, "Remote edit"));
+        w.release(dx, dy);
+        assert_eq!(w.board.list(id).unwrap().columns[1].name, "Remote edit");
+        w.draw(&g, false)?;
+        w.press(hx, hy);
+        w.pointer(w.size.0 as i32 - 30, hy, true);
+        assert!(w.column_tick());
+        assert!(w.pan.get() > 0.);
+        w.release(0, 0);
+        assert!(!w.column_tick());
+        assert_eq!(w.board.list(id).unwrap().columns[1].name, "Remote edit");
         w.board = original;
         w.size = (1440, 900);
         w.go(View::MyDay);
