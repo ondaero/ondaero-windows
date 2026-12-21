@@ -2,7 +2,7 @@
 
 [English](README.md) · [Скачать](https://github.com/ondaero/ondaero-windows/releases/latest) · [Code signing policy](docs/CODE_SIGNING.md) · [Конфиденциальность](docs/PRIVACY.md) · [Связаться с нами](https://ondaero.com/contact)
 
-> Установщик v0.7.11 не подписан. [Проверка SHA-256](https://ondaero.com/download#verify) проверяет целостность, но не подтверждает издателя. Перед переходом с Isle сохраните копию его данных. Скрипт локальной установки принудительно останавливает Ondaero и Isle.
+> Установщик v0.7.12 не подписан. [Проверка SHA-256](https://ondaero.com/download#verify) проверяет целостность, но не подтверждает издателя. Перед переходом с Isle сохраните копию его данных. Скрипт локальной установки принудительно останавливает Ondaero и Isle.
 
 «Остров» вверху экрана Windows 10 и 11 — часть экосистемы [Ondaero](https://github.com/ondaero/ondaero).
 
