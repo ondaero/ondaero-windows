@@ -193,6 +193,17 @@ pub(super) fn send(message: &Value) {
     }
 }
 
+/// The clipboard's words for the phone, and whether they are a link to open there; or why they are not sent.
+fn clipboard_for_phone() -> Result<(bool, String), &'static str> {
+    let words = super::shelf::clipboard::words_to_send()?;
+    // As much as a paste takes: the hub drops the line of a message past 256 KiB.
+    let units: Vec<u16> = words.encode_utf16().take(super::field::PASTE_MAX).collect();
+    let words = String::from_utf16_lossy(&units).trim().to_owned();
+    let link = (words.starts_with("https://") || words.starts_with("http://"))
+        && !words.chars().any(char::is_whitespace);
+    Ok((link, words))
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1057,16 +1068,26 @@ impl App {
         send(&json!({"t": "command", "to": "phones", "name": name, "args": args}));
     }
 
-    /// The clipboard's words sent to the phone: a link to open there, other text onto its clipboard.
+    /// The clipboard's words sent to the phone: a link to open there, other text onto its clipboard. What can't go (a
+    /// password manager's copy) stays here, and why is said.
     pub(super) fn send_clipboard_to_phone(&mut self) {
-        let Some(words) =
-            super::field::clipboard(self.island.hwnd).filter(|w| !w.trim().is_empty())
-        else {
-            return;
+        let (link, words) = match clipboard_for_phone() {
+            Ok(found) => found,
+            Err(why) => {
+                self.post(super::alert::Alert {
+                    key: "phone-file",
+                    id: "sent".into(),
+                    lead: super::alert::Lead::Icon("isle-warning-symbolic"),
+                    title: why.into(),
+                    // The whole reason, in Russian too.
+                    title_lines: 3,
+                    tone: Some(crate::look::ORANGE),
+                    millis: 6000,
+                    ..Default::default()
+                });
+                return;
+            }
         };
-        let words = words.trim().to_owned();
-        let link = (words.starts_with("https://") || words.starts_with("http://"))
-            && !words.chars().any(char::is_whitespace);
         if link {
             Self::ask_phone("open", json!({"url": words}));
         } else {
@@ -1347,5 +1368,134 @@ impl App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    use windows::Win32::System::StationsAndDesktops::{
+        CreateDesktopW, CreateWindowStationW, DESKTOP_CONTROL_FLAGS, SetProcessWindowStation,
+        SetThreadDesktop,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    use windows::core::{HSTRING, PCWSTR, w};
+
+    use super::*;
+    use crate::clips::PRIVATE_FORMATS;
+    use crate::win::shelf::clipboard;
+
+    /// Set for the test's own process, the one that leaves the person's window station.
+    const APART: &str = "ONDAERO_TEST_CLIPBOARD_APART";
+
+    /// This process moved to a window station of its own, which has its own clipboard: the person's is neither read
+    /// nor written. Gives a window there to own the copies.
+    fn own_clipboard() -> HWND {
+        const WINSTA_ALL_ACCESS: u32 = 0x37f;
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        unsafe {
+            let station = CreateWindowStationW(PCWSTR::null(), 0, WINSTA_ALL_ACCESS, None).unwrap();
+            SetProcessWindowStation(station).unwrap();
+            let desktop = CreateDesktopW(
+                w!("ondaero-test"),
+                PCWSTR::null(),
+                None,
+                DESKTOP_CONTROL_FLAGS(0),
+                GENERIC_ALL,
+                None,
+            )
+            .unwrap();
+            SetThreadDesktop(desktop).unwrap();
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        }
+    }
+
+    /// Copies `words`, with a program's `mark` and its value beside them.
+    fn copy(owner: HWND, words: &str, mark: Option<(&str, u32)>) {
+        let wide = words.encode_utf16().chain(Some(0));
+        let mut formats = vec![(
+            u32::from(CF_UNICODETEXT.0),
+            wide.flat_map(u16::to_le_bytes).collect(),
+        )];
+        if let Some((name, value)) = mark {
+            let id = unsafe { RegisterClipboardFormatW(&HSTRING::from(name)) };
+            assert_ne!(id, 0);
+            formats.push((id, value.to_le_bytes().to_vec()));
+        }
+        clipboard::put(owner, &formats).unwrap();
+    }
+
+    #[test]
+    fn a_private_copy_is_not_sent_to_the_phone() {
+        if std::env::var_os(APART).is_none() {
+            // A process has one window station for all its threads: a process of its own, the other tests left alone.
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "win::sync::tests::a_private_copy_is_not_sent_to_the_phone",
+                ])
+                .env(APART, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&run.stdout);
+            assert!(
+                run.status.success() && said.contains("1 passed"),
+                "{said}{}",
+                String::from_utf8_lossy(&run.stderr)
+            );
+            return;
+        }
+        let owner = own_clipboard();
+
+        // Words and links go as they are, less the room round them.
+        copy(owner, "  Hello, phone \r\n", None);
+        assert_eq!(clipboard_for_phone(), Ok((false, "Hello, phone".into())));
+        copy(owner, "https://ondaero.com/a?b=c\r\n", None);
+        assert_eq!(
+            clipboard_for_phone(),
+            Ok((true, "https://ondaero.com/a?b=c".into()))
+        );
+        copy(owner, "see https://ondaero.com", None);
+        assert_eq!(
+            clipboard_for_phone(),
+            Ok((false, "see https://ondaero.com".into()))
+        );
+        // The history's mark may also say the copy can be kept.
+        copy(owner, "kept", Some(("CanIncludeInClipboardHistory", 1)));
+        assert_eq!(clipboard_for_phone(), Ok((false, "kept".into())));
+        // A long text is cut as before: the hub drops the line of a message past 256 KiB.
+        copy(owner, &"\u{44f}".repeat(100_000), None);
+        let (_, long) = clipboard_for_phone().unwrap();
+        assert_eq!(long.encode_utf16().count(), 1 << 16);
+
+        // A secret stays here, whichever mark it has, a link too.
+        for mark in PRIVATE_FORMATS {
+            for secret in ["correct horse battery", "https://ondaero.com/?key=secret"] {
+                copy(owner, secret, Some((mark, 0)));
+                let why = clipboard_for_phone().expect_err(mark);
+                assert!(why.contains("marked private"), "{mark}: {why}");
+            }
+        }
+
+        // Nothing to send is said too.
+        copy(owner, " \r\n", None);
+        assert!(clipboard_for_phone().is_err());
     }
 }
