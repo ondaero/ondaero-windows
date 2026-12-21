@@ -620,7 +620,7 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> Option<()> {
 }
 
 /// Puts formats on the clipboard as its owner `hwnd`; the clipboard's number after, by which Isle knows its own copy.
-fn put(hwnd: HWND, formats: &[(u32, Vec<u8>)]) -> Option<u32> {
+pub(in crate::win) fn put(hwnd: HWND, formats: &[(u32, Vec<u8>)]) -> Option<u32> {
     let open = Open::clipboard(Some(hwnd))?;
     unsafe {
         EmptyClipboard().ok()?;

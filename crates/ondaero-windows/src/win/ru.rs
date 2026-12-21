@@ -3288,6 +3288,18 @@ mod tests {
     }
 
     #[test]
+    fn why_the_clipboard_is_not_sent_is_translated() {
+        for words in [
+            "The clipboard is busy. Try again.",
+            "What is copied is marked private (a password, perhaps), so it is not sent.",
+            "The copied text is too long to send. Send it as a file.",
+            "There is no text on the clipboard. Copy some first.",
+        ] {
+            assert!(translated(words), "\"{words}\" has no Russian");
+        }
+    }
+
+    #[test]
     fn the_settings_language_lines_are_translated() {
         for words in [
             "Language",

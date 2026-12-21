@@ -143,6 +143,10 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# A test's own window station, whose clipboard is not the person's (win/sync.rs).
+windows = { version = "0.101", features = ["Win32_System_StationsAndDesktops"] }
+
 [features]
 default = ["cloud"]
 # A test build's own door to the assistant's desktop actions (`ondaero.exe --desk file.json`): never in a release.
