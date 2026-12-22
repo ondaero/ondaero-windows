@@ -2,10 +2,13 @@
 //! The assistant and the Tasks window's planner: what of the spaces, lists, boards, people and tasks the AI is told
 //! (`describe`), and the actions it takes on them (`act`), with this person's own rights, through the planner, so
 //! the hub hears of them as of any change made in the window (`Board::changes`, `outbox`).
+use std::borrow::Cow;
+
 use serde_json::Value;
 
+use super::guard::Question;
 use crate::calendar::Day;
-use crate::planner::{At, Board, Due, Kind, Remind, Repeat, Subtask, Task};
+use crate::planner::{AiAccess, At, Board, Due, Kind, LOCAL_SPACE, Remind, Repeat, Subtask, Task};
 
 /// The actions on tasks the assistant may list. `add_task`, `done_task` and `remove_task` are the island's to-do
 /// list's while the planner has no list to write to.
@@ -121,9 +124,38 @@ pub fn ready(board: &Board) -> bool {
     board.lists.iter().any(|list| board.writable(list.id))
 }
 
+/// What AI may do where `list` is.
+fn ai_at(board: &Board, list: u32) -> AiAccess {
+    board
+        .list(list)
+        .map_or(AiAccess::Off, |l| board.ai_in(&l.space))
+}
+
+/// Whether the assistant may change `list`: this person may, and its space lets AI.
+fn may_write(board: &Board, list: u32) -> bool {
+    board.writable(list) && ai_at(board, list) == AiAccess::Write
+}
+
+/// The planner as AI may see it: without the spaces closed to it, their lists, tasks and people.
+fn visible(board: &Board) -> Cow<'_, Board> {
+    if board.spaces.iter().all(|s| s.ai != AiAccess::Off) {
+        return Cow::Borrowed(board);
+    }
+    let mut seen = board.clone();
+    seen.tasks.retain(|t| ai_at(board, t.list) != AiAccess::Off);
+    seen.lists
+        .retain(|l| board.ai_in(&l.space) != AiAccess::Off);
+    seen.members
+        .retain(|m| board.ai_in(&m.space) != AiAccess::Off);
+    seen.spaces.retain(|s| s.ai != AiAccess::Off);
+    Cow::Owned(seen)
+}
+
 /// What the AI is told of the planner: each space with its lists (a board's columns), its people, and the open
 /// tasks with where they are, when they are due and who has them.
 pub fn describe(board: &Board) -> String {
+    let own = board.own_space();
+    let board = &*visible(board);
     let mut text = String::from(
         "Ondaero's tasks (lists are [L<n>], tasks [T<n>]; the Tasks window shows the same):\n",
     );
@@ -134,7 +166,7 @@ pub fn describe(board: &Board) -> String {
         .collect();
     for list in &board.lists {
         if !spaces.iter().any(|(id, _, _)| *id == list.space) {
-            let name = if list.space == crate::planner::LOCAL_SPACE {
+            let name = if list.space == LOCAL_SPACE {
                 "This computer".to_owned()
             } else {
                 board.space_name(&list.space)
@@ -142,7 +174,6 @@ pub fn describe(board: &Board) -> String {
             spaces.push((list.space.clone(), name, board.role(&list.space).to_owned()));
         }
     }
-    let own = board.own_space();
     for (id, name, role) in &spaces {
         let lists: Vec<_> = board.lists.iter().filter(|l| l.space == *id).collect();
         let whose = if own.as_deref() == Some(id.as_str()) {
@@ -168,7 +199,7 @@ pub fn describe(board: &Board) -> String {
                 Kind::Board => "board".to_owned(),
                 Kind::Personal => "list".to_owned(),
             };
-            let read_only = if board.writable(list.id) {
+            let read_only = if may_write(board, list.id) {
                 ""
             } else {
                 ", read only"
@@ -347,7 +378,7 @@ fn same(a: &str, b: &str) -> bool {
 /// A list by `[L4]`, its number, or its name (one only).
 fn list_of(board: &Board, value: &Value) -> Result<u32, String> {
     if let Some(id) = number(value, 'L')
-        && board.list(id).is_some()
+        && ai_at(board, id) != AiAccess::Off
     {
         return Ok(id);
     }
@@ -355,7 +386,7 @@ fn list_of(board: &Board, value: &Value) -> Result<u32, String> {
     let found: Vec<u32> = board
         .lists
         .iter()
-        .filter(|l| same(&l.name, name))
+        .filter(|l| same(&l.name, name) && ai_at(board, l.id) != AiAccess::Off)
         .map(|l| l.id)
         .collect();
     match found.as_slice() {
@@ -373,12 +404,13 @@ fn space_of(board: &Board, value: &Value) -> Result<String, String> {
     if wanted.is_empty() {
         return board
             .own_space()
+            .filter(|own| board.ai_in(own) != AiAccess::Off)
             .ok_or_else(|| "there is no space of your own here".to_owned());
     }
     let found: Vec<&str> = board
         .spaces
         .iter()
-        .filter(|s| s.id == wanted || same(&s.name, wanted))
+        .filter(|s| s.ai != AiAccess::Off && (s.id == wanted || same(&s.name, wanted)))
         .map(|s| s.id.as_str())
         .collect();
     match found.as_slice() {
@@ -439,7 +471,7 @@ fn default_list(board: &Board, action: &Value) -> Result<u32, String> {
         return board
             .lists
             .iter()
-            .filter(|l| l.space == space && board.writable(l.id))
+            .filter(|l| l.space == space && may_write(board, l.id))
             .min_by_key(|l| (l.kind != Kind::Board, l.id))
             .map(|l| l.id)
             .ok_or_else(|| "you may not add tasks in that space".to_owned());
@@ -450,15 +482,20 @@ fn default_list(board: &Board, action: &Value) -> Result<u32, String> {
         .filter(|n| !is_me(n))
         .collect();
     if others.is_empty() {
+        // `Board::first_list`, of those the assistant may change.
         return board
-            .first_list()
+            .lists
+            .iter()
+            .filter(|l| may_write(board, l.id))
+            .min_by_key(|l| (l.space == LOCAL_SPACE, l.kind == Kind::Board))
+            .map(|l| l.id)
             .ok_or_else(|| "there is no list you may add to".to_owned());
     }
     let own = board.own_space();
     board
         .lists
         .iter()
-        .filter(|l| board.writable(l.id))
+        .filter(|l| may_write(board, l.id))
         .filter(|l| {
             let may = board.assignable(l.id);
             others.iter().all(|n| may.iter().any(|m| named(m, n)))
@@ -592,7 +629,11 @@ pub fn act(
 fn task_seen(board: &Board, action: &Value) -> Result<u32, String> {
     number(&action["id"], 'T')
         .or_else(|| number(&action["task"], 'T'))
-        .filter(|id| board.task(*id).is_some())
+        .filter(|id| {
+            board
+                .task(*id)
+                .is_some_and(|t| ai_at(board, t.list) != AiAccess::Off)
+        })
         .ok_or_else(|| "id must be a [T<n>] from what Ondaero knows or find_tasks found".to_owned())
 }
 
@@ -915,8 +956,8 @@ fn act_one(
     new_id: &mut dyn FnMut() -> String,
 ) -> Result<String, String> {
     match action["type"].as_str().unwrap_or_default() {
-        "find_tasks" => find(board, action, today),
-        "team_overview" => team(board, action, today, now_ms),
+        "find_tasks" => find(&visible(board), action, today),
+        "team_overview" => team(&visible(board), action, today, now_ms),
         "show_task" => {
             let id = task_seen(board, action)?;
             let awaited = board.ask_comments(id);
@@ -935,7 +976,7 @@ fn act_one(
                 Some(value) => list_of(board, value)?,
                 None => task.list,
             };
-            if !board.writable(list) {
+            if !may_write(board, list) {
                 return Err("you may only read that list".into());
             }
             let name = Some(text_of(action, "title"))
@@ -973,14 +1014,7 @@ fn act_one(
         "subtask" => {
             let id = task_of(board, action)?;
             let task = board.task_mut(id).ok_or("no such task")?;
-            let which = action
-                .get("subtask")
-                .or(action.get("number"))
-                .unwrap_or(&Value::Null);
-            if which.is_null() {
-                return Err("subtask must be its number from show_task, or its title".into());
-            }
-            let n = subtask_of(task, which)?;
+            let n = subtask_of(task, subtask_named(action)?)?;
             if action["remove"] == true {
                 let gone = task.subtasks.remove(n);
                 return Ok(format!(
@@ -1005,15 +1039,7 @@ fn act_one(
         }
         "clear_done" => {
             let list = list_of(board, action.get("list").unwrap_or(&Value::Null))?;
-            if !board.writable(list) {
-                return Err("you may only read that list".into());
-            }
-            let done: Vec<u32> = board
-                .tasks
-                .iter()
-                .filter(|t| t.list == list && t.done)
-                .map(|t| t.id)
-                .collect();
+            let done = done_of(board, list)?;
             for id in &done {
                 board.delete(*id);
             }
@@ -1036,7 +1062,7 @@ fn act_one(
                     return Err("the list does not match the requested space".into());
                 }
             }
-            if !board.writable(list) {
+            if !may_write(board, list) {
                 return Err("you may only read that list".into());
             }
             let column = match action.get("column") {
@@ -1117,13 +1143,16 @@ fn act_one(
                 return Err("a list needs a name".into());
             }
             let space = space_of(board, &action["space"])?;
+            if board.ai_in(&space) != AiAccess::Write {
+                return Err("AI may only read that space".into());
+            }
             let id = if Some(&space) == board.own_space().as_ref() {
                 board.add_list(&name)
             } else {
                 let anchor = board
                     .lists
                     .iter()
-                    .find(|l| l.space == space && l.kind == Kind::Board && board.writable(l.id))
+                    .find(|l| l.space == space && l.kind == Kind::Board && may_write(board, l.id))
                     .map(|l| l.id)
                     .ok_or("you may not add lists to that space (or it has no board yet)")?;
                 board.add_team_list(anchor, &name)
@@ -1136,6 +1165,9 @@ fn act_one(
         }
         "update_list" => {
             let id = list_of(board, &action["list"])?;
+            if !may_write(board, id) {
+                return Err("you may only read that list".into());
+            }
             let name = text_of(action, "name");
             if !name.is_empty() {
                 if !board.list_renamable(id) {
@@ -1154,7 +1186,7 @@ fn act_one(
             Ok(format!("[L{id}] changed"))
         }
         "remove_list" => {
-            let id = list_of(board, &action["list"])?;
+            let id = deletable(board, action)?;
             let gone = board
                 .delete_list(id, now_ms)
                 .ok_or("that list cannot be deleted (the default list, or you may not)")?;
@@ -1175,76 +1207,229 @@ fn act_one(
             Ok("the hub was asked to make the space; it shows with a first board once made".into())
         }
         "invite" => {
-            if !board.teams() {
-                return Err("invitations need a hub with teams, connected now".into());
-            }
-            let space = space_of(board, &action["space"])?;
-            if board.role(&space) != "owner" {
-                return Err("only the space's owner may invite".into());
-            }
-            let role = match text_of(action, "role").as_str() {
-                "" | "editor" => "editor",
-                "viewer" => "viewer",
-                _ => return Err("role must be editor or viewer".into()),
-            };
-            let email = text_of(action, "email");
-            let person = text_of(action, "person");
-            if !email.is_empty() {
-                if !board.email_invites {
-                    return Err("this hub does not send invitations by e-mail".into());
+            let (space, role, whom) = invited(board, action)?;
+            Ok(match whom {
+                Whom::Email(email) => {
+                    board
+                        .outbox
+                        .push(serde_json::json!({"t": "team", "op": "invite_email",
+                        "request_id": new_id(), "space_id": space, "email": email, "role": role}));
+                    format!("an invitation goes to {email}")
                 }
-                let (name, domain) = email
-                    .split_once('@')
-                    .ok_or("that is not an e-mail address")?;
-                if name.is_empty()
-                    || !domain.contains('.')
-                    || email.chars().any(char::is_whitespace)
-                {
-                    return Err("that is not an e-mail address".into());
+                Whom::Person(id, name) => {
+                    board
+                        .outbox
+                        .push(serde_json::json!({"t": "team", "op": "invite_create",
+                        "request_id": new_id(), "space_id": space, "person_id": id, "role": role}));
+                    format!("{name} is invited")
                 }
-                board
-                    .outbox
-                    .push(serde_json::json!({"t": "team", "op": "invite_email",
-                    "request_id": new_id(), "space_id": space, "email": email, "role": role}));
-                Ok(format!("an invitation goes to {email}"))
-            } else if !person.is_empty() {
-                let found: Vec<(String, String)> = board
-                    .members
-                    .iter()
-                    .filter(|m| m.person != board.me.0 && same(&m.name, &person))
-                    .map(|m| (m.person.clone(), m.name.clone()))
-                    .collect();
-                let (id, name) = found
-                    .first()
-                    .cloned()
-                    .ok_or("nobody of that name shares a space with you: invite them by e-mail")?;
-                if board
-                    .members
-                    .iter()
-                    .any(|m| m.space == space && m.person == id)
-                {
-                    return Err(format!("{name} is in that space already"));
-                }
-                board
-                    .outbox
-                    .push(serde_json::json!({"t": "team", "op": "invite_create",
-                    "request_id": new_id(), "space_id": space, "person_id": id, "role": role}));
-                Ok(format!("{name} is invited"))
-            } else {
-                Err("an invitation needs an email or a person".into())
-            }
+            })
         }
         other => Err(format!("{other} is not an action on tasks")),
     }
+}
+
+/// The done tasks of `list`, if they may be deleted.
+fn done_of(board: &Board, list: u32) -> Result<Vec<u32>, String> {
+    if !may_write(board, list) {
+        return Err("you may only read that list".into());
+    }
+    Ok(board
+        .tasks
+        .iter()
+        .filter(|t| t.list == list && t.done)
+        .map(|t| t.id)
+        .collect())
+}
+
+/// The list `remove_list` names, if it may be deleted.
+fn deletable(board: &Board, action: &Value) -> Result<u32, String> {
+    let id = list_of(board, &action["list"])?;
+    if !may_write(board, id) || !board.list_deletable(id) {
+        return Err("that list cannot be deleted (the default list, or you may not)".into());
+    }
+    Ok(id)
+}
+
+/// Who an `invite` is for: an address, or someone known (their id and name).
+enum Whom {
+    Email(String),
+    Person(String, String),
+}
+
+/// An `invite` read and checked: the space, the role and who.
+fn invited(board: &Board, action: &Value) -> Result<(String, &'static str, Whom), String> {
+    if !board.teams() {
+        return Err("invitations need a hub with teams, connected now".into());
+    }
+    let space = space_of(board, &action["space"])?;
+    if board.role(&space) != "owner" {
+        return Err("only the space's owner may invite".into());
+    }
+    if board.ai_in(&space) != AiAccess::Write {
+        return Err("AI may only read that space".into());
+    }
+    let role = match text_of(action, "role").as_str() {
+        "" | "editor" => "editor",
+        "viewer" => "viewer",
+        _ => return Err("role must be editor or viewer".into()),
+    };
+    let email = text_of(action, "email");
+    let person = text_of(action, "person");
+    if !email.is_empty() {
+        if !board.email_invites {
+            return Err("this hub does not send invitations by e-mail".into());
+        }
+        let (name, domain) = email
+            .split_once('@')
+            .ok_or("that is not an e-mail address")?;
+        // Marks that are not seen would make the address asked about read as another.
+        if name.is_empty()
+            || !domain.contains('.')
+            || email
+                .chars()
+                .any(|c| c.is_whitespace() || super::guard::unseen(c))
+        {
+            return Err("that is not an e-mail address".into());
+        }
+        return Ok((space, role, Whom::Email(email)));
+    }
+    if person.is_empty() {
+        return Err("an invitation needs an email or a person".into());
+    }
+    let (id, name) = board
+        .members
+        .iter()
+        .filter(|m| board.ai_in(&m.space) != AiAccess::Off)
+        .find(|m| m.person != board.me.0 && same(&m.name, &person))
+        .map(|m| (m.person.clone(), m.name.clone()))
+        .ok_or("nobody of that name shares a space with you: invite them by e-mail")?;
+    if board
+        .members
+        .iter()
+        .any(|m| m.space == space && m.person == id)
+    {
+        return Err(format!("{name} is in that space already"));
+    }
+    Ok((space, role, Whom::Person(id, name)))
+}
+
+/// What the person must be asked before `act` runs `action` (`guard`): what would go, or who would come. The same
+/// reading of the action as `act`'s own, so what is shown is what is done.
+pub fn question(board: &Board, action: &Value) -> Result<Option<Question>, String> {
+    let titles = |ids: &[u32]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| board.task(*id))
+            .map(|t| title(&t.title))
+            .collect()
+    };
+    // Whole, by id: a task renamed or another in its place is not what was asked about.
+    let about = |ids: &[u32]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| board.task(*id))
+            .map(|t| format!("T{} {}", t.id, t.title))
+            .collect()
+    };
+    let in_list = |heading: String, list: u32, ids: &[u32]| {
+        let name = board.list(list).map(|l| title(&l.name)).unwrap_or_default();
+        let mut whole = vec![format!("L{list} {name}")];
+        whole.extend(about(ids));
+        let mut question = Question::of(heading, &titles(ids), whole);
+        question.line = format!("{name}\n{}", question.line).trim_end().to_owned();
+        question
+    };
+    Ok(match action["type"].as_str().unwrap_or_default() {
+        "remove_task" => {
+            let ids: Vec<u32> = match action["ids"].as_array() {
+                Some(ids) => ids
+                    .iter()
+                    .take(MAX_TASKS)
+                    .filter_map(|id| task_of(board, &serde_json::json!({"id": id})).ok())
+                    .collect(),
+                None => vec![task_of(board, action)?],
+            };
+            if ids.is_empty() {
+                return Err("ids must be [T<n>] of tasks you may delete".into());
+            }
+            Some(Question::of(
+                format!("Delete tasks: {}?", ids.len()),
+                &titles(&ids),
+                about(&ids),
+            ))
+        }
+        "clear_done" => {
+            let list = list_of(board, action.get("list").unwrap_or(&Value::Null))?;
+            let ids = done_of(board, list)?;
+            (!ids.is_empty())
+                .then(|| in_list(format!("Delete done tasks: {}?", ids.len()), list, &ids))
+        }
+        "remove_list" => {
+            let list = deletable(board, action)?;
+            let ids: Vec<u32> = board
+                .tasks
+                .iter()
+                .filter(|t| t.list == list)
+                .map(|t| t.id)
+                .collect();
+            Some(in_list(
+                format!("Delete the list and its tasks: {}?", ids.len()),
+                list,
+                &ids,
+            ))
+        }
+        "subtask" if action["remove"] == true => {
+            let id = task_of(board, action)?;
+            let task = board.task(id).ok_or("no such task")?;
+            let step = &task.subtasks[subtask_of(task, subtask_named(action)?)?];
+            let mut question = Question::of(
+                "Delete a subtask?",
+                &[title(&step.title)],
+                vec![format!("T{id}"), step.id.clone(), step.title.clone()],
+            );
+            question.line = format!("{}\n{}", title(&task.title), question.line);
+            Some(question)
+        }
+        "invite" => {
+            let (space, role, whom) = invited(board, action)?;
+            let (id, name) = match whom {
+                Whom::Email(email) => (email.clone(), email),
+                Whom::Person(id, name) => (id, name),
+            };
+            let heading = if role == "viewer" {
+                "Invite as a viewer?"
+            } else {
+                "Invite as an editor?"
+            };
+            Some(Question {
+                title: heading.into(),
+                line: format!("{name}\n{}", title(&board.space_name(&space))),
+                about: vec![space, role.to_owned(), id],
+            })
+        }
+        _ => None,
+    })
+}
+
+/// The subtask an action names, as written.
+fn subtask_named(action: &Value) -> Result<&Value, String> {
+    action
+        .get("subtask")
+        .or(action.get("number"))
+        .filter(|which| !which.is_null())
+        .ok_or_else(|| "subtask must be its number from show_task, or its title".into())
 }
 
 /// The task an action names (`id` or `task`), if this person may change it.
 fn task_of(board: &Board, action: &Value) -> Result<u32, String> {
     let id = number(&action["id"], 'T')
         .or_else(|| number(&action["task"], 'T'))
-        .filter(|id| board.task(*id).is_some())
+        .filter(|id| {
+            board
+                .task(*id)
+                .is_some_and(|t| ai_at(board, t.list) != AiAccess::Off)
+        })
         .ok_or("id must be a [T<n>] from what Ondaero knows")?;
-    if !board.task_writable(id) {
+    if !board.task(id).is_some_and(|t| may_write(board, t.list)) {
         return Err("you may only read that task".into());
     }
     Ok(id)
@@ -1326,7 +1511,7 @@ fn change(
     if !new {
         if let Some(value) = action.get("list").filter(|v| !v.is_null()) {
             let list = list_of(board, value)?;
-            if !board.writable(list) {
+            if !may_write(board, list) {
                 return Err("you may only read that list".into());
             }
             if board.task(id).map(|t| t.list) != Some(list) && !board.move_to(id, list) {
@@ -1511,9 +1696,83 @@ fn set_columns(board: &mut Board, list: u32, wanted: &[String]) -> Result<(), St
 }
 
 #[cfg(test)]
+use crate::planner::{Column, List, Member, Space};
+
+#[cfg(test)]
+fn list(id: u32, name: &str, space: &str, kind: Kind, columns: &[&str]) -> List {
+    List {
+        id,
+        name: name.into(),
+        icon: "isle-tasks",
+        kind,
+        depth: 0,
+        columns: columns
+            .iter()
+            .map(|name| Column {
+                hub: format!("c-{name}"),
+                name: (*name).into(),
+            })
+            .collect(),
+        hub: format!("l{id}"),
+        space: space.into(),
+        default: id == 101,
+    }
+}
+
+/// Ana's own space with her Tasks list, and a team space "Ondaero" (she owns it) with a Dev board Bob edits.
+/// A planner for tests, here and in `guard`.
+#[cfg(test)]
+pub fn sample() -> Board {
+    let mut board = Board::empty();
+    board.me = ("ana".into(), "Ana".into());
+    board.online = true;
+    board.email_invites = true;
+    board.team = crate::planner::TeamCapabilities::of(&serde_json::json!({"team_capabilities":
+        {"team": true, "invite_email": true, "list_delete": true, "board_columns": true}}));
+    board.spaces = vec![
+        Space {
+            id: "own".into(),
+            name: "Personal".into(),
+            role: "owner".into(),
+            ai: AiAccess::Write,
+        },
+        Space {
+            id: "team".into(),
+            name: "Ondaero".into(),
+            role: "owner".into(),
+            ai: AiAccess::Write,
+        },
+    ];
+    board.members = vec![
+        Member {
+            space: "own".into(),
+            person: "ana".into(),
+            name: "Ana".into(),
+            role: "owner".into(),
+        },
+        Member {
+            space: "team".into(),
+            person: "ana".into(),
+            name: "Ana".into(),
+            role: "owner".into(),
+        },
+        Member {
+            space: "team".into(),
+            person: "bob".into(),
+            name: "Bob Stone".into(),
+            role: "editor".into(),
+        },
+    ];
+    board.lists = vec![
+        list(101, "Tasks", "own", Kind::Personal, &[]),
+        list(102, "Dev", "team", Kind::Board, &["To do", "Doing", "Done"]),
+    ];
+    board
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::planner::{Column, List, Member, Space};
     use serde_json::json;
 
     const TODAY: Day = Day {
@@ -1530,80 +1789,13 @@ mod tests {
         }
     }
 
-    fn list(id: u32, name: &str, space: &str, kind: Kind, columns: &[&str]) -> List {
-        List {
-            id,
-            name: name.into(),
-            icon: "isle-tasks",
-            kind,
-            depth: 0,
-            columns: columns
-                .iter()
-                .map(|name| Column {
-                    hub: format!("c-{name}"),
-                    name: (*name).into(),
-                })
-                .collect(),
-            hub: format!("l{id}"),
-            space: space.into(),
-            default: id == 101,
-        }
-    }
-
-    /// Ana's own space with her Tasks list, and a team space "Ondaero" (she owns it) with a Dev board Bob edits.
-    fn board() -> Board {
-        let mut board = Board::empty();
-        board.me = ("ana".into(), "Ana".into());
-        board.online = true;
-        board.email_invites = true;
-        board.team = crate::planner::TeamCapabilities::of(&json!({"team_capabilities":
-            {"team": true, "invite_email": true, "list_delete": true, "board_columns": true}}));
-        board.spaces = vec![
-            Space {
-                id: "own".into(),
-                name: "Personal".into(),
-                role: "owner".into(),
-            },
-            Space {
-                id: "team".into(),
-                name: "Ondaero".into(),
-                role: "owner".into(),
-            },
-        ];
-        board.members = vec![
-            Member {
-                space: "own".into(),
-                person: "ana".into(),
-                name: "Ana".into(),
-                role: "owner".into(),
-            },
-            Member {
-                space: "team".into(),
-                person: "ana".into(),
-                name: "Ana".into(),
-                role: "owner".into(),
-            },
-            Member {
-                space: "team".into(),
-                person: "bob".into(),
-                name: "Bob Stone".into(),
-                role: "editor".into(),
-            },
-        ];
-        board.lists = vec![
-            list(101, "Tasks", "own", Kind::Personal, &[]),
-            list(102, "Dev", "team", Kind::Board, &["To do", "Doing", "Done"]),
-        ];
-        board
-    }
-
     fn act_on(board: &mut Board, action: Value) -> Result<String, String> {
         act(board, &action, TODAY, 1_000, &mut ids())
     }
 
     #[test]
     fn structured_answer_reaches_the_team_board_and_rejects_partial_moves() {
-        let mut board = board();
+        let mut board = sample();
         board.spaces[1].name = "DREAM TEAM".into();
         let mut message = json!({"say":"ok","actions":[
             {"type":"add_task","title":"Report","list":"[L102]","space":"DREAM TEAM","column":"Doing",
@@ -1653,7 +1845,7 @@ mod tests {
 
     #[test]
     fn a_task_goes_on_a_board_in_a_column_with_people_and_a_date() {
-        let mut board = board();
+        let mut board = sample();
         let said = act_on(
             &mut board,
             json!({"type": "add_task", "title": "Fix login", "list": "L102",
@@ -1688,7 +1880,7 @@ mod tests {
 
     #[test]
     fn wrong_names_are_told_back_and_nothing_is_left_half_made() {
-        let mut board = board();
+        let mut board = sample();
         let said = act_on(
             &mut board,
             json!({"type": "add_task", "title": "X", "list": 102, "assignees": ["Eve"]}),
@@ -1719,7 +1911,7 @@ mod tests {
 
     #[test]
     fn a_task_moves_changes_and_closes() {
-        let mut board = board();
+        let mut board = sample();
         act_on(
             &mut board,
             json!({"type": "add_task", "title": "Fix", "list": "Tasks", "due": "tomorrow"}),
@@ -1758,7 +1950,7 @@ mod tests {
 
     #[test]
     fn a_viewer_only_reads() {
-        let mut board = board();
+        let mut board = sample();
         board.spaces[1].role = "viewer".into();
         assert!(
             act_on(
@@ -1775,7 +1967,7 @@ mod tests {
 
     #[test]
     fn lists_and_columns_are_made_renamed_and_reordered() {
-        let mut board = board();
+        let mut board = sample();
         let said = act_on(
             &mut board,
             json!({"type": "add_list", "name": "Backlog", "space": "Ondaero",
@@ -1836,7 +2028,7 @@ mod tests {
 
     #[test]
     fn spaces_invitations_and_comments_go_to_the_hub() {
-        let mut board = board();
+        let mut board = sample();
         act_on(
             &mut board,
             json!({"type": "add_space", "name": "Ondaero dev"}),
@@ -1851,6 +2043,7 @@ mod tests {
             id: "other".into(),
             name: "Home".into(),
             role: "owner".into(),
+            ai: AiAccess::Write,
         });
         act_on(
             &mut board,
@@ -1896,7 +2089,7 @@ mod tests {
 
     #[test]
     fn the_ai_is_told_spaces_lists_people_and_open_tasks() {
-        let mut board = board();
+        let mut board = sample();
         act_on(
             &mut board,
             json!({"type": "add_task", "title": "Fix login", "list": 102, "column": "Doing",
@@ -1924,7 +2117,7 @@ mod tests {
 
     #[test]
     fn a_task_for_someone_lands_where_they_see_it() {
-        let mut board = board();
+        let mut board = sample();
         // Bob is only in the team: no list named, it goes on the team's board, his, with its notes.
         let said = act_on(
             &mut board,
@@ -1962,7 +2155,7 @@ mod tests {
 
     #[test]
     fn tasks_are_found_by_person_date_words_and_done() {
-        let mut board = board();
+        let mut board = sample();
         for action in [
             json!({"type": "add_task", "title": "Ship it", "list": "L102", "assignees": ["Bob"], "due": "today"}),
             json!({"type": "add_task", "title": "Old bug", "list": "L102", "due": "2026-12-01", "note": "the login page"}),
@@ -1996,7 +2189,7 @@ mod tests {
 
     #[test]
     fn the_team_is_told_person_by_person() {
-        let mut board = board();
+        let mut board = sample();
         for action in [
             json!({"type": "add_task", "title": "Late one", "list": "L102", "assignees": ["Bob"], "due": "2026-12-01"}),
             json!({"type": "add_task", "title": "Free one", "list": "L102"}),
@@ -2036,7 +2229,7 @@ mod tests {
 
     #[test]
     fn a_task_s_comments_are_asked_of_the_hub_once() {
-        let mut board = board();
+        let mut board = sample();
         act_on(
             &mut board,
             json!({"type": "add_task", "title": "Ship", "list": "L102"}),
@@ -2068,7 +2261,7 @@ mod tests {
 
     #[test]
     fn one_task_is_told_whole_and_its_subtasks_change_one_by_one() {
-        let mut board = board();
+        let mut board = sample();
         act_on(
             &mut board,
             json!({"type": "add_task", "title": "Release", "list": "L102", "note": "Line one\nLine two",
@@ -2150,7 +2343,7 @@ mod tests {
 
     #[test]
     fn people_tags_and_notes_are_added_to_and_taken_from() {
-        let mut board = board();
+        let mut board = sample();
         act_on(
             &mut board,
             json!({"type": "add_task", "title": "Docs", "list": "L102", "tags": ["a", "b"], "note": "First"}),
@@ -2176,7 +2369,7 @@ mod tests {
 
     #[test]
     fn several_tasks_at_once_a_copy_and_done_ones_cleared() {
-        let mut board = board();
+        let mut board = sample();
         for title in ["One", "Two", "Three"] {
             act_on(
                 &mut board,
@@ -2222,5 +2415,96 @@ mod tests {
             shown(&board, &json!({"type": "open_task", "id": "T3"})),
             Ok(Shown::Task(3))
         );
+    }
+
+    /// T17: a space closed to AI is in nothing the model reads, and nothing it asks for reaches there.
+    #[test]
+    fn a_space_closed_to_ai_is_neither_told_nor_touched() {
+        let mut board = sample();
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Payroll secret", "list": "L102"}),
+        )
+        .unwrap();
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "Milk", "list": "L101"}),
+        )
+        .unwrap();
+        let hidden = |text: &str| {
+            ["Payroll", "Dev", "Ondaero\"", "Bob"]
+                .iter()
+                .all(|word| !text.contains(word))
+        };
+        assert!(!hidden(&describe(&board)));
+        board.spaces[1].ai = AiAccess::Off;
+        let told = describe(&board);
+        assert!(hidden(&told) && told.contains("Milk"), "{told}");
+        for action in [
+            json!({"type": "find_tasks", "query": "payroll"}),
+            json!({"type": "find_tasks", "done": "any"}),
+            json!({"type": "find_tasks", "list": "Dev"}),
+            json!({"type": "find_tasks", "person": "Bob"}),
+            json!({"type": "team_overview", "space": "Ondaero"}),
+            json!({"type": "team_overview"}),
+            json!({"type": "show_task", "id": "T1"}),
+            json!({"type": "open_task", "id": "T1"}),
+            json!({"type": "open_list", "list": "L102"}),
+        ] {
+            let said = act_on(&mut board, action.clone()).unwrap_or_else(|why| why);
+            assert!(
+                !said.contains("Payroll secret") && !said.contains("[T1]"),
+                "{action}: {said}"
+            );
+        }
+        let before = format!("{:?}{:?}{:?}", board.tasks, board.lists, board.outbox);
+        for action in [
+            json!({"type": "duplicate_task", "id": "T1", "list": "L101"}),
+            json!({"type": "update_task", "id": "T1", "title": "x"}),
+            json!({"type": "move_task", "id": "T1", "list": "L101"}),
+            json!({"type": "move_task", "id": "T2", "list": "L102"}),
+            json!({"type": "remove_task", "ids": ["T1"]}),
+            json!({"type": "comment_task", "id": "T1", "text": "x"}),
+            json!({"type": "add_task", "title": "x", "list": "L102"}),
+            json!({"type": "add_task", "title": "x", "space": "Ondaero"}),
+            json!({"type": "add_list", "name": "x", "space": "Ondaero"}),
+            json!({"type": "update_list", "list": "L102", "name": "x"}),
+            json!({"type": "remove_list", "list": "L102"}),
+            json!({"type": "invite", "space": "Ondaero", "email": "eve@example.com"}),
+        ] {
+            assert!(act_on(&mut board, action.clone()).is_err(), "{action}");
+        }
+        assert_eq!(
+            format!("{:?}{:?}{:?}", board.tasks, board.lists, board.outbox),
+            before
+        );
+    }
+
+    #[test]
+    fn a_space_open_to_ai_for_reading_is_only_read() {
+        let mut board = sample();
+        act_on(
+            &mut board,
+            json!({"type": "add_task", "title": "One", "list": "L102"}),
+        )
+        .unwrap();
+        board.spaces[1].ai = AiAccess::Read;
+        assert!(describe(&board).contains("One"));
+        assert!(act_on(&mut board, json!({"type": "show_task", "id": "T1"})).is_ok());
+        for action in [
+            json!({"type": "done_task", "id": "T1"}),
+            json!({"type": "remove_task", "id": "T1"}),
+            json!({"type": "add_task", "title": "x", "list": "L102"}),
+            json!({"type": "update_list", "list": "L102", "columns": ["A"]}),
+            json!({"type": "remove_list", "list": "L102"}),
+            json!({"type": "add_list", "name": "x", "space": "Ondaero"}),
+            json!({"type": "invite", "space": "Ondaero", "email": "eve@example.com"}),
+        ] {
+            assert!(act_on(&mut board, action.clone()).is_err(), "{action}");
+            assert!(
+                question(&board, &action).map_or(true, |q| q.is_none()),
+                "{action}"
+            );
+        }
     }
 }

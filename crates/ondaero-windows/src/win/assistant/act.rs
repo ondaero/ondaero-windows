@@ -19,8 +19,9 @@ use super::super::alert::{Alert, Lead};
 use super::super::island::now_ms;
 use super::super::pages::{Action, Kind};
 use super::super::voice::Ask;
-use super::{ACT, OFFER};
+use super::{ACT, Acts, Asked, OFFER};
 use crate::ai::files::{self, Places};
+use crate::ai::guard::{self, Question, Went};
 use crate::ai::{self};
 use crate::calendar::{DAY_MS, MINUTE_MS};
 use crate::desk::Outcome;
@@ -93,7 +94,78 @@ fn id_of(action: &Value) -> Option<u64> {
         .or_else(|| id.as_str()?.trim().trim_start_matches('#').parse().ok())
 }
 
+/// The island running actions: every way to `App::act_now` goes through `guard::run` with this.
+struct Island<'a> {
+    app: &'a mut App,
+    places: Places,
+}
+
+impl guard::Runs for Island<'_> {
+    fn question(&self, action: &Value) -> Result<Option<Question>, String> {
+        self.app.question(action)
+    }
+
+    fn act(&mut self, action: &Value) -> Outcome {
+        self.app.act_now(action, &self.places)
+    }
+}
+
 impl App {
+    /// Runs `actions` up to the first that needs the person's yes, other than `allowed`.
+    fn act_on(&mut self, actions: &[Value], allowed: Option<&Question>) -> Vec<Went> {
+        let places = super::context::places();
+        guard::run(&mut Island { app: self, places }, actions, allowed)
+    }
+
+    /// What the person must be asked before `action` runs, as things are now; or why it is refused. What is not
+    /// there to delete is not asked about: `act_now` says so.
+    fn question(&self, action: &Value) -> Result<Option<Question>, String> {
+        let one = |heading: &str, name: String, id: u64| {
+            let about = vec![id.to_string(), name.clone()];
+            Some(Question::of(heading, &[name], about))
+        };
+        let kind = action["type"].as_str().unwrap_or_default();
+        if kind == "open_url" {
+            return guard::address(action["url"].as_str().unwrap_or_default()).map(Some);
+        }
+        if crate::ai::tasks::KINDS.contains(&kind)
+            && let Some(board) = self
+                .planner_now()
+                .filter(|board| crate::ai::tasks::ready(board))
+        {
+            return crate::ai::tasks::question(board, action);
+        }
+        let Some(id) = id_of(action) else {
+            return Ok(None);
+        };
+        let (todo, timed) = self.reminders.lists();
+        Ok(match kind {
+            "remove_task" => todo
+                .items()
+                .iter()
+                .find(|item| item.id == id)
+                .and_then(|item| one("Delete tasks: 1?", item.title.clone(), id)),
+            "remove_event" => self
+                .island
+                .calendar
+                .own
+                .events()
+                .iter()
+                .find(|event| event.id == id)
+                .and_then(|event| {
+                    let when = event.start.as_deref().unwrap_or_default();
+                    let name = format!("{} {when} {}", event.date, event.title);
+                    one("Delete an event?", name, id)
+                }),
+            "cancel_reminder" => timed
+                .items()
+                .iter()
+                .find(|item| item.id == id)
+                .and_then(|item| one("Delete a reminder?", item.text.clone(), id)),
+            _ => None,
+        })
+    }
+
     pub(in super::super) fn open_capture(&mut self) {
         if !open("ms-screenclip:") {
             self.post(Alert {
@@ -115,22 +187,22 @@ impl App {
                     .lock()
                     .ok()
                     .and_then(|mut shared| shared.acts.take());
-                let Some((actions, reply)) = acts else {
+                let Some(Acts {
+                    actions,
+                    allowed,
+                    reply,
+                }) = acts
+                else {
                     return;
                 };
-                let places = super::context::places();
-                let outcomes: Vec<Outcome> = actions
-                    .iter()
-                    .map(|action| self.act_now(action, &places))
-                    .collect();
-                let _ = reply.send(outcomes);
+                let _ = reply.send(self.act_on(&actions, allowed.as_ref()));
             }
             OFFER => self.assistant_offer(),
             _ => {}
         }
     }
 
-    /// The command on offer shows as an alert that asks (Deny, Run); with none on offer any more (its time ran
+    /// What is on offer shows as an alert that asks (Deny, and Run or Allow); with none on offer any more (its time ran
     /// out), the alert goes.
     fn assistant_offer(&mut self) {
         let offered = self
@@ -138,8 +210,8 @@ impl App {
             .shared
             .lock()
             .ok()
-            .and_then(|shared| shared.offer.as_ref().map(|offer| offer.command.clone()));
-        let Some(command) = offered else {
+            .and_then(|shared| shared.offer.as_ref().map(|offer| offer.what.clone()));
+        let Some(what) = offered else {
             self.assistant_unoffer();
             // The command the island came to the front for has ended: the keys go back to the window that had
             // them, unless the field took them meanwhile.
@@ -157,15 +229,26 @@ impl App {
             self.assistant_close();
         }
         let glow = self.island.voice.glow();
-        self.post(super::super::agents::task_asks(
-            "assistant",
-            &command.title,
-            &command.line,
-            false,
-            glow,
-            Action::Assistant(Ask::Deny),
-            Action::Assistant(Ask::Run),
-        ));
+        let (deny, run) = (Action::Assistant(Ask::Deny), Action::Assistant(Ask::Run));
+        self.post(match what {
+            Asked::Run(command) => super::super::agents::task_asks(
+                "assistant",
+                &command.title,
+                &command.line,
+                false,
+                glow,
+                deny,
+                run,
+            ),
+            Asked::First(question) => super::super::agents::asks_first(
+                "assistant",
+                &question.title,
+                &question.line,
+                glow,
+                deny,
+                run,
+            ),
+        });
     }
 
     /// While a command the island came to the front for runs: Windows' question for an administrator's leave, asked by
@@ -240,7 +323,9 @@ impl App {
             .and_then(|mut shared| shared.offer.take());
         if let Some(offer) = offer {
             // An installer that needs an administrator makes Windows ask (User Account Control).
-            if run && offer.command.program == crate::desk::WINGET {
+            if run
+                && matches!(&offer.what, Asked::Run(command) if command.program == crate::desk::WINGET)
+            {
                 self.assistant.fronted = self.front();
                 if self.assistant.fronted {
                     unsafe {
@@ -267,7 +352,6 @@ impl App {
         if actions.is_empty() {
             return;
         }
-        let places = super::context::places();
         let mut desk = Vec::new();
         for action in actions {
             let kind = action["type"].as_str().unwrap_or_default();
@@ -275,7 +359,8 @@ impl App {
             if kind == "notifications" && self.island.state == State::Voice {
                 self.assistant.later.push(action);
             } else if ai::island_runs(&action) {
-                let _ = self.act_now(&action, &places);
+                // Nobody is asked here any more: what needs a yes does not run (`think` lets none through).
+                let _ = self.act_on(&[action], None);
             } else {
                 desk.push(action);
             }
@@ -297,13 +382,12 @@ impl App {
         if later.is_empty() {
             return;
         }
-        let places = super::context::places();
         for action in later {
-            let _ = self.act_now(&action, &places);
+            let _ = self.act_on(&[action], None);
         }
     }
 
-    /// Runs one action of `ai::ACTIONS` (or `write`), and says how it went.
+    /// Runs one action of `ai::ACTIONS` (or `write`), and says how it went. Only through `act_on`, which asks first.
     fn act_now(&mut self, action: &Value, places: &Places) -> Outcome {
         let text = |key: &str| action[key].as_str().unwrap_or_default().trim().to_owned();
         match action["type"].as_str().unwrap_or_default() {
