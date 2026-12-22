@@ -4,6 +4,8 @@
 mod act;
 mod agent;
 mod agy;
+#[cfg(test)]
+mod asks;
 mod claude;
 mod codex;
 mod context;
@@ -35,8 +37,9 @@ use super::alert::{Alert, Lead};
 use super::voice::Ask;
 use crate::ai;
 use crate::ai::files;
+use crate::ai::guard::{Question, Went};
 use crate::ai::think::{STOPPED, TOO_LONG, after_close, is_tool};
-use crate::desk::{Command as Offered, Outcome};
+use crate::desk::Command as Offered;
 use crate::layout::State;
 use crate::voice::{Chat, Item, Keep, Phase, Report, Role};
 
@@ -74,17 +77,31 @@ pub(super) struct Shared {
     /// Counts requests: a stopped one's late words are not shown.
     request: u64,
     /// Actions the worker hands the island's thread, and where how each went goes back.
-    acts: Option<(Vec<serde_json::Value>, Sender<Vec<Outcome>>)>,
-    /// The command on offer, waiting for Run or Deny.
+    acts: Option<Acts>,
+    /// What is on offer, waiting for the person's yes or no.
     offer: Option<Offer>,
     /// The commands the last answer ran on its way, and how each went, for the conversation.
     ran: Vec<(String, String)>,
 }
 
-/// A command the AI asks to run, on offer: let go of unanswered (the request stopped), the worker hears it.
+/// What the person is asked: a command to run, or an action that needs a yes first (`ai::guard`).
+#[derive(Clone)]
+enum Asked {
+    Run(Offered),
+    First(Question),
+}
+
+/// Something on offer: let go of unanswered (the request stopped), the worker hears it.
 struct Offer {
-    command: Offered,
+    what: Asked,
     answer: Sender<bool>,
+}
+
+/// Actions for the island's thread, and what the person already said yes to (for the first of them only).
+struct Acts {
+    actions: Vec<serde_json::Value>,
+    allowed: Option<Question>,
+    reply: Sender<Vec<Went>>,
 }
 
 /// What the worker is asked to do.

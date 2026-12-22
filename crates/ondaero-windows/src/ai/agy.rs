@@ -11,13 +11,14 @@ use serde_json::Value;
 
 use super::events::{Events, Hears};
 
-/// The tools agy may use for Isle: searching the web, reading a page, and its own two for ending a turn.
-const ALLOWED: [&str; 4] = ["search_web", "read_url_content", "finish", "wait"];
+/// The tools agy may use for Isle: searching the web, and its own two for ending a turn. Not reading a page: that
+/// would be an address opened with nobody asked (`super::guard`).
+const ALLOWED: [&str; 3] = ["search_web", "finish", "wait"];
 
 /// What Isle itself is started with to judge a tool call (`guard`).
 pub const GUARD_ARGUMENT: &str = "--agy-guard";
 
-/// agy may only search and read the web: its own settings may let it run anything unasked.
+/// agy may only search the web: its own settings may let it run anything unasked.
 pub fn hooks(program: &str) -> String {
     let program = if program.is_empty() {
         "isle.exe"
@@ -187,7 +188,7 @@ pub fn guard(input: &str) -> &'static str {
     if allowed {
         r#"{"decision":"allow"}"#
     } else {
-        r#"{"decision":"deny","reason":"Isle allows only web search and reading pages; answer with actions instead."}"#
+        r#"{"decision":"deny","reason":"Isle allows only web search; answer with actions instead."}"#
     }
 }
 
@@ -366,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_lets_only_the_web_tools_through() {
+    fn the_guard_lets_only_searching_through() {
         let command = |program: &str| {
             let hooks: Value = serde_json::from_str(&hooks(program)).unwrap();
             hooks["isle-guard"]["PreToolUse"][0]["hooks"][0]["command"]
@@ -395,7 +396,7 @@ mod tests {
             decide(&call(
                 r#"{"args":{"Url":"https://a.b"},"name":"read_url_content"}"#
             )),
-            "allow"
+            "deny"
         );
         assert_eq!(
             decide(&call(

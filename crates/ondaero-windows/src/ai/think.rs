@@ -314,7 +314,11 @@ pub fn think(brain: &mut impl Ask, desk: &mut impl Desk, prompt: &str) -> Result
         )?;
     }
     // Out of steps: an answer stands as it is; one still at work says where it got to instead.
-    let wants_more = answer.actions.iter().any(is_tool) || !answer.done;
+    let wants_more = answer
+        .actions
+        .iter()
+        .any(|action| is_tool(action) || super::guard::may_ask(action))
+        || !answer.done;
     if wants_more {
         let last_said = answer.say.clone();
         answer = match ask(brain, desk, OUT_OF_STEPS) {

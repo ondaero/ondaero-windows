@@ -13,8 +13,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::engine::{Engine, Out};
-use super::{ACT, MESSAGE, OFFER, Offer, Request};
+use super::{ACT, Acts, Asked, MESSAGE, OFFER, Offer, Request};
 use crate::ai::files::{self, Kind};
+use crate::ai::guard::{self, Question, Went, Word};
 use crate::ai::think::{self, APPROVAL, ASK_TIMEOUT, Ask, Desk, Ended, TOO_LONG, path_of, strings};
 use crate::ai::{self};
 use crate::desk::{Command, Outcome};
@@ -76,17 +77,62 @@ impl Hands<'_> {
         }
     }
 
-    /// Hands `actions` to the island's thread and waits for how each went.
-    fn island(&self, actions: Vec<Value>) -> Option<Vec<Outcome>> {
+    /// Puts `what` to the person, called `title`, and waits for their word.
+    fn put(&self, what: Asked, title: &str) -> Word {
         let (send, receive) = channel();
-        self.out.shared.lock().ok()?.acts = Some((actions, send));
+        {
+            let Ok(mut shared) = self.out.shared.lock() else {
+                return Word::Unanswered;
+            };
+            shared.offer = Some(Offer { what, answer: send });
+            shared.report.activity = format!("Waiting for you: {title}\u{2026}");
+        }
+        self.tell(OFFER);
+        match receive.recv_timeout(APPROVAL) {
+            Ok(true) => Word::Yes,
+            Ok(false) => Word::No,
+            // Stopped: the island let go of the offer.
+            Err(RecvTimeoutError::Disconnected) => Word::Stopped,
+            Err(RecvTimeoutError::Timeout) => {
+                if let Ok(mut shared) = self.out.shared.lock() {
+                    shared.offer = None;
+                }
+                self.tell(OFFER);
+                Word::Unanswered
+            }
+        }
+    }
+}
+
+impl guard::Asks for Hands<'_> {
+    /// Hands `actions` to the island's thread and waits for how each went.
+    fn run(&mut self, actions: &[Value], allowed: Option<&Question>) -> Option<Vec<Went>> {
+        // Stopped between a yes and now: nothing more runs.
+        if !(self.out.current)() {
+            return None;
+        }
+        let (reply, receive) = channel();
+        self.out.shared.lock().ok()?.acts = Some(Acts {
+            actions: actions.to_vec(),
+            allowed: allowed.cloned(),
+            reply,
+        });
         self.tell(ACT);
         receive.recv_timeout(ACT_TIMEOUT).ok()
+    }
+
+    fn ask(&mut self, question: &Question) -> Word {
+        self.put(Asked::First(question.clone()), &question.title)
     }
 }
 
 impl Desk for Hands<'_> {
     fn tool(&mut self, call: &Value) -> String {
+        if let Some(question) = guard::look(call)
+            && let Some(why) = guard::refusal(guard::Asks::ask(self, &question))
+        {
+            return format!("check: {why}.");
+        }
         let places = &self.request.places;
         match call["type"].as_str().unwrap_or_default() {
             "find_files" => match files::root(call["in"].as_str().unwrap_or(""), places) {
@@ -122,7 +168,7 @@ impl Desk for Hands<'_> {
                 continue;
             }
             if !own.is_empty() {
-                outcomes.extend(self.island(std::mem::take(&mut own))?);
+                outcomes.extend(guard::carry_out(self, &std::mem::take(&mut own))?);
             }
             outcomes.push(if crate::desk::takes(action) {
                 super::super::desk::act(action)
@@ -134,38 +180,17 @@ impl Desk for Hands<'_> {
             });
         }
         if !own.is_empty() {
-            outcomes.extend(self.island(own)?);
+            outcomes.extend(guard::carry_out(self, &own)?);
         }
         Some(outcomes)
     }
 
     fn offer(&mut self, command: &Command, _detail: &str) -> Ended {
-        let (send, receive) = channel();
-        {
-            let Ok(mut shared) = self.out.shared.lock() else {
-                return Ended::Unanswered;
-            };
-            shared.offer = Some(Offer {
-                command: command.clone(),
-                answer: send,
-            });
-            shared.report.activity = format!("Waiting for you: {}\u{2026}", command.title);
-        }
-        self.tell(OFFER);
-        let run = match receive.recv_timeout(APPROVAL) {
-            Ok(run) => run,
-            // Stopped: the island let go of the offer.
-            Err(RecvTimeoutError::Disconnected) => return Ended::Stopped(String::new()),
-            Err(RecvTimeoutError::Timeout) => {
-                if let Ok(mut shared) = self.out.shared.lock() {
-                    shared.offer = None;
-                }
-                self.tell(OFFER);
-                return Ended::Unanswered;
-            }
-        };
-        if !run {
-            return Ended::Denied;
+        match self.put(Asked::Run(command.clone()), &command.title) {
+            Word::Yes => {}
+            Word::No => return Ended::Denied,
+            Word::Unanswered => return Ended::Unanswered,
+            Word::Stopped => return Ended::Stopped(String::new()),
         }
         self.out
             .activity(format!("Running: {}\u{2026}", command.title));

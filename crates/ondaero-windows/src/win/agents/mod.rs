@@ -575,6 +575,29 @@ pub fn task_asks(
     }
 }
 
+/// The assistant asks before it deletes, invites or opens an address (`ai::guard`): Deny and Allow.
+pub fn asks_first(
+    id: &str,
+    title: &str,
+    line: &str,
+    glow: [[f64; 3]; 3],
+    deny: Action,
+    allow: Action,
+) -> Alert {
+    let mut alert = task_asks(id, title, line, false, glow, deny, allow);
+    alert.title_lines = 2;
+    alert.subtitle = "Ondaero asks you first".to_owned();
+    if let Some(allow) = alert
+        .decision
+        .as_mut()
+        .and_then(|decision| decision.buttons.last_mut())
+    {
+        allow.label = "Allow".to_owned();
+        allow.done = Some("Allowed");
+    }
+    alert
+}
+
 /// The model picked for the assistant isn't on `provider`'s plan now (alerts.js's `modelSwitched`), posted by the
 /// assistant's side (assistant/models.rs).
 pub fn model_switched(provider: &str, plan: &str, picked: &str, used: &str) -> Alert {

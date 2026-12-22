@@ -1138,7 +1138,7 @@ fn saved_alert(result: Saved) -> Alert {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use windows::Win32::Foundation::POINTL;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
@@ -1149,7 +1149,7 @@ mod tests {
     use super::*;
 
     /// The app's own loop, for `ms`.
-    fn run_for(ms: u64) {
+    pub(in crate::win) fn run_for(ms: u64) {
         let until = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < until {
             unsafe {
@@ -1169,7 +1169,7 @@ mod tests {
     }
 
     /// Where on the screen the open island asks for what `wanted` picks.
-    fn find(wanted: impl Fn(&Action) -> bool) -> Option<POINTL> {
+    pub(in crate::win) fn find(wanted: impl Fn(&Action) -> bool) -> Option<POINTL> {
         with_app(|app| {
             let shape = app.island.shape_box()?;
             for y in (shape.top..shape.bottom).step_by(4) {
@@ -1705,7 +1705,7 @@ mod tests {
     }
 
     /// With `ONDAERO_TEST_SHOTS`, waits for a picture of `hwnd` (told of in `shot.txt`) to be taken.
-    fn picture(name: &str, hwnd: windows::Win32::Foundation::HWND) {
+    pub(in crate::win) fn picture(name: &str, hwnd: windows::Win32::Foundation::HWND) {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Gdi::GetWindowRgnBox;
         if std::env::var_os("ONDAERO_TEST_SHOTS").is_none() {
