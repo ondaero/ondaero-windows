@@ -55,7 +55,7 @@ Setup installs for the current user in `%LOCALAPPDATA%\Programs\Ondaero`. An upg
 
 For a self-hosted Hub, use the setup code for the first device. For another device, use an invitation from a paired device and confirm the displayed number. Protocol 2 uses TLS and pins the Hub certificate. The Windows client protects the device token with DPAPI. See the [Hub protocol](https://github.com/ondaero/ondaero-hub/blob/main/docs/protocol.md) for connection details.
 
-Online features can make requests even without Hub pairing. In v0.7.7, update checks, online lyrics and agent usage checks are enabled by default. Review these settings and the [Windows privacy policy](docs/PRIVACY.md) for services, data sent and opt-out controls.
+Online features can make requests even without Hub pairing. In v0.7.12, update checks, online lyrics and agent usage checks are enabled by default. Review these settings and the [Windows privacy policy](docs/PRIVACY.md) for services, data sent and opt-out controls.
 
 ## Build from source
 
