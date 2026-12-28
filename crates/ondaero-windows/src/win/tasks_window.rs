@@ -920,11 +920,16 @@ impl TasksWindow {
     }
 
     /// The graphics device gone: its icons read again on the new one.
-    /// The tasks, for the app to keep while the window is closed.
-    pub fn take_board(&mut self) -> Board {
-        // The window going: what could still be undone is deleted for good.
+    /// The window or the app going: what is being typed is kept, and what could still be undone is deleted for good.
+    pub fn settle(&mut self) {
+        self.finish_edit(true);
         let ids = self.undos.drain();
         self.board.release(&ids);
+    }
+
+    /// The tasks, for the app to keep while the window is closed.
+    pub fn take_board(&mut self) -> Board {
+        self.settle();
         std::mem::replace(&mut self.board, Board::empty())
     }
 
@@ -2648,14 +2653,17 @@ impl TasksWindow {
             };
             let editing = self.edit == Some(Edit::Quick);
             if !editing {
-                p.field(r, "", hint, false);
-                p.icon(
-                    "isle-plus-symbolic",
-                    r[0] + 10.0 * s,
-                    r[1] + (r[3] - 16.0 * s) / 2.0,
-                    16.0 * s,
-                    ui.accent,
-                );
+                let draft = self.draft(Edit::Quick);
+                p.field(r, draft, hint, false);
+                if draft.is_empty() {
+                    p.icon(
+                        "isle-plus-symbolic",
+                        r[0] + 10.0 * s,
+                        r[1] + (r[3] - 16.0 * s) / 2.0,
+                        16.0 * s,
+                        ui.accent,
+                    );
+                }
             }
             p.hit(r, Hit::Quick);
             if editing {
@@ -3050,12 +3058,13 @@ impl TasksWindow {
                     16.0 * s,
                     ui.accent,
                 );
+                let draft = self.draft(Edit::QuickDay(number));
                 p.text_mid(
-                    "Add task",
+                    if draft.is_empty() { "Add task" } else { draft },
                     &p.f.body,
                     add[0] + 44.0 * s,
                     add,
-                    ui.accent,
+                    if draft.is_empty() { ui.accent } else { ui.text },
                     add[2] - 60.0 * s,
                 );
             }
@@ -3303,12 +3312,13 @@ impl TasksWindow {
                     16.0 * s,
                     ui.accent,
                 );
+                let draft = self.draft(Edit::QuickColumn(i));
                 p.text_mid(
-                    "Add task",
+                    if draft.is_empty() { "Add task" } else { draft },
                     &p.f.body,
                     add[0] + 32.0 * s,
                     add,
-                    ui.accent,
+                    if draft.is_empty() { ui.accent } else { ui.text },
                     add[2] - 40.0 * s,
                 );
             }
@@ -6583,7 +6593,40 @@ impl TasksWindow {
         self.finish_edit(true);
         self.edit = Some(edit);
         self.text = text;
+        // A new task left unfinished here goes on.
+        if self.text.is_empty()
+            && let Some(draft) = self
+                .draft_place(edit)
+                .and_then(|place| self.board.quick_drafts.remove(&place))
+        {
+            self.text = draft;
+        }
         self.error = None;
+    }
+
+    /// Where a new task is being typed, as its draft is kept by; none for any other field.
+    fn draft_place(&self, edit: Edit) -> Option<String> {
+        match edit {
+            Edit::Quick => Some(format!("{:?}", self.view)),
+            Edit::QuickDay(day) => Some(format!("{:?} day {day}", self.view)),
+            Edit::QuickColumn(i) => {
+                let list = self.board.list(self.board_shown()?)?;
+                let column = list.columns.get(i).map_or("", |c| c.hub.as_str());
+                Some(if column.is_empty() {
+                    format!("list {} column {i}", list.id)
+                } else {
+                    format!("list {} column {column}", list.id)
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A new task typed there and not added yet.
+    fn draft(&self, edit: Edit) -> &str {
+        self.draft_place(edit)
+            .and_then(|place| self.board.quick_drafts.get(&place))
+            .map_or("", String::as_str)
     }
 
     /// The text typed so far, kept (or let go with `cancel`... kept only where it means something on its own).
@@ -6641,6 +6684,14 @@ impl TasksWindow {
             Edit::Note => {
                 if let Some(t) = task.and_then(|id| self.board.task_mut(id)) {
                     t.note = text.trim_end().to_owned();
+                }
+            }
+            // Only Enter or Add adds a task. A click elsewhere keeps its words in the field.
+            Edit::Quick | Edit::QuickDay(_) | Edit::QuickColumn(_) => {
+                if let Some(place) = self.draft_place(edit)
+                    && !text.trim().is_empty()
+                {
+                    self.board.quick_drafts.insert(place, text);
                 }
             }
             Edit::Comment => {
@@ -10232,5 +10283,82 @@ mod layout_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_new_task_being_typed_is_kept_by_a_click_elsewhere() -> windows::core::Result<()> {
+        use crate::win;
+        unsafe {
+            win::RoInitialize(win::RO_INIT_SINGLETHREADED)?;
+        }
+        let _queue = unsafe {
+            win::CreateDispatcherQueueController(win::DispatcherQueueOptions {
+                dwSize: size_of::<win::DispatcherQueueOptions>() as u32,
+                threadType: win::DQTYPE_THREAD_CURRENT,
+                apartmentType: win::DQTAT_COM_STA,
+            })?
+        };
+        let g = Graphics::new(win::Compositor::new()?)?;
+        let hwnd = unsafe { win::main_window_handle()? };
+        let root = g.compositor.CreateContainerVisual()?;
+        let mut b = Board::empty();
+        b.take_local(None, true, now().day);
+        let list = b.lists[0].id;
+        let task = b.add("There", list, 0, None, false).unwrap();
+        let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        w.size = (1440, 900);
+        w.go(View::List(list));
+        w.activate(Hit::Quick, false);
+        w.text = "Buy bread".into();
+        // A click on a task, then on another page: the words wait where they were typed, and only there.
+        w.activate(Hit::Row(task), false);
+        assert_eq!(w.draft(Edit::Quick), "Buy bread");
+        w.draw(&g, false)?;
+        w.go(View::MyDay);
+        assert_eq!(w.draft(Edit::Quick), "");
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "");
+        w.go(View::List(list));
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "Buy bread");
+        // The window closed and opened again.
+        let b = w.take_board();
+        assert!(b.tasks.iter().all(|t| t.title != "Buy bread"));
+        let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        w.go(View::List(list));
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "Buy bread");
+        w.commit();
+        assert_eq!(
+            w.board
+                .tasks
+                .iter()
+                .filter(|t| t.title == "Buy bread")
+                .count(),
+            1
+        );
+        assert_eq!((w.text.as_str(), w.draft(Edit::Quick)), ("", ""));
+        // Cancelled: let go.
+        w.start_edit(Edit::Quick, "Never mind".into());
+        w.key(VK_ESCAPE.0, false, false);
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "");
+        w.finish_edit(false);
+        // A day's field and a board's column keep theirs apart.
+        w.go(View::Next7);
+        let day = now().day.number();
+        w.start_edit(Edit::QuickDay(day), "Today's".into());
+        w.finish_edit(true);
+        assert_eq!(w.draft(Edit::QuickDay(day)), "Today's");
+        assert_eq!(w.draft(Edit::QuickDay(day + 1)), "");
+        w.board.layouts.insert(list, BoardLook::Columns);
+        w.go(View::List(list));
+        w.start_edit(Edit::QuickColumn(0), "In a column".into());
+        w.finish_edit(true);
+        assert_eq!(w.draft(Edit::QuickColumn(0)), "In a column");
+        assert_eq!(w.draft(Edit::QuickColumn(1)), "");
+        w.draw(&g, false)?;
+        Ok(())
     }
 }
