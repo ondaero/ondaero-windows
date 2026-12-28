@@ -1391,7 +1391,7 @@ mod tests {
     /// Set for the test's own process, the one that leaves the person's window station.
     const APART: &str = "ONDAERO_TEST_CLIPBOARD_APART";
 
-    /// This process moved to a window station of its own, which has its own clipboard: the person's is neither read
+    /// This process moved to another window station than the person's, with its own clipboard: theirs is neither read
     /// nor written. Gives a window there to own the copies.
     fn own_clipboard() -> HWND {
         const WINSTA_ALL_ACCESS: u32 = 0x37f;
@@ -1424,6 +1424,21 @@ mod tests {
                 None,
             )
             .unwrap()
+        }
+    }
+
+    /// A file only one process holds at a time, at most half a minute waited for.
+    fn turn() -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::env::temp_dir().join("ondaero-test-clipboard.lock");
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut open = std::fs::File::options();
+            match open.write(true).create(true).share_mode(0).open(&file) {
+                Ok(held) => return held,
+                Err(why) => assert!(std::time::Instant::now() < until, "{why}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -1462,6 +1477,8 @@ mod tests {
             );
             return;
         }
+        // Windows gives every process of a sign-in the same nameless station: another run of this test waits.
+        let _turn = turn();
         let owner = own_clipboard();
 
         // Words and links go as they are, less the room round them.

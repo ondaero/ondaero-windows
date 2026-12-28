@@ -98,6 +98,8 @@ mod spring;
 mod swipe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sync;
+#[cfg(test)]
+mod testing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod text_glow;
 #[cfg_attr(not(windows), allow(dead_code))]

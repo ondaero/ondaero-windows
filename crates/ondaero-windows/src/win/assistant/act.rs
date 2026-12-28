@@ -52,6 +52,12 @@ fn failed(detail: impl Into<String>) -> Outcome {
 /// `target` opened as Windows opens it (a web page in the browser, a Settings page, a file in its app); whether
 /// Windows took it.
 pub(super) fn open(target: &str) -> bool {
+    // The whole app in a test: what it would open is written down, and nothing starts.
+    #[cfg(test)]
+    if std::env::var_os("ONDAERO_TEST_HOME").is_some() {
+        super::asks::opened(target);
+        return true;
+    }
     // ShellExecute answers above 32 when it worked.
     let answer = unsafe {
         ShellExecuteW(

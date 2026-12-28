@@ -774,7 +774,7 @@ pub fn delete_account(at: &Endpoint, token: &str, code: &str) -> Result<(), Acco
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::sync::Mutex;
 
     #[test]
@@ -1214,9 +1214,10 @@ mod tests {
 
     #[test]
     fn a_hub_that_isn_t_there_is_not_reached() {
+        // The near end of a connection: a port nobody listens on, and held, so that no other test is given it.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
         let at = Endpoint::parse(&format!("http://127.0.0.1:{port}")).unwrap();
         assert_eq!(ask_code(&at, "anna@example.test"), Err(Problem::NotReached));
     }

@@ -268,6 +268,8 @@ const STARTS: &[(&str, &str)] = &[
     ("Version ", "Версия "),
     ("Update to Isle ", "Обновить Isle до "),
     ("Install ", "Установить "),
+    ("Uninstall ", "Удалить "),
+    ("Update ", "Обновить "),
     ("Find ", "Найти "),
     ("Searching the web for ", "Ищу в интернете: "),
 ];
@@ -2628,6 +2630,21 @@ const LINES: &[(&str, &str)] = &[
         "Хаб уже работает дома или на работе.",
     ),
     ("Install a new server", "Установить новый сервер"),
+    ("Restart this PC", "Перезагрузить компьютер"),
+    (
+        "Update Antigravity (agy) to 1.1.11 or newer",
+        "Обновите Antigravity (agy) до 1.1.11 или новее",
+    ),
+    (
+        "Update from Isle's icon in the notification area, or in Settings.",
+        "Обновите через значок Ondaero в области уведомлений или в настройках.",
+    ),
+    ("Shut down this PC", "Выключить компьютер"),
+    ("Put this PC to sleep", "Перевести компьютер в сон"),
+    (
+        "Update every app that has an update",
+        "Обновить все приложения, у которых есть обновление",
+    ),
     (
         "Step-by-step guide: Docker, Raspberry Pi or NAS.",
         "Пошаговая инструкция: Docker, Raspberry Pi или NAS.",

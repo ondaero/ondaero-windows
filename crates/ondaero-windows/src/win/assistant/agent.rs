@@ -194,7 +194,7 @@ impl Desk for Hands<'_> {
         }
         self.out
             .activity(format!("Running: {}\u{2026}", command.title));
-        let outcome = super::super::desk::run(command, self.stop);
+        let outcome = run(command, self.stop);
         // The island held the keys while it ran: they go back.
         self.tell(OFFER);
         if self.stop.load(Ordering::Relaxed) {
@@ -214,6 +214,16 @@ impl Desk for Hands<'_> {
     fn stopped(&self) -> bool {
         !(self.out.current)()
     }
+}
+
+/// Runs `command`, allowed by the user.
+fn run(command: &Command, stop: &AtomicBool) -> Outcome {
+    // The whole app in a test: what would run is written down, and nothing is installed or turned off.
+    #[cfg(test)]
+    if std::env::var_os("ONDAERO_TEST_HOME").is_some() {
+        return super::asks::ran(command);
+    }
+    super::super::desk::run(command, stop)
 }
 
 /// The answer to `request` from `engine`, by the agent loop.

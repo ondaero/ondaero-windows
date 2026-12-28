@@ -928,9 +928,9 @@ mod tests {
         let mut written = Vec::new();
         let mut codex = server(&lines, &mut written, None);
         let heard = Last::default();
-        let started = std::time::Instant::now();
+        let started = crate::testing::worked();
         let answer = codex.turn("hai", &heard).unwrap();
-        let took = started.elapsed();
+        let took = crate::testing::worked() - started;
         assert_eq!(answer.say.len(), letters);
         // The island shows a draft cut to MAX_REPLY: what it shows of the last one is what it shows of the answer.
         assert!(crate::voice::clip(&heard.0.borrow()) == crate::voice::clip(&answer.say));

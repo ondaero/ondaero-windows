@@ -5,7 +5,7 @@ mod act;
 mod agent;
 mod agy;
 #[cfg(test)]
-mod asks;
+pub(super) mod asks;
 mod claude;
 mod codex;
 mod context;

@@ -293,6 +293,7 @@ mod tests {
             rate: 1.5,
             ..song()
         };
+        let later = faster.at + Duration::from_secs(5);
         assert!((faster.position_at(later) - 67_500.0).abs() < 1.0);
         assert_eq!(
             playing.position_at(playing.at + Duration::from_secs(1000)),

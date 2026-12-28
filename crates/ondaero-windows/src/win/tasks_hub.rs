@@ -346,6 +346,8 @@ impl App {
         messages.append(&mut board.outbox);
         let asks = std::mem::take(&mut board.asks);
         for message in &messages {
+            #[cfg(test)]
+            super::assistant::asks::sent(message);
             send(message);
         }
         for ask in asks {

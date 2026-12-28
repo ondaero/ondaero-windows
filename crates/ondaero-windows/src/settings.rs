@@ -907,9 +907,9 @@ mod tests {
             apps.join(","),
             keys.join(",")
         );
-        let started = std::time::Instant::now();
+        let started = crate::testing::worked();
         let settings = Settings::parse(&text);
-        let took = started.elapsed();
+        let took = crate::testing::worked() - started;
         assert_eq!(settings.clipboard_ignored_apps.len(), 5000);
         assert_eq!(settings.clipboard_ignored_apps[4999], "App4999.exe");
         assert_eq!(settings.newer.len(), 5000);
