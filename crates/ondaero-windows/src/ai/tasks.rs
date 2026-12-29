@@ -868,7 +868,11 @@ fn show(board: &Board, id: u32) -> String {
         for comment in comments.iter().rev().take(20).rev() {
             text.push_str(&format!(
                 "- {}: {}\n",
-                title(&comment.by_name),
+                match &comment.agent {
+                    Some(agent) =>
+                        format!("{} (for {})", title(&agent.name), title(&comment.by_name)),
+                    None => title(&comment.by_name).to_string(),
+                },
                 title(&comment.text)
             ));
         }

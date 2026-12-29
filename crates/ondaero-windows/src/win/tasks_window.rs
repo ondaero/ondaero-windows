@@ -4386,9 +4386,9 @@ impl TasksWindow {
             p.ring_if(Hit::FileAdd, fr, 4.0 * s);
             y += 30.0 * s;
         }
-        // Comments: where the space is shared.
+        // Comments: where the space is shared, or there are some already (an assistant's word).
         let mut discussion_end = 0.0_f64;
-        if shared {
+        if shared || self.board.comments.get(&id).is_some_and(|c| !c.is_empty()) {
             let (x, inner, mut y) = if discussion {
                 let start = x + inner + 40. * s;
                 p.fill(
@@ -4417,7 +4417,26 @@ impl TasksWindow {
                 } else {
                     comment.by_name.clone()
                 };
-                p.avatar(&who, [x, y, 26. * s, 26. * s]);
+                // An assistant wrote it with that account: its name first, on a square instead of a face.
+                let who = match &comment.agent {
+                    Some(agent) => {
+                        let r = [x, y, 26. * s, 26. * s];
+                        p.fill(r, 7. * s, color(0.34, 0.36, 0.42, 1.));
+                        p.icon(
+                            agent.icon(),
+                            x + 5. * s,
+                            y + 5. * s,
+                            16. * s,
+                            color(1., 1., 1., 1.),
+                        );
+                        let mark = tr(if agent.ai { "AI" } else { "API key" });
+                        format!("{} ({mark}) \u{2022} {who}", agent.name)
+                    }
+                    None => {
+                        p.avatar(&who, [x, y, 26. * s, 26. * s]);
+                        who
+                    }
+                };
                 let x = x + 34. * s;
                 let inner = inner - 34. * s;
                 p.text(

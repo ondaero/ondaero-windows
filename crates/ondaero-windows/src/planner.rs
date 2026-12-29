@@ -97,8 +97,34 @@ pub struct Comment {
     /// Its writer's person id, and name.
     pub by: String,
     pub by_name: String,
+    /// The integration that wrote it with that person's account; `None`: they did, or it is not known.
+    pub agent: Option<CommentAgent>,
     pub created_ms: i64,
     pub updated_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentAgent {
+    pub name: String,
+    /// An assistant that signed in, not an API key that anything may use.
+    pub ai: bool,
+}
+
+impl CommentAgent {
+    /// Its mark, by the name it signed in with; one we do not know gets the plain one.
+    pub fn icon(&self) -> &'static str {
+        let name = self.name.to_lowercase();
+        if name.contains("claude") {
+            "isle-claude"
+        } else if ["codex", "chatgpt", "openai"]
+            .iter()
+            .any(|known| name.contains(known))
+        {
+            "isle-openai"
+        } else {
+            "isle-sparkle-symbolic"
+        }
+    }
 }
 
 /// A space this person is in, and their role there (`owner`, `editor` or `viewer`).
@@ -1437,6 +1463,10 @@ fn comment_of(value: &Value) -> Option<Comment> {
         text: text(value, "text"),
         by: text(value, "by"),
         by_name: text(value, "by_name"),
+        agent: value["agent"]["name"].as_str().map(|name| CommentAgent {
+            name: name.to_owned(),
+            ai: value["agent"]["kind"] == "oauth",
+        }),
         created_ms: value["created_ms"].as_i64().unwrap_or(0),
         updated_ms: value["updated_ms"].as_i64().unwrap_or(0),
     })
@@ -2503,6 +2533,7 @@ impl Board {
             text: words.chars().take(10_000).collect(),
             by: self.me.0.clone(),
             by_name: self.me.1.clone(),
+            agent: None,
             created_ms: now_ms,
             updated_ms: now_ms,
         };
@@ -3612,6 +3643,17 @@ mod tests {
         assert_eq!(sent["comment"]["text"], "Almost");
         assert_eq!(sent["comment"]["task_id"], "t1");
         assert_eq!(board.comments[&id].len(), 2);
+        assert_eq!(board.comments[&id][0].agent, None);
+        // An assistant with this person's account is not the person.
+        board.hub_comments(
+            "t1",
+            &json!([{"id": "c1", "text": "Ready?", "by": "p2", "by_name": "Anna", "agent": null},
+                {"id": "c2", "text": "Almost", "by": board.me.0, "by_name": "Me",
+                 "agent": {"id": "a1", "name": "Claude", "kind": "oauth"}}]),
+        );
+        let agent = board.comments[&id][1].agent.clone().unwrap();
+        assert_eq!((agent.name.as_str(), agent.ai), ("Claude", true));
+        assert_eq!(agent.icon(), "isle-claude");
         // Only one's own is taken away.
         assert_eq!(board.uncomment(id, "c1"), None);
         assert_eq!(

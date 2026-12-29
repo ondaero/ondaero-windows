@@ -716,6 +716,8 @@ const LINES: &[(&str, &str)] = &[
     ("Add file", "Добавить файл"),
     ("Comments", "Комментарии"),
     ("Write a comment", "Написать комментарий"),
+    ("AI", "ИИ"),
+    ("API key", "ключ API"),
     ("Sending", "Отправляю"),
     ("Opening", "Открываю"),
     ("me", "я"),
