@@ -110,10 +110,21 @@ pub struct CommentAgent {
     pub ai: bool,
 }
 
+/// The agent on a task, and when its time is over by this computer's clock (`None`: given to it by a person).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub name: String,
+    pub until_ms: Option<i64>,
+}
+
 impl CommentAgent {
     /// Its mark, by the name it signed in with; one we do not know gets the plain one.
     pub fn icon(&self) -> &'static str {
-        let name = self.name.to_lowercase();
+        Self::icon_of(&self.name)
+    }
+
+    pub fn icon_of(name: &str) -> &'static str {
+        let name = name.to_lowercase();
         if name.contains("claude") {
             "isle-claude"
         } else if ["codex", "chatgpt", "openai"]
@@ -365,6 +376,9 @@ pub struct Board {
     pub members: Vec<Member>,
     /// Comments by task, as the hub last sent them (asked for when a task opens).
     pub comments: HashMap<u32, Vec<Comment>>,
+    /// The agents on tasks now, by the task's hub id, and how far the hub's clock is ahead.
+    holders: HashMap<String, Holder>,
+    holder_offset_ms: i64,
     /// The tasks whose comments are all here since the hub last connected (others may have a few, told live).
     pub comments_read: HashSet<u32>,
     /// Whether the hub has spoken (its tasks are here).
@@ -1486,6 +1500,8 @@ impl Board {
             spaces: Vec::new(),
             members: Vec::new(),
             comments: HashMap::new(),
+            holders: HashMap::new(),
+            holder_offset_ms: 0,
             comments_read: HashSet::new(),
             online: false,
             email_invites: false,
@@ -2107,6 +2123,46 @@ impl Board {
             self.forget_list(id, &hub);
         }
         self.prune_workspace_state();
+    }
+
+    /// The agents on tasks, whole, from a welcome (an older hub says nothing of them).
+    pub fn hub_holders(&mut self, welcome: &Value, now_ms: i64) {
+        self.holders.clear();
+        self.holder_offset_ms = welcome["server_ms"].as_i64().map_or(0, |at| at - now_ms);
+        for held in welcome["task_work"].as_array().into_iter().flatten() {
+            self.hub_holder(held);
+        }
+    }
+
+    /// An agent took a task, was given it, or (`agent` null) let it go.
+    pub fn hub_holder(&mut self, value: &Value) {
+        let (task, name) = (text(value, "task_id"), text(&value["agent"], "name"));
+        self.holders.remove(&task);
+        if !task.is_empty() && !name.is_empty() {
+            let until_ms = value["until_ms"]
+                .as_i64()
+                .map(|at| at - self.holder_offset_ms);
+            self.holders.insert(task, Holder { name, until_ms });
+        }
+    }
+
+    /// The agent on an open task.
+    pub fn holder(&self, task: &Task, now_ms: i64) -> Option<&Holder> {
+        if task.done {
+            return None;
+        }
+        self.holders
+            .get(&task.hub)
+            .filter(|held| held.until_ms.is_none_or(|until| until > now_ms))
+    }
+
+    /// When the next of them ends by itself: the hub says nothing then.
+    pub fn next_release(&self, now_ms: i64) -> Option<i64> {
+        self.holders
+            .values()
+            .filter_map(|held| held.until_ms)
+            .filter(|until| *until > now_ms)
+            .min()
     }
 
     /// A comment made or changed.
@@ -3627,6 +3683,32 @@ mod tests {
         assert!(board.lists.iter().all(|l| l.hub != "l3"));
         assert_eq!(board.shared_spaces().len(), 1);
         assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn the_agent_on_a_task_shows_until_it_lets_go_or_its_time_is_over() {
+        let mut b = Board::empty();
+        let mut task = Task::new(1, "Shared", 1);
+        task.hub = "t1".into();
+        b.hub_holders(&json!({}), 0);
+        assert_eq!(b.holder(&task, 0), None);
+        // The hub's clock is 500 ahead.
+        let held =
+            json!({"task_id": "t1", "agent": {"id": "a", "name": "Claude"}, "until_ms": 2500});
+        b.hub_holders(&json!({"server_ms": 1500, "task_work": [held]}), 1000);
+        assert_eq!(b.holder(&task, 1999).unwrap().name, "Claude");
+        assert_eq!(b.holder(&task, 2000), None);
+        assert_eq!(
+            (b.next_release(1999), b.next_release(2000)),
+            (Some(2000), None)
+        );
+        b.hub_holder(&json!({"task_id": "t1", "agent": {"name": "Codex"}, "until_ms": null}));
+        assert_eq!(b.holder(&task, 9000).unwrap().until_ms, None);
+        task.done = true;
+        assert_eq!(b.holder(&task, 9000), None);
+        task.done = false;
+        b.hub_holder(&json!({"task_id": "t1", "agent": null, "until_ms": null}));
+        assert_eq!(b.holder(&task, 9000), None);
     }
 
     #[test]

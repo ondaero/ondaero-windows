@@ -614,6 +614,8 @@ const TEAM_WAIT: Duration = Duration::from_secs(45);
 pub const TEAM_TIMER: usize = 98;
 /// When the newest delete can no longer be undone (its delete then goes to the hub).
 pub const UNDO_TIMER: usize = 97;
+/// An agent's time on a task is over: drawn again without it.
+pub const HOLDER_TIMER: usize = 992;
 
 fn team_pages(count: usize, space: f64, requested: usize) -> (usize, usize, usize) {
     let reserve = if count as f64 * 42. > space { 36. } else { 0. };
@@ -984,6 +986,33 @@ impl TasksWindow {
                 SetTimer(Some(self.hwnd), UNDO_TIMER, ms, None);
             }
         }
+    }
+
+    /// `HOLDER_TIMER` for the next agent whose time on a task ends.
+    pub(super) fn arm_holder_timer(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        let now = super::tasks_hub::now_ms();
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), HOLDER_TIMER);
+            if let Some(until) = self.board.next_release(now) {
+                let ms = u32::try_from(until - now).unwrap_or(u32::MAX).max(1);
+                SetTimer(Some(self.hwnd), HOLDER_TIMER, ms, None);
+            }
+        }
+    }
+
+    /// The agent on a task, in words, and its mark.
+    fn holder_words(&self, task: &planner::Task) -> Option<(String, &'static str)> {
+        let held = self.board.holder(task, super::tasks_hub::now_ms())?;
+        let words = if held.until_ms.is_none() {
+            tr("Assigned: {name}")
+        } else {
+            tr("{name} is on it")
+        };
+        Some((
+            words.replace("{name}", &held.name),
+            planner::CommentAgent::icon_of(&held.name),
+        ))
     }
 
     /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub); whether anything changed.
@@ -2851,6 +2880,9 @@ impl TasksWindow {
                 details.push(tr(&list.name));
             }
         }
+        if let Some((words, _)) = self.holder_words(task) {
+            details.push(words);
+        }
         if !task.assignees.is_empty() {
             details.push(
                 task.assignees
@@ -3431,6 +3463,18 @@ impl TasksWindow {
                     p.hit(b, action);
                     p.ring_if(action, b, 7. * s);
                     x += 36. * s;
+                }
+                if let Some((words, icon)) = self.holder_words(task) {
+                    let end = r[0] + r[2] - 44. * s;
+                    p.icon(icon, x + 2. * s, r[1] + 76. * s, 14. * s, ui.accent);
+                    p.text(
+                        &words,
+                        &p.f.tiny,
+                        x + 20. * s,
+                        r[1] + 76. * s,
+                        ui.secondary,
+                        (end - x - 20. * s).max(0.),
+                    );
                 }
                 let more = Hit::RowMenu(task.id);
                 let b = [r[0] + r[2] - 40. * s, r[1] + 68. * s, 32. * s, 30. * s];

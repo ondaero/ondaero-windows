@@ -21,7 +21,7 @@ pub const FILE_REFUSED: &str = "tasks_file_refused";
 /// The local message a file thread sends back about a file between people.
 pub const PEOPLE_FILE: &str = "people_file";
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -115,6 +115,7 @@ impl App {
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
+                board.hub_holders(message, now_ms());
                 if board.private_planning() {
                     board.query_private_plans(new_id());
                 }
@@ -142,6 +143,7 @@ impl App {
             "member" => board.hub_member(&message["member"]),
             "comment" if op == "delete" => board.hub_comment_gone(&text("task_id"), &text("id")),
             "comment" => board.hub_comment(&message["comment"]),
+            "task_work" => board.hub_holder(message),
             "comments" => board.hub_comments(&text("task_id"), &message["items"]),
             "people_transfer" => board.files.put(&message["transfer"]),
             PEOPLE_FILE => {
@@ -192,6 +194,7 @@ impl App {
         if let Some(window) = &mut self.tasks_window {
             window.hub_chat_message(message);
             window.lists_heard(refused.as_deref());
+            window.arm_holder_timer();
         }
         // Moving this computer's tasks waited for the hub's lists.
         if message["t"] == "welcome" && self.local_move {

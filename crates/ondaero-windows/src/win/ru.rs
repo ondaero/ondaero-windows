@@ -1033,6 +1033,8 @@ const LINES: &[(&str, &str)] = &[
         "There is no text on the clipboard. Copy some first.",
         "В буфере обмена нет текста. Сначала скопируйте его.",
     ),
+    ("{name} is on it", "В работе у {name}"),
+    ("Assigned: {name}", "Поручено: {name}"),
     (
         "{name} wants to send you text",
         "{name} хочет передать вам текст",

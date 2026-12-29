@@ -2904,7 +2904,10 @@ impl App {
                 board.prefs = tasks_prefs(&self.settings);
                 let spare = board.clone();
                 match TasksWindow::new(hwnd, &self.graphics, board, &root) {
-                    Ok(window) => self.tasks_window = Some(window),
+                    Ok(window) => {
+                        window.arm_holder_timer();
+                        self.tasks_window = Some(window);
+                    }
                     Err(_) => {
                         self.planner = Some(spare);
                         return false;
@@ -3079,6 +3082,13 @@ impl App {
                     self.tasks_tell();
                     self.draw_tasks();
                 }
+                return (done, None);
+            }
+            WM_TIMER if wparam.0 == tasks_window::HOLDER_TIMER => {
+                if let Some(window) = &self.tasks_window {
+                    window.arm_holder_timer();
+                }
+                self.draw_tasks();
                 return (done, None);
             }
             WM_TIMER if wparam.0 == tasks_window::TEAM_TIMER => {
