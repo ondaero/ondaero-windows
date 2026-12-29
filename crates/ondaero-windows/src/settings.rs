@@ -499,6 +499,18 @@ impl Default for Settings {
     }
 }
 
+/// What marks a file of settings made to be carried, and its version.
+const CARRIED: &str = "ondaero_settings";
+
+/// What is of this computer, or was done on it, and goes to no other.
+const HERE: [&str; 5] = [
+    "island_monitor",
+    "agents_announced",
+    "onboarding_done",
+    "hub_skipped",
+    "focus_dnd_hinted",
+];
+
 impl Settings {
     /// The model picked for `provider` ("claude"…), "" for its own default.
     pub fn model_for(&self, provider: &str) -> &str {
@@ -634,6 +646,44 @@ impl Settings {
         (Self::parse(&text), may_save)
     }
 
+    /// The settings as a file to take to another computer: all but what is this computer's own (`HERE`).
+    pub fn to_carry(&self) -> String {
+        let mut file = serde_json::Map::from_iter([(CARRIED.to_owned(), 1.into())]);
+        let known = Self {
+            newer: serde_json::Map::new(),
+            ..self.clone()
+        };
+        if let Ok(serde_json::Value::Object(values)) = serde_json::to_value(known) {
+            file.extend(
+                values
+                    .into_iter()
+                    .filter(|(key, _)| !HERE.contains(&key.as_str())),
+            );
+        }
+        serde_json::to_string_pretty(&file).unwrap_or_default()
+    }
+
+    /// These settings with those of a carried file in their place, this computer's own kept; none if `text` is not
+    /// such a file. What the file doesn't have, or this Ondaero can't read, is as Ondaero came.
+    pub fn carried(&self, text: &str) -> Option<Self> {
+        use serde_json::Value;
+        let Ok(Value::Object(mut file)) = serde_json::from_str::<Value>(without_bom(text)) else {
+            return None;
+        };
+        file.remove(CARRIED)?;
+        file.retain(|key, _| !HERE.contains(&key.as_str()));
+        let read = Self::parse(&Value::Object(file).to_string());
+        Some(Self {
+            island_monitor: self.island_monitor,
+            agents_announced: self.agents_announced.clone(),
+            onboarding_done: self.onboarding_done,
+            hub_skipped: self.hub_skipped,
+            focus_dnd_hinted: self.focus_dnd_hinted,
+            newer: self.newer.clone(),
+            ..read
+        })
+    }
+
     /// To `path`, whole or not at all: written beside it and onto the disk, then moved over it (a crash or a power
     /// cut leaves the old file or the new, never half of one).
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -743,6 +793,49 @@ mod tests {
 
     fn names(order: &[&str]) -> Vec<String> {
         order.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn settings_go_to_another_computer_without_what_is_of_this_one() {
+        let mut old = Settings {
+            shape: Shape::Pill,
+            clipboard_ignored_apps: names(&["Notes.exe"]),
+            agents_announced: names(&["claude"]),
+            onboarding_done: true,
+            ..Settings::default()
+        };
+        old.newer.insert("token".into(), "secret".into());
+        let file = old.to_carry();
+        assert!(!file.contains("secret") && !file.contains("agents_announced"));
+
+        let new = Settings {
+            reserve_top: !Settings::default().reserve_top,
+            agents_announced: names(&["codex"]),
+            ..Settings::default()
+        };
+        let got = new.carried(&format!("\u{feff}{file}")).unwrap();
+        assert_eq!(got.shape, Shape::Pill);
+        assert_eq!(got.clipboard_ignored_apps, names(&["Notes.exe"]));
+        assert_eq!(got.reserve_top, old.reserve_top);
+        // Its own stays, and nothing of the file's mark is written on.
+        assert_eq!(got.agents_announced, names(&["codex"]));
+        assert_eq!(got.onboarding_done, new.onboarding_done);
+        assert!(got.newer.is_empty());
+        // The same file again changes nothing.
+        assert_eq!(got.carried(&file), Some(got));
+
+        // A value of a newer Ondaero costs only itself; what is not such a file is refused.
+        let newer = r#"{"ondaero_settings": 1, "shape": "cloud", "reserve_top": true}"#;
+        assert!(new.carried(newer).is_some_and(|s| s.reserve_top));
+        for other in [
+            "",
+            "{",
+            "[]",
+            "{\"shape\": \"pill\"}",
+            &file[..file.len() / 2],
+        ] {
+            assert_eq!(new.carried(other), None);
+        }
     }
 
     #[test]

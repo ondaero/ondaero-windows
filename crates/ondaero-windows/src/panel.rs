@@ -172,6 +172,9 @@ pub enum Key {
     /// The tabs back in Isle's own order, and every setting back to how Isle came.
     ResetPageOrder,
     ResetSettings,
+    /// Buttons: the settings to a file, and from one, to take them to another computer.
+    SaveSettings,
+    LoadSettings,
     AlertPower,
     AlertBluetooth,
     AlertBluetoothBattery,
@@ -277,6 +280,9 @@ pub struct Notes {
     pub now: u64,
     pub offset: i64,
     pub report_copied: bool,
+    /// What came of saving the settings to a file, and of loading them, last.
+    pub settings_saved: Option<bool>,
+    pub settings_loaded: Option<bool>,
     pub chat: bool,
     /// The clipboard's history still holds copies from programs left out since.
     pub left_out_kept: bool,
@@ -974,12 +980,36 @@ fn about(settings: &Settings) -> Vec<Group> {
         },
         Group {
             title: "Settings",
-            rows: vec![Row {
-                key: Key::ResetSettings,
-                title: "Reset all settings",
-                subtitle: "Back to how Ondaero came; your data stays",
-                control: Control::Button("Reset"),
-            }],
+            rows: vec![
+                Row {
+                    key: Key::SaveSettings,
+                    title: "Save settings to a file",
+                    subtitle: match notes.settings_saved {
+                        None => "To take to another computer; no passwords, tasks or clipboard",
+                        Some(true) => "Saved. On the other computer, load it here, in About",
+                        Some(false) => "The file couldn\u{2019}t be written. Choose another folder",
+                    },
+                    control: Control::Button("Save\u{2026}"),
+                },
+                Row {
+                    key: Key::LoadSettings,
+                    title: "Load settings from a file",
+                    subtitle: match notes.settings_loaded {
+                        None => "The ones here are replaced; your data stays",
+                        Some(true) => "Loaded: Ondaero is set as in the file",
+                        Some(false) => {
+                            "Not a file of Ondaero\u{2019}s settings. Nothing was changed"
+                        }
+                    },
+                    control: Control::Button("Load\u{2026}"),
+                },
+                Row {
+                    key: Key::ResetSettings,
+                    title: "Reset all settings",
+                    subtitle: "Back to how Ondaero came; your data stays",
+                    control: Control::Button("Reset"),
+                },
+            ],
         },
     ]
 }
@@ -3286,6 +3316,8 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         Key::ClearAppUsage
         | Key::ResetPageOrder
         | Key::ResetSettings
+        | Key::SaveSettings
+        | Key::LoadSettings
         | Key::ClearClipboard
         | Key::ClearLeftOut
         | Key::IgnoredApp(_)

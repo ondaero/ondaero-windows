@@ -573,6 +573,44 @@ pub(super) fn pick_kind_of_file(
     }
 }
 
+/// Where to save a file, in Windows' own Save dialog, which asks before it replaces one; `name` is offered.
+pub(super) fn name_a_file(
+    owner: HWND,
+    (kind, pattern): (&str, &str),
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog,
+        SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        let extension = HSTRING::from(pattern.trim_start_matches("*."));
+        let (kind, pattern) = (HSTRING::from(kind), HSTRING::from(pattern));
+        let spec = COMDLG_FILTERSPEC {
+            pszName: PCWSTR(kind.as_ptr()),
+            pszSpec: PCWSTR(pattern.as_ptr()),
+        };
+        dialog.SetFileTypes(&[spec]).ok()?;
+        dialog.SetDefaultExtension(&extension).ok()?;
+        dialog.SetFileName(&HSTRING::from(name)).ok()?;
+        dialog.Show(Some(owner)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(std::path::PathBuf::from)
+    }
+}
+
 fn lang() -> Lang {
     if super::ru::on() { Lang::Ru } else { Lang::En }
 }

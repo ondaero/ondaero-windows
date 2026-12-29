@@ -384,6 +384,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::AboutAi(_) => symbolic("isle-info-symbolic"),
         Key::Update => symbolic("isle-update-symbolic"),
         Key::BugReport => symbolic("isle-text"),
+        Key::SaveSettings | Key::LoadSettings => symbolic("isle-text"),
         Key::InviteCode => symbolic("isle-link"),
         Key::HubState => symbolic("isle-wifi-symbolic"),
         Key::ConnectHub => symbolic("isle-wifi-symbolic"),

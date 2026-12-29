@@ -1292,6 +1292,44 @@ const LINES: &[(&str, &str)] = &[
     ("Reset", "Сбросить"),
     ("Reset order", "Сбросить порядок"),
     ("Reset all settings", "Сбросить все настройки"),
+    ("Save settings to a file", "Сохранить настройки в файл"),
+    (
+        "To take to another computer; no passwords, tasks or clipboard",
+        "Чтобы перенести на другой компьютер. Без паролей и задач",
+    ),
+    (
+        "Saved. On the other computer, load it here, in About",
+        "Сохранено. На другом компьютере загрузите его здесь же",
+    ),
+    (
+        "The file couldn\u{2019}t be written. Choose another folder",
+        "Файл не записался. Выберите другую папку",
+    ),
+    ("Load settings from a file", "Загрузить настройки из файла"),
+    (
+        "The ones here are replaced; your data stays",
+        "Заменят настройки на этом компьютере; данные останутся",
+    ),
+    (
+        "Loaded: Ondaero is set as in the file",
+        "Загружено: всё настроено, как в файле",
+    ),
+    (
+        "Not a file of Ondaero\u{2019}s settings. Nothing was changed",
+        "Это не файл настроек Ondaero. Ничего не изменилось",
+    ),
+    (
+        "Load settings from a file?",
+        "Загрузить настройки из файла?",
+    ),
+    (
+        "The ones here are replaced. To be able to go back, save them to a file first",
+        "Настройки здесь заменятся. Чтобы можно было вернуться, сначала сохраните их в файл",
+    ),
+    ("Choose file\u{2026}", "Выбрать файл\u{2026}"),
+    ("Ondaero settings", "Настройки Ondaero"),
+    ("Save\u{2026}", "Сохранить\u{2026}"),
+    ("Load\u{2026}", "Загрузить\u{2026}"),
     ("Reset every setting?", "Сбросить все настройки?"),
     ("Resume", "Продолжить"),
     ("Pause", "Пауза"),
