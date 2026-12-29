@@ -370,6 +370,8 @@ impl App {
         // On disk before it goes, and before tasks moved to the hub leave this computer's own file.
         self.unsent_save(&clock);
         for message in &messages {
+            #[cfg(test)]
+            super::assistant::asks::sent(message);
             send(message);
         }
         for ask in asks {

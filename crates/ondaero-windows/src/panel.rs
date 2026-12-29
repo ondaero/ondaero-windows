@@ -290,28 +290,41 @@ pub struct Notes {
     pub agents_refused: [Option<String>; 2],
 }
 
-static NOTES: std::sync::Mutex<Option<Notes>> = std::sync::Mutex::new(None);
+/// Isle's one set of notes, for all its threads.
+#[cfg(not(test))]
+fn with_notes<T>(then: impl FnOnce(&mut Option<Notes>) -> T) -> T {
+    static NOTES: std::sync::Mutex<Option<Notes>> = std::sync::Mutex::new(None);
+    then(
+        &mut NOTES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Each test's own: tests run side by side in one process, and rows come and go with what is noted.
+#[cfg(test)]
+fn with_notes<T>(then: impl FnOnce(&mut Option<Notes>) -> T) -> T {
+    thread_local! {
+        static NOTES: std::cell::RefCell<Option<Notes>> = const { std::cell::RefCell::new(None) };
+    }
+    NOTES.with_borrow_mut(then)
+}
 
 /// Notes what Settings says besides the settings; whether anything changed.
 pub fn note(change: impl FnOnce(&mut Notes)) -> bool {
-    let mut notes = NOTES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let before = notes.clone().unwrap_or_default();
-    let mut next = before.clone();
-    change(&mut next);
-    let changed = next != before;
-    *notes = Some(next);
-    changed
+    with_notes(|notes| {
+        let before = notes.clone().unwrap_or_default();
+        let mut next = before.clone();
+        change(&mut next);
+        let changed = next != before;
+        *notes = Some(next);
+        changed
+    })
 }
 
 /// What was last noted.
 pub fn notes() -> Notes {
-    NOTES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .unwrap_or_default()
+    with_notes(|notes| notes.clone()).unwrap_or_default()
 }
 
 /// Words made as Isle runs (a program's name, a version found) for a row, which holds its words for good: each
@@ -4085,7 +4098,6 @@ mod tests {
 
     #[test]
     fn about_and_the_assistant_say_what_isle_noted() {
-        // The only test that notes anything: the others read whatever is noted.
         note(|notes| {
             notes.update.updating = crate::updating::Updating::Out("9.9.9".into());
             notes.chat = true;

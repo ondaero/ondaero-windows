@@ -146,6 +146,30 @@ pub struct Space {
     pub id: String,
     pub name: String,
     pub role: String,
+    /// What AI may do here: its owners' word and this person's own, whichever is stricter.
+    pub ai: AiAccess,
+}
+
+/// What a space lets AI do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum AiAccess {
+    Off,
+    Read,
+    /// Also where a hub says nothing of it (one before `ai` in `spaces`).
+    #[default]
+    Write,
+}
+
+impl AiAccess {
+    fn of(space: &Value) -> Self {
+        match &space["ai"] {
+            Value::Null => Self::Write,
+            word if word == "write" => Self::Write,
+            word if word == "read" => Self::Read,
+            // `off`, or a word this version does not know.
+            _ => Self::Off,
+        }
+    }
 }
 
 /// Someone in a space.
@@ -689,11 +713,13 @@ impl Board {
                 id: "mine".to_owned(),
                 name: "Personal".to_owned(),
                 role: "owner".to_owned(),
+                ai: AiAccess::Write,
             },
             Space {
                 id: "team".to_owned(),
                 name: SPACE.to_owned(),
                 role: "owner".to_owned(),
+                ai: AiAccess::Write,
             },
         ];
         let d = |n: i64| today.add(n);
@@ -1592,6 +1618,14 @@ impl Board {
             .map_or("", |s| s.role.as_str())
     }
 
+    /// What AI may do in `space`.
+    pub fn ai_in(&self, space: &str) -> AiAccess {
+        self.spaces
+            .iter()
+            .find(|s| s.id == space)
+            .map_or(AiAccess::Write, |s| s.ai)
+    }
+
     /// Whether this person may put tasks in `list` and change them.
     pub fn writable(&self, list: u32) -> bool {
         self.list(list)
@@ -1872,6 +1906,7 @@ impl Board {
                 id: text(s, "id"),
                 name: text(s, "name"),
                 role: text(s, "role"),
+                ai: AiAccess::of(s),
             })
             .collect();
         if self.lists.iter().any(|l| l.space == LOCAL_SPACE) {
@@ -2548,6 +2583,7 @@ impl Board {
             id: text(value, "id"),
             name: text(value, "name"),
             role: text(value, "role"),
+            ai: AiAccess::of(value),
         };
         match self.spaces.iter_mut().find(|s| s.id == space.id) {
             Some(known) => *known = space,
@@ -3171,6 +3207,7 @@ fn local_space() -> Space {
         id: LOCAL_SPACE.into(),
         name: "This computer".into(),
         role: "owner".into(),
+        ai: AiAccess::Write,
     }
 }
 

@@ -1169,7 +1169,7 @@ pub(super) mod tests {
     }
 
     /// Where on the screen the open island asks for what `wanted` picks.
-    fn find(wanted: impl Fn(&Action) -> bool) -> Option<POINTL> {
+    pub(in crate::win) fn find(wanted: impl Fn(&Action) -> bool) -> Option<POINTL> {
         with_app(|app| {
             let shape = app.island.shape_box()?;
             for y in (shape.top..shape.bottom).step_by(4) {

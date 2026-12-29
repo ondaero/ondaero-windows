@@ -13,11 +13,11 @@ use super::events::{Events, Hears};
 /// Blank space an answer ends in once its model is stuck (see `stuck`): far more than JSON ever needs.
 const STUCK_BLANKS: usize = 200;
 
-/// Isle's Codex only answers, with web search: no shell, no files, no browser or desktop control, no plugins or apps.
+/// Isle's Codex only answers, with web search (from its index: no page is fetched, see `super::guard`): no shell, no files, no browser or desktop control, no plugins or apps.
 /// Unknown keys are ignored, so names a Codex version lacks do no harm.
 pub const CONFIG: &str =
     "# Written by Isle on every start: Codex here only answers; Isle runs the actions.
-web_search = \"live\"
+web_search = \"cached\"
 cli_auth_credentials_store = \"file\"
 # Isle's own job and context say all: none of Codex's coding-agent notes about its sandbox (which would
 # make it think it cannot act; Isle acts for it), its environment, apps or collaboration modes.
@@ -928,9 +928,9 @@ mod tests {
         let mut written = Vec::new();
         let mut codex = server(&lines, &mut written, None);
         let heard = Last::default();
-        let started = std::time::Instant::now();
+        let started = crate::testing::worked();
         let answer = codex.turn("hai", &heard).unwrap();
-        let took = started.elapsed();
+        let took = crate::testing::worked() - started;
         assert_eq!(answer.say.len(), letters);
         // The island shows a draft cut to MAX_REPLY: what it shows of the last one is what it shows of the answer.
         assert!(crate::voice::clip(&heard.0.borrow()) == crate::voice::clip(&answer.say));

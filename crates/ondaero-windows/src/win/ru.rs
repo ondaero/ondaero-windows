@@ -191,6 +191,13 @@ const PATTERNS: &[(&str, &str)] = &[
     ),
     ("{} h ahead of here", "На {} ч больше, чем здесь"),
     ("{} h behind here", "На {} ч меньше, чем здесь"),
+    ("Delete tasks: {}?", "Удалить задачи: {}?"),
+    ("Delete done tasks: {}?", "Удалить выполненные задачи: {}?"),
+    (
+        "Delete the list and its tasks: {}?",
+        "Удалить список и задачи в нём: {}?",
+    ),
+    ("Open {}?", "Открыть {}?"),
     ("Only {} more fit", "Поместится ещё только {}"),
     ("Certificate {}", "Сертификат {}"),
     ("{} \u{2022} Certificate {}", "{} \u{2022} Сертификат {}"),
@@ -298,6 +305,8 @@ const STARTS: &[(&str, &str)] = &[
     ("Version ", "Версия "),
     ("Update to Ondaero ", "Обновить Ondaero до "),
     ("Install ", "Установить "),
+    ("Uninstall ", "Удалить "),
+    ("Update ", "Обновить "),
     ("Find ", "Найти "),
     ("Searching the web for ", "Ищу в интернете: "),
 ];
@@ -2200,6 +2209,17 @@ const LINES: &[(&str, &str)] = &[
     ("Asked to run it", "Просит выполнить"),
     ("Ondaero wants to run this", "Ondaero хочет выполнить это"),
     (
+        "Ondaero asks you first",
+        "Ondaero спрашивает, прежде чем сделать",
+    ),
+    ("Delete a subtask?", "Удалить подзадачу?"),
+    ("Delete an event?", "Удалить событие?"),
+    ("Delete a reminder?", "Удалить напоминание?"),
+    ("Invite as an editor?", "Пригласить с правом изменять?"),
+    ("Invite as a viewer?", "Пригласить только для просмотра?"),
+    ("Start this e-mail?", "Начать это письмо?"),
+    ("Contact this address?", "Обратиться к этому адресу?"),
+    (
         "Answer it from here when it asks",
         "Отвечайте отсюда, когда он спрашивает",
     ),
@@ -3076,6 +3096,21 @@ const LINES: &[(&str, &str)] = &[
         "Хаб уже работает дома или на работе.",
     ),
     ("Install a new server", "Установить новый сервер"),
+    ("Restart this PC", "Перезагрузить компьютер"),
+    (
+        "Update Antigravity (agy) to 1.1.11 or newer",
+        "Обновите Antigravity (agy) до 1.1.11 или новее",
+    ),
+    (
+        "Update from Isle's icon in the notification area, or in Settings.",
+        "Обновите через значок Ondaero в области уведомлений или в настройках.",
+    ),
+    ("Shut down this PC", "Выключить компьютер"),
+    ("Put this PC to sleep", "Перевести компьютер в сон"),
+    (
+        "Update every app that has an update",
+        "Обновить все приложения, у которых есть обновление",
+    ),
     (
         "Step-by-step guide: Docker, Raspberry Pi or NAS.",
         "Пошаговая инструкция: Docker, Raspberry Pi или NAS.",
