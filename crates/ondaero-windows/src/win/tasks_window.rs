@@ -1540,7 +1540,7 @@ impl TasksWindow {
     /// What an icon with no words by it is, for the pointer over it.
     fn tip(&self, hit: Hit) -> Option<String> {
         let words = match hit {
-            Hit::Gear => "Page settings",
+            Hit::Gear if self.narrow() => "Page settings",
             Hit::Bell => "Notifications",
             Hit::Search if self.mini() => "Search",
             Hit::CalStep(false) => "Earlier",
@@ -2341,15 +2341,31 @@ impl TasksWindow {
             .set((column.y + self.menu_scroll - body[1] - body[3] + 20.0 * s).max(0.0));
     }
 
+    /// How wide the page's own settings' button is: named, but where there is no room its icon alone.
+    fn view_button(&self, p: &Painter) -> f64 {
+        if self.narrow() {
+            36.0 * p.s
+        } else {
+            p.measure(&tr("View"), &p.f.body) + 48.0 * p.s
+        }
+    }
+
     fn draw_top_icons(&self, p: &Painter) {
         let s = p.s;
         let w = f64::from(self.size.0);
-        let mut x = w - 12.0 * s - 36.0 * s;
-        for (icon, hit) in [
-            ("isle-view", Hit::Gear),
-            ("isle-bell", Hit::Bell),
-            ("isle-search", Hit::Search),
-        ] {
+        let view = [
+            w - 12.0 * s - self.view_button(p),
+            12.0 * s,
+            self.view_button(p),
+            32.0 * s,
+        ];
+        if self.narrow() {
+            p.button_icon(view, "isle-view", Hit::Gear);
+        } else {
+            p.pill_button(view, "isle-view", "View", Hit::Gear, false);
+        }
+        let mut x = view[0] - 40.0 * s;
+        for (icon, hit) in [("isle-bell", Hit::Bell), ("isle-search", Hit::Search)] {
             if hit == Hit::Search && !self.collapsed && !self.narrow() {
                 continue;
             }
@@ -2933,7 +2949,7 @@ impl TasksWindow {
         let x = left + (right - left - width) * 0.5;
         // The title (and the date in My day), then the view's tools.
         let title = self.view_name();
-        let top_room = 3.0 * 40.0 * s + 12.0 * s;
+        let top_room = 2.0 * 40.0 * s + self.view_button(p) + 16.0 * s;
         let title_width = (right - x - top_room).max(60.0 * s);
         let sub = match self.view {
             View::MyDay => planner::long_date(p.now.day, p.lang),
@@ -3012,8 +3028,8 @@ impl TasksWindow {
             _ => {
                 if self.view == View::All {
                     for (pc, label, tag) in [
-                        (true, "PC", "ondaero-pc"),
-                        (false, "Phone", "ondaero-phone"),
+                        (true, "PC only", "ondaero-pc"),
+                        (false, "Phone only", "ondaero-phone"),
                     ] {
                         tool(
                             label,
@@ -3164,7 +3180,9 @@ impl TasksWindow {
         let mut tasks = self.board.tasks_for_filter(self.view, today, &self.filter);
         tasks.retain(|t| self.matches_scope(t));
         let mut y = top;
-        if self.view == View::MyDay {
+        // With nothing in the day and nothing due, the empty page says it once.
+        let clear = tasks.is_empty() && self.board.due_unpicked(today) == (0, 0);
+        if self.view == View::MyDay && !clear {
             // Today's card: the date big, how many are left.
             let r = [x, y, width, 78.0 * s];
             p.fill(r, RADIUS * s, ui.card);
