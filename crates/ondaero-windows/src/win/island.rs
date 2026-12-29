@@ -1298,7 +1298,7 @@ impl Island {
                 || self.until.is_some_and(|until| Instant::now() < until)
                 || (self.shows(Kind::Music) && self.music.waving())
                 || self.alert_moving()
-                || self.state == State::Voice
+                || (self.state == State::Voice && !(self.voice.rests() && self.pointer.is_none()))
                 || ![
                     &self.width,
                     &self.height,

@@ -1765,6 +1765,7 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.island.hwnd), LEAVE_TIMER);
                 }
+                self.assistant_yields();
                 // Only the open island closes as the pointer leaves (an alert keeps its own time); not while a field
                 // has the keyboard (typing goes on with the pointer away), nor while the lyrics are pinned.
                 if !self.pointer_on_island()
@@ -2004,6 +2005,7 @@ impl App {
     /// Opens the island on the page it has, its times kept moving while they show.
     fn open_here(&mut self) {
         island::frames::event("opens");
+        self.assistant_covered();
         self.island.alerts.clear();
         unsafe {
             let _ = KillTimer(Some(self.island.hwnd), ALERT_TIMER);
@@ -2033,6 +2035,7 @@ impl App {
         self.follow_system();
         self.follow_wave();
         self.shelf_follow();
+        self.assistant_return();
         unsafe {
             match self.island.ticking() {
                 Some(next) => {
@@ -2187,6 +2190,7 @@ impl App {
             // Done: back into hiding behind a full-screen app, and tucked away after a while off it.
             self.resurface();
             self.pointer_gone();
+            self.assistant_return();
         }
     }
 
@@ -2419,6 +2423,10 @@ impl App {
             self.island
                 .go(&self.graphics, State::Closed, &self.settings);
         }
+        // Nor behind the pinned assistant left open while another window is used: it steps aside, and comes back.
+        if self.assistant_left() && !alert.passing() {
+            self.assistant_aside();
+        }
         if self.island.alert(&self.graphics, alert, &self.settings) {
             unsafe {
                 SetTimer(Some(self.island.hwnd), ALERT_TIMER, millis, None);
@@ -2474,6 +2482,9 @@ impl App {
                 "full screen: hidden {hide}, waiting at the edge {lurk}"
             ));
             let lurked = self.lurking;
+            if hide {
+                self.assistant_covered();
+            }
             self.island.hidden = hide;
             self.lurking = lurk;
             self.island.edge = lurk;
@@ -2514,6 +2525,9 @@ impl App {
             }
             if lurked && !hide {
                 self.sync_tuck();
+            }
+            if !hide {
+                self.assistant_return();
             }
         }
         // An agent's ask goes back to its terminal: the island hid, or the agent's own window came to the front.

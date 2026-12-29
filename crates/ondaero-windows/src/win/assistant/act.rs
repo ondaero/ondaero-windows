@@ -154,7 +154,7 @@ impl App {
         };
         // The assistant gives way to its question, which needs no keys.
         if self.island.state == State::Voice {
-            self.assistant_close();
+            self.assistant_aside();
         }
         let glow = self.island.voice.glow();
         self.post(super::super::agents::task_asks(
@@ -272,7 +272,11 @@ impl App {
         for action in actions {
             let kind = action["type"].as_str().unwrap_or_default();
             // The Notifications page would take the answer's place: it opens once the answer was read.
-            if kind == "notifications" && self.island.state == State::Voice {
+            // Pinned, it does not close: the page opens over it, and it comes back after.
+            if kind == "notifications"
+                && self.island.state == State::Voice
+                && !self.island.voice.pinned
+            {
                 self.assistant.later.push(action);
             } else if ai::island_runs(&action) {
                 let _ = self.act_now(&action, &places);
@@ -364,7 +368,7 @@ impl App {
                 }
             }
             "lock" => {
-                if self.island.state == State::Voice {
+                if self.island.state == State::Voice && !self.island.voice.pinned {
                     self.assistant_close();
                 }
                 match unsafe { windows::Win32::System::Shutdown::LockWorkStation() } {

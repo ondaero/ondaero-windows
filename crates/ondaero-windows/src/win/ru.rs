@@ -146,6 +146,24 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
+    // What the assistant is doing.
+    ("Searching the web for “{}”…", "Ищу в интернете: “{}”…"),
+    (
+        "Searching your files for “{}”…",
+        "Ищу в ваших файлах: “{}”…",
+    ),
+    ("Searching {} for “{}”…", "Ищу в папке {}: “{}”…"),
+    ("Looking for an app for “{}”…", "Ищу приложение: “{}”…"),
+    ("Looking in {}…", "Смотрю папку {}…"),
+    ("Reading {}…", "Читаю {}…"),
+    ("Waiting for you: {}…", "Жду вас: {}…"),
+    ("Running: {}…", "Выполняю: {}…"),
+    ("{} took too long", "{}: слишком долго нет ответа"),
+    ("{} isn’t installed", "{} не установлен"),
+    (
+        "Open a terminal, type “{}” to sign in, then ask again.",
+        "Откройте терминал, введите “{}”, чтобы войти, и спросите снова.",
+    ),
     // A device's battery.
     ("Charge as of {} min ago", "Заряд {} мин назад"),
     ("Charge as of {} h ago", "Заряд {} ч назад"),
@@ -713,6 +731,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("People:", "Участников:"),
     ("Pin", "Закрепить"),
+    ("Unpin", "Открепить"),
     ("Nobody", "Никому"),
     ("Assigned to", "Исполнители"),
     (
@@ -1918,6 +1937,47 @@ const LINES: &[(&str, &str)] = &[
     ("Your AI", "Ваш ИИ"),
     ("No AI is set up", "ИИ не настроен"),
     ("Ask anything…", "Спросите что угодно…"),
+    ("Thinking…", "Думаю…"),
+    ("Working…", "Работаю…"),
+    ("Today’s plan", "План на сегодня"),
+    (
+        "What’s on my calendar today?",
+        "Что у меня сегодня в календаре?",
+    ),
+    ("Install an app…", "Установить приложение…"),
+    ("Install ", "Установи "),
+    ("Find a file…", "Найти файл…"),
+    ("Find ", "Найди "),
+    ("Searching the web…", "Ищу в интернете…"),
+    ("Searching your files…", "Ищу в ваших файлах…"),
+    ("Reading the file…", "Читаю файл…"),
+    ("Reading a page…", "Читаю страницу…"),
+    ("Reading the system log…", "Читаю системный журнал…"),
+    ("Looking in your folder…", "Смотрю вашу папку…"),
+    ("Looking at your recent files…", "Смотрю недавние файлы…"),
+    (
+        "Looking at your browser’s profiles…",
+        "Смотрю профили браузера…",
+    ),
+    (
+        "Checking what’s using the computer…",
+        "Смотрю, чем занят компьютер…",
+    ),
+    ("Checking what’s installed…", "Проверяю, что установлено…"),
+    ("Checking the network…", "Проверяю сеть…"),
+    ("Checking this computer…", "Проверяю компьютер…"),
+    (
+        "Try again, or ask for less at once.",
+        "Попробуйте снова или спросите покороче.",
+    ),
+    (
+        "Install it, or pick another in Settings.",
+        "Установите его или выберите другой в настройках.",
+    ),
+    (
+        "Install Claude Code, Codex or Antigravity (agy) and sign in, then pick it in Settings.",
+        "Установите Claude Code, Codex или Antigravity (agy), войдите и выберите его в настройках.",
+    ),
     ("Ask again.", "Спросите снова."),
     ("Asked to run it", "Просит выполнить"),
     ("Ondaero wants to run this", "Ondaero хочет выполнить это"),
