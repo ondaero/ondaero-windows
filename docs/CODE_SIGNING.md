@@ -1,6 +1,6 @@
 # Code signing policy
 
-**Current status.** Ondaero for Windows v0.8.0 is unsigned. The project has no approved SignPath Foundation signing service at this stage. A checksum can detect corruption but cannot authenticate a publisher.
+**Current status.** Ondaero for Windows v0.8.1 is unsigned. The project has no approved SignPath Foundation signing service at this stage. A checksum can detect corruption but cannot authenticate a publisher.
 
 ## Scope and roles
 
