@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "ondaero-windows"
-version = "0.7.12"
+version = "0.7.18"
 dependencies = [
  "hidapi",
  "httparse",
