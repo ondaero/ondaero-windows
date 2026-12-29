@@ -83,6 +83,12 @@ pub fn tr(text: &str) -> Cow<'_, str> {
             return Cow::Owned(format!("{russian}{rest}"));
         }
     }
+    if let Some(time) = text.strip_prefix("resets in ").and_then(span) {
+        return Cow::Owned(format!("сброс через {time}"));
+    }
+    if let Some(time) = span(text) {
+        return Cow::Owned(time);
+    }
     // A date or a time: every word a day's or month's name, or digits and marks.
     let parts: Vec<&str> = text.split(' ').collect();
     let mut any = false;
@@ -92,7 +98,14 @@ pub fn tr(text: &str) -> Cow<'_, str> {
             Some(at) if at > 0 => part.split_at(at),
             _ => (*part, ""),
         };
-        if let Some(russian) = words().get(word) {
+        // "29 December" is a day of it: "29 декабря".
+        let of_day = out
+            .last()
+            .is_some_and(|before: &String| before.len() <= 2 && before.parse::<u8>().is_ok());
+        if let Some(russian) = of_day.then(|| of_month(word)).flatten() {
+            any = true;
+            out.push(format!("{russian}{tail}"));
+        } else if let Some(russian) = words().get(word) {
             any = true;
             out.push(format!("{russian}{tail}"));
         } else if part
@@ -109,6 +122,44 @@ pub fn tr(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(text)
     }
+}
+
+/// A length of time ("6d 3h", "20m") in Russian; none if `text` isn't one.
+fn span(text: &str) -> Option<String> {
+    let parts: Option<Vec<String>> = text
+        .split(' ')
+        .map(|part| {
+            let (number, unit) = part.split_at_checked(part.len().checked_sub(1)?)?;
+            number.parse::<u32>().ok()?;
+            let unit = match unit {
+                "d" => "д",
+                "h" => "ч",
+                "m" => "мин",
+                _ => return None,
+            };
+            Some(format!("{number} {unit}"))
+        })
+        .collect();
+    parts.map(|parts| parts.join(" "))
+}
+
+/// A month's full name as it follows its day's number.
+fn of_month(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "January" => "января",
+        "February" => "февраля",
+        "March" => "марта",
+        "April" => "апреля",
+        "May" => "мая",
+        "June" => "июня",
+        "July" => "июля",
+        "August" => "августа",
+        "September" => "сентября",
+        "October" => "октября",
+        "November" => "ноября",
+        "December" => "декабря",
+        _ => return None,
+    })
 }
 
 /// `text` as `english` with its `{}` filled in, given as `russian` with the same filled in the same order (a name, a
@@ -146,6 +197,23 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
+    (
+        "Sign in to {} to choose from your plan\u{2019}s models",
+        "Войдите в {}, чтобы выбрать модель из вашего тарифа",
+    ),
+    ("Ondaero {} for Windows", "Ondaero {} для Windows"),
+    (
+        "{} already sends its alerts to another app.",
+        "{} уже отправляет оповещения другому приложению.",
+    ),
+    (
+        "{}\u{2019}s settings file has a mistake. Ondaero connects once it is fixed.",
+        "В файле настроек {} ошибка. Ondaero подключится, когда её исправят.",
+    ),
+    (
+        "Ondaero couldn\u{2019}t change {}\u{2019}s settings. It tries again when they change.",
+        "Не удалось изменить настройки {}. Ondaero попробует снова, когда они изменятся.",
+    ),
     ("Updating to Ondaero {}…", "Обновляю Ondaero до {}…"),
     (
         "Couldn’t update to Ondaero {}",
@@ -367,6 +435,26 @@ const DATE_WORDS: &[(&str, &str)] = &[
 ];
 
 const LINES: &[(&str, &str)] = &[
+    (
+        "Allow or deny, and when it is done \u{b7} in Codex, type /hooks once and allow Ondaero",
+        "Разрешить или запретить, и когда готово \u{b7} один раз введите /hooks в Codex и разрешите Ondaero",
+    ),
+    (
+        "In Codex, type /hooks once and allow Ondaero",
+        "Один раз введите /hooks в Codex и разрешите Ondaero",
+    ),
+    (
+        "Install Node.js, then in a terminal: npm i -g @openai/codex. Then run codex login",
+        "Установите Node.js, затем в терминале: npm i -g @openai/codex. Потом запустите codex login",
+    ),
+    ("resets soon", "скоро сброс"),
+    ("5 hours", "5 часов"),
+    ("Check time", "Проверьте время"),
+    ("Sign in to Ondaero", "Войти в Ondaero"),
+    (
+        "Sign in to create shared spaces and invite people.",
+        "Войдите, чтобы создавать общие пространства и приглашать людей.",
+    ),
     ("Your day is clear", "На сегодня дел нет"),
     (
         "Only this board. The person must already have an account on this hub.",
@@ -508,7 +596,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "No reminders · add one with +",
-        "Напоминаний нет · добавьте кнопкой +",
+        "Задач нет · добавьте кнопкой +",
     ),
     (
         "Turn it on in Settings → Pages → Clipboard",
@@ -1017,7 +1105,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "It may change files in this folder. Its window opens, and it asks you there and on the island",
-        "Он сможет менять файлы в этой папке. Откроется его окно; вопросы придут туда и на островок",
+        "Он сможет менять файлы в этой папке. Откроется его окно; вопросы придут туда и на остров",
     ),
     (
         "It may change files in this folder. Turn on its alerts in Settings, or Ondaero will not hear when it is done",
@@ -1102,8 +1190,8 @@ const LINES: &[(&str, &str)] = &[
     ("Every year", "Каждый год"),
     ("Due today", "Срок — сегодня"),
     ("Due tomorrow", "Срок — завтра"),
-    ("On PC unlock", "При входе на ПК"),
-    ("On phone unlock", "При разблокировке телефона"),
+    ("On PC unlock", "Показать при входе на ПК"),
+    ("On phone unlock", "Показать при разблокировке телефона"),
     ("Remove a tag first", "Сначала удалите один тег"),
     ("Remind me this evening", "Напомнить сегодня вечером"),
     ("Move to the next column", "В следующую колонку"),
@@ -1164,14 +1252,14 @@ const LINES: &[(&str, &str)] = &[
     ("Completed", "Выполнено"),
     (
         "What happened in this window. A preview: nothing here reaches your phone or Windows.",
-        "Что происходило в этом окне. Предпросмотр: отсюда ничего не уходит на телефон или в Windows.",
+        "Что происходило в этом окне. На телефон и в уведомления Windows это не приходит.",
     ),
     ("Nothing new", "Ничего нового"),
     ("Theme", "Тема"),
     ("As Windows", "Как в Windows"),
     (
         "Buttons, marks and tints, in this window and the Dock",
-        "Кнопки, отметки и оттенки в этом окне и в Dock",
+        "Кнопки, отметки и оттенки в этом окне и в острове",
     ),
     ("Blue", "Синий"),
     ("Green", "Зелёный"),
@@ -1331,7 +1419,7 @@ const LINES: &[(&str, &str)] = &[
     ("Usage", "Лимиты"),
     ("Notifications", "Уведомления"),
     ("Focus", "Фокус"),
-    ("Reminders", "Напоминания"),
+    ("Reminders", "Задачи"),
     ("Calendar", "Календарь"),
     ("Clipboard", "Буфер обмена"),
     ("Files", "Файлы"),
@@ -1383,11 +1471,11 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Text from {name}", "Текст. Отправитель: {name}"),
     ("Text sent to {name}", "Текст отправлен: {name}"),
-    ("Dock", "Dock"),
-    ("Show the Dock", "Показывать Dock"),
+    ("Dock", "Остров на экране"),
+    ("Show the Dock", "Показывать остров"),
     (
         "Off: Tasks and the icon by the clock stay; news comes from Windows",
-        "Без него остаются задачник и значок у часов, новости покажет Windows",
+        "Выкл.: останутся «Задачи» и значок у часов, а новости покажет Windows",
     ),
     ("Place", "Место"),
     (
@@ -1974,8 +2062,8 @@ const LINES: &[(&str, &str)] = &[
         "Звук в конце фокуса или перерыва и для напоминаний",
     ),
     // Reminders and calendar.
-    ("No reminders", "Нет напоминаний"),
-    ("New reminder", "Новое напоминание"),
+    ("No reminders", "Нет задач"),
+    ("New reminder", "Новая задача"),
     ("Reminder", "Напоминание"),
     ("Add to Reminders", "Добавить в напоминания"),
     ("Added to Reminders", "Добавлено в напоминания"),
@@ -2588,7 +2676,7 @@ const LINES: &[(&str, &str)] = &[
     // Settings' other lines.
     (
         "Read with agy when the Usage page opens, at most every 30 minutes",
-        "Читается через agy при открытии страницы «Расход», не чаще раза в 30 минут",
+        "Читается через agy при открытии страницы «Лимиты», не чаще раза в 30 минут",
     ),
     ("Automatic (Claude Code)", "Автоматически (Claude Code)"),
     ("Automatic (Codex)", "Автоматически (Codex)"),
@@ -2800,7 +2888,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The Usage page and its warnings",
-        "Страница «Расход» и её предупреждения",
+        "Страница «Лимиты» и её предупреждения",
     ),
     (
         "Not installed now: install Antigravity (agy) and its limits show again",
@@ -2808,13 +2896,13 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "How the Usage page shows more than one plan",
-        "Как страница «Расход» показывает несколько тарифов",
+        "Как страница «Лимиты» показывает несколько тарифов",
     ),
     ("All, in rows", "Все, строками"),
     ("All, side by side", "Все, рядом"),
     (
         "Its place on the Usage page",
-        "Его место на странице «Расход»",
+        "Его место на странице «Лимиты»",
     ),
     (
         "An alert once a plan has used this much of its limit",
@@ -2885,10 +2973,10 @@ const LINES: &[(&str, &str)] = &[
     ("Profile", "Профиль"),
     ("Mine", "Моё"),
     ("Someone new\u{2026}", "Новый человек\u{2026}"),
-    ("Connect to a hub", "Подключиться к хабу"),
+    ("Connect to a hub", "Войти или подключить свой сервер"),
     (
         "Your tasks stay on this computer until you do",
-        "До этого задачи хранятся на этом компьютере",
+        "Пока вы не вошли, задачи хранятся только на этом компьютере",
     ),
     ("Connect\u{2026}", "Подключить\u{2026}"),
     ("Advanced", "Дополнительно"),
@@ -3715,6 +3803,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dates_and_lengths_of_time_read_as_russian() {
+        choose(Language::Russian);
+        for (english, russian) in [
+            ("Today, 29 December", "Сегодня, 29 декабря"),
+            ("DECEMBER", "ДЕКАБРЬ"),
+            ("resets in 6d 3h", "сброс через 6 д 3 ч"),
+            ("20m", "20 мин"),
+            ("Ondaero 0.8.0 for Windows", "Ondaero 0.8.0 для Windows"),
+            (
+                "Sign in to Codex to choose from your plan\u{2019}s models",
+                "Войдите в Codex, чтобы выбрать модель из вашего тарифа",
+            ),
+        ] {
+            assert_eq!(tr(english), russian);
+        }
+        assert_eq!(span("Room"), None);
+        assert_eq!(span(""), None);
+        choose(Language::System);
     }
 
     #[test]

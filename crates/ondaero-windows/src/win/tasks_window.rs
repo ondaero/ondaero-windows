@@ -2050,6 +2050,18 @@ impl TasksWindow {
             p.ring_if(Hit::Search, search, 11. * s);
             column.room(10. * s);
         }
+        // Above the lists: below them it is out of sight once there are a few.
+        if self.cut_off() {
+            note(
+                &mut column,
+                if self.board.lists.is_empty() {
+                    "Not connected to the hub yet. Your tasks show here once this computer reaches it."
+                } else {
+                    "Not connected to the hub. Changes made now are sent once it is back."
+                },
+            );
+            column.room(10. * s);
+        }
         for (view, icon, name) in [
             (View::MyDay, "isle-sun-symbolic", "My day"),
             (View::Next7, "isle-week", "Next 7 days"),
@@ -2167,7 +2179,7 @@ impl TasksWindow {
                 item(
                     &mut column,
                     "isle-devices",
-                    "Connect a hub",
+                    "Sign in to Ondaero",
                     Hit::ConnectHub,
                     false,
                     0,
@@ -2175,7 +2187,7 @@ impl TasksWindow {
                 );
                 note(
                     &mut column,
-                    "Connect a hub to create spaces and invite people.",
+                    "Sign in to create shared spaces and invite people.",
                 );
             } else if self.board.online && !self.board.teams() {
                 note(&mut column, "This hub does not support shared spaces.");
@@ -2297,17 +2309,6 @@ impl TasksWindow {
                 false,
                 0,
                 None,
-            );
-        }
-        if !self.board.online && !self.board.only_local() {
-            column.room(12.0 * s);
-            note(
-                &mut column,
-                if self.board.lists.is_empty() {
-                    "Not connected to the hub yet. Your tasks show here once this computer reaches it."
-                } else {
-                    "Not connected to the hub. Changes made now are sent once it is back."
-                },
             );
         }
         p.unclip();
@@ -4063,13 +4064,13 @@ impl TasksWindow {
         }
         let band_top = top + 50.0 * s;
         let band_h = (band.max(1) as f64) * 26.0 * s + 6.0 * s;
-        p.text(
+        p.wrapped(
             "All day",
             &p.f.tiny,
             x,
-            band_top + 6.0 * s,
-            ui.secondary,
+            band_top + 2.0 * s,
             gutter - 4.0 * s,
+            ui.secondary,
         );
         p.fill(
             [x + gutter, band_top + band_h - s, width - gutter, s],
@@ -4560,7 +4561,7 @@ impl TasksWindow {
                     &mut y,
                     "isle-board",
                     "Column",
-                    &column.name,
+                    &format!("{}: {}", tr("Column"), column.name),
                     true,
                     Hit::StageButton,
                     None,
@@ -5165,6 +5166,7 @@ impl TasksWindow {
                 .map(|d| planner::due_words(d, today, p.lang, p.twelve))
                 .unwrap_or_default();
             let late = task.due.is_some_and(|d| d.day < today);
+            let dw = p.measure(&due, &p.f.small);
             p.text(
                 &list,
                 &p.f.tiny,
@@ -5179,9 +5181,8 @@ impl TasksWindow {
                 x + 4.0 * s,
                 y + 22.0 * s,
                 ui.text,
-                inner - 120.0 * s,
+                inner - 60.0 * s - dw,
             );
-            let dw = p.measure(&due, &p.f.small);
             p.text(
                 &due,
                 &p.f.small,
@@ -6267,7 +6268,7 @@ impl TasksWindow {
             Dialog::NewTask(due) => (
                 tr("New task"),
                 format!(
-                    "{} {}",
+                    "{}: {}",
                     tr("Due"),
                     planner::due_words(due, p.now.day, p.lang, p.twelve)
                 ),
@@ -6350,7 +6351,7 @@ impl TasksWindow {
                     .map(|l| tr(&l.name))
                     .unwrap_or_default();
                 p.text(
-                    &format!("{} {}", tr("Goes to"), list),
+                    &format!("{} \u{ab}{}\u{bb}", tr("Goes to"), list),
                     &p.f.small,
                     x,
                     y + 58.0 * s,
@@ -10487,9 +10488,17 @@ mod layout_tests {
                 b.task_mut(id).unwrap().done = true;
             }
             b.add("Обновить меню", team, 0, due(1), false).unwrap();
-            // As the hub sends it: a viewer adds none.
-            let task = b.add("Мешки по 50 кг", mine, 0, due(3), false).unwrap();
-            b.task_mut(task).unwrap().list = seen;
+            // From the hub: a viewer adds none, and one the hub was not told of is let go at the next sync.
+            let clock = planner::Clock {
+                at_of: &|_| None,
+                ms_of: &|_| None,
+                today,
+            };
+            b.hub_task(
+                &json!({"id": "k", "list_id": "l", "title": "Мешки по 50 кг",
+                        "due_date": today.add(3).key(), "updated_ms": 1}),
+                &clock,
+            );
             w.go(View::MyDay);
         });
         let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();

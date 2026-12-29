@@ -93,6 +93,11 @@ impl Agents {
     }
 }
 
+/// Why `agent`'s alerts couldn't be set up, in a line; the shared library still says the app's old name in one.
+fn refusal(agent: Agent, error: &str) -> String {
+    ondaero_core::agents::refusal(agent.name(), error).replacen("Isle ", "Ondaero ", 1)
+}
+
 impl App {
     /// Its MESSAGE came: what the hooks and the watcher heard.
     pub(super) fn agents_message(&mut self) {
@@ -481,9 +486,7 @@ impl App {
         if !on || on != switch(&self.settings, agent) {
             return;
         }
-        let refused = error
-            .as_deref()
-            .map(|error| ondaero_core::agents::refusal(agent.name(), error));
+        let refused = error.as_deref().map(|error| refusal(agent, error));
         let told = self.agents.refused[agent as usize] == refused;
         self.agents.refused[agent as usize] = refused;
         self.draw_settings();
@@ -534,7 +537,7 @@ impl App {
                 id: agent.id().to_owned(),
                 lead: Lead::Icon(agents::agent_icon(agent.id())),
                 title: agents::refused_title(agent.id()),
-                subtitle: ondaero_core::agents::refusal(agent.name(), &error),
+                subtitle: refusal(agent, &error),
                 tone: Some(crate::look::RED),
                 millis: REMINDER_MS,
                 ..Alert::default()

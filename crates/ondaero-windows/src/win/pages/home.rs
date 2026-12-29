@@ -443,6 +443,8 @@ fn wrap(cx: &Cx, words: &str, style: Style, width: f64, most: usize) -> (Option<
 /// only the last cut short (after a whole word, with "…").
 fn centred_lines(cx: &Cx, words: &str, style: Style, width: f64, most: usize) -> Vec<Text> {
     let mut lines = Vec::new();
+    // Whole, before it is broken: a part of a line has no translation of its own.
+    let words = crate::win::ru::tr(words);
     let mut rest: Vec<&str> = words.split_whitespace().collect();
     while !rest.is_empty() && lines.len() < most {
         if lines.len() + 1 == most {

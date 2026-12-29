@@ -1695,7 +1695,8 @@ impl Board {
         let mut spaces: Vec<&Space> = self
             .spaces
             .iter()
-            .filter(|s| Some(&s.id) != own.as_ref())
+            // This computer is shared with nobody: its lists are among the person's own.
+            .filter(|s| Some(&s.id) != own.as_ref() && s.id != LOCAL_SPACE)
             .collect();
         if let Some(menu) = &self.menu {
             let place = |ids: &[String], id: &str| {

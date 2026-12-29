@@ -478,7 +478,14 @@ impl CalendarPage {
 
     /// The week as Windows' region has it: its first day (0 for Sunday) and its days of rest. Whether it changed.
     pub fn set_week(&mut self, start: u32, weekend: &'static [u32]) -> bool {
-        let letters = weekday_letters(start);
+        let letters = if crate::win::ru::on() {
+            const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+            std::array::from_fn(|i| {
+                crate::win::ru::tr(DAYS[(start as usize + i) % 7]).to_uppercase()
+            })
+        } else {
+            weekday_letters(start)
+        };
         if (self.week_start, &self.letters, self.weekend) == (start, &letters, weekend) {
             return false;
         }
