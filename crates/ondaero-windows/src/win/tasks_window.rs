@@ -1001,6 +1001,21 @@ impl TasksWindow {
         }
     }
 
+    /// How important a task is and whether it is blocked, in words.
+    fn mark_words(&self, task: &planner::Task) -> Vec<String> {
+        let (priority, blocked) = self.board.marks(task);
+        let priority = priority.map(|priority| match priority {
+            0 => tr("P0 · critical"),
+            1 => tr("P1 · high"),
+            2 => tr("P2 · normal"),
+            _ => tr("P3 · low"),
+        });
+        priority
+            .into_iter()
+            .chain(blocked.then(|| tr("Blocked")))
+            .collect()
+    }
+
     /// The agent on a task, in words, and its mark.
     fn holder_words(&self, task: &planner::Task) -> Option<(String, &'static str)> {
         let held = self.board.holder(task, super::tasks_hub::now_ms())?;
@@ -2880,6 +2895,7 @@ impl TasksWindow {
                 details.push(tr(&list.name));
             }
         }
+        details.extend(self.mark_words(task));
         if let Some((words, _)) = self.holder_words(task) {
             details.push(words);
         }
@@ -3464,16 +3480,22 @@ impl TasksWindow {
                     p.ring_if(action, b, 7. * s);
                     x += 36. * s;
                 }
-                if let Some((words, icon)) = self.holder_words(task) {
-                    let end = r[0] + r[2] - 44. * s;
+                let held = self.holder_words(task);
+                let mut words = self.mark_words(task);
+                if let Some((_, icon)) = &held {
                     p.icon(icon, x + 2. * s, r[1] + 76. * s, 14. * s, ui.accent);
+                    x += 18. * s;
+                }
+                words.extend(held.map(|(words, _)| words));
+                if !words.is_empty() {
+                    let end = r[0] + r[2] - 44. * s;
                     p.text(
-                        &words,
+                        &words.join("  ·  "),
                         &p.f.tiny,
-                        x + 20. * s,
+                        x + 2. * s,
                         r[1] + 76. * s,
                         ui.secondary,
-                        (end - x - 20. * s).max(0.),
+                        (end - x - 2. * s).max(0.),
                     );
                 }
                 let more = Hit::RowMenu(task.id);

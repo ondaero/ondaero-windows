@@ -1035,6 +1035,11 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("{name} is on it", "В работе у {name}"),
     ("Assigned: {name}", "Поручено: {name}"),
+    ("P0 · critical", "P0 · критично"),
+    ("P1 · high", "P1 · высокий"),
+    ("P2 · normal", "P2 · обычный"),
+    ("P3 · low", "P3 · низкий"),
+    ("Blocked", "Заблокировано"),
     (
         "{name} wants to send you text",
         "{name} хочет передать вам текст",

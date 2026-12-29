@@ -379,6 +379,8 @@ pub struct Board {
     /// The agents on tasks now, by the task's hub id, and how far the hub's clock is ahead.
     holders: HashMap<String, Holder>,
     holder_offset_ms: i64,
+    /// How important tasks are (0 to 3) and whether they are blocked, by the task's hub id.
+    marks: HashMap<String, (Option<u8>, bool)>,
     /// The tasks whose comments are all here since the hub last connected (others may have a few, told live).
     pub comments_read: HashSet<u32>,
     /// Whether the hub has spoken (its tasks are here).
@@ -840,7 +842,12 @@ impl Board {
                 Self::in_view(t, view, today) && (show_done || !t.done) && passes(filter, t, today)
             })
             .collect();
-        tasks.sort_by_key(|t| (t.done, !t.pinned, t.due.is_none(), t.due, t.id));
+        // My day by what matters first, as on the web; without a priority a task is an ordinary one.
+        let weight = |t: &Task| match view {
+            View::MyDay => self.marks(t).0.unwrap_or(2),
+            _ => 0,
+        };
+        tasks.sort_by_key(|t| (t.done, !t.pinned, weight(t), t.due.is_none(), t.due, t.id));
         tasks
     }
 
@@ -1502,6 +1509,7 @@ impl Board {
             comments: HashMap::new(),
             holders: HashMap::new(),
             holder_offset_ms: 0,
+            marks: HashMap::new(),
             comments_read: HashSet::new(),
             online: false,
             email_invites: false,
@@ -2128,6 +2136,7 @@ impl Board {
     /// The agents on tasks, whole, from a welcome (an older hub says nothing of them).
     pub fn hub_holders(&mut self, welcome: &Value, now_ms: i64) {
         self.holders.clear();
+        self.marks.clear();
         self.holder_offset_ms = welcome["server_ms"].as_i64().map_or(0, |at| at - now_ms);
         for held in welcome["task_work"].as_array().into_iter().flatten() {
             self.hub_holder(held);
@@ -2138,12 +2147,33 @@ impl Board {
     pub fn hub_holder(&mut self, value: &Value) {
         let (task, name) = (text(value, "task_id"), text(&value["agent"], "name"));
         self.holders.remove(&task);
+        let priority = match value["priority"].as_str() {
+            Some("P0") => Some(0),
+            Some("P1") => Some(1),
+            Some("P2") => Some(2),
+            Some("P3") => Some(3),
+            _ => None,
+        };
+        let blocked = value["blocked"] == true;
+        if priority.is_some() || blocked {
+            self.marks.insert(task.clone(), (priority, blocked));
+        } else {
+            self.marks.remove(&task);
+        }
         if !task.is_empty() && !name.is_empty() {
             let until_ms = value["until_ms"]
                 .as_i64()
                 .map(|at| at - self.holder_offset_ms);
             self.holders.insert(task, Holder { name, until_ms });
         }
+    }
+
+    /// How important an open task is (0: critical, to 3), and whether it is blocked.
+    pub fn marks(&self, task: &Task) -> (Option<u8>, bool) {
+        if task.done {
+            return (None, false);
+        }
+        self.marks.get(&task.hub).copied().unwrap_or_default()
     }
 
     /// The agent on an open task.
@@ -3683,6 +3713,32 @@ mod tests {
         assert!(board.lists.iter().all(|l| l.hub != "l3"));
         assert_eq!(board.shared_spaces().len(), 1);
         assert!(board.changes(5, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn my_day_puts_what_matters_first_and_knows_what_is_blocked() {
+        let mut b = Board::empty();
+        for (id, name) in [(1, "low"), (2, "plain"), (3, "urgent"), (4, "pinned")] {
+            let mut task = Task::new(id, name, 1);
+            task.hub = name.into();
+            task.my_day = true;
+            task.pinned = name == "pinned";
+            b.tasks.push(task);
+        }
+        let mark = |id: &str, priority: Value, blocked: bool| json!({"task_id": id, "agent": null, "until_ms": null, "priority": priority, "blocked": blocked});
+        b.hub_holders(
+            &json!({"task_work": [mark("low", json!("P3"), false), mark("urgent", json!("P0"), true)]}),
+            0,
+        );
+        let names = |b: &Board, view| -> Vec<String> {
+            let found = b.tasks_in(view, today());
+            found.iter().map(|t| t.title.clone()).collect()
+        };
+        assert_eq!(names(&b, View::MyDay), ["pinned", "urgent", "plain", "low"]);
+        assert_eq!(names(&b, View::All), ["pinned", "low", "plain", "urgent"]);
+        assert_eq!(b.marks(b.task(3).unwrap()), (Some(0), true));
+        b.hub_holder(&mark("urgent", Value::Null, false));
+        assert_eq!(b.marks(b.task(3).unwrap()), (None, false));
     }
 
     #[test]
