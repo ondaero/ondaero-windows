@@ -868,9 +868,13 @@ fn devices(cx: &Cx, body: Rect, page: &DevicesPage) {
         let middle = y + row / 2.0;
         let s = cx.px(CAPTION_ICON);
         cx.icon(device.icon, body.x, middle - s / 2.0, s, 0.85);
-        let level = device
-            .battery
-            .map_or_else(|| "\u{2014}".to_owned(), |b| format!("{b}%"));
+        let level = device.battery.map_or_else(
+            || "\u{2014}".to_owned(),
+            |b| match device.short() {
+                Some(short) => format!("{short} \u{b7} {b}%"),
+                None => format!("{b}%"),
+            },
+        );
         let width = cx.line(&level, Style::Small).map_or(0.0, |t| t.width);
         let x = body.x + s + cx.px(6.0);
         words(
@@ -882,10 +886,11 @@ fn devices(cx: &Cx, body: Rect, page: &DevicesPage) {
             body.right() - x - width - cx.px(6.0),
             cx.white(0.95),
         );
-        let low = device.battery.is_some_and(|b| b <= 20);
         if let Some(text) = cx.line(&level, Style::Small) {
-            let ink = if low {
+            let ink = if device.low() {
                 cx.rgba(crate::look::RED, 1.0)
+            } else if device.age.is_some() {
+                quiet(cx)
             } else {
                 cx.white(1.0)
             };

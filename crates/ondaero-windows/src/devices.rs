@@ -138,16 +138,100 @@ pub fn percent_text(value: f64) -> String {
     format!("{}%", value.round() as i64)
 }
 
-/// A connected device as the page and its alerts show it.
+/// An answer about a device's battery is the level now for this long (three questions to a receiver); after that it
+/// is told with its age, and after a day not at all.
+pub const FRESH_SECS: u64 = 60;
+const FORGOTTEN_SECS: u64 = 24 * 60 * 60;
+
+/// How old an answer `elapsed` seconds ago is: none of it left to show after a day; `Some(None)` while it is the
+/// level now, else its age in minutes, in steps, so what is shown changes only now and then.
+pub fn age(elapsed: u64, fresh: u64) -> Option<Option<u32>> {
+    let minutes = (elapsed / 60) as u32;
+    match elapsed {
+        _ if elapsed < fresh => Some(None),
+        _ if elapsed >= FORGOTTEN_SECS => None,
+        _ if minutes < 5 => Some(Some(minutes.max(1))),
+        _ if minutes < 60 => Some(Some(minutes / 5 * 5)),
+        _ => Some(Some(minutes / 60 * 60)),
+    }
+}
+
+/// "5 min ago", "2 h ago".
+fn ago(minutes: u32) -> String {
+    if minutes < 60 {
+        format!("{minutes} min ago")
+    } else {
+        format!("{} h ago", minutes / 60)
+    }
+}
+
+/// What is known of a device's connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Link {
+    #[default]
+    Connected,
+    /// Its receiver is plugged in; the device itself does not answer (asleep, off or on its cable).
+    Receiver,
+}
+
+/// How a device is, as its card says it: the words, and whether they are good, bad or neither.
 #[derive(Debug, Clone, PartialEq)]
+pub struct Status {
+    pub text: String,
+    pub tone: Tone,
+}
+
+/// A connected device as the page and its alerts show it.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Device {
     /// What tells it from the others (its place in Windows' list of devices).
     pub id: String,
     pub name: String,
     /// Isle's icon for its kind.
     pub icon: &'static str,
-    /// Its battery, 0 to 100, if it says.
+    /// Its battery, 0 to 100, if it says: the last it said, `age` minutes ago if it is not the level now.
     pub battery: Option<u8>,
+    pub age: Option<u32>,
+    /// It says it is charging. A cable alone does not mean it.
+    pub charging: bool,
+    pub link: Link,
+}
+
+impl Device {
+    /// Low now: not a level of hours ago, nor one on its way up.
+    pub fn low(&self) -> bool {
+        self.age.is_none()
+            && !self.charging
+            && self.battery.is_some_and(|level| level <= LOW_BATTERY)
+    }
+
+    pub fn status(&self) -> Status {
+        let (text, tone) = match self.age {
+            Some(minutes) if self.battery.is_some() => {
+                (format!("Charge as of {}", ago(minutes)), Tone::Neutral)
+            }
+            _ if self.charging => ("Charging".into(), Tone::Good),
+            _ if self.low() => ("Low battery".into(), Tone::Bad),
+            _ if self.link == Link::Receiver && self.battery.is_none() => {
+                ("Receiver only".into(), Tone::Neutral)
+            }
+            _ => ("Connected".into(), Tone::Good),
+        };
+        Status { text, tone }
+    }
+
+    /// The same beside its level where there is little room: its level's age, or that it charges.
+    pub fn short(&self) -> Option<String> {
+        match self.age {
+            Some(minutes) => Some(ago(minutes)),
+            None => self.charging.then(|| "Charging".into()),
+        }
+    }
+
+    /// Asked over its receiver: it says itself how old its level is.
+    fn asked(&self) -> bool {
+        self.id.starts_with("dongle-")
+    }
 }
 
 /// What is worth telling of a device.
@@ -195,12 +279,15 @@ impl Bluetooth {
                 Some(now) => {
                     let mut next = now.clone();
                     // Its first reading (or one before it is told of) is no way down.
+                    // Nor is an old one, or one while it charges, anything to act on.
                     if let (Some(before), Some(level)) = (device.battery, now.battery)
+                        && now.age.is_none()
+                        && !now.charging
                         && self.lows.reading(&device.id, before, level).is_some()
                     {
                         events.push(Event::Low(next.clone()));
                     }
-                    if next.battery.is_none() {
+                    if next.battery.is_none() && !next.asked() {
                         next.battery = device.battery;
                     }
                     kept.push(next);
@@ -240,6 +327,47 @@ impl Bluetooth {
             .iter()
             .map(|(_, since)| since + BATTERY_GRACE_MS)
             .min()
+    }
+}
+
+/// Alerts kept back while it is quiet (Do Not Disturb): what came and went meanwhile is no news after it, but a
+/// device still low is.
+#[derive(Debug, Default)]
+pub struct Quiet {
+    low: Vec<String>,
+}
+
+impl Quiet {
+    /// Of `events`, what to tell of now; with it, once it is no longer `quiet`, the devices of `shown` that went low
+    /// meanwhile and still are, each once.
+    pub fn pass(&mut self, quiet: bool, events: Vec<Event>, shown: &[Device]) -> Vec<Event> {
+        if quiet {
+            for event in events {
+                if let Event::Low(device) = event
+                    && !self.low.contains(&device.id)
+                {
+                    self.low.push(device.id);
+                }
+            }
+            return Vec::new();
+        }
+        let mut told = events;
+        for id in std::mem::take(&mut self.low) {
+            let said = told
+                .iter()
+                .any(|event| matches!(event, Event::Low(device) if device.id == id));
+            if !said
+                && let Some(device) = shown.iter().find(|device| device.id == id && device.low())
+            {
+                told.push(Event::Low(device.clone()));
+            }
+        }
+        told
+    }
+
+    /// Whether something waits for the quiet to end.
+    pub fn waits(&self) -> bool {
+        !self.low.is_empty()
     }
 }
 
@@ -386,7 +514,8 @@ pub fn device_told(event: &Event) -> Told {
         Event::Disconnected(device) => (device, false, false),
         Event::Low(device) => (device, true, true),
     };
-    let battery = if connected { device.battery } else { None };
+    // A level of a while ago is no news.
+    let battery = device.battery.filter(|_| connected && device.age.is_none());
     let percent = battery.map(f64::from);
     Told {
         key: format!("bluetooth:{}", device.id),
@@ -395,6 +524,8 @@ pub fn device_told(event: &Event) -> Told {
         title: device.name.clone(),
         subtitle: if low {
             "Low battery"
+        } else if connected && device.link == Link::Receiver && battery.is_none() {
+            "Receiver only"
         } else if connected {
             "Connected"
         } else {
@@ -403,9 +534,9 @@ pub fn device_told(event: &Event) -> Told {
         value: percent.map(percent_text),
         tone: if low {
             Tone::Bad
-        } else if !connected {
+        } else if !connected || device.link == Link::Receiver && battery.is_none() {
             Tone::Neutral
-        } else if battery.is_some_and(|level| level <= LOW_BATTERY) {
+        } else if device.low() {
             Tone::Bad
         } else {
             Tone::Good
@@ -424,7 +555,160 @@ mod tests {
             name: format!("Device {id}"),
             icon: "isle-headphones-symbolic",
             battery,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_level_ages_in_steps_and_is_let_go_after_a_day() {
+        assert_eq!(age(0, FRESH_SECS), Some(None));
+        assert_eq!(age(59, FRESH_SECS), Some(None));
+        assert_eq!(age(60, FRESH_SECS), Some(Some(1)));
+        assert_eq!(age(5 * 60 - 1, FRESH_SECS), Some(Some(4)));
+        assert_eq!(age(9 * 60, FRESH_SECS), Some(Some(5)));
+        assert_eq!(age(59 * 60, FRESH_SECS), Some(Some(55)));
+        assert_eq!(age(119 * 60, FRESH_SECS), Some(Some(60)));
+        assert_eq!(age(24 * 3600 - 1, FRESH_SECS), Some(Some(23 * 60)));
+        assert_eq!(age(24 * 3600, FRESH_SECS), None);
+    }
+
+    #[test]
+    fn a_card_says_what_is_known_and_no_more() {
+        let status = |device: Device| {
+            let status = device.status();
+            (status.text, status.tone)
+        };
+        let of = |battery, age, charging, link| Device {
+            age,
+            charging,
+            link,
+            ..device("a", battery)
+        };
+        let (on, dongle) = (Link::Connected, Link::Receiver);
+        let is = |text: &str, tone| (text.to_owned(), tone);
+        assert_eq!(
+            status(of(Some(80), None, false, on)),
+            is("Connected", Tone::Good)
+        );
+        assert_eq!(
+            status(of(None, None, false, on)),
+            is("Connected", Tone::Good)
+        );
+        // Nought is a level as any other.
+        assert_eq!(
+            status(of(Some(0), None, false, on)),
+            is("Low battery", Tone::Bad)
+        );
+        assert_eq!(
+            status(of(Some(5), None, true, on)),
+            is("Charging", Tone::Good)
+        );
+        // Old: neither low nor charging is known any more.
+        assert_eq!(
+            status(of(Some(5), Some(120), true, dongle)),
+            is("Charge as of 2 h ago", Tone::Neutral)
+        );
+        assert_eq!(
+            status(of(Some(47), Some(5), false, on)),
+            is("Charge as of 5 min ago", Tone::Neutral)
+        );
+        assert_eq!(
+            status(of(None, None, false, dongle)),
+            is("Receiver only", Tone::Neutral)
+        );
+    }
+
+    #[test]
+    fn an_old_level_or_one_charging_warns_of_nothing() {
+        let mut bluetooth = Bluetooth::default();
+        bluetooth.update(0, &[device("a", Some(25))], true);
+        let old = Device {
+            age: Some(5),
+            ..device("a", Some(20))
+        };
+        assert!(bluetooth.update(1, &[old], true).is_empty());
+        let mut bluetooth = Bluetooth::default();
+        bluetooth.update(0, &[device("a", Some(25))], true);
+        let charging = |level| Device {
+            charging: true,
+            ..device("a", Some(level))
+        };
+        assert!(bluetooth.update(1, &[charging(20)], true).is_empty());
+        // Off the charger, the next level down is said.
+        assert!(
+            bluetooth
+                .update(2, &[device("a", Some(12))], true)
+                .is_empty()
+        );
+        assert_eq!(
+            bluetooth.update(3, &[device("a", Some(10))], true),
+            [Event::Low(device("a", Some(10)))]
+        );
+    }
+
+    #[test]
+    fn what_goes_low_in_the_quiet_is_told_once_after_it() {
+        let mut quiet = Quiet::default();
+        let low = device("a", Some(9));
+        let events = || vec![Event::Low(low.clone()), Event::Connected(low.clone())];
+        assert!(
+            quiet
+                .pass(true, events(), std::slice::from_ref(&low))
+                .is_empty()
+        );
+        assert!(
+            quiet
+                .pass(true, events(), std::slice::from_ref(&low))
+                .is_empty()
+        );
+        assert!(quiet.waits());
+        assert_eq!(
+            quiet.pass(false, Vec::new(), std::slice::from_ref(&low)),
+            [Event::Low(low.clone())]
+        );
+        assert!(!quiet.waits());
+        assert!(
+            quiet
+                .pass(false, Vec::new(), std::slice::from_ref(&low))
+                .is_empty()
+        );
+        // Charged meanwhile, or gone: nothing to say.
+        quiet.pass(true, events(), &[]);
+        assert!(
+            quiet
+                .pass(false, Vec::new(), &[device("a", Some(80))])
+                .is_empty()
+        );
+        quiet.pass(true, events(), &[]);
+        assert!(quiet.pass(false, Vec::new(), &[]).is_empty());
+        // Lower still as it ends: said once.
+        quiet.pass(true, events(), &[]);
+        assert_eq!(
+            quiet
+                .pass(false, vec![Event::Low(low.clone())], &[low])
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_receiver_s_level_let_go_does_not_come_back() {
+        let mut bluetooth = Bluetooth::default();
+        bluetooth.update(0, &[device("dongle-1-2", Some(40))], true);
+        bluetooth.update(1, &[device("dongle-1-2", None)], true);
+        assert_eq!(bluetooth.devices()[0].battery, None);
+    }
+
+    #[test]
+    fn a_receiver_alone_is_not_told_of_as_the_device() {
+        let told = device_told(&Event::Connected(Device {
+            link: Link::Receiver,
+            ..device("dongle-1-2", None)
+        }));
+        assert_eq!(
+            (told.subtitle, told.tone, told.value),
+            ("Receiver only", Tone::Neutral, None)
+        );
     }
 
     #[test]

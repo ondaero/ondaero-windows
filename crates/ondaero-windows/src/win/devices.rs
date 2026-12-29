@@ -30,8 +30,8 @@ use super::pages::Kind;
 use super::pages::devices::Ask;
 use super::privacy::Privacy;
 use crate::devices::{
-    Battery, Bluetooth, Device, Event, Power, Told, Tone, appearance_icon, class_icon, device_icon,
-    device_told, power_told,
+    Battery, Bluetooth, Device, Event, Power, Quiet, Told, Tone, appearance_icon, class_icon,
+    device_icon, device_told, power_told,
 };
 use crate::look;
 
@@ -66,6 +66,8 @@ pub struct Service {
     /// The lists of paired devices (classic, Bluetooth LE), while they are watched.
     watchers: Vec<DeviceWatcher>,
     bluetooth: Bluetooth,
+    /// Their alerts kept back in Do Not Disturb.
+    quiet: Quiet,
     power: Power,
     notices: Vec<HPOWERNOTIFY>,
     /// The camera's and the microphone's record, watched while the privacy dots are on.
@@ -114,6 +116,7 @@ impl Service {
             seen: Arc::default(),
             watchers: Vec::new(),
             bluetooth: Bluetooth::default(),
+            quiet: Quiet::default(),
             power,
             notices,
             privacy: None,
@@ -224,6 +227,7 @@ impl Service {
                 id: key,
                 name: endpoint.name.clone(),
                 icon: endpoint.icon,
+                ..Default::default()
             });
         }
         devices.extend(self.dongles.devices());
@@ -688,6 +692,11 @@ impl App {
         let now = now_ms();
         let (connected, complete) = self.devices.connected();
         let events = self.devices.bluetooth.update(now, &connected, complete);
+        let quiet = self.quiet();
+        let events = self
+            .devices
+            .quiet
+            .pass(quiet, events, self.devices.bluetooth.devices());
         for event in &events {
             let wanted = match event {
                 Event::Connected(_) | Event::Disconnected(_) => self.settings.alert_bluetooth,
@@ -697,7 +706,16 @@ impl App {
                 self.post(alert(device_told(event)));
             }
         }
-        match self.devices.bluetooth.next_due() {
+        // Looked at again each minute while an alert waits for the quiet to end.
+        let after = self.devices.quiet.waits().then_some(now + 60_000);
+        match self
+            .devices
+            .bluetooth
+            .next_due()
+            .into_iter()
+            .chain(after)
+            .min()
+        {
             Some(due) => unsafe {
                 SetTimer(
                     Some(self.island.hwnd),

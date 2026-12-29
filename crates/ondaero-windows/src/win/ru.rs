@@ -146,6 +146,12 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
+    // A device's battery.
+    ("Charge as of {} min ago", "Заряд {} мин назад"),
+    ("Charge as of {} h ago", "Заряд {} ч назад"),
+    ("{} min ago \u{b7} {}%", "{} мин назад \u{b7} {}%"),
+    ("{} h ago \u{b7} {}%", "{} ч назад \u{b7} {}%"),
+    ("Charging \u{b7} {}%", "Заряжается \u{b7} {}%"),
     (
         "{} of {} \u{b7} click to copy, \u{2193} to save, or drag out",
         "{} из {} \u{b7} щёлкните, чтобы скопировать, \u{2193} \u{2014} сохранить, или перетащите",
@@ -1515,6 +1521,7 @@ const LINES: &[(&str, &str)] = &[
     ("None connected", "Ничего не подключено"),
     ("Low battery", "Низкий заряд"),
     ("No battery info", "Нет данных о заряде"),
+    ("Receiver only", "Только приёмник"),
     ("Bluetooth battery", "Заряд Bluetooth"),
     ("Bluetooth device", "Bluetooth-устройство"),
     (
