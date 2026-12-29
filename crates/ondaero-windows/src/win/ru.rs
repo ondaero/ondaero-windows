@@ -1803,8 +1803,12 @@ const LINES: &[(&str, &str)] = &[
     ("Use selected text", "Использовать выделенный текст"),
     ("How the assistant looks", "Как выглядит ассистент"),
     (
-        "Opens the assistant, ready to type to",
-        "Открывает ассистента для ввода",
+        "Opens the assistant. There Ctrl+C stops it, Esc closes it",
+        "Открывает ассистента. Ctrl+C останавливает, Esc закрывает",
+    ),
+    (
+        "Another app has these keys. Click them to choose others",
+        "Занято другим приложением. Нажмите, чтобы выбрать другие",
     ),
     (
         "Which AI answers, signed in as you",

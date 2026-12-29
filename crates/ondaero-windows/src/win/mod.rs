@@ -2794,6 +2794,9 @@ impl App {
     /// Ondaero's window showing Settings: opened where it was last, or brought to the front as it is (maximized
     /// stays so; minimized comes back).
     fn open_settings(&mut self) {
+        // Shortcuts another app had may be free by now, and their rows say how it is.
+        self.page_shortcuts();
+        self.assistant_shortcut();
         self.open_main(Mode::Settings);
     }
 

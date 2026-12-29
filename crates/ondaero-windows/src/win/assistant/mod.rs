@@ -691,11 +691,12 @@ impl App {
     /// The shortcut, registered with Windows as Settings has it (none while the assistant is off).
     pub(super) fn assistant_shortcut(&mut self) {
         self.assistant_shortcut_away();
+        crate::panel::set_keys_taken(crate::panel::ASSISTANT_KEYS, false);
         if !self.assistant_usable() {
             return;
         }
         if let Some((modifiers, key)) = crate::voice::shortcut(&self.settings.voice_shortcut) {
-            // Taken by another app, it simply isn't there (the ✦ still opens it).
+            // Taken by another app, it isn't there (the ✦ still opens it), and Settings says so.
             self.assistant.shortcut = unsafe {
                 RegisterHotKey(
                     Some(self.island.hwnd),
@@ -705,6 +706,7 @@ impl App {
                 )
             }
             .is_ok();
+            crate::panel::set_keys_taken(crate::panel::ASSISTANT_KEYS, !self.assistant.shortcut);
         }
     }
 
@@ -1210,6 +1212,16 @@ impl App {
             && let Some(words) = self.island.voice.picked()
         {
             super::field::set_clipboard(self.island.hwnd, &words);
+            return true;
+        }
+        // Ctrl+C with nothing to copy, while it works: Stop, as a click on it.
+        if message == WM_KEYDOWN
+            && control
+            && key == 0x43
+            && self.island.voice.phase().working()
+            && !self.island.voice.entry.has_selection()
+        {
+            self.assistant_ask(Ask::Stop);
             return true;
         }
         if !self.island.voice.typing() {

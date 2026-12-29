@@ -351,6 +351,31 @@ pub fn notifications_turned_away(away: bool) {
     TURNED_AWAY.store(away, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The shortcuts set in Settings that Windows did not give, as another app has them: the pages' names, and
+/// `ASSISTANT_KEYS`.
+static KEYS_TAKEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+pub const ASSISTANT_KEYS: &str = "assistant";
+
+/// Notes whether `name`'s shortcut is another app's; its row says so.
+pub fn set_keys_taken(name: &'static str, taken: bool) {
+    if let Ok(mut names) = KEYS_TAKEN.lock() {
+        names.retain(|kept| *kept != name);
+        if taken {
+            names.push(name);
+        }
+    }
+}
+
+/// What a shortcut's row says: what it does, or that pressing it does nothing.
+fn keys_line(name: &str, does: &'static str) -> &'static str {
+    let taken = KEYS_TAKEN.lock().is_ok_and(|names| names.contains(&name));
+    if taken {
+        "Another app has these keys. Click them to choose others"
+    } else {
+        does
+    }
+}
+
 /// The AIs installed here, by their ids.
 fn installed_ids() -> Vec<&'static str> {
     crate::ai::installed_here()
@@ -715,7 +740,10 @@ fn assistant(settings: &Settings) -> Vec<Group> {
                 Row {
                     key: Key::VoiceShortcut,
                     title: "Shortcut",
-                    subtitle: "Opens the assistant, ready to type to",
+                    subtitle: keys_line(
+                        ASSISTANT_KEYS,
+                        "Opens the assistant. There Ctrl+C stops it, Esc closes it",
+                    ),
                     control: Control::Recorder,
                 },
                 Row {
@@ -2575,7 +2603,10 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                     .map(|(name, title)| Row {
                         key: Key::PageShortcut(name),
                         title,
-                        subtitle: "Opens the island on this page; pressed again, closes it",
+                        subtitle: keys_line(
+                            name,
+                            "Opens the island on this page; pressed again, closes it",
+                        ),
                         control: Control::Recorder,
                     })
                     .collect(),
@@ -4107,6 +4138,18 @@ mod tests {
         };
         assert!(!rows(&off).contains(&Key::CallPreview));
         assert!(rows(&off).contains(&Key::CallActivity));
+    }
+
+    #[test]
+    fn a_shortcut_another_app_has_says_so_in_its_row() {
+        assert_eq!(keys_line("usage", "Opens it"), "Opens it");
+        set_keys_taken("usage", true);
+        set_keys_taken("usage", true);
+        assert!(keys_line("usage", "Opens it").starts_with("Another app"));
+        assert_eq!(keys_line("music", "Opens it"), "Opens it");
+        // Free again: once is enough.
+        set_keys_taken("usage", false);
+        assert_eq!(keys_line("usage", "Opens it"), "Opens it");
     }
 
     #[test]
