@@ -154,6 +154,8 @@ const PATTERNS: &[(&str, &str)] = &[
         "{} of {} \u{b7} click to copy, or drag into any app",
         "{} из {} \u{b7} щёлкните, чтобы скопировать, или перетащите",
     ),
+    ("{} h ahead of here", "На {} ч больше, чем здесь"),
+    ("{} h behind here", "На {} ч меньше, чем здесь"),
     ("Only {} more fit", "Поместится ещё только {}"),
     ("Certificate {}", "Сертификат {}"),
     ("{} \u{2022} Certificate {}", "{} \u{2022} Сертификат {}"),
@@ -1198,6 +1200,37 @@ const LINES: &[(&str, &str)] = &[
     ("App Usage", "Экранное время"),
     ("Timer", "Таймер"),
     ("World Clocks", "Мировые часы"),
+    (
+        "Under the day\u{2019}s events. Until you add a city, Windows\u{2019} own additional clocks",
+        "Под событиями дня. Пока городов нет \u{2014} дополнительные часы Windows",
+    ),
+    ("Add a city", "Добавить город"),
+    (
+        "Type its name, then press Add beside it",
+        "Введите название и нажмите «Добавить» рядом с городом",
+    ),
+    ("Kyiv, New York\u{2026}", "Киев, Нью-Йорк\u{2026}"),
+    ("No such city in the list", "Такого города в списке нет"),
+    (
+        "Check the spelling, or take a large city with the same time",
+        "Проверьте название или выберите крупный город с тем же временем",
+    ),
+    (
+        "Type a city \u{2022} Enter adds the first one found",
+        "Введите город \u{2022} Enter добавит первый найденный",
+    ),
+    ("Already in your list", "Уже в вашем списке"),
+    ("Eight cities at most", "Не больше восьми городов"),
+    (
+        "Remove one to add another",
+        "Уберите один, чтобы добавить другой",
+    ),
+    ("Show them in the island", "Показывать в острове"),
+    (
+        "The first three beside the time, while the island is at the top or bottom",
+        "Первые три рядом со временем, если остров сверху или снизу",
+    ),
+    ("The same time as here", "Время как здесь"),
     ("Settings", "Настройки"),
     ("Ondaero Settings", "Настройки Ondaero"),
     ("Ondaero Assistant", "Ассистент Ondaero"),
@@ -2253,8 +2286,8 @@ const LINES: &[(&str, &str)] = &[
         "Когда показано оповещение, и ещё раз при начале",
     ),
     (
-        "Windows\u{2019} additional clocks, under the day\u{2019}s events; click them for more",
-        "Дополнительные часы Windows под событиями дня; нажмите, чтобы увидеть больше",
+        "Under the day\u{2019}s events on the Calendar page; click them for more",
+        "Под событиями дня на странице «Календарь»; нажмите, чтобы увидеть больше",
     ),
     (
         "Opens the island on this page; pressed again, closes it",

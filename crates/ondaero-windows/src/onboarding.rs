@@ -74,6 +74,8 @@ pub enum Entry {
     DeleteCode,
     /// What a new API key is for.
     KeyName,
+    /// A city looked for, for the world clocks (Settings → Calendar).
+    City,
 }
 
 /// A button or card on the Welcome screens, or a button on the Devices page beyond the old ones.
@@ -156,7 +158,8 @@ impl Entry {
             | Self::ProfileName
             | Self::InviteName
             | Self::NewPerson
-            | Self::KeyName => 40,
+            | Self::KeyName
+            | Self::City => 40,
         }
     }
 
@@ -180,7 +183,8 @@ impl Entry {
             | Self::ProfileName
             | Self::InviteName
             | Self::InviteEmail
-            | Self::NewPerson => return None,
+            | Self::NewPerson
+            | Self::City => return None,
         })
     }
 

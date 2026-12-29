@@ -158,6 +158,12 @@ pub enum Key {
     EventAlerts,
     EventAlertMinutes,
     WorldClocks,
+    /// The cities beside the closed island's time; one picked, by its place; one found, by its place among them; and
+    /// the words when none is.
+    IslandCities,
+    City(usize),
+    CityFound(usize),
+    CityNone,
     PrivacyIndicators,
     AppUsage,
     DevicesPage,
@@ -2169,6 +2175,8 @@ pub enum Control {
     Choice(&'static [&'static str]),
     /// On or off, with arrows to move its tab left or right (prefs.js's `pagesGroup`).
     Ordered,
+    /// A button with this word, with arrows to move its row up or down its list.
+    Listed(&'static str),
     /// One of these, by their names, each shown as a picture of what it gives (prefs.js's `pickerRow`).
     Picker(&'static [&'static str], Tiles),
     /// 0 to 100, its ends named.
@@ -2526,12 +2534,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 },
                 Group {
                     title: "World Clocks",
-                    rows: vec![Row {
-                        key: Key::WorldClocks,
-                        title: "Show world clocks",
-                        subtitle: "Windows\u{2019} additional clocks, under the day\u{2019}s events; click them for more",
-                        control: Control::Switch,
-                    }],
+                    rows: city_rows(settings, &hub_note().text(Entry::City)),
                 },
             ]
         }
@@ -2931,14 +2934,105 @@ pub fn tab_name(key: Key) -> Option<&'static str> {
 /// `settings` with `key`'s tab moved one place left (`step` -1) or right (1).
 pub fn move_tab(settings: &Settings, key: Key, step: i32) -> Settings {
     let mut next = settings.clone();
+    if let Key::City(place) = key {
+        next.cities = crate::cities::moved(&settings.cities, place, step);
+    }
     if let Some(name) = tab_name(key) {
         next.page_order = crate::settings::move_page(&settings.page_order, name, step);
     }
     next
 }
 
-/// Whether `key`'s tab can move `step` (-1 left, 1 right): not past either end.
+/// The World Clocks group: the switch; then while it is on the cities picked, the field that looks for one, what it
+/// found for `typed`, and whether the closed island shows them.
+fn city_rows(settings: &Settings, typed: &str) -> Vec<Row> {
+    use crate::cities;
+    let ahead = |zone: &str| {
+        cities::minutes_ahead(zone).map_or("", |minutes| kept(&cities::ahead_words(minutes)))
+    };
+    let mut rows = vec![Row {
+        key: Key::WorldClocks,
+        title: "Show world clocks",
+        subtitle: if settings.cities.is_empty() {
+            "Under the day\u{2019}s events. Until you add a city, Windows\u{2019} own additional clocks"
+        } else {
+            "Under the day\u{2019}s events on the Calendar page; click them for more"
+        },
+        control: Control::Switch,
+    }];
+    if !settings.world_clocks {
+        return rows;
+    }
+    rows.extend(
+        settings
+            .cities
+            .iter()
+            .enumerate()
+            .map(|(place, clock)| Row {
+                key: Key::City(place),
+                title: kept(cities::shown_name(clock)),
+                subtitle: ahead(&clock.zone),
+                control: Control::Listed("Remove"),
+            }),
+    );
+    if settings.cities.len() >= cities::MOST {
+        rows.push(Row {
+            key: Key::CityNone,
+            title: "Eight cities at most",
+            subtitle: "Remove one to add another",
+            control: Control::Note,
+        });
+    } else {
+        rows.push(field(
+            Entry::City,
+            "Add a city",
+            "Type its name, then press Add beside it",
+            "Kyiv, New York\u{2026}",
+        ));
+        let found = cities::search(cities::all(), typed);
+        if found.is_empty() && !typed.trim().is_empty() {
+            rows.push(Row {
+                key: Key::CityNone,
+                title: "No such city in the list",
+                subtitle: "Check the spelling, or take a large city with the same time",
+                control: Control::Note,
+            });
+        }
+        rows.extend(found.into_iter().enumerate().map(|(place, city)| {
+            let clock = city.clock();
+            let picked = settings.cities.contains(&clock);
+            Row {
+                key: Key::CityFound(place),
+                title: kept(cities::shown_name(&clock)),
+                subtitle: if picked {
+                    "Already in your list"
+                } else {
+                    ahead(&clock.zone)
+                },
+                control: if picked {
+                    Control::Note
+                } else {
+                    Control::Button("Add")
+                },
+            }
+        }));
+    }
+    if !settings.cities.is_empty() {
+        rows.push(Row {
+            key: Key::IslandCities,
+            title: "Show them in the island",
+            subtitle: "The first three beside the time, while the island is at the top or bottom",
+            control: Control::Switch,
+        });
+    }
+    rows
+}
+
+/// Whether `key`'s tab can move `step` (-1 left, 1 right), or its city (-1 up, 1 down): not past either end.
 pub fn tab_can_move(settings: &Settings, key: Key, step: i32) -> bool {
+    if let Key::City(place) = key {
+        return crate::cities::moved(&settings.cities, place, step) != settings.cities;
+    }
     let order = crate::settings::page_order(&settings.page_order);
     tab_name(key)
         .and_then(|name| order.iter().position(|n| *n == name))
@@ -3152,6 +3246,8 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
                 .unwrap_or(2),
         ),
         Key::WorldClocks => Value::On(settings.world_clocks),
+        Key::IslandCities => Value::On(settings.island_cities),
+        Key::City(_) | Key::CityFound(_) | Key::CityNone => Value::On(false),
         Key::PrivacyIndicators => Value::On(settings.privacy_indicators),
         Key::AppUsage => Value::On(settings.app_usage),
         Key::DevicesPage => Value::On(settings.devices_page),
@@ -3364,6 +3460,21 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
             next.event_alert_minutes = EVENT_ALERT_MINUTES[i.min(EVENT_ALERT_MINUTES.len() - 1)];
         }
         (Key::WorldClocks, Value::On(on)) => next.world_clocks = on,
+        (Key::IslandCities, Value::On(on)) => next.island_cities = on,
+        (Key::City(place), _) => {
+            if place < next.cities.len() {
+                next.cities.remove(place);
+            }
+        }
+        (Key::CityFound(place), _) => {
+            let typed = hub_note().text(Entry::City);
+            if let Some(found) = crate::cities::search(crate::cities::all(), &typed).get(place) {
+                let clock = found.clock();
+                if next.cities.len() < crate::cities::MOST && !next.cities.contains(&clock) {
+                    next.cities.push(clock);
+                }
+            }
+        }
         (Key::PrivacyIndicators, Value::On(on)) => next.privacy_indicators = on,
         (Key::AppUsage, Value::On(on)) => next.app_usage = on,
         (Key::DevicesPage, Value::On(on)) => next.devices_page = on,
@@ -3767,6 +3878,7 @@ mod tests {
                         }
                         // A field's words and a QR code are the Devices page's, not settings.
                         Control::Button(_)
+                        | Control::Listed(_)
                         | Control::Note
                         | Control::Asking(_)
                         | Control::Field(_)
@@ -4344,6 +4456,50 @@ mod tests {
     }
 
     #[test]
+    fn cities_are_found_added_ordered_and_removed() {
+        let keys = |settings: &Settings, typed: &str| {
+            city_rows(settings, typed)
+                .into_iter()
+                .map(|row| (row.key, row.control))
+                .collect::<Vec<_>>()
+        };
+        let none = Settings::default();
+        // Nothing in the island to switch without a city; the switch alone while the clocks are off.
+        assert_eq!(keys(&none, "").len(), 2);
+        let off = set(&none, Key::WorldClocks, Value::On(false));
+        assert_eq!(keys(&off, "odesa").len(), 1);
+        assert_eq!(
+            keys(&none, "odesa")[2],
+            (Key::CityFound(0), Control::Button("Add"))
+        );
+        assert_eq!(keys(&none, "zzzz")[2], (Key::CityNone, Control::Note));
+        let clock = |name: &str| crate::cities::CityClock {
+            name: name.into(),
+            zone: "Europe/Kyiv".into(),
+        };
+        let two = Settings {
+            cities: vec![clock("Odesa"), clock("Lviv")],
+            ..none
+        };
+        // One in the list is not offered again.
+        assert!(keys(&two, "odesa").contains(&(Key::CityFound(0), Control::Note)));
+        assert!(keys(&two, "").contains(&(Key::IslandCities, Control::Switch)));
+        assert!(!tab_can_move(&two, Key::City(0), -1) && tab_can_move(&two, Key::City(0), 1));
+        let swapped = move_tab(&two, Key::City(0), 1);
+        assert_eq!(swapped.cities, [clock("Lviv"), clock("Odesa")]);
+        assert_eq!(swapped.page_order, two.page_order);
+        let left = set(&swapped, Key::City(0), Value::On(true));
+        assert_eq!(left.cities, [clock("Odesa")]);
+        assert_eq!(set(&left, Key::City(9), Value::On(true)), left);
+        let full = Settings {
+            cities: vec![clock("x"); crate::cities::MOST],
+            ..left
+        };
+        assert!(!keys(&full, "").contains(&(Key::Entry(Entry::City), Control::Field(""))));
+        assert!(keys(&full, "lviv").contains(&(Key::CityNone, Control::Note)));
+    }
+
+    #[test]
     fn no_subtitle_is_cut_short() {
         // The words beside a row's control have the Settings window's width less the control's room (as
         // `settings_window::draw_row` takes it): about 530 DIP less the room, at any scale.
@@ -4351,6 +4507,7 @@ mod tests {
             let room = match control {
                 Control::Switch => 100.0,
                 Control::Ordered => 172.0,
+                Control::Listed(_) => 206.0,
                 Control::Recorder => 190.0,
                 Control::Slider(..) => 280.0,
                 Control::Button(_) => 134.0,

@@ -276,8 +276,11 @@ pub struct Settings {
     /// as it starts (0: the start's only).
     pub event_alerts: bool,
     pub event_alert_minutes: u32,
-    /// The world clocks (Windows' additional clocks) on the Calendar page.
+    /// The world clocks on the Calendar page: the cities picked here, or with none Windows' additional clocks.
     pub world_clocks: bool,
+    /// The cities picked, in their order; and whether the closed island shows the first of them beside the time.
+    pub cities: Vec<crate::cities::CityClock>,
+    pub island_cities: bool,
     /// The Apps page, timing the application in front (GNOME's `app-usage`); off, nothing is timed.
     pub app_usage: bool,
     /// The Devices page, while a Bluetooth device is connected (`devices-page`).
@@ -427,6 +430,8 @@ impl Default for Settings {
             event_alerts: true,
             event_alert_minutes: 5,
             world_clocks: true,
+            cities: Vec::new(),
+            island_cities: true,
             app_usage: false,
             devices_page: true,
             privacy_indicators: true,
@@ -542,6 +547,7 @@ impl Settings {
         settings.hover_delay_ms = settings.hover_delay_ms.clamp(60, 1000);
         settings.auto_hide_delay_s = settings.auto_hide_delay_s.clamp(1, 60);
         settings.event_alert_minutes = settings.event_alert_minutes.clamp(0, 60);
+        settings.cities.truncate(crate::cities::MOST);
         // 50 to 99 and 50 to 100, the second never before the first (the schema's ranges, prefs.js).
         settings.usage_warn = settings.usage_warn.clamp(50, 99);
         settings.usage_critical = settings.usage_critical.clamp(settings.usage_warn, 100);

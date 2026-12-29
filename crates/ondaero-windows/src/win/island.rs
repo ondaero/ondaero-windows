@@ -204,6 +204,20 @@ enum End {
     PhoneDot,
 }
 
+/// The room before each city beside the closed island's clock, and between its name and its time (CSS px).
+const CITY_SPACING: f64 = 14.0;
+const CITY_WORD_SPACING: f64 = 4.0;
+
+/// The cities the closed island shows with `settings`.
+fn island_cities(settings: &Settings) -> Vec<super::pages::calendar::City> {
+    if !(settings.world_clocks && settings.island_cities) {
+        return Vec::new();
+    }
+    let mut cities = super::calendar::own_cities(settings);
+    cities.truncate(crate::cities::IN_ISLAND);
+    cities
+}
+
 /// A split pill's capsules' signs, each with the middle of its circle.
 type Capsules = [Option<(End, f64)>; 2];
 
@@ -390,6 +404,8 @@ pub struct Island {
     shape: Shape,
     hours: Hours,
     show_date: bool,
+    /// The cities whose time shows beside the clock (Settings → Calendar → World Clocks).
+    cities: Vec<super::pages::calendar::City>,
     now: Moment,
     pub(super) texts: Texts,
     icons: Icons,
@@ -605,6 +621,7 @@ impl Island {
             carried: None,
             hours,
             show_date: settings.show_date,
+            cities: island_cities(settings),
             now,
             texts: Texts::new(1.0),
             icons: Icons::default(),
@@ -751,6 +768,7 @@ impl Island {
             settings.shown_shape()
         };
         self.show_date = settings.show_date;
+        self.cities = island_cities(settings);
         let clock_to = if settings.island_clock { 1.0 } else { 0.0 };
         if self.closed_fx.clock_shown.to != clock_to {
             let now = Instant::now();
@@ -3581,7 +3599,42 @@ impl Island {
         if self.quiet() {
             width += 2.0 * (MOON + CLOCK_BOX_SPACING) * self.scale;
         }
+        for (words, _, space) in self.city_words(self.closed_shows().0) {
+            width += space * self.scale
+                + self
+                    .texts
+                    .line(graphics, &clock::steady(&words), Style::ClockSmall)?
+                    .width;
+        }
         Ok(width)
+    }
+
+    /// The picked cities' words after the clock, each with how white it is and the room before it: the name, the
+    /// weekday when it is another day there, and the time. None where the day would not show either.
+    fn city_words(&self, lead: Lead) -> Vec<(String, f64, f64)> {
+        if !lead.leaves_date() {
+            return Vec::new();
+        }
+        let here = super::calendar::now_wall();
+        let mut words = Vec::new();
+        for city in &self.cities {
+            let Some(there) = super::calendar::zone_now(&city.zone) else {
+                continue;
+            };
+            // From the time the clock itself shows, so the two turn together.
+            let (at, other_day) =
+                clock::elsewhere(self.now, ((there - here) as f64 / 60_000.0).round() as i64);
+            words.push((city.name.clone(), 0.7, CITY_SPACING));
+            if other_day {
+                let day = clock::weekday(at.weekday).to_owned();
+                words.push((day, 0.7, CITY_WORD_SPACING));
+            }
+            // AM or PM always: "8:00" alone could be morning or evening there.
+            let (time, meridiem) = clock::time(at, self.hours.twelve);
+            let time = format!("{time} {meridiem}").trim_end().to_owned();
+            words.push((time, 1.0, CITY_WORD_SPACING));
+        }
+        words
     }
 
     /// The closed island's two ends as (inset, content width) in pixels (`layout::closed_width`): at the left the
@@ -3777,6 +3830,23 @@ impl Island {
         let width = slot
             + meridiem.as_ref().map(|m| gap + m.width).unwrap_or(0.0)
             + date.as_ref().map(|d| d.width + spacing).unwrap_or(0.0);
+        // Each city's word in the room its widest digits take, as the time's.
+        let cities: Vec<(Text, f64, f64, f64)> = self
+            .city_words(lead)
+            .into_iter()
+            .filter_map(|(words, ink, space)| {
+                let text = cx.line(&words, Style::ClockSmall)?;
+                let slot = cx
+                    .line(&clock::steady(&words), Style::ClockSmall)
+                    .map_or(text.width, |t| t.width.max(text.width));
+                Some((text, slot, ink, space * scale))
+            })
+            .collect();
+        let width = width
+            + cities
+                .iter()
+                .map(|(_, slot, _, space)| slot + space)
+                .sum::<f64>();
         let mut x = (outline.left + outline.right) / 2.0 - width / 2.0;
         // Every part on the time's baseline.
         let baseline = middle_y - time.height / 2.0 + time.baseline;
@@ -3806,6 +3876,14 @@ impl Island {
         x += slot + gap;
         if let Some(meridiem) = &meridiem {
             let _ = meridiem.draw(cx.context, x, baseline - meridiem.baseline, cx.white(0.72));
+            x += meridiem.width;
+        } else {
+            x -= gap;
+        }
+        for (text, slot, ink, space) in &cities {
+            x += space;
+            let _ = text.draw(cx.context, x, baseline - text.baseline, cx.white(*ink));
+            x += slot;
         }
         Some(())
     }

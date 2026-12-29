@@ -653,7 +653,12 @@ impl App {
     /// changed.
     fn calendar_cities(&mut self) -> bool {
         let shown = if self.settings.world_clocks {
-            self.calendar.cities.clone()
+            // The cities picked in Settings; with none, Windows' additional clocks.
+            if self.settings.cities.is_empty() {
+                self.calendar.cities.clone()
+            } else {
+                own_cities(&self.settings)
+            }
         } else {
             Vec::new()
         };
@@ -1291,6 +1296,121 @@ fn week() -> Week {
     )
 }
 
+/// Windows' zone for `zone` ("Europe/Kyiv"), each looked for once: its rules hold for every year Windows knows.
+fn kept_zone(zone: &str) -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
+    static KEPT: Mutex<Option<HashMap<String, Option<DYNAMIC_TIME_ZONE_INFORMATION>>>> =
+        Mutex::new(None);
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *kept
+        .get_or_insert_default()
+        .entry(zone.to_owned())
+        .or_insert_with(|| windows_zone(zone))
+}
+
+/// The cities picked in Settings, in their order there, named in the language chosen.
+pub(super) fn own_cities(settings: &crate::settings::Settings) -> Vec<City> {
+    settings
+        .cities
+        .iter()
+        .filter_map(|clock| {
+            Some(City {
+                name: crate::cities::shown_name(clock).to_owned(),
+                zone: kept_zone(&clock.zone)?,
+            })
+        })
+        .collect()
+}
+
+/// How far `zone`'s clocks are ahead of here now, in minutes.
+pub(crate) fn minutes_ahead(zone: &str) -> Option<i64> {
+    let there = zone_now(&kept_zone(zone)?)?;
+    Some(((there - now_wall()) as f64 / 60_000.0).round() as i64)
+}
+
+/// The cities Windows (its ICU) names its time zones after, in English and in Russian.
+pub(crate) fn zone_places() -> Vec<crate::cities::Place> {
+    use windows::Win32::Globalization::{
+        UCAL_ZONE_TYPE_CANONICAL_LOCATION, UErrorCode, ucal_openTimeZoneIDEnumeration, uenum_close,
+        uenum_unext,
+    };
+    let mut places = Vec::new();
+    unsafe {
+        let mut status = UErrorCode(0);
+        let zones = ucal_openTimeZoneIDEnumeration(
+            UCAL_ZONE_TYPE_CANONICAL_LOCATION,
+            windows::core::PCSTR::null(),
+            std::ptr::null(),
+            &mut status,
+        );
+        if status.0 > 0 || zones.is_null() {
+            return places;
+        }
+        loop {
+            let mut length = 0;
+            let id = uenum_unext(zones, &mut length, &mut status);
+            if id.is_null() || status.0 > 0 {
+                break;
+            }
+            let id = std::slice::from_raw_parts(id, length.max(0) as usize);
+            // A few places have a zone Windows does not know: no time to show.
+            if kept_zone(&String::from_utf16_lossy(id)).is_none() {
+                continue;
+            }
+            if let (Some(en), Some(ru)) = (
+                zone_city(id, windows::core::s!("en")),
+                zone_city(id, windows::core::s!("ru")),
+            ) {
+                places.push(crate::cities::Place {
+                    en,
+                    ru,
+                    zone: String::from_utf16_lossy(id),
+                });
+            }
+        }
+        uenum_close(zones);
+    }
+    places
+}
+
+/// The city a zone is named after, in `locale`'s language (ICU's "VVV").
+fn zone_city(id: &[u16], locale: windows::core::PCSTR) -> Option<String> {
+    use windows::Win32::Globalization::{
+        UDAT_PATTERN, UErrorCode, udat_close, udat_format, udat_open,
+    };
+    let pattern: Vec<u16> = "VVV".encode_utf16().collect();
+    let mut out = [0u16; 128];
+    let mut status = UErrorCode(0);
+    let length = unsafe {
+        let format = udat_open(
+            UDAT_PATTERN,
+            UDAT_PATTERN,
+            locale,
+            id.as_ptr(),
+            id.len() as i32,
+            pattern.as_ptr(),
+            pattern.len() as i32,
+            &mut status,
+        );
+        if status.0 > 0 || format.is_null() {
+            return None;
+        }
+        let length = udat_format(
+            format.cast(),
+            0.0,
+            out.as_mut_ptr(),
+            out.len() as i32,
+            std::ptr::null_mut(),
+            &mut status,
+        );
+        udat_close(format);
+        length
+    };
+    (status.0 <= 0 && length > 0)
+        .then(|| String::from_utf16_lossy(&out[..(length as usize).min(out.len())]))
+}
+
 /// The additional clocks turned on: their names and zones, west to east as GNOME lists its cities. A zone the
 /// clocks `before` had is kept, not looked for again among Windows' zones.
 fn read_cities(before: &[City]) -> Vec<City> {
@@ -1356,17 +1476,25 @@ fn registry_text(path: &HSTRING, value: PCWSTR) -> Option<String> {
     })
 }
 
-/// Windows' time zone named `key` ("Tokyo Standard Time").
+/// Windows' time zone named `key` ("Tokyo Standard Time"). Its zones are listed once: that takes Windows a while.
 fn find_zone(key: &str) -> Option<DYNAMIC_TIME_ZONE_INFORMATION> {
-    (0..u32::MAX)
-        .map(|index| {
-            let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
-            let found = unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } == 0;
-            (found, zone)
-        })
-        .take_while(|(found, _)| *found)
-        .map(|(_, zone)| zone)
+    static ZONES: std::sync::OnceLock<Vec<DYNAMIC_TIME_ZONE_INFORMATION>> =
+        std::sync::OnceLock::new();
+    let zones = ZONES.get_or_init(|| {
+        (0..u32::MAX)
+            .map(|index| {
+                let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+                let found = unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } == 0;
+                (found, zone)
+            })
+            .take_while(|(found, _)| *found)
+            .map(|(_, zone)| zone)
+            .collect()
+    });
+    zones
+        .iter()
         .find(|zone| zone_key(zone).eq_ignore_ascii_case(key))
+        .copied()
 }
 
 /// A zone's name in the registry ("Tokyo Standard Time").
@@ -1461,4 +1589,65 @@ pub(crate) fn wall_at_ms(ms: i64) -> Option<Wall> {
 /// A time on the wall clock here as a moment (ms since 1970, UTC).
 pub(crate) fn ms_at_wall(at: Wall) -> Option<i64> {
     Some((universal(at)? - UNIX_TICKS) / 10_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kyiv and New York through the year: winter, summer, and the weeks one of them has changed its clocks and the
+    /// other not.
+    #[test]
+    fn a_citys_time_follows_its_own_summer_time() {
+        let ticks = |day: Day, hour: i64| {
+            let ms = (day.start() - Day::new(1970, 1, 1).unwrap().start()) + hour * 3_600_000;
+            ms * 10_000 + UNIX_TICKS
+        };
+        let kyiv = kept_zone("Europe/Kyiv").unwrap();
+        let york = kept_zone("America/New_York").unwrap();
+        for ((year, month, day), in_kyiv, in_york) in [
+            ((2027, 1, 15), 2, -5),
+            ((2027, 3, 20), 2, -4),
+            ((2027, 7, 1), 3, -4),
+            ((2027, 11, 3), 2, -4),
+        ] {
+            let at = Day::new(year, month, day).unwrap();
+            for (zone, ahead) in [(&kyiv, in_kyiv), (&york, in_york)] {
+                let there = wall_of_universal(zone, ticks(at, 12)).unwrap();
+                assert_eq!(there, at.start() + (12 + ahead) * 3_600_000, "{month}");
+            }
+        }
+        // In the evening in New York it is tomorrow in Kyiv.
+        let evening = ticks(Day::new(2027, 1, 16).unwrap(), 1);
+        let (there, here) = (
+            Day::of(wall_of_universal(&kyiv, evening).unwrap()),
+            Day::of(wall_of_universal(&york, evening).unwrap()),
+        );
+        assert_eq!(rules::day_text(there, here), "Tomorrow");
+    }
+
+    /// Windows' own cities, by name in both languages, each with a zone Windows can tell the time of.
+    #[test]
+    fn windows_names_the_cities() {
+        let places = crate::cities::all();
+        assert!(places.len() > 300, "{}", places.len());
+        for (typed, zone) in [
+            ("нью-йорк", "America/New_York"),
+            ("лондон", "Europe/London"),
+            ("tokyo", "Asia/Tokyo"),
+            ("киев", "Europe/Kyiv"),
+        ] {
+            assert_eq!(
+                crate::cities::search(places, typed)[0].zone,
+                zone,
+                "{typed}"
+            );
+        }
+        let lost: Vec<&str> = places
+            .iter()
+            .filter(|place| kept_zone(&place.zone).is_none())
+            .map(|place| place.zone.as_str())
+            .collect();
+        assert!(lost.is_empty(), "{lost:?}");
+    }
 }

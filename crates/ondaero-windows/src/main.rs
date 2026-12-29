@@ -25,6 +25,8 @@ mod call;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cava;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod cities;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod clips;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod clock;

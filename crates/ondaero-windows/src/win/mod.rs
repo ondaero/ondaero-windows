@@ -12,6 +12,7 @@ mod battery;
 mod behaviour;
 mod bot;
 mod calendar;
+pub(crate) use calendar::{minutes_ahead, zone_places};
 mod call;
 mod capslock;
 mod chimes;
@@ -2693,7 +2694,13 @@ impl App {
                     s.tall_notifications_fit,
                     s.split_pills,
                 ),
-                (s.show_date, s.island_clock, s.song_title),
+                (
+                    s.show_date,
+                    s.island_clock,
+                    s.song_title,
+                    // The cities beside the clock.
+                    (s.world_clocks && s.island_cities).then(|| s.cities.clone()),
+                ),
                 (s.reserve_top, s.island_monitor, s.island_edge, s.island_on),
                 // The pages and Home's cards: the window is as wide as Home can grow with them (`home::window`).
                 (s.hidden_pages.clone(), s.home_cards.clone()),
