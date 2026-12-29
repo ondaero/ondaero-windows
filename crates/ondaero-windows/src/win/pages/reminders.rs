@@ -515,7 +515,10 @@ impl RemindersPage {
     fn draw_header(&self, cx: &Cx, header: Rect) {
         let orange = if cx.glass { GLASS_ORANGE } else { ORANGE };
         let (_, middle) = header.middle();
-        if let Some(title) = cx.line("Tasks", Style::RemindersTitle) {
+        // (On a tall tab the line above says it.)
+        if !cx.upright
+            && let Some(title) = cx.line("Tasks", Style::RemindersTitle)
+        {
             let _ = title.draw(
                 cx.context,
                 header.x,

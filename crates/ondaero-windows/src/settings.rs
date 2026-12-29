@@ -131,6 +131,11 @@ pub enum Edge {
 pub const EDGES: [Edge; 4] = [Edge::Top, Edge::Left, Edge::Right, Edge::Bottom];
 
 impl Edge {
+    /// Whether the island stands upright here: at the display's left or right.
+    pub fn upright(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
     /// The edge nearest the point (`x`, `y`) of a display (left, top, right, bottom), each way as a share of its
     /// size: a wide display's sides are as easy to reach as its top.
     pub fn nearest((x, y): (i32, i32), [left, top, right, bottom]: [i32; 4]) -> Self {

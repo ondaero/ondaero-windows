@@ -73,6 +73,22 @@ pub fn rows(cards: &[[f64; 2]], header: f64, widest: f64, most_rows: usize) -> (
     (width, counts)
 }
 
+/// How many cards go in each row at the display's sides, where the open island is a tall tab (`layout::side`): in
+/// their order, two in a row where two fit, no more rows than `most_rows` (the rest left out from the end).
+pub fn column_rows(cards: &[[f64; 2]], most_rows: usize) -> Vec<usize> {
+    let mut counts = Vec::new();
+    let mut at = 0;
+    while at < cards.len() && counts.len() < most_rows.max(1) {
+        let mut n = 1;
+        while at + n < cards.len() && row(&cards[at..=at + n]) <= crate::layout::SIDE_WIDTH {
+            n += 1;
+        }
+        counts.push(n);
+        at += n;
+    }
+    counts
+}
+
 /// How wide the row of `cards` is at their preferred widths, with the page's room at each side.
 fn preferred_row(cards: &[[f64; 2]]) -> f64 {
     2.0 * PAGE_INSET
@@ -164,6 +180,16 @@ pub fn more(total: usize, shown: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_the_side_cards_go_two_in_a_row_where_they_fit() {
+        let all = [MUSIC, CALENDAR, CARD, CARD, CARD, CARD];
+        assert_eq!(column_rows(&all, 9), [1, 2, 2, 1]);
+        // No room for more rows: the rest are left out.
+        assert_eq!(column_rows(&all, 2), [1, 2]);
+        assert_eq!(column_rows(&all, 0), [1]);
+        assert!(column_rows(&[], 3).is_empty());
+    }
     use crate::layout::{OPEN_SHOULDER, fit as display_fit};
 
     /// Every page's card, in Isle's own order, as a user with every page on and a song playing has them.

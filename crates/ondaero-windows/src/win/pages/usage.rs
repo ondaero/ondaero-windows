@@ -254,6 +254,18 @@ impl UsagePage {
         if self.together(providers.len()) {
             let grouped = usage::grouped(&providers);
             let roomy = grouped.len() <= 2 || area.h / cx.scale >= ROOMY_HEIGHT;
+            // A tall tab has the height for one under another, each limit across the page, where they all fit.
+            if cx.upright && self.layout == UsageLayout::Rows {
+                let heights: Vec<f64> = grouped.iter().map(|p| page.stacked_height(p)).collect();
+                if heights.iter().sum::<f64>() <= area.h {
+                    let mut y = area.y;
+                    for (at, h) in heights.into_iter().enumerate() {
+                        page.columns(&grouped[at..=at], Rect::new(area.x, y, area.w, h), true);
+                        y += h;
+                    }
+                    return;
+                }
+            }
             match self.layout {
                 UsageLayout::Columns => page.columns(&grouped, area, roomy),
                 _ => page.rows(&grouped, area, roomy),
@@ -718,6 +730,22 @@ impl Page<'_> {
             );
             y += h + spacing;
         }
+    }
+
+    /// How tall `columns` draws one plan alone, with the room over it.
+    fn stacked_height(&self, provider: &Provider) -> f64 {
+        let cx = self.cx;
+        let limits = provider.windows.len().min(MAX_LIMITS) as f64;
+        let meters = if provider.windows.is_empty() {
+            self.empty_height()
+        } else {
+            limits * self.limit_height(Where::ColumnRoomy) + (limits - 1.0) * cx.px(LIMITS_COMPACT)
+        };
+        let head = cx
+            .line(&provider.name, Style::UsageNameSmall)
+            .map_or(0.0, |t| t.height)
+            .max(cx.px(LOGO_SMALL));
+        cx.px(COLUMNS_TOP + COLUMN_SPACING) + head + meters
     }
 
     /// Every plan a column, as wide as the others: its logo, name and plan, its limits below (`_columns`).

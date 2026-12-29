@@ -205,6 +205,44 @@ pub const PILL_HEADER_TOP: f64 = 8.0;
 /// Open on the lyrics, the island widens to this (LYRICS_WIDTH in media.js).
 pub const LYRICS_WIDTH: f64 = 720.0;
 
+/// Open at the display's left or right the island is a tall tab instead: this wide (two of Home's cards side by side),
+/// its tabs in rows of icons at the top, a line with the page's name and the clock under them, and the page below.
+pub const SIDE_WIDTH: f64 = 364.0;
+/// Its page's height, the same on every page so that its tabs stay under the pointer; a page that needs more grows
+/// downwards.
+pub const SIDE_PAGE: f64 = 330.0;
+/// A row of its tabs, the most in one, and the rows it is laid out for.
+pub const SIDE_TABS: f64 = 32.0;
+pub const SIDE_TABS_MOST: usize = 7;
+/// The least room left above and below it on the display, together.
+pub const SIDE_EDGE: f64 = 32.0;
+
+/// How many rows `tabs` tabs take there.
+pub fn side_rows(tabs: usize) -> usize {
+    tabs.div_ceil(SIDE_TABS_MOST).max(1)
+}
+
+/// The tall tab's header: its rows of tabs, and the line under them.
+pub fn side_header(rows: usize) -> f64 {
+    rows as f64 * SIDE_TABS + HEADER
+}
+
+/// The open island at the display's left or right, with `rows` rows of tabs over a page `page` tall.
+pub fn side(rows: usize, page: f64) -> Target {
+    Target {
+        width: SIDE_WIDTH,
+        height: PILL_GAP + PILL_HEADER_TOP + side_header(rows) + page + PAGE_INSET,
+        radius: OPEN_RADIUS,
+        shoulder: 0.0,
+        gap: Some(PILL_GAP),
+    }
+}
+
+/// How tall the open island may be at the sides of a display `display` CSS px tall.
+pub fn side_most(display: f64) -> f64 {
+    display - SIDE_EDGE
+}
+
 /// Where a size goes, in CSS pixels: the body's width and height (from the top of the screen), its corners'
 /// radius, its shoulders, and a pill's gap above it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -261,6 +299,20 @@ pub fn scale(dpi: f64, display: (f64, f64), text: f64, room: (f64, f64)) -> f64 
 /// tall as the rows they take within the display's top half; made once for them, whichever come and go.
 pub fn window(settings: &Settings, display: (f64, f64), home: Option<&[[f64; 2]]>) -> (f64, f64) {
     let (w, h) = room(settings);
+    if settings.island_edge.upright() {
+        // A page taller than the others grows downwards from where they begin (`shift`): as much room above.
+        let usual = side(2, SIDE_PAGE).height;
+        let home = home.map_or(0.0, |cards| {
+            let chrome = side(2, 0.0).height;
+            let most =
+                crate::home::most_rows(side_most(display.1) - chrome - PAGE_HEIGHT, PAGE_HEIGHT);
+            let rows = crate::home::column_rows(cards, most).len();
+            chrome + PAGE_HEIGHT + crate::home::rows_height(rows, PAGE_HEIGHT)
+        });
+        let tallest = home.max((h - 2.0) / OVERSHOOT);
+        let tall = (usual + 2.0 * (tallest - usual).max(0.0)) * OVERSHOOT + 2.0;
+        return (w, tall.min(display.1));
+    }
     let Some(cards) = home else {
         return (w, h);
     };
@@ -341,6 +393,7 @@ pub fn target(state: State, settings: &Settings, content: f64) -> Target {
             content.max(crate::voice::LISTENING_WIDTH),
             crate::voice::MIN_HEIGHT,
         ),
+        State::Open if settings.island_edge.upright() => side(2, SIDE_PAGE),
         State::Open => {
             let gap = pill.then_some(PILL_GAP);
             let header = if pill {
@@ -404,7 +457,7 @@ pub fn room(settings: &Settings) -> (f64, f64) {
     } else {
         tallest
     };
-    let widest = open.width.max(crate::voice::ANSWER_WIDTH);
+    let widest = open.width.max(LYRICS_WIDTH).max(crate::voice::ANSWER_WIDTH);
     (
         (widest + 2.0 * OPEN_SHOULDER) * overshoot + 2.0,
         tallest * overshoot + 2.0,
@@ -412,10 +465,12 @@ pub fn room(settings: &Settings) -> (f64, f64) {
 }
 
 /// How far the island, laid out as at the top (`outline`, in a window of `room` pixels), is moved in its window to be
-/// at `edge`: its gap kept from that edge, in the middle along it. It grows away from the edge.
-pub fn shift(edge: Edge, outline: &Outline, room: (f64, f64)) -> (f64, f64) {
+/// at `edge`: its gap kept from that edge, in the middle along it. It grows away from the edge; at the sides, one taller than `usual` (px, its open size on
+/// most pages) grows downwards, so the tabs at its top stay where they are.
+pub fn shift(edge: Edge, outline: &Outline, room: (f64, f64), usual: f64) -> (f64, f64) {
     let gap = outline.pill.map_or(0.0, |(gap, _)| gap);
-    let middle = (room.1 - gap - outline.bottom) / 2.0;
+    let free = room.1 - gap - outline.bottom;
+    let middle = ((room.1 - gap - outline.bottom.min(usual)) / 2.0).min(free.max(free / 2.0));
     match edge {
         Edge::Top => (0.0, 0.0),
         Edge::Bottom => (0.0, room.1 - outline.bottom - gap),
@@ -1107,6 +1162,66 @@ mod tests {
     }
 
     #[test]
+    fn at_the_sides_the_open_island_is_a_tall_tab() {
+        for edge in crate::settings::EDGES {
+            let settings = Settings {
+                island_edge: edge,
+                ..Settings::default()
+            };
+            let open = target(State::Open, &settings, 0.0);
+            assert_eq!(
+                open.height > open.width,
+                edge.upright(),
+                "{edge:?} {open:?}"
+            );
+        }
+        // Two of Home's cards side by side, the Calendar's among them.
+        assert!(crate::home::row(&[crate::home::CALENDAR, crate::home::CARD]) <= SIDE_WIDTH);
+        assert_eq!(
+            (side_rows(0), side_rows(7), side_rows(8), side_rows(13)),
+            (1, 1, 2, 2)
+        );
+    }
+
+    #[test]
+    fn a_taller_page_at_the_side_leaves_the_tabs_where_they_are() {
+        let settings = Settings {
+            island_edge: Edge::Right,
+            ..Settings::default()
+        };
+        let cards = [
+            crate::home::MUSIC,
+            crate::home::CARD,
+            crate::home::CARD,
+            crate::home::CARD,
+            crate::home::CARD,
+            crate::home::CARD,
+        ];
+        for display in [(1920.0, 1080.0), (1280.0, 720.0), (1093.0, 614.0)] {
+            let window = window(&settings, display, Some(&cards));
+            assert!(window.1 <= display.1, "{display:?} {window:?}");
+            let usual = side(2, SIDE_PAGE).height;
+            assert!(usual <= side_most(display.1), "{display:?}");
+            let top = |height: f64| {
+                let outline = outline(SIDE_WIDTH, height, 32.0, 0.0, Some(PILL_GAP), window.0, 1.0);
+                let (_, down) = shift(Edge::Right, &outline, window, usual);
+                assert!(down >= -0.5, "{display:?} {height}");
+                assert!(
+                    down + outline.bottom <= window.1 + 0.5,
+                    "{display:?} {height}"
+                );
+                down
+            };
+            let tall = usual + 100.0;
+            if tall <= side_most(display.1) / OVERSHOOT {
+                let moved = (top(usual) - top(tall)).abs();
+                let held = window.1 < display.1;
+                assert!(moved <= 1.0 || !held, "{display:?} {moved}");
+            }
+        }
+    }
+
+    #[test]
     fn at_each_edge_the_island_keeps_its_gap_from_it() {
         let area = [0, 0, 1920, 1040];
         let room = (700, 400);
@@ -1115,7 +1230,12 @@ mod tests {
             let (gap, _) = outline.pill.unwrap();
             for edge in crate::settings::EDGES {
                 let at = seat(edge, area, room);
-                let by = shift(edge, &outline, (f64::from(room.0), f64::from(room.1)));
+                let by = shift(
+                    edge,
+                    &outline,
+                    (f64::from(room.0), f64::from(room.1)),
+                    400.0,
+                );
                 let (l, t, r, b) = outline.bounds();
                 let on_screen = [
                     f64::from(at.0) + by.0 + l,

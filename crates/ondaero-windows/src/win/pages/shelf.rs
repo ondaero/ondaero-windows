@@ -319,6 +319,8 @@ impl Default for ShelfPage {
 
 /// A transfer's card: wide enough for a name and its figures, as tall as a file's tile.
 const TRANSFER_WIDTH: f64 = 176.0;
+/// A transfer's card on a tall tab: its way, its name and how it stands, close together.
+const UPRIGHT_TRANSFER: f64 = 96.0;
 const TRANSFER_HEIGHT: f64 = 2.0 * TILE_PADDING + FRAME_HEIGHT + BOX_SPACING + NAME_LINES * 12.0;
 
 /// When a transfer started: its time today, else its day and time ("Dec 16 14:32").
@@ -748,6 +750,25 @@ impl ShelfPage {
     }
 
     pub fn draw(&self, cx: &Cx, area: Rect) {
+        if self.tab == Tab::Phone && cx.upright {
+            // On a tall tab the code is in the middle under the bar, the steps under it.
+            let bar = self.draw_bar(cx, area) + cx.px(COLUMN_SPACING);
+            let side = self.phone.code_side(cx).map_or(0.0, |(side, _)| side);
+            let top = area.y + bar;
+            let centred = (area.w + side) / 2.0;
+            self.phone
+                .draw_code(cx, Rect::new(area.x, top, centred, side));
+            let under = top
+                + side
+                + if side > 0.0 {
+                    cx.px(COLUMN_SPACING)
+                } else {
+                    0.0
+                };
+            let view = Rect::new(area.x, under, area.w, (area.bottom() - under).max(0.0));
+            self.phone.draw(cx, view);
+            return;
+        }
         // On the Phone tab, the code beside the tab, the page's full height.
         let area = if self.tab == Tab::Phone {
             self.phone.draw_code(cx, area);
@@ -836,9 +857,16 @@ impl ShelfPage {
             cx.target(rect, Action::Shelf(Ask::Tab(*tab)));
             x += w + cx.px(SEGMENTED_SPACING);
         }
-        // The tab's words at the right end.
-        let left = control.right() + cx.px(BAR_SPACING);
+        // The tab's words at the right end; on a tall tab, too narrow for both, on a line of their own.
+        let mut left = control.right() + cx.px(BAR_SPACING);
         let right = area.right();
+        let mut bar = height;
+        let mut area = area;
+        if cx.upright && self.tab != Tab::Phone {
+            left = area.x;
+            area.y += height + cx.px(COLUMN_SPACING);
+            bar += height + cx.px(COLUMN_SPACING);
+        }
         match self.tab {
             Tab::Clipboard => {
                 self.clips
@@ -869,7 +897,13 @@ impl ShelfPage {
                 }
             }
             Tab::Phone => {
-                let middle = area.y + height / 2.0;
+                // On a tall tab under the tabs, beside the code.
+                let down = if cx.upright {
+                    height + cx.px(COLUMN_SPACING)
+                } else {
+                    0.0
+                };
+                let middle = area.y + down + height / 2.0;
                 let width = phone::pill_width(cx, "Stop");
                 let pill = phone::pill_height(cx);
                 let rect = Rect::new(right - width, middle - pill / 2.0, width, pill);
@@ -877,7 +911,7 @@ impl ShelfPage {
                 cx.target(rect, Action::Shelf(Ask::Phone(PhoneAsk::Stop)));
             }
         }
-        height
+        bar
     }
 
     /// Phone (`.isle-shelf-phone`): its icon and word, 5 px apart, 10 px in at the left and 12 at the right; its
@@ -962,9 +996,10 @@ impl ShelfPage {
         if self.transfers.is_empty() {
             let (Some(title), Some(hint)) = (
                 cx.line("No transfers yet", Style::Title),
-                cx.line(
+                cx.lines(
                     "Send a file from the Files tab, or share one from your phone",
                     Style::Hint,
+                    view.w,
                 ),
             ) else {
                 return;
@@ -993,13 +1028,36 @@ impl ShelfPage {
         }
         let pad = cx.px(10.0);
         let gap = cx.px(TILE_SPACING);
-        let width = cx.px(TRANSFER_WIDTH);
-        let height = view.h.min(cx.px(TRANSFER_HEIGHT));
-        let top = view.y + (view.h - height) / 2.0;
-        let fits = (((view.w + gap) / (width + gap)).floor() as usize).max(1);
+        // One beside another, or on a tall tab one under another across it.
+        let width = if cx.upright {
+            view.w
+        } else {
+            cx.px(TRANSFER_WIDTH)
+        };
+        let height = if cx.upright {
+            cx.px(UPRIGHT_TRANSFER)
+        } else {
+            view.h.min(cx.px(TRANSFER_HEIGHT))
+        };
+        let top = if cx.upright {
+            view.y
+        } else {
+            view.y + (view.h - height) / 2.0
+        };
+        let (room, each) = if cx.upright {
+            (view.h, height)
+        } else {
+            (view.w, width)
+        };
+        let fits = (((room + gap) / (each + gap)).floor() as usize).max(1);
         let accent = crate::look::accent();
         for (index, transfer) in self.transfers.iter().take(fits).enumerate() {
-            let card = Rect::new(view.x + index as f64 * (width + gap), top, width, height);
+            let along = index as f64 * (each + gap);
+            let card = if cx.upright {
+                Rect::new(view.x, top + along, width, height)
+            } else {
+                Rect::new(view.x + along, top, width, height)
+            };
             let openable = transfer.way == Way::In
                 && transfer.state == State::Done
                 && !transfer.path.is_empty();
@@ -1152,15 +1210,40 @@ impl ShelfPage {
         let name_size = 12.0;
         let lines = NAME_LINES * name_size;
         let tile_height = 2.0 * TILE_PADDING + FRAME_HEIGHT + BOX_SPACING + lines;
-        let top = view.y + (view.h - cx.px(tile_height)) / 2.0;
-        let mut x = view.x + cx.px(TILES_PADDING);
+        // One row, or on a tall tab as many as they take, from its top.
+        let step = (
+            cx.px(TILE_WIDTH + TILE_SPACING),
+            cx.px(tile_height + TILE_SPACING),
+        );
+        let across = if cx.upright {
+            (((view.w + cx.px(TILE_SPACING)) / step.0).floor() as usize).max(1)
+        } else {
+            usize::MAX
+        };
+        let left = if cx.upright {
+            view.x + ((view.w + cx.px(TILE_SPACING) - across as f64 * step.0) / 2.0).round()
+        } else {
+            view.x + cx.px(TILES_PADDING)
+        };
+        let top = if cx.upright {
+            view.y
+        } else {
+            view.y + (view.h - cx.px(tile_height)) / 2.0
+        };
+        let place = |index: usize| {
+            Rect::new(
+                left + (index % across) as f64 * step.0,
+                top + (index / across) as f64 * step.1,
+                cx.px(TILE_WIDTH),
+                cx.px(tile_height),
+            )
+        };
         // The tile under the pointer, for the ↓'s fade.
-        let hovered = self.items.iter().enumerate().find_map(|(index, item)| {
-            let at =
-                view.x + cx.px(TILES_PADDING) + index as f64 * cx.px(TILE_WIDTH + TILE_SPACING);
-            cx.hovered(Rect::new(at, top, cx.px(TILE_WIDTH), cx.px(tile_height)))
-                .then(|| item.uri.clone())
-        });
+        let hovered = self
+            .items
+            .iter()
+            .enumerate()
+            .find_map(|(index, item)| cx.hovered(place(index)).then(|| item.uri.clone()));
         {
             let mut hover = self.hover.borrow_mut();
             if hover.now != hovered {
@@ -1169,8 +1252,8 @@ impl ShelfPage {
                 hover.since = Some(cx.now);
             }
         }
-        for item in &self.items {
-            let tile = Rect::new(x, top, cx.px(TILE_WIDTH), cx.px(tile_height));
+        for (index, item) in self.items.iter().enumerate() {
+            let tile = place(index);
             let arriving = self
                 .fresh
                 .iter()
@@ -1187,7 +1270,6 @@ impl ShelfPage {
                 }
                 None => self.draw_tile(cx, tile, item, name_size),
             }
-            x += cx.px(TILE_WIDTH + TILE_SPACING);
         }
         if let Some(sending) = &self.sending {
             draw_sending(cx, view, sending, self.names_page);
@@ -1437,8 +1519,10 @@ impl ShelfPage {
     /// The empty shelf: its icon, what to do, and how (the words change as a file comes in).
     fn draw_empty(&self, cx: &Cx, view: Rect) {
         let (title, hint) = rules::empty_words(self.dropping, self.over, self.refusal());
-        let (Some(title), Some(hint)) = (cx.line(title, Style::Title), cx.line(hint, Style::Hint))
-        else {
+        let (Some(title), Some(hint)) = (
+            cx.line(title, Style::Title),
+            cx.lines(hint, Style::Hint, view.w - cx.px(24.0)),
+        ) else {
             return;
         };
         let icon = cx.px(EMPTY_ICON);
@@ -1531,6 +1615,7 @@ fn faded<'a>(cx: &Cx<'a>, fade: f64) -> Cx<'a> {
         live: cx.live,
         shift: cx.shift,
         hovers: cx.hovers,
+        upright: cx.upright,
     }
 }
 

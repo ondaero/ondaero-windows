@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 zickrian
+
+//! The open island at the display's side, a tall tab (`layout::side`): every page of it, on made-up data.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+
+use super::pages::{Kind, reply};
+use super::shelf::tests::{picture, run_for};
+use super::with_app;
+use crate::layout::State;
+use crate::settings::{Edge, Settings};
+
+fn from<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+fn song(playing: bool) -> crate::media::Playing {
+    crate::media::Playing {
+        song: crate::media::Song {
+            title: "Дорога домой через весь город".into(),
+            artist: "Группа для проверки".into(),
+            album: String::new(),
+            cover: None,
+            app: String::new(),
+        },
+        playing,
+        position_ms: 65_000.0,
+        length_ms: 214_000.0,
+        rate: 1.0,
+        at: Instant::now(),
+    }
+}
+
+/// Everything the pages show, made up.
+fn fill(app: &mut super::App) {
+    let now = super::island::now_ms();
+    let island = &mut app.island;
+    island.call.view = Some(super::call::Now {
+        since: Instant::now()
+            .checked_sub(Duration::from_secs(65))
+            .unwrap_or_else(Instant::now),
+        name: "Пример звонка".into(),
+        window: 0,
+        video: false,
+        muted: false,
+        icon: None,
+    });
+    island.music.playing = Some(song(true));
+    island.music.volume = Some(super::audio::Volume {
+        level: 0.6,
+        muted: false,
+    });
+    island.music.outputs = ["Динамики", "Наушники с очень длинным названием", "Монитор"]
+        .iter()
+        .enumerate()
+        .map(|(at, name)| super::audio::Output {
+            id: format!("{at}"),
+            name: (*name).into(),
+            detail: "Проверочный звук".into(),
+            active: at == 0,
+            worn: at == 1,
+        })
+        .collect();
+    let apps: Vec<_> = ["Браузер", "Плеер", "Встречи и звонки", "Игра", "Система"]
+        .iter()
+        .enumerate()
+        .map(|(at, name)| super::audio::AppVolume {
+            key: format!("{at}.exe"),
+            name: (*name).into(),
+            level: 0.2 * at as f64,
+            muted: at == 3,
+            icon: None,
+        })
+        .collect();
+    island.music.apps = apps[..2].to_vec();
+    island.mixer.output = "Динамики".into();
+    island.mixer.master = island.music.volume;
+    island.mixer.apps = apps;
+    let said = "Пришлите, пожалуйста, договор до пятницы, чтобы мы успели его подписать";
+    island.reply.to = Some(reply::Message {
+        key: "1".into(),
+        who: "Ольга".into(),
+        said: said.into(),
+    });
+    island.notifications.reach = super::pages::notifications::Reach::Reading;
+    let items = (0..6)
+        .map(|at| crate::notifications::Item {
+            id: at,
+            app: format!("app{at}"),
+            app_name: "Почта".into(),
+            title: format!("Письмо номер {}", at + 1),
+            body: said.into(),
+            at_ms: now - i64::from(at) * 600_000,
+            weekday: 3,
+            day: 30,
+            month: 12,
+            logo: String::new(),
+            link: String::new(),
+            buttons: Vec::new(),
+            urgent: false,
+        })
+        .collect();
+    island.notifications.list.borrow_mut().update(items);
+    let mut todo = ondaero_core::todo::TodoList::default();
+    for title in [
+        "Позвонить в мастерскую",
+        "Купить билеты на поезд туда и обратно, лучше на утро субботы",
+        "Оплатить интернет",
+        "Полить цветы",
+        "Записаться к врачу",
+        "Забрать посылку",
+        "Проверить почту",
+        "Составить список покупок",
+        "Вынести мусор",
+        "Написать Ольге",
+    ] {
+        todo.add(title);
+    }
+    island.reminders.set_list(&todo);
+    let clip = |id: u64, clip: serde_json::Value| -> ondaero_core::clipboard::ClipItem {
+        from(
+            json!({"id": id, "clip": clip, "app_id": "", "at_ms": now - id as i64 * 90_000, "pinned": id == 2}),
+        )
+    };
+    let words = |id, text: &str| {
+        clip(
+            id,
+            serde_json::to_value(ondaero_core::clipboard::Clip::Text { text: text.into() })
+                .unwrap(),
+        )
+    };
+    island.shelf.clips.set(
+        vec![
+            words(1, "ул. Садовая, 5, второй этаж"),
+            words(2, said),
+            words(3, "Код от двери меняется каждый месяц"),
+            words(4, "Список: хлеб, молоко, сыр"),
+            words(5, "Спасибо, увидимся завтра"),
+        ],
+        false,
+    );
+    island.shelf.transfers = (0..3)
+        .map(|at| crate::transfers::Transfer {
+            key: at,
+            way: if at == 1 {
+                crate::transfers::Way::Out
+            } else {
+                crate::transfers::Way::In
+            },
+            name: "Фотографии с дачи за лето.zip".into(),
+            peer: "Телефон".into(),
+            size: 48_000_000,
+            done: 20_000_000,
+            state: if at == 0 {
+                crate::transfers::State::Going
+            } else {
+                crate::transfers::State::Done
+            },
+            path: "C:\\made-up.zip".into(),
+            at: now as u64 / 1000,
+            rate: 2_000_000.0,
+        })
+        .collect();
+    let files = (0..6)
+        .map(|at| {
+            from(json!({"uri": format!("file:///C:/made-up/{at}.txt"),
+                "name": format!("Отчёт за месяц {at}.txt"), "added_at_ms": now}))
+        })
+        .collect();
+    island.shelf.set_items(files, "C:\\made-up-shelf");
+    island.apps.on = true;
+    let totals: Vec<_> = [
+        "Браузер",
+        "Почта",
+        "Редактор с длинным именем",
+        "Плеер",
+        "Карты",
+        "Заметки",
+        "Калькулятор",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(at, name)| ondaero_core::app_usage::AppTotal {
+        id: format!("{at}"),
+        name: (*name).into(),
+        ms: 9_000_000 / (at as i64 + 1),
+    })
+    .collect();
+    island.apps.stats.today = totals;
+    island.devices.on = true;
+    island.devices.radios = [Some(true), Some(true)];
+    island.devices.devices = [
+        ("Мышь", "input-mouse", Some(47)),
+        ("Клавиатура", "input-keyboard", None),
+        ("Наушники", "audio-headphones", Some(9)),
+        ("Телефон", "phone", Some(100)),
+    ]
+    .iter()
+    .map(|(name, kind, battery)| crate::devices::Device {
+        id: (*name).into(),
+        name: (*name).into(),
+        icon: crate::devices::device_icon(kind),
+        battery: *battery,
+        ..Default::default()
+    })
+    .collect();
+    let window = |label: &str, percent: f64| json!({"label": label, "percent": percent, "resets_at_ms": now + 4_000_000});
+    island.usage.set(crate::usage::Usage { providers: from(json!([
+        {"id": "claude", "name": "Claude", "plan": "Max", "updated_ms": now, "note": "",
+            "windows": [window("Session", 42.0), window("Week", 81.0), window("Opus week", 12.0)]},
+        {"id": "codex", "name": "Codex", "plan": "Plus", "updated_ms": now, "note": "",
+            "windows": [window("Session", 97.0), window("Week", 20.0)]},
+    ])) });
+}
+
+fn started(edge: &str) -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+    let dir = super::paths::roaming();
+    assert!(dir.starts_with(&home));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        json!({"language": "russian", "check_updates": false, "voice_assistant": true,
+            "clipboard_history": false, "onboarding_done": true, "island_edge": edge,
+            "hide_in_fullscreen": false, "open_on_hover": false, "new_song_alert": false,
+            "alert_bluetooth": false, "alert_bluetooth_battery": false, "alert_power": false,
+            "alert_network": false, "agent_alerts_claude": false, "agent_alerts_codex": false,
+            "event_alerts": false, "capture_button": true, "devices_page": false,
+            "home_cards": ["music", "calendar", "reminders", "timer", "notifications", "devices"]})
+        .to_string(),
+    )
+    .unwrap();
+    unsafe {
+        super::RoInitialize(super::RO_INIT_SINGLETHREADED).unwrap();
+        windows::Win32::System::Ole::OleInitialize(None).unwrap();
+        let app = super::start().unwrap();
+        super::APP.with(|slot| *slot.borrow_mut() = Some(app));
+    }
+    home
+}
+
+/// Each page at the right edge and a few at the left: pictures of them (`ONDAERO_TEST_SHOTS`), every click's place
+/// within the island, and the tabs where they were on the page before.
+#[test]
+#[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+fn every_page_fits_the_tall_tab() {
+    started("right");
+    let show = |name: &str, kind: Kind, more: &dyn Fn(&mut super::App)| {
+        with_app(|app| {
+            fill(app);
+            more(app);
+            app.island.show_page(kind);
+            app.island
+                .go(&app.graphics, State::Open, &app.settings.clone());
+            app.island.changed(&app.graphics, &app.settings.clone());
+        });
+        run_for(700);
+        // What this computer tells of itself meanwhile (no call, no song) is made up again.
+        let hwnd = with_app(|app| {
+            fill(app);
+            more(app);
+            app.island.show_page(kind);
+            app.island
+                .go(&app.graphics, State::Open, &app.settings.clone());
+            app.island.changed(&app.graphics, &app.settings.clone());
+            app.island.hwnd
+        })
+        .unwrap();
+        run_for(700);
+        with_app(|app| {
+            assert_eq!(app.island.page(), kind, "{name}");
+            app.island.assert_targets_within(name);
+        });
+        picture(name, hwnd);
+    };
+    let nothing = |_: &mut super::App| {};
+    show("01-call", Kind::Call, &nothing);
+    show("02-home", Kind::Home, &nothing);
+    show("03-music", Kind::Music, &nothing);
+    show("04-audio", Kind::Music, &|app| {
+        if !app.island.music.audio_mode() {
+            app.island.music.toggle_audio();
+        }
+    });
+    let line = |at: i64, text: &str| json!({"time_ms": at * 9000, "text": text});
+    show("05-lyrics", Kind::Music, &|app| {
+        if !app.island.music.wide() {
+            app.island.music.toggle_lyrics();
+        }
+        let song = song(true).song;
+        let track = crate::lyrics::TrackQuery {
+            title: song.title,
+            artist: song.artist,
+            album: song.album,
+            length_s: 214.0,
+        }
+        .key();
+        app.island
+            .music
+            .set_lyrics(Some(std::sync::Arc::new(crate::lyrics::Lyrics {
+                track,
+                status: crate::lyrics::Status::Synced,
+                lines: (0..20)
+                    .map(|at| from(line(at, "Строка для проверки, довольно длинная")))
+                    .collect(),
+            })));
+    });
+    show("06-mixer", Kind::Mixer, &nothing);
+    show("07-notifications", Kind::Notifications, &nothing);
+    show("08-timer", Kind::Timer, &nothing);
+    show("09-timer-more", Kind::Timer, &|app| {
+        app.island.timer.more = true;
+    });
+    show("10-tasks", Kind::Reminders, &nothing);
+    for (at, tab) in [
+        super::pages::shelf::Tab::Clipboard,
+        super::pages::shelf::Tab::Files,
+        super::pages::shelf::Tab::Transfers,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        show(&format!("11-shelf{at}"), Kind::Shelf, &|app| {
+            app.island.shelf.show_tab(tab);
+        });
+    }
+    show("12-phone", Kind::Shelf, &|app| {
+        let row = "1011001110001011010111001".to_owned();
+        app.island
+            .shelf
+            .set_phone(Some(super::pages::shelf::Sharing {
+                qr: vec![row; 25],
+                url: "http://192.0.2.1/x".into(),
+                trust: crate::share::Trust::Home,
+                firewall: true,
+                asking: Vec::new(),
+                phones: Vec::new(),
+            }));
+        app.island.shelf.show_tab(super::pages::shelf::Tab::Phone);
+    });
+    show("13-calendar", Kind::Calendar, &nothing);
+    show("14-calendar-time", Kind::Calendar, &|app| {
+        app.island.calendar.time_open = true;
+    });
+    show("15-apps", Kind::Apps, &nothing);
+    show("16-devices", Kind::Devices, &nothing);
+    show("17-usage", Kind::Usage, &nothing);
+    for (at, look) in [
+        crate::settings::UsageLayout::Rows,
+        crate::settings::UsageLayout::Columns,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        show(&format!("18-usage{at}"), Kind::Usage, &|app| {
+            app.island.usage.set_look(&[], look, 80, 95);
+        });
+    }
+    show("19-reply", Kind::Reply, &nothing);
+    with_app(|app| {
+        let next = Settings {
+            island_edge: Edge::Left,
+            ..app.settings.clone()
+        };
+        app.adopt(next);
+    });
+    run_for(500);
+    show("20-left", Kind::Home, &nothing);
+    show("21-left-notifications", Kind::Notifications, &nothing);
+    with_app(super::App::finish);
+    super::APP.with(|slot| slot.borrow_mut().take());
+}

@@ -249,6 +249,8 @@ pub struct Cx<'a> {
     pub shift: f64,
     /// The pointer's light on what it is over, as it eases in and out.
     pub hovers: &'a RefCell<crate::motion::Hovers>,
+    /// Whether the open island is a tall tab at the display's side (`layout::side`): its pages in a column.
+    pub upright: bool,
 }
 
 /// `a` turning into `b` as `t` goes from 0 to 1.
@@ -268,6 +270,31 @@ pub const HOVER: Duration = Duration::from_millis(120);
 pub const HOVER_TAB: Duration = Duration::from_millis(150);
 pub const HOVER_RING: Duration = Duration::from_millis(160);
 
+/// Words on one line or more, each centred under the one before (`Cx::lines`).
+pub struct Lines {
+    lines: Vec<Text>,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Lines {
+    fn of(lines: Vec<Text>) -> Self {
+        Self {
+            width: lines.iter().map(|line| line.width).fold(0.0, f64::max),
+            height: lines.iter().map(|line| line.height).sum(),
+            lines,
+        }
+    }
+
+    pub fn draw(&self, context: &ID2D1DeviceContext5, x: f64, y: f64, ink: D2D1_COLOR_F) {
+        let mut y = y;
+        for line in &self.lines {
+            let _ = line.draw(context, x + (self.width - line.width) / 2.0, y, ink);
+            y += line.height;
+        }
+    }
+}
+
 impl Cx<'_> {
     /// `v` CSS pixels in the window's.
     pub fn px(&self, v: f64) -> f64 {
@@ -286,6 +313,32 @@ impl Cx<'_> {
 
     pub fn line(&self, words: &str, style: Style) -> Option<Text> {
         self.texts.line(self.graphics, words, style).ok()
+    }
+
+    /// `words` within `width`: on one line where they fit, else on as many as they take.
+    pub fn lines(&self, words: &str, style: Style, width: f64) -> Option<Lines> {
+        let whole = self.line(words, style)?;
+        if whole.width <= width {
+            return Some(Lines::of(vec![whole]));
+        }
+        let words = crate::win::ru::tr(words);
+        let mut lines = Vec::new();
+        let mut row = String::new();
+        for word in words.split_whitespace() {
+            let longer = if row.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{row} {word}")
+            };
+            if !row.is_empty() && self.line(&longer, style)?.width > width {
+                lines.push(self.line(&row, style)?);
+                row = word.to_owned();
+            } else {
+                row = longer;
+            }
+        }
+        lines.push(self.fitted(&row, style, width)?);
+        Some(Lines::of(lines))
     }
 
     pub fn fitted(&self, words: &str, style: Style, width: f64) -> Option<Text> {
