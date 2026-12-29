@@ -882,31 +882,37 @@ fn phones(adb: &Path) -> Vec<Device> {
         let Some(battery) = adb_run(adb, &["-s", serial, "shell", "dumpsys", "battery"]) else {
             continue;
         };
-        let value = |key: &str| {
-            battery
-                .lines()
-                .find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_owned()))
-        };
-        let level = value("level:")
-            .and_then(|v| v.parse::<u8>().ok())
-            .filter(|l| *l <= 100);
-        let charging = value("status:").is_some_and(|s| s == "2");
-        let name = if charging {
-            format!("{model} ⚡")
-        } else {
-            model
-        };
-        if found.iter().any(|d: &Device| d.name == name) {
+        let phone = adb_phone(&model, &battery);
+        if found.iter().any(|d: &Device| d.id == phone.id) {
             continue;
         }
-        found.push(Device {
-            id: format!("adb-{}", name.to_lowercase().replace(' ', "-")),
-            name,
-            icon: device_icon("phone"),
-            battery: level,
-        });
+        found.push(phone);
     }
     found
+}
+
+/// The phone named `model`, with what `dumpsys battery` says. Its id is the same on the charger and off it: another
+/// id would be another device, told of as one gone and one come.
+fn adb_phone(model: &str, battery: &str) -> Device {
+    let value = |key: &str| {
+        battery
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_owned()))
+    };
+    let level = value("level:")
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|l| *l <= 100);
+    let charging = value("status:").is_some_and(|s| s == "2");
+    Device {
+        id: format!("adb-{}", model.to_lowercase().replace(' ', "-")),
+        name: if charging {
+            format!("{model} ⚡")
+        } else {
+            model.to_owned()
+        },
+        icon: device_icon("phone"),
+        battery: level,
+    }
 }
 
 /// How old Phone Link's card may be and still count: it is written again as the phone's state changes.
@@ -995,5 +1001,19 @@ mod hub_tests {
         assert!(pushed_of("/device?id=fedora&level=101", None).is_err());
         assert!(pushed_of("/device?level=50", None).is_err());
         assert!(pushed_of("/device?id=x&level=5", Some("secret")).is_err());
+    }
+
+    #[test]
+    fn a_phone_put_on_the_charger_is_the_same_phone() {
+        use super::adb_phone;
+        let off = adb_phone("S23 Ultra", "  status: 3\n  level: 41\n");
+        let on = adb_phone("S23 Ultra", "  status: 2\n  level: 42\n");
+        assert_eq!((off.name.as_str(), off.battery), ("S23 Ultra", Some(41)));
+        assert_eq!((on.name.as_str(), on.battery), ("S23 Ultra ⚡", Some(42)));
+        // Nothing gone, nothing come.
+        let mut seen = crate::devices::Bluetooth::default();
+        seen.update(0, &[off], true);
+        assert!(seen.update(1, std::slice::from_ref(&on), true).is_empty());
+        assert!(seen.update(10_000, &[on], true).is_empty());
     }
 }
