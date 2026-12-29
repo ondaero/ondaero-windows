@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::calendar::Day;
+use crate::own_menu::{OwnMenu, Part};
 
 /// A moment on the wall clock: a day and the minutes into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -399,6 +400,10 @@ pub struct Board {
     today: Option<Day>,
     pub layouts: HashMap<u32, BoardLook>,
     pending_layouts: HashMap<u32, BoardLook>,
+    /// The person's own menu; none with a hub that does not keep it. It stays while the hub is out of reach.
+    pub menu: Option<OwnMenu>,
+    /// What they changed in it that the hub was not told yet.
+    menu_changes: Vec<Part>,
     private_plans: HashMap<String, Day>,
     private_plan_query: Option<String>,
     private_plan_pending: HashMap<String, String>,
@@ -494,6 +499,8 @@ pub struct TeamCapabilities {
     pub team: bool,
     pub personal_plan: bool,
     pub list_layouts: bool,
+    /// The hub keeps the person's own menu (own_menu.rs).
+    pub navigation: bool,
     pub invite_email: bool,
     pub assistant_chat: bool,
     /// The hub deletes a whole list (`t:"list"`, `op:"delete"`) and answers with `list_result`.
@@ -515,6 +522,7 @@ impl TeamCapabilities {
             team: on("team"),
             personal_plan: on("personal_plan"),
             list_layouts: on("list_layouts"),
+            navigation: on("navigation"),
             invite_email: on("invite_email"),
             assistant_chat: on("assistant_chat"),
             list_delete: on("list_delete"),
@@ -1526,6 +1534,8 @@ impl Board {
             today: None,
             layouts: HashMap::new(),
             pending_layouts: HashMap::new(),
+            menu: None,
+            menu_changes: Vec::new(),
             private_plans: HashMap::new(),
             private_plan_query: None,
             private_plan_pending: HashMap::new(),
@@ -1609,12 +1619,112 @@ impl Board {
             .unwrap_or_default()
     }
 
-    /// The shared spaces (not this person's own), in the hub's order.
+    /// The shared spaces (not this person's own): the pinned ones first, then in the person's order, then in the hub's.
     pub fn shared_spaces(&self) -> Vec<&Space> {
         let own = self.own_space();
-        self.spaces
+        let mut spaces: Vec<&Space> = self
+            .spaces
             .iter()
             .filter(|s| Some(&s.id) != own.as_ref())
+            .collect();
+        if let Some(menu) = &self.menu {
+            let place = |ids: &[String], id: &str| {
+                ids.iter().position(|one| one == id).unwrap_or(usize::MAX)
+            };
+            spaces.sort_by_key(|s| {
+                let pinned = place(&menu.pinned_spaces, &s.id);
+                (pinned, place(&menu.spaces, &s.id))
+            });
+        }
+        spaces
+    }
+
+    pub fn space_pinned(&self, id: &str) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| menu.pinned_spaces.iter().any(|one| one == id))
+    }
+
+    /// The lists pinned at the top that the person still has.
+    pub fn pinned_lists(&self) -> Vec<&List> {
+        let ids = self.menu.iter().flat_map(|menu| &menu.pinned_lists);
+        ids.filter_map(|id| self.lists.iter().find(|l| l.hub == *id))
+            .collect()
+    }
+
+    /// The spaces `id` moves among: the pinned ones, or the others.
+    pub fn space_group(&self, id: &str) -> Vec<String> {
+        let pinned = self.space_pinned(id);
+        self.shared_spaces()
+            .iter()
+            .filter(|s| s.id != LOCAL_SPACE && self.space_pinned(&s.id) == pinned)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Something of the person's own menu given anew: here at once, and to the hub with the next changes.
+    pub fn change_menu(&mut self, part: Part) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        menu.take(part.clone());
+        self.menu_changes.retain(|one| !one.same_part(&part));
+        self.menu_changes.push(part);
+    }
+
+    pub fn pin_space(&mut self, id: &str) {
+        if let Some(menu) = &self.menu {
+            self.change_menu(Part::PinnedSpaces(turned(&menu.pinned_spaces, id)));
+        }
+    }
+
+    pub fn pin_list(&mut self, id: u32) {
+        let hub = self.list(id).map(|l| l.hub.clone());
+        if let (Some(menu), Some(hub)) = (&self.menu, hub.filter(|hub| !hub.is_empty())) {
+            self.change_menu(Part::PinnedLists(turned(&menu.pinned_lists, &hub)));
+        }
+    }
+
+    pub fn move_space(&mut self, id: &str, up: bool) {
+        let ids = crate::own_menu::moved(&self.space_group(id), id, up);
+        self.change_menu(if self.space_pinned(id) {
+            Part::PinnedSpaces(ids)
+        } else {
+            Part::Spaces(ids)
+        });
+    }
+
+    pub fn move_pinned_list(&mut self, id: u32, up: bool) {
+        let ids: Vec<String> = self.pinned_lists().iter().map(|l| l.hub.clone()).collect();
+        if let Some(hub) = self.list(id).map(|l| l.hub.clone()) {
+            self.change_menu(Part::PinnedLists(crate::own_menu::moved(&ids, &hub, up)));
+        }
+    }
+
+    /// The person's own menu changed on another of their devices. What was changed here and not told yet stays.
+    pub fn menu_changed(&mut self, value: &Value) {
+        if self.menu.is_some() {
+            let mut menu = OwnMenu::of(value);
+            for part in &self.menu_changes {
+                menu.take(part.clone());
+            }
+            self.menu = Some(menu);
+        }
+    }
+
+    /// The lists whose name, or whose space's, has every word of `query`.
+    pub fn search_lists(&self, query: &str) -> Vec<&List> {
+        let own = self.own_space();
+        self.lists
+            .iter()
+            .filter(|l| {
+                let space = if Some(&l.space) == own.as_ref() || l.space == LOCAL_SPACE {
+                    String::new()
+                } else {
+                    self.space_name(&l.space)
+                };
+                crate::own_menu::named(query, &[&l.name, &space])
+            })
             .collect()
     }
 
@@ -1683,6 +1793,16 @@ impl Board {
                     .any(|l| l.id == *id && l.space == LOCAL_SPACE)
             });
             self.pending_layouts.clear();
+            self.menu_changes.clear();
+        }
+        self.menu = self
+            .team
+            .is_some_and(|team| team.navigation)
+            .then(|| OwnMenu::of(&message["navigation"]));
+        if let Some(menu) = &mut self.menu {
+            for part in &self.menu_changes {
+                menu.take(part.clone());
+            }
         }
         self.me = (
             text(&message["me"], "person_id"),
@@ -2457,6 +2577,15 @@ impl Board {
                 }
             }
         }
+        if self.team.is_some_and(|team| team.navigation) && !self.menu_changes.is_empty() {
+            let mut menu = json!({});
+            for part in std::mem::take(&mut self.menu_changes) {
+                part.put_in(&mut menu);
+            }
+            out.push(
+                json!({"t":"team","op":"navigation_set","request_id":new_id(),"navigation":menu}),
+            );
+        }
         // My day is the day's: as the day turns, a task planned for the day before is no longer in it.
         if self.today != Some(clock.today) {
             self.today = Some(clock.today);
@@ -2914,6 +3043,15 @@ impl Board {
         };
         self.take_local(local.as_ref(), true, today);
     }
+}
+
+/// `ids` without `id`, or with it at the end.
+fn turned(ids: &[String], id: &str) -> Vec<String> {
+    let mut left: Vec<String> = ids.iter().filter(|one| *one != id).cloned().collect();
+    if left.len() == ids.len() {
+        left.push(id.to_owned());
+    }
+    left
 }
 
 /// A list as the hub's put has it; its columns only to a hub that keeps them.
@@ -3726,6 +3864,45 @@ mod tests {
         board.layout_changed("l1", &json!("list"));
         assert_eq!(board.layouts[&personal], BoardLook::Rows);
         assert_eq!(board.layouts[&viewer], BoardLook::Columns);
+    }
+
+    #[test]
+    fn the_own_menu_orders_spaces_and_waits_for_the_hub() {
+        let mut board = Board::empty();
+        let mut welcome = team_welcome();
+        board.hub_welcome(&welcome, &clock());
+        assert_eq!(board.menu, None);
+        welcome["team_capabilities"]["navigation"] = json!(true);
+        for id in ["x", "y"] {
+            let space = json!({"id": id, "name": id, "role": "viewer"});
+            welcome["spaces"].as_array_mut().unwrap().push(space);
+        }
+        welcome["navigation"] = json!({"spaces": ["y"], "pinned_spaces": [], "pinned_lists": ["l3", "gone"],
+                                       "remember_open": false});
+        board.hub_welcome(&welcome, &clock());
+        let ids =
+            |b: &Board| -> Vec<String> { b.shared_spaces().iter().map(|s| s.id.clone()).collect() };
+        assert_eq!(ids(&board)[0], "y");
+        // A list the person no longer has is not shown among the pinned.
+        assert_eq!(board.pinned_lists().len(), 1);
+        // Changed with the hub out of reach: here at once, and told as it is back, over what it says.
+        board.hub_gone();
+        board.pin_space("x");
+        assert_eq!(ids(&board)[..2], ["x", "y"]);
+        board.hub_welcome(&welcome, &clock());
+        assert_eq!(ids(&board)[..2], ["x", "y"]);
+        let sent = board.changes(12, &clock(), &mut || "request".into());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["op"], "navigation_set");
+        assert_eq!(sent[0]["navigation"], json!({"pinned_spaces": ["x"]}));
+        assert!(board.changes(13, &clock(), &mut || "r".into()).is_empty());
+        // Another device's change.
+        board.menu_changed(&json!({"spaces": [], "pinned_spaces": ["y", "x"], "pinned_lists": []}));
+        assert_eq!(ids(&board)[..2], ["y", "x"]);
+        board.move_space("x", true);
+        assert_eq!(ids(&board)[..2], ["x", "y"]);
+        board.pin_space("x");
+        assert_eq!(ids(&board)[0], "y");
     }
 
     /// A hub announcing every team feature.

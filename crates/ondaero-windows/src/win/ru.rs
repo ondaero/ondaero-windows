@@ -954,6 +954,12 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("People:", "Участников:"),
     ("Pin", "Закрепить"),
+    ("Pin at the top", "Закрепить наверху"),
+    ("Pinned lists", "Закреплённые списки"),
+    ("Move up", "Выше"),
+    ("Move down", "Ниже"),
+    ("Fold all", "Свернуть все"),
+    ("Remember open spaces", "Запоминать открытые пространства"),
     ("Unpin", "Открепить"),
     ("Nobody", "Никому"),
     ("Assigned to", "Исполнители"),
@@ -1134,8 +1140,8 @@ const LINES: &[(&str, &str)] = &[
     ("Completed tasks", "Выполненные задачи"),
     ("What was done, newest first", "Что сделано, сначала новое"),
     (
-        "Search tasks, notes, subtasks and tags",
-        "Поиск по задачам, заметкам, подзадачам и тегам",
+        "Search lists, tasks, notes and tags",
+        "Поиск по спискам, задачам, заметкам и меткам",
     ),
     (
         "Type to search. Enter opens the first result, Esc closes.",

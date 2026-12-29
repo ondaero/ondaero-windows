@@ -70,6 +70,7 @@ mod notifications;
 mod onboarding;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod osd;
+mod own_menu;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod package;
 #[cfg_attr(not(windows), allow(dead_code))]

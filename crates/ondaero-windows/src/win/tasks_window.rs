@@ -115,6 +115,12 @@ enum Hit {
     SpacesMenu,
     WorkspaceMenu(usize),
     Workspace(usize),
+    PinSpace(usize),
+    /// A space one place up (`true`) or down in the person's own menu.
+    MoveSpace(usize, bool),
+    FoldAll,
+    /// Whether the spaces start as they were left.
+    KeepOpen,
     ManageSpace(usize),
     EmptyList(usize),
     PreviewSpace,
@@ -233,6 +239,7 @@ enum Hit {
     DialogField,
     SearchField,
     Found(u32),
+    FoundList(u32),
     FeedItem(usize),
     FeedClear,
     ToastUndo,
@@ -313,6 +320,10 @@ enum ListAction {
     /// Its workspace's name.
     RenameSpace,
     ClearDone,
+    Pin,
+    Unpin,
+    Up,
+    Down,
     Delete,
 }
 
@@ -335,6 +346,10 @@ impl ListAction {
             Self::Rename => "Rename list",
             Self::RenameSpace => "Workspace name\u{2026}",
             Self::ClearDone => "Clear completed\u{2026}",
+            Self::Pin => "Pin at the top",
+            Self::Unpin => "Unpin",
+            Self::Up => "Move up",
+            Self::Down => "Move down",
             Self::Delete => "Delete list\u{2026}",
         }
     }
@@ -461,7 +476,10 @@ pub struct TasksWindow {
     menu_over: bool,
     lists_open: bool,
     space_open: bool,
-    folded: std::collections::HashSet<String>,
+    /// The spaces turned from how they start: folded with the person's own menu, unfolded with an older hub.
+    turned: std::collections::HashSet<String>,
+    /// Whose menu `turned` is for.
+    menu_of: Option<String>,
     people: Option<String>,
     board_only: bool,
     inviting: Option<String>,
@@ -882,7 +900,8 @@ impl TasksWindow {
             menu_over: false,
             lists_open: true,
             space_open: true,
-            folded: Default::default(),
+            turned: Default::default(),
+            menu_of: None,
             people: None,
             board_only: false,
             inviting: None,
@@ -951,8 +970,54 @@ impl TasksWindow {
             twelve: Cell::new(true),
         };
         window.theme();
+        window.menu_came();
         window.resize(graphics)?;
         Ok(window)
+    }
+
+    fn space_open_now(&self, id: &str) -> bool {
+        self.turned.contains(id) == self.board.menu.is_some()
+    }
+
+    fn open_space(&mut self, id: &str, open: bool) {
+        if open == self.board.menu.is_some() {
+            self.turned.insert(id.to_owned());
+        } else {
+            self.turned.remove(id);
+        }
+        self.keep_open();
+    }
+
+    /// What is unfolded now, for the next start.
+    fn keep_open(&self) {
+        if let Some(person) = &self.menu_of
+            && let Some(dir) = super::sync::dir()
+        {
+            crate::own_menu::save(&dir, person, self.turned.iter().cloned().collect());
+        }
+    }
+
+    /// The hub said how the person keeps their menu: the spaces start folded, or as they were left.
+    pub fn menu_came(&mut self) {
+        let whose = self.board.menu.is_some().then(|| self.board.me.0.clone());
+        if self.menu_of == whose {
+            return;
+        }
+        self.turned.clear();
+        if let Some(menu) = &self.board.menu
+            && menu.remember_open
+            && let Some(dir) = super::sync::dir()
+        {
+            self.turned = crate::own_menu::load(&dir, &self.board.me.0)
+                .into_iter()
+                .collect();
+        }
+        self.menu_of = whose;
+    }
+
+    /// Whether a list of this space is in sight: its folded name says so.
+    fn space_here(&self, id: &str) -> bool {
+        matches!(self.view, View::List(list) if self.board.list(list).is_some_and(|l| l.space == id))
     }
 
     fn scale(&self) -> f64 {
@@ -1145,6 +1210,12 @@ impl TasksWindow {
                 actions.push(("Join by code", Hit::ClaimEmailInvite));
             }
         }
+        if self.board.menu.is_some() {
+            if !self.turned.is_empty() {
+                actions.push(("Fold all", Hit::FoldAll));
+            }
+            actions.push(("Remember open spaces", Hit::KeepOpen));
+        }
         actions
     }
 
@@ -1169,14 +1240,28 @@ impl TasksWindow {
             ));
         }
         actions.push(("Members", Hit::People(i)));
-        if writable && space.role == "owner" {
-            if let Some(list) = anchor {
-                actions.push(("Add people", Hit::AddPeople(list.id)));
+        if let Some(list) = anchor.filter(|_| writable && space.role == "owner") {
+            actions.push(("Add people", Hit::AddPeople(list.id)));
+        }
+        // This computer's own tasks are no space of the hub's: they stay last.
+        if self.board.menu.is_some() && id != planner::LOCAL_SPACE {
+            let pinned = self.board.space_pinned(id);
+            actions.push((
+                if pinned { "Unpin" } else { "Pin at the top" },
+                Hit::PinSpace(i),
+            ));
+            let group = self.board.space_group(id);
+            if group.first().is_some_and(|first| first != id) {
+                actions.push(("Move up", Hit::MoveSpace(i, true)));
             }
-            if self.board.team.is_some_and(|v| v.space_manage) {
-                actions.push(("Manage workspace", Hit::ManageSpace(i)));
-                actions.push(("Delete workspace", Hit::DeleteSpace(i)));
+            if group.last().is_some_and(|last| last != id) {
+                actions.push(("Move down", Hit::MoveSpace(i, false)));
             }
+        }
+        let managed = self.board.team.is_some_and(|v| v.space_manage);
+        if managed && writable && space.role == "owner" {
+            actions.push(("Manage workspace", Hit::ManageSpace(i)));
+            actions.push(("Delete workspace", Hit::DeleteSpace(i)));
         }
         actions
     }
@@ -1211,6 +1296,21 @@ impl TasksWindow {
             .is_empty()
         {
             actions.push(ListAction::ClearDone);
+        }
+        if self.board.menu.is_some() && self.board.list(list).is_some_and(|l| !l.hub.is_empty()) {
+            let pinned = self.board.pinned_lists();
+            match pinned.iter().position(|l| l.id == list) {
+                None => actions.push(ListAction::Pin),
+                Some(at) => {
+                    actions.push(ListAction::Unpin);
+                    if at > 0 {
+                        actions.push(ListAction::Up);
+                    }
+                    if at + 1 < pinned.len() {
+                        actions.push(ListAction::Down);
+                    }
+                }
+            }
         }
         if self.board.list_deletable(list) {
             actions.push(ListAction::Delete);
@@ -1839,6 +1939,13 @@ impl TasksWindow {
             |column: &mut nav::Column, name: &str, open: bool, hit: Hit, action: Option<Hit>| {
                 let mut r = column.label();
                 let team = !mini && matches!(hit, Hit::Workspace(_));
+                // A space's name says what its folded lists would: that one of them is in sight.
+                let space = match hit {
+                    Hit::Workspace(i) => self.board.shared_spaces().get(i).copied(),
+                    _ => None,
+                };
+                let here = !open && space.is_some_and(|space| self.space_here(&space.id));
+                let pinned = space.is_some_and(|space| self.board.space_pinned(&space.id));
                 if team {
                     r[0] += 8. * s;
                     r[2] -= 8. * s;
@@ -1850,8 +1957,29 @@ impl TasksWindow {
                 if mini {
                     ink.label(r, name, Some(open), true, state(hit, false));
                 } else {
-                    if p.lit(hit) {
+                    if p.lit(hit) || here {
                         p.fill(r, nav::RADIUS * s, ui.nav_hover);
+                    }
+                    if here {
+                        let bar = [r[0], r[1] + r[3] / 2.0 - 8.0 * s, 3.0 * s, 16.0 * s];
+                        p.fill(bar, 1.5 * s, ui.accent);
+                    }
+                    let mut room = r[2] - 29.0 * s;
+                    if pinned {
+                        let at = r[0] + r[2] - 20.0 * s;
+                        let top = r[1] + (r[3] - 14.0 * s) / 2.0;
+                        ink.icon("isle-pin-fill", at, top, 14.0 * s, ui.secondary);
+                        room -= 22.0 * s;
+                    }
+                    // Folded, it says how much is open in its lists, as each of them would.
+                    let left = space.filter(|_| !open).map_or(0, |space| {
+                        let lists = self.board.lists.iter().filter(|l| l.space == space.id);
+                        lists.filter_map(|l| count(View::List(l.id))).sum::<usize>()
+                    });
+                    if left > 0 {
+                        let right = r[0] + 26.0 * s + room - 4.0 * s;
+                        p.text_right(&left.to_string(), &p.f.small, right, r, ui.secondary);
+                        room -= 30.0 * s;
                     }
                     let chevron = if open {
                         "isle-chevron-down-symbolic"
@@ -1871,7 +1999,7 @@ impl TasksWindow {
                         r[0] + 26.0 * s,
                         r,
                         if team { ui.text } else { ui.secondary },
-                        r[2] - 29.0 * s,
+                        room,
                     );
                     p.ring_if(hit, r, nav::RADIUS * s);
                 }
@@ -1958,6 +2086,40 @@ impl TasksWindow {
             0,
             None,
         );
+        let pinned = self.board.pinned_lists();
+        if !pinned.is_empty() {
+            let r = column.label();
+            if mini {
+                p.fill(
+                    [r[0] + 8.0 * s, r[1] + r[3] / 2.0, r[2] - 16.0 * s, s],
+                    0.0,
+                    ui.separator,
+                );
+            } else {
+                let words = tr("Pinned lists");
+                ink.words(
+                    &words,
+                    &p.f.nav.head,
+                    r[0] + 5.0 * s,
+                    r,
+                    ui.secondary,
+                    r[2] - 8.0 * s,
+                );
+            }
+            for list in pinned {
+                // Lists of two spaces may be named alike: a shared one says whose it is.
+                let name = if list.kind == Kind::Board {
+                    format!(
+                        "{} \u{b7} {}",
+                        list.name,
+                        self.board.space_name(&list.space)
+                    )
+                } else {
+                    list.name.clone()
+                };
+                list_item(&mut column, list, &name, 0);
+            }
+        }
         // My lists, then each space: a label each that folds its lists away.
         label(
             &mut column,
@@ -2055,7 +2217,7 @@ impl TasksWindow {
             }
             // Each shared space, with its lists.
             for (idx, space) in self.board.shared_spaces().into_iter().enumerate() {
-                let open = !self.folded.contains(&space.id);
+                let open = self.space_open_now(&space.id);
                 label(
                     &mut column,
                     &space.name,
@@ -5241,7 +5403,11 @@ impl TasksWindow {
                 };
                 actions
                     .into_iter()
-                    .map(|(name, _)| (tr(name), String::new(), false))
+                    .map(|(name, hit)| {
+                        let on = hit == Hit::KeepOpen
+                            && self.board.menu.as_ref().is_some_and(|m| m.remember_open);
+                        (tr(name), String::new(), on)
+                    })
                     .collect()
             }
             PopKind::ListMenu(id) => self
@@ -5399,9 +5565,15 @@ impl TasksWindow {
                 let icon = match action {
                     Hit::NewWorkspace => "isle-plus-symbolic",
                     Hit::RefreshInvites => "isle-invite",
+                    Hit::FoldAll => "isle-chevron-right-symbolic",
+                    // A tick once it is on, as the other menus have it.
+                    Hit::KeepOpen if *on => "isle-check-symbolic",
+                    Hit::KeepOpen => "",
                     _ => "isle-mail",
                 };
-                p.icon(icon, r[0] + 8. * s, r[1] + 9. * s, 16. * s, ui.secondary);
+                if !icon.is_empty() {
+                    p.icon(icon, r[0] + 8. * s, r[1] + 9. * s, 16. * s, ui.secondary);
+                }
             } else if *on {
                 p.icon(
                     "isle-check-symbolic",
@@ -6399,7 +6571,10 @@ impl TasksWindow {
         let ui = p.ui;
         let today = p.now.day;
         let found = self.board.search(&self.text);
-        let rows = found.len().clamp(1, 8) as f64;
+        // Lists and boards first, a few of them: the tasks keep room.
+        let lists = self.board.search_lists(&self.text);
+        let lists = &lists[..lists.len().min(if found.is_empty() { 8 } else { 3 })];
+        let rows = (lists.len() + found.len()).clamp(1, 8) as f64;
         let r = self.modal(p, 560.0 * s, 120.0 * s + rows * 48.0 * s, true);
         let x = r[0] + 16.0 * s;
         let inner = r[2] - 32.0 * s;
@@ -6407,7 +6582,7 @@ impl TasksWindow {
         p.field(
             f,
             &self.text,
-            "Search tasks, notes, subtasks and tags",
+            "Search lists, tasks, notes and tags",
             self.edit == Some(Edit::Search),
         );
         p.icon(
@@ -6430,7 +6605,7 @@ impl TasksWindow {
             );
             return;
         }
-        if found.is_empty() {
+        if found.is_empty() && lists.is_empty() {
             p.text("No results", &p.f.head, x, y + 8.0 * s, ui.text, inner);
             p.text(
                 "Try other words, or look in Completed.",
@@ -6442,7 +6617,30 @@ impl TasksWindow {
             );
             return;
         }
-        for task in found.into_iter().take(8) {
+        for list in lists {
+            let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
+            let hit = Hit::FoundList(list.id);
+            if p.lit(hit) {
+                p.fill(row, 4.0 * s, ui.nav_hover);
+            }
+            let board = list.kind == Kind::Board;
+            let icon = if board { "isle-board" } else { list.icon };
+            p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.secondary);
+            let words = inner - 28.0 * s;
+            let name = tr(&list.name);
+            p.text(&name, &p.f.body, x + 28.0 * s, y + 4.0 * s, ui.text, words);
+            let sub = if board {
+                self.board.space_name(&list.space)
+            } else {
+                tr("My lists")
+            };
+            let under = y + 24.0 * s;
+            p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.secondary, words);
+            p.hit(row, hit);
+            p.ring_if(hit, row, 4.0 * s);
+            y += 48.0 * s;
+        }
+        for task in found.into_iter().take(8 - lists.len()) {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
             let hit = Hit::Found(task.id);
             if p.lit(hit) {
@@ -7108,8 +7306,9 @@ impl TasksWindow {
         self.targets
             .borrow()
             .iter()
-            .rev()
-            .find(|(_, h)| *h == hit)
+            .filter(|(_, h)| *h == hit)
+            // A pinned list is in the menu twice: the one under the pointer, else the last.
+            .max_by_key(|(r, _)| nav::hit(&[*r], self.pointer.0, self.pointer.1).is_some())
             .map(|(r, _)| *r)
             .unwrap_or([self.pointer.0, self.pointer.1, 0.0, 0.0])
     }
@@ -7717,7 +7916,9 @@ impl TasksWindow {
             }
             Edit::HubChat => self.submit_hub_chat(),
             Edit::Search => {
-                if let Some(first) = self.board.search(&self.text).first().map(|t| t.id) {
+                if let Some(first) = self.board.search_lists(&self.text).first().map(|l| l.id) {
+                    self.activate(Hit::FoundList(first), true);
+                } else if let Some(first) = self.board.search(&self.text).first().map(|t| t.id) {
                     self.found(first);
                 }
             }
@@ -7927,6 +8128,10 @@ impl TasksWindow {
             }
             ListAction::RenameSpace => self.activate(Hit::HeadSpace(id), keyboard),
             ListAction::ClearDone => self.ask_clear_done(View::List(id)),
+            ListAction::Pin | ListAction::Unpin => self.board.pin_list(id),
+            ListAction::Up | ListAction::Down => {
+                self.board.move_pinned_list(id, action == ListAction::Up);
+            }
             ListAction::Delete => {
                 self.dialog = Some(Dialog::DeleteList(id));
                 self.over = Some(Over::Dialog);
@@ -8295,6 +8500,31 @@ impl TasksWindow {
             }
             Hit::ListsHead => self.lists_open = !self.lists_open,
             Hit::SpaceHead => self.space_open = !self.space_open,
+            Hit::PinSpace(i) | Hit::MoveSpace(i, _) => {
+                if let Some(id) = self.board.shared_spaces().get(i).map(|s| s.id.clone()) {
+                    match hit {
+                        Hit::MoveSpace(_, up) => self.board.move_space(&id, up),
+                        _ => self.board.pin_space(&id),
+                    }
+                    // The space is elsewhere now: the focus goes with it.
+                    let spaces = self.board.shared_spaces();
+                    self.focus = spaces
+                        .iter()
+                        .position(|s| s.id == id)
+                        .map(Hit::WorkspaceMenu);
+                }
+            }
+            Hit::FoldAll => {
+                self.turned.clear();
+                self.keep_open();
+            }
+            Hit::KeepOpen => {
+                if let Some(on) = self.board.menu.as_ref().map(|m| m.remember_open) {
+                    self.board
+                        .change_menu(crate::own_menu::Part::RememberOpen(!on));
+                    self.keep_open();
+                }
+            }
             Hit::ConnectHub => {
                 if matches!(self.over, Some(Over::Team(_))) {
                     self.close_over(false);
@@ -8362,11 +8592,11 @@ impl TasksWindow {
                         {
                             self.open_team(list.id, id.starts_with("board:"), false);
                         } else {
-                            self.folded.remove(&id);
+                            self.open_space(&id, true);
                             self.people = (self.people.as_ref() != Some(&id)).then_some(id);
                         }
-                    } else if !self.folded.remove(&id) {
-                        self.folded.insert(id);
+                    } else {
+                        self.open_space(&id, !self.space_open_now(&id));
                     }
                     self.collapsed = false;
                 }
@@ -8461,8 +8691,8 @@ impl TasksWindow {
                 }
             }
             Hit::NewTeamList(anchor) => {
-                if let Some(list) = self.board.list(anchor) {
-                    self.folded.remove(&list.space);
+                if let Some(space) = self.board.list(anchor).map(|l| l.space.clone()) {
+                    self.open_space(&space, true);
                 }
                 if self.collapsed && !self.narrow() {
                     self.collapsed = false;
@@ -9007,6 +9237,10 @@ impl TasksWindow {
             Hit::Given(press) => self.given(press),
             Hit::SearchField => self.edit = Some(Edit::Search),
             Hit::Found(id) => self.found(id),
+            Hit::FoundList(id) => {
+                self.close_over(false);
+                self.go(View::List(id));
+            }
             Hit::FeedItem(i) => {
                 let task = self.board.feed.get(i).and_then(|n| n.task);
                 if let Some(note) = self.board.feed.get_mut(i) {
@@ -9403,6 +9637,7 @@ impl TasksWindow {
                     Hit::Row(_)
                         | Hit::Pop(_)
                         | Hit::Found(_)
+                        | Hit::FoundList(_)
                         | Hit::Nav(_)
                         | Hit::DialogPick(_)
                         | Hit::FeedItem(_)
@@ -10013,6 +10248,127 @@ mod layout_tests {
         assert_eq!(list_symbol("👩🏽‍💻  Dev"), (Some("👩🏽‍💻"), "Dev"));
         assert_eq!(list_symbol("❤️ Дом"), (Some("❤️"), "Дом"));
         assert_eq!(list_symbol("🚀"), (Some("🚀"), ""));
+    }
+
+    // Spaces pinned, moved and folded, a board pinned at the top and found by its space. Its pictures are looked at.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn the_own_menu_pins_and_folds() {
+        use crate::win::shelf::tests::{picture, run_for};
+        use crate::win::{App, with_app};
+        use serde_json::json;
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        with_app(App::open_tasks);
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let shot = |name: &str| {
+            with_app(App::draw_tasks);
+            run_for(500);
+            picture(name, hwnd);
+        };
+        let mut lists =
+            vec![json!({"id": "p", "name": "Дом", "space_id": "home", "default": true})];
+        let mut spaces = vec![json!({"id": "home", "name": "Личное", "role": "owner"})];
+        for (id, name, role) in [
+            ("a", "Пекарня", "owner"),
+            ("b", "PIXEL", "editor"),
+            ("c", "По кайфу", "editor"),
+            ("d", "Поставщик муки и дрожжей для пекарни", "viewer"),
+        ] {
+            spaces.push(json!({"id": id, "name": name, "role": role}));
+            for (n, list) in ["IT", "Склад", "Реклама"].iter().enumerate() {
+                lists.push(json!({"id": format!("{id}{n}"), "name": list, "space_id": id}));
+            }
+        }
+        let welcome = json!({
+            "t": "welcome",
+            "me": {"person_id": "anna", "name": "Анна"},
+            "team_capabilities": {"team": true, "navigation": true, "space_manage": true},
+            "navigation": {"spaces": [], "pinned_spaces": [], "pinned_lists": [], "remember_open": false},
+            "spaces": spaces, "lists": lists, "members": [],
+            "tasks": [{"id": "t", "title": "Настроить принтер", "done": false, "list_id": "c0", "updated_ms": 5}]
+        });
+        with_app(|app| app.tasks_heard(&welcome));
+        shot("m1-folded");
+        let names = |w: &TasksWindow| -> Vec<String> {
+            w.board
+                .shared_spaces()
+                .iter()
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        let choose = |w: &mut TasksWindow, words: &str| {
+            let kind = w.pop.clone().unwrap().kind;
+            let items = w.pop_items(&kind, lang(), true);
+            let at = items.iter().position(|i| i.0 == tr(words)).unwrap();
+            w.pick(at);
+        };
+        let mut it = 0;
+        window(&mut |w| {
+            // PIXEL at the top, and По кайфу over Пекарня.
+            assert!(names(w).iter().all(|n| !n.is_empty()));
+            w.activate(Hit::WorkspaceMenu(1), false);
+        });
+        shot("m2-space-menu");
+        window(&mut |w| {
+            choose(w, "Pin at the top");
+            assert_eq!(names(w)[0], "PIXEL");
+            w.activate(Hit::WorkspaceMenu(2), false);
+            choose(w, "Move up");
+            assert_eq!(names(w)[..3], ["PIXEL", "По кайфу", "Пекарня"]);
+            assert_eq!(w.focus, Some(Hit::WorkspaceMenu(1)));
+            it = w.board.lists.iter().find(|l| l.hub == "c0").unwrap().id;
+            w.board.pin_list(it);
+            w.activate(Hit::Nav(View::List(it)), false);
+            // Opened from the top, its space stays folded.
+            assert!(!w.space_open_now("c"));
+        });
+        shot("m3-pinned");
+        window(&mut |w| {
+            w.activate(Hit::Workspace(1), false);
+            w.activate(Hit::SpacesMenu, false);
+        });
+        shot("m4-open");
+        window(&mut |w| {
+            choose(w, "Remember open spaces");
+            w.activate(Hit::SpacesMenu, false);
+        });
+        shot("m6-remembered");
+        window(&mut |w| {
+            w.close_over(false);
+            w.activate(Hit::Search, false);
+            for c in "кайфу it".chars() {
+                w.typed(c);
+            }
+        });
+        shot("m5-search");
+        window(&mut |w| {
+            w.finish_edit(true);
+            assert_eq!(w.view, View::List(it));
+            // The next start with the same person: as they were left.
+            w.turned.clear();
+            w.menu_of = None;
+            w.menu_came();
+            assert!(w.space_open_now("c") && !w.space_open_now("a"));
+            w.activate(Hit::FoldAll, false);
+            assert!(!w.space_open_now("c"));
+        });
     }
 
     // What a newcomer meets: a day with overdue tasks, a list to look at only, dates, deletes, an invitation, a narrow
@@ -10774,7 +11130,7 @@ mod layout_tests {
         w.activate(Hit::WorkspaceMenu(0), true);
         w.pick(0);
         assert_eq!(w.edit, Some(Edit::NewTeamList(id)));
-        assert!(!w.folded.contains("s"));
+        assert!(w.space_open_now("s"));
         w.finish_edit(false);
         w.activate(Hit::WorkspaceMenu(0), true);
         w.pick(1);
