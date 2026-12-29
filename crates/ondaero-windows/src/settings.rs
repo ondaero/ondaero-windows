@@ -907,14 +907,21 @@ mod tests {
             apps.join(","),
             keys.join(",")
         );
-        let started = std::time::Instant::now();
         let settings = Settings::parse(&text);
-        let took = started.elapsed();
         assert_eq!(settings.clipboard_ignored_apps.len(), 5000);
         assert_eq!(settings.clipboard_ignored_apps[4999], "App4999.exe");
         assert_eq!(settings.newer.len(), 5000);
         assert_eq!(settings.newer.get("newer4999"), Some(&4999.into()));
         assert_eq!(settings.shape, Shape::Pill);
+        // The fastest of three: a computer busy with something else slows one of them, not what is measured.
+        let took = (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(Settings::parse(&text));
+                started.elapsed()
+            })
+            .min()
+            .unwrap();
         assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
     }
 
