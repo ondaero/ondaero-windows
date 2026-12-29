@@ -28,6 +28,8 @@ use crate::win::text::Style;
 
 /// A card (`.isle-clip`): 136 × 103 inside a 2 px border, its corners 12; cards 8 apart (`.isle-clips`).
 const CARD: (f64, f64) = (136.0, 103.0);
+/// A card's height in the list on a tall tab, where it is as wide as the page.
+const LIST_CARD: f64 = 92.0;
 const BORDER: f64 = 2.0;
 const CARD_RADIUS: f64 = 12.0;
 const CARD_SPACING: f64 = 8.0;
@@ -380,6 +382,8 @@ pub struct ClipsView {
     chosen: Option<(usize, String)>,
     /// A card's width and the next one's distance, as last drawn.
     pitch: Cell<(f64, f64)>,
+    /// Whether they were last drawn one under another, on a tall tab.
+    upright: Cell<bool>,
 }
 
 impl Default for ClipsView {
@@ -404,6 +408,7 @@ impl Default for ClipsView {
             words: Words::default(),
             chosen: None,
             pitch: Cell::default(),
+            upright: Cell::default(),
         }
     }
 }
@@ -507,7 +512,8 @@ impl ClipsView {
         let before = (self.chosen_place(), self.scroll);
         self.chosen = Some((place, self.query()));
         let (card, pitch) = self.pitch.get();
-        let view = self.strip.get().w;
+        let strip = self.strip.get();
+        let view = if self.upright.get() { strip.h } else { strip.w };
         if pitch > 0.0 {
             let x = place as f64 * pitch;
             if x < self.scroll {
@@ -614,7 +620,7 @@ impl ClipsView {
         if !strip.contains(x, y) || reach <= 0.0 {
             return false;
         }
-        let step = strip.w / 6.0 * 1.5;
+        let step = if self.upright.get() { strip.h } else { strip.w } / 6.0 * 1.5;
         let notches = f64::from(delta) / 120.0;
         let next = (self.scroll - notches * step).clamp(0.0, reach);
         let moved = next != self.scroll;
@@ -787,17 +793,34 @@ impl ClipsView {
             self.draw_empty(cx, view);
             return;
         }
-        let pitch = cx.px(CARD.0 + 2.0 * BORDER + CARD_SPACING);
-        let card = (cx.px(CARD.0 + 2.0 * BORDER), cx.px(CARD.1 + 2.0 * BORDER));
-        self.pitch.set((card.0, pitch));
+        // A strip of them side by side; on a tall tab a list, each across it.
+        let upright = cx.upright;
+        self.upright.set(upright);
+        let tall = cx.px(if upright { LIST_CARD } else { CARD.1 } + 2.0 * BORDER);
+        let (card, room) = if upright {
+            ((view.w, tall), view.h)
+        } else {
+            ((cx.px(CARD.0 + 2.0 * BORDER), tall), view.w)
+        };
+        let along = if upright { card.1 } else { card.0 };
+        let pitch = along + cx.px(CARD_SPACING);
+        self.pitch.set((along, pitch));
         let chosen = self.chosen_place().filter(|_| self.search.focused());
         let content = shown.len() as f64 * pitch - cx.px(CARD_SPACING);
-        let reach = (content - view.w).max(0.0);
+        let reach = (content - room).max(0.0);
         self.reach.set(reach);
         let scroll = self.scroll.min(reach);
+        let place = |index: usize| {
+            let at = index as f64 * pitch - scroll;
+            if upright {
+                Rect::new(view.x, view.y + at, card.0, card.1)
+            } else {
+                Rect::new(view.x + at, view.y, card.0, card.1)
+            }
+        };
         // The cards on screen.
         let first = (scroll / pitch).floor().max(0.0) as usize;
-        let last = (((scroll + view.w) / pitch).ceil() as usize).min(shown.len().saturating_sub(1));
+        let last = (((scroll + room) / pitch).ceil() as usize).min(shown.len().saturating_sub(1));
         self.shown.set((first, last));
         // Thumbnails far off screen are let go: only those near it are kept.
         {
@@ -813,12 +836,7 @@ impl ClipsView {
         }
         // The card under the pointer (its buttons fade in).
         let hovered = (first..=last).find_map(|index| {
-            let rect = Rect::new(
-                view.x - scroll + index as f64 * pitch,
-                view.y,
-                card.0,
-                card.1,
-            );
+            let rect = place(index);
             cx.hovered(meet(rect, view)).then(|| shown[index].id)
         });
         {
@@ -842,12 +860,7 @@ impl ClipsView {
         }
         let faded_ends = fade_layer(cx, view, scroll > 0.5, scroll < reach - 0.5);
         for (index, item) in shown.iter().enumerate().take(last + 1).skip(first) {
-            let rect = Rect::new(
-                view.x - scroll + index as f64 * pitch,
-                view.y,
-                card.0,
-                card.1,
-            );
+            let rect = place(index);
             match self.removing.filter(|(id, _)| *id == item.id) {
                 // Removed: shrinking about its middle and fading, nothing on it clickable.
                 Some((_, since)) => {
@@ -922,8 +935,10 @@ impl ClipsView {
                 "Text, links, images and files you copy show up here",
             )
         };
-        let (Some(title), Some(hint)) = (cx.line(title, Style::Title), cx.line(hint, Style::Hint))
-        else {
+        let (Some(title), Some(hint)) = (
+            cx.line(title, Style::Title),
+            cx.lines(hint, Style::Hint, view.w),
+        ) else {
             return;
         };
         let size = cx.px(24.0);
@@ -972,8 +987,8 @@ impl ClipsView {
         let inner = Rect::new(
             card.x + cx.px(BORDER),
             card.y + cx.px(BORDER),
-            cx.px(CARD.0),
-            cx.px(CARD.1),
+            card.w - cx.px(2.0 * BORDER),
+            card.h - cx.px(2.0 * BORDER),
         );
         let picture = matches!(item.clip, Clip::Image { .. });
         match &item.clip {
@@ -1010,8 +1025,11 @@ impl ClipsView {
             let size = unsafe { bitmap.GetPixelSize() };
             match thumb_size(size.width, size.height, cx.scale) {
                 None => {
-                    // Covering the card's rounded rectangle: drawn through it.
-                    let _ = cover(cx, &bitmap, inner, cx.px(CARD_RADIUS));
+                    // Covering the card's rounded rectangle: drawn through it. In a list, in the middle of its wide
+                    // card at the size it was made for.
+                    let wide = cx.px(CARD.0).min(inner.w);
+                    let spot = Rect::new(inner.x + (inner.w - wide) / 2.0, inner.y, wide, inner.h);
+                    let _ = cover(cx, &bitmap, spot, cx.px(CARD_RADIUS));
                 }
                 Some((w, h)) => {
                     let (w, h) = (cx.px(w), cx.px(h));
@@ -1422,7 +1440,8 @@ fn fade_layer(cx: &Cx, view: Rect, left: bool, right: bool) -> bool {
     if !left && !right {
         return false;
     }
-    let edge = (cx.px(FADE) / view.w.max(1.0)) as f32;
+    let length = if cx.upright { view.h } else { view.w };
+    let edge = (cx.px(FADE) / length.max(1.0)) as f32;
     let alpha = |a: f32| D2D1_COLOR_F {
         r: 0.0,
         g: 0.0,
@@ -1458,13 +1477,27 @@ fn fade_layer(cx: &Cx, view: Rect, left: bool, right: bool) -> bool {
         };
         let Ok(brush) = cx.context.CreateLinearGradientBrush(
             &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                startPoint: Vector2 {
-                    x: view.x as f32,
-                    y: 0.0,
+                startPoint: if cx.upright {
+                    Vector2 {
+                        x: 0.0,
+                        y: view.y as f32,
+                    }
+                } else {
+                    Vector2 {
+                        x: view.x as f32,
+                        y: 0.0,
+                    }
                 },
-                endPoint: Vector2 {
-                    x: view.right() as f32,
-                    y: 0.0,
+                endPoint: if cx.upright {
+                    Vector2 {
+                        x: 0.0,
+                        y: view.bottom() as f32,
+                    }
+                } else {
+                    Vector2 {
+                        x: view.right() as f32,
+                        y: 0.0,
+                    }
                 },
             },
             None,

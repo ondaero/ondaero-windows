@@ -1060,6 +1060,7 @@ impl SettingsWindow {
                             live: false,
                             shift: 0.0,
                             hovers,
+                            upright: false,
                         };
                         for (i, rect) in rects.iter().enumerate() {
                             draw_tile(

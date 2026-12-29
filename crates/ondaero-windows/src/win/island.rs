@@ -1139,14 +1139,22 @@ impl Island {
                 return layout::voice(settings, self.voice.width(), height);
             }
         };
-        let mut target = layout::target(state, settings, content);
+        let mut target = if state == State::Open && self.upright() {
+            layout::side(self.tab_rows(), layout::SIDE_PAGE)
+        } else {
+            layout::target(state, settings, content)
+        };
         if state == State::Closed && self.upright() {
             target = layout::column(self.column_height(graphics) / self.scale);
         }
         // Home a row of cards taller for each row past the first (`crate::home::rows`).
         if state == State::Open && self.page == Kind::Home {
-            target.height +=
-                crate::home::rows_height(self.home_layout().2.len(), layout::PAGE_HEIGHT);
+            let rows = crate::home::rows_height(self.home_layout().2.len(), layout::PAGE_HEIGHT);
+            target.height += if self.upright() {
+                (layout::PAGE_HEIGHT + rows - layout::SIDE_PAGE).max(0.0)
+            } else {
+                rows
+            };
         }
         // The Calendar page as tall as its time row or edit form needs, within the display's top half.
         if state == State::Open && self.page == Kind::Calendar {
@@ -1162,16 +1170,18 @@ impl Island {
             } else {
                 0.0
             };
-            let height = self.display.bottom - self.display.top - 2 * self.below;
-            let room = f64::from(height) / self.scale / 2.0 - target.height;
-            let grown = page.growth(small, room);
+            let room = self.open_most() - target.height;
+            let grown = page.growth(small, room, self.upright());
             page.grown.set(grown);
             target.height += grown;
         }
         if state == State::Open && self.page == Kind::Notifications && settings.tall_notifications {
-            let height = self.display.bottom - self.display.top - 2 * self.below;
-            let available = f64::from(height) / self.scale;
-            let growth = layout::notification_growth(target.height, available);
+            let growth = layout::notification_growth(target.height, 2.0 * self.open_most());
+            let usual = if self.upright() {
+                layout::SIDE_PAGE
+            } else {
+                layout::PAGE_HEIGHT
+            };
             target.height += if settings.tall_notifications_fit {
                 // As its cards need at the island's width, ending on the last whole one when they run on.
                 let page = self.notifications.fitted_height(
@@ -1179,9 +1189,9 @@ impl Island {
                     &self.texts,
                     self.scale,
                     target.width - 2.0 * PAGE_INSET,
-                    (layout::PAGE_HEIGHT, layout::PAGE_HEIGHT + growth),
+                    (usual, usual + growth),
                 );
-                page - layout::PAGE_HEIGHT
+                page - usual
             } else {
                 growth
             };
@@ -1892,7 +1902,42 @@ impl Island {
     pub fn over_header(&self, x: f64, y: f64) -> bool {
         let outline = self.outline();
         let top = self.header_top();
-        x >= outline.left && x <= outline.right && y >= top && y <= top + HEADER * self.scale
+        x >= outline.left
+            && x <= outline.right
+            && y >= top
+            && y <= top + self.header_height() * self.scale
+    }
+
+    /// Everything that can be clicked is on the island, and the tabs begin where they do on every page.
+    #[cfg(test)]
+    pub fn assert_targets_within(&self, name: &str) {
+        let outline = self.outline();
+        for (rect, action) in self
+            .targets
+            .borrow()
+            .iter()
+            .filter(|(rect, _)| rect.h > 0.0)
+        {
+            assert!(
+                rect.x >= outline.left - 1.0
+                    && rect.right() <= outline.right + 1.0
+                    && rect.y >= 0.0
+                    && rect.bottom() <= outline.bottom + 1.0,
+                "{name}: {action:?} at {rect:?} is off the island {outline:?}"
+            );
+        }
+        let (_, moved) = self.shift_of(&outline);
+        let usual = layout::side(self.tab_rows(), layout::SIDE_PAGE).height * self.scale;
+        let gap = outline.pill.map_or(0.0, |(gap, _)| gap);
+        let usual = (f64::from(self.room.1) - gap - usual) / 2.0;
+        let height = f64::from(self.display.bottom - self.display.top);
+        // One as tall as the display itself begins higher.
+        if outline.bottom < height * 0.7 {
+            assert!(
+                (moved - usual).abs() <= 1.0,
+                "{name}: the tabs moved to {moved} from {usual}"
+            );
+        }
     }
 
     /// The tab under the window's point (`x`, `y`), as last drawn.
@@ -2246,7 +2291,7 @@ impl Island {
 
     /// The open page's area: under the header, 20 px in from the sides and the bottom.
     fn page_area(&self, outline: &crate::shape::Outline) -> Rect {
-        let top = self.header_top() + HEADER * self.scale;
+        let top = self.header_top() + self.header_height() * self.scale;
         let inset = PAGE_INSET * self.scale;
         Rect::new(
             outline.left + inset,
@@ -2417,6 +2462,7 @@ impl Island {
                 live,
                 shift,
                 hovers: &self.hovers,
+                upright: self.upright(),
             };
             paint::within(context, &shape, 1.0, || {
                 // The Shelf's light while a file comes in: over the shape, under the page (island.js's `_glow`).
@@ -2896,6 +2942,11 @@ impl Island {
             })
             .collect();
         let widths: Vec<[f64; 2]> = cards.iter().map(|&kind| home::widths(kind)).collect();
+        if self.upright() {
+            let counts = crate::home::column_rows(&widths, self.home_most_rows());
+            cards.truncate(counts.iter().sum());
+            return (cards, layout::SIDE_WIDTH, counts);
+        }
         let (width, counts) =
             crate::home::rows(&widths, 0.0, self.home_widest(), self.home_most_rows());
         cards.truncate(counts.iter().sum());
@@ -2904,10 +2955,37 @@ impl Island {
 
     /// How many rows of Home's cards the display's height allows: its top half, as the Taller page.
     fn home_most_rows(&self) -> usize {
+        let open = if self.upright() {
+            layout::side(self.tab_rows(), layout::PAGE_HEIGHT).height
+        } else {
+            layout::target(State::Open, &self.last_settings, 0.0).height
+        };
+        crate::home::most_rows(self.open_most() - open, layout::PAGE_HEIGHT)
+    }
+
+    /// How tall the open island may be on its display (CSS px): its top half, or at the sides nearly all of it.
+    fn open_most(&self) -> f64 {
         let height = f64::from(self.display.bottom - self.display.top - 2 * self.below)
             / self.scale.max(0.1);
-        let open = layout::target(State::Open, &self.last_settings, 0.0).height;
-        crate::home::most_rows(height / 2.0 - open, layout::PAGE_HEIGHT)
+        if self.upright() {
+            layout::side_most(height)
+        } else {
+            height / 2.0
+        }
+    }
+
+    /// How many rows its tabs take, open at the display's side.
+    fn tab_rows(&self) -> usize {
+        layout::side_rows(self.available().len())
+    }
+
+    /// The open island's header (CSS px).
+    fn header_height(&self) -> f64 {
+        if self.upright() {
+            layout::side_header(self.tab_rows())
+        } else {
+            HEADER
+        }
     }
 
     /// The widest Home may make the island on its display, open, in CSS pixels: within the display, and within
@@ -3086,7 +3164,8 @@ impl Island {
     /// How far `outline` is moved in the window to be at its edge: to the pixel at rest, so what it shows stays sharp.
     fn shift_of(&self, outline: &crate::shape::Outline) -> (f64, f64) {
         let room = (f64::from(self.room.0), f64::from(self.room.1));
-        let (x, y) = layout::shift(self.side, outline, room);
+        let usual = layout::side(self.tab_rows(), layout::SIDE_PAGE).height * self.scale;
+        let (x, y) = layout::shift(self.side, outline, room, usual);
         if self.moving() {
             (x, y)
         } else {
@@ -4349,6 +4428,15 @@ impl Island {
             bars: self.header_music(),
             dots: self.dots.width(),
         };
+        // A tall tab: the line under its tabs, the page's name at its left.
+        if self.upright() {
+            let line = header::Parts {
+                tabs: 0,
+                icon_only: false,
+                ..parts
+            };
+            return header::fit(&line, layout::SIDE_WIDTH, layout::SIDE_WIDTH);
+        }
         // Home: as wide as its cards, up to the widest its display allows (`crate::home`).
         if self.page == Kind::Home {
             let widest = self.home_widest();
@@ -4386,7 +4474,9 @@ impl Island {
     /// Settings → Icon-only tabs); the day, the time and the gear at the right.
     fn draw_header(&self, cx: &Cx, outline: &crate::shape::Outline) {
         let scale = self.scale;
-        let middle = self.header_top() + HEADER * scale / 2.0;
+        let upright = self.upright();
+        // At the side the tabs are rows of icons, and the rest a line under them.
+        let middle = self.header_top() + (self.header_height() - HEADER / 2.0) * scale;
         let left = outline.left + PAGE_INSET * scale;
         let right = outline.right - PAGE_INSET * scale;
         let tab_height = TAB_HEIGHT * scale;
@@ -4402,7 +4492,16 @@ impl Island {
         });
         let mut x = left;
         let tabs = self.available();
-        for kind in tabs {
+        let columns = tabs.len().div_ceil(layout::side_rows(tabs.len())).max(1);
+        let cell = (right - left) / columns as f64;
+        let status = middle;
+        for (index, kind) in tabs.into_iter().enumerate() {
+            let middle = if upright {
+                x = left + (index % columns) as f64 * cell;
+                self.header_top() + ((index / columns) as f64 + 0.5) * layout::SIDE_TABS * scale
+            } else {
+                status
+            };
             let open = kind == self.page;
             let (opened, named) = match t {
                 Some((_, t)) if open => (ease_out(t), Curve::OutQuad.at(t)),
@@ -4410,8 +4509,7 @@ impl Island {
                 _ if open => (1.0, 1.0),
                 _ => (0.0, 0.0),
             };
-            let name = fit
-                .name
+            let name = (fit.name && !upright)
                 .then(|| cx.line(kind.label(), Style::Tab))
                 .flatten();
             let name_width = name
@@ -4419,7 +4517,11 @@ impl Island {
                 .map(|n| n.width + TAB_LABEL_GAP * scale)
                 .unwrap_or(0.0)
                 * opened;
-            let width = (2.0 * TAB_PADDING + TAB_ICON) * scale + name_width;
+            let width = if upright {
+                cell - TAB_SPACING * scale
+            } else {
+                (2.0 * TAB_PADDING + TAB_ICON) * scale + name_width
+            };
             let tab = Rect::new(x, middle - tab_height / 2.0, width, tab_height);
             // Its background, the open one's or under the pointer, and its icon's brightness ease in and out
             // over 150 ms (`.isle-tab`, `_syncTabIcon`), kept by the tab rather than where it is (it widens).
@@ -4444,7 +4546,11 @@ impl Island {
             let icon_hover = cx.light(spot(3), hover, HOVER_TAB, Curve::OutQuad);
             let resting = TAB_OPACITY[2] + (TAB_OPACITY[1] - TAB_OPACITY[2]) * icon_hover;
             let opacity = resting + (TAB_OPACITY[0] - resting) * icon_open;
-            let icon_x = x + TAB_PADDING * scale;
+            let icon_x = if upright {
+                x + (width - TAB_ICON * scale) / 2.0
+            } else {
+                x + TAB_PADDING * scale
+            };
             let icon_y = middle - TAB_ICON * scale / 2.0;
             if kind == Kind::Call {
                 // The Call tab's phone is green, like the call itself (`.isle-tab-call StIcon`).
@@ -4486,6 +4592,12 @@ impl Island {
             }
             cx.target(tab, Action::Tab(kind));
             x += width + TAB_SPACING * scale;
+        }
+        if upright
+            && fit.name
+            && let Some(name) = cx.line(self.page.label(), Style::Title)
+        {
+            let _ = name.draw(cx.context, left, middle - name.height / 2.0, cx.white(1.0));
         }
         // The gear's icon ends on the page's edge; its button is 4 px round it.
         let gear_x = right - GEAR_ICON * scale;
@@ -4701,6 +4813,7 @@ impl Island {
                 live: false,
                 shift: 0.0,
                 hovers: &self.hovers,
+                upright: self.upright(),
             };
             size = alert::size(&cx, shown);
         });

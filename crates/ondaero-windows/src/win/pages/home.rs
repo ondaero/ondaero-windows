@@ -100,7 +100,7 @@ impl HomePage {
         self.strip.set(None);
         // None picked, or none of the picked pages on: where to pick some, quietly, on one line.
         if cards.is_empty() {
-            if let Some(line) = cx.fitted(
+            if let Some(line) = cx.lines(
                 "Pick cards for Home in Settings \u{2192} Pages \u{2192} Home",
                 Style::SmallQuiet,
                 area.w,

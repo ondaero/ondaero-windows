@@ -33,6 +33,12 @@ use crate::win::text::Style;
 /// seekbar's line and its row, and the transport's buttons (an icon and 6 px round it) and their gaps.
 const COVER: f64 = 104.0;
 const COVER_RADIUS: f64 = 16.0;
+/// On a tall tab the cover is over the column: its side, and the room under it.
+const UPRIGHT_COVER: f64 = 176.0;
+const UPRIGHT_SPACING: f64 = 16.0;
+/// There the lyrics' player is at the page's top, this tall, the lines this far under it.
+const UPRIGHT_SIDE: f64 = 140.0;
+const UPRIGHT_PANE: f64 = 10.0;
 const PLAYER_SPACING: f64 = 20.0;
 const TIME_WIDTH: f64 = 34.0;
 const PROGRESS_SPACING: f64 = 10.0;
@@ -532,7 +538,7 @@ impl Music {
     }
 
     fn draw_player(&self, cx: &Cx, area: Rect, playing: &Playing) {
-        let at = layout(area, cx.scale);
+        let at = layout(area, cx.scale, cx.upright);
         let (x, y, side) = at.cover;
         self.draw_cover(cx, x, y, side, cx.px(COVER_RADIUS));
         // The head's buttons at its right, the last under the header's gear (`.isle-player-modes`): the switch to the
@@ -1112,6 +1118,15 @@ impl Music {
     /// The lyrics' layout: the player in a column at the left, the lines beside it (`_buildLyricsLayout`), laid out
     /// as wide as the island grows to; the lines come in as the island makes room for them (`uncover`).
     fn draw_lyrics(&self, cx: &Cx, area: Rect, playing: &Playing) {
+        if cx.upright {
+            // On a tall tab the lines are under the player.
+            let side = Rect::new(area.x, area.y, area.w, cx.px(UPRIGHT_SIDE));
+            self.draw_side(cx, side, playing);
+            let top = side.bottom() + cx.px(UPRIGHT_PANE);
+            let pane = Rect::new(area.x, top, area.w, (area.bottom() - top).max(0.0));
+            self.draw_pane(cx, pane, playing);
+            return;
+        }
         let full = Rect::new(
             area.x,
             area.y,
@@ -1611,15 +1626,24 @@ struct Layout {
 
 /// The column stacked from the page's middle with its lines' heights (Inter's line is 1.21 of its size), as
 /// GNOME's column centres its rows.
-fn layout(area: Rect, scale: f64) -> Layout {
-    let side = COVER * scale;
+fn layout(area: Rect, scale: f64, upright: bool) -> Layout {
+    let side = if upright { UPRIGHT_COVER } else { COVER } * scale;
     let middle = area.y + area.h / 2.0;
-    let column = area.x + side + PLAYER_SPACING * scale;
+    let column = if upright {
+        area.x
+    } else {
+        area.x + side + PLAYER_SPACING * scale
+    };
     // Title and artist (1 px apart), the seekbar's row (6 px below them, 16 tall), the transport, 4 px between rows.
     let texts = (17.0 * 1.21 + 1.0 + 13.0 * 1.21) * scale;
     let transport_h = (PLAY_ICON + 2.0 * BUTTON_PADDING) * scale;
     let total = texts + (4.0 + 6.0 + SLIDER + 4.0) * scale + transport_h;
-    let top = middle - total / 2.0;
+    let over = if upright {
+        side + UPRIGHT_SPACING * scale
+    } else {
+        0.0
+    };
+    let top = middle - (total + over) / 2.0 + over;
     let row = top + texts + (4.0 + 6.0 + SLIDER / 2.0) * scale;
     let transport = row + (SLIDER / 2.0 + 4.0) * scale + transport_h / 2.0;
     let x0 = column + (TIME_WIDTH + PROGRESS_SPACING) * scale;
@@ -1628,7 +1652,11 @@ fn layout(area: Rect, scale: f64) -> Layout {
     let skip = (SKIP_ICON + 2.0 * BUTTON_PADDING) * scale;
     let gap = TRANSPORT_SPACING * scale;
     Layout {
-        cover: (area.x, middle - side / 2.0, side),
+        cover: if upright {
+            (area.x + (area.w - side) / 2.0, top - over, side)
+        } else {
+            (area.x, middle - side / 2.0, side)
+        },
         column,
         texts: top,
         track: (x0, x1, row),
@@ -2077,7 +2105,11 @@ fn ease_quad(t: f64) -> f64 {
 fn draw_empty(cx: &Cx, area: Rect) {
     let (Some(title), Some(hint)) = (
         cx.line("Nothing playing", Style::Title),
-        cx.line("Play something in Spotify or on YouTube", Style::Hint),
+        cx.lines(
+            "Play something in Spotify or on YouTube",
+            Style::Hint,
+            area.w,
+        ),
     ) else {
         return;
     };

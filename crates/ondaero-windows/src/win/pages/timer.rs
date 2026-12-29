@@ -12,6 +12,9 @@ use crate::win::text::Style;
 /// The ring (RING_SIZE), its line and its track.
 const RING: f64 = 104.0;
 const RING_LINE: f64 = 5.0;
+/// On a tall tab: the ring, and the room between it, the rows and Start.
+const UPRIGHT_RING: f64 = 136.0;
+const UPRIGHT_GAP: f64 = 16.0;
 const RING_TRACK: f64 = 0.14;
 /// Reset and Start sit at the right, 8 px apart (`.isle-timer-controls`).
 const CONTROLS_SPACING: f64 = 8.0;
@@ -35,6 +38,8 @@ const STEPPER_VALUE: f64 = 2.4 * 15.0 + 2.0 * crate::calendar::FIELD_INSET;
 /// With every length on show, a name has room for the longest ("Long break"); the two columns are 8 px apart, and
 /// Done is Reset's round button with a tick.
 const WIDE_NAME: f64 = 68.0;
+/// The same on a tall tab, a row to itself: "Длинный перерыв" whole.
+const WIDER_NAME: f64 = 112.0;
 const DONE_ICON: f64 = 14.0;
 /// The header gear's icon (GEAR_ICON in widgets.js), which Done hangs under.
 const GEAR_ICON: f64 = 15.0;
@@ -155,9 +160,14 @@ impl TimerPage {
             .unwrap_or_else(|| timer::idle_view(&self.config));
         let idle = view.phase == Phase::Idle;
         let remaining = timer::remaining(&view, now_ms);
-        let (_, middle) = area.middle();
+        let (across, middle) = area.middle();
+        if cx.upright && self.more {
+            // On a tall tab every length takes the whole page; the ring is in the header while a session is on.
+            self.draw_more_upright(cx, area);
+            return;
+        }
         // The ring, its time and phase inside.
-        let ring = (RING * 1.0 / 2.0).round() * 2.0;
+        let ring = if cx.upright { UPRIGHT_RING } else { RING };
         let side = cx.px(ring);
         let line = cx.px(RING_LINE);
         let rgb = color(view.phase);
@@ -166,7 +176,16 @@ impl TimerPage {
         } else {
             1.0 - remaining as f64 / view.duration_ms as f64
         };
-        let (rx, ry) = (area.x + side / 2.0, middle);
+        // On a tall tab from the top: the ring, the rows, Start.
+        let (row_width, row_height) = self.row_size(cx, STEPPER_NAME);
+        let rows = 3.0 * row_height + 2.0 * cx.px(STEPPERS_SPACING);
+        let reset = cx.px(RESET_ICON + 2.0 * RESET_PADDING);
+        let top = middle - (side + rows + reset + 2.0 * cx.px(UPRIGHT_GAP)) / 2.0;
+        let (rx, ry) = if cx.upright {
+            (across, top + side / 2.0)
+        } else {
+            (area.x + side / 2.0, middle)
+        };
         let _ = paint::ring(
             cx.context,
             rx,
@@ -212,12 +231,29 @@ impl TimerPage {
             return;
         };
         let pill_height = cx.px(2.0 * START_PADDING.0) + label.height.max(cx.px(START_ICON));
-        let pill = Rect::new(
-            area.right() - pill_width(label.width),
-            middle - pill_height / 2.0,
-            pill_width(label.width),
-            pill_height,
-        );
+        let size = reset;
+        let pill = if cx.upright {
+            // In the middle under the rows, with Reset before it.
+            let before = if idle {
+                0.0
+            } else {
+                size + cx.px(CONTROLS_SPACING)
+            };
+            Rect::new(
+                across - (before + pill_width(label.width)) / 2.0 + before,
+                top + side + rows + 2.0 * cx.px(UPRIGHT_GAP) + (size - pill_height) / 2.0,
+                pill_width(label.width),
+                pill_height,
+            )
+        } else {
+            Rect::new(
+                area.right() - pill_width(label.width),
+                middle - pill_height / 2.0,
+                pill_width(label.width),
+                pill_height,
+            )
+        };
+        let line = pill.y + pill.h / 2.0;
         let fill = cx.hover_fill(pill, |hover| match (cx.glass, hover) {
             (true, false) => cx.white(0.14),
             (true, true) => cx.white(0.2),
@@ -235,22 +271,21 @@ impl TimerPage {
                 "isle-play-symbolic"
             },
             x,
-            middle - icon / 2.0,
+            line - icon / 2.0,
             icon,
             1.0,
         );
         let _ = label.draw(
             cx.context,
             x + icon + cx.px(START_SPACING),
-            middle - label.height / 2.0,
+            line - label.height / 2.0,
             cx.white(1.0),
         );
         cx.target(pill, Action::Timer(Ask::Toggle));
         if !idle {
-            let size = cx.px(RESET_ICON + 2.0 * RESET_PADDING);
             let reset = Rect::new(
                 pill.x - cx.px(CONTROLS_SPACING) - size,
-                middle - size / 2.0,
+                line - size / 2.0,
                 size,
                 size,
             );
@@ -260,10 +295,17 @@ impl TimerPage {
         // The steppers and "More" under them, midway between the ring and Start as it is before a session
         // (`_centreSteppers`): nothing moves as Reset and Pause take the room at the right.
         let right = area.right() - start_width;
-        let (row_width, row_height) = self.row_size(cx, STEPPER_NAME);
-        let total = 3.0 * row_height + 2.0 * cx.px(STEPPERS_SPACING);
-        let x = ((left + right) / 2.0 - row_width / 2.0).round();
-        let mut y = (middle - total / 2.0).round();
+        let (x, mut y) = if cx.upright {
+            (
+                (across - row_width / 2.0).round(),
+                (top + side + cx.px(UPRIGHT_GAP)).round(),
+            )
+        } else {
+            (
+                ((left + right) / 2.0 - row_width / 2.0).round(),
+                (middle - rows / 2.0).round(),
+            )
+        };
         for length in [Length::Work, Length::Break] {
             let row = Rect::new(x, y, row_width, row_height);
             self.draw_stepper(cx, row, length, STEPPER_NAME);
@@ -405,6 +447,40 @@ impl TimerPage {
             cx.white(0.55 + 0.45 * slid),
         );
         cx.target(row, Action::Timer(Ask::Auto(auto, !on)));
+    }
+
+    /// Every length and what starts on its own one under another, Done under them: on a tall tab.
+    fn draw_more_upright(&self, cx: &Cx, area: Rect) {
+        let (across, middle) = area.middle();
+        let size = cx.px(DONE_ICON + 2.0 * RESET_PADDING);
+        let (row_width, row_height) = self.row_size(cx, WIDER_NAME);
+        let spacing = cx.px(STEPPERS_SPACING);
+        let total = 6.0 * (row_height + spacing) + size;
+        let x = (across - row_width / 2.0).round();
+        let mut y = (middle - total / 2.0).round();
+        let mut next = || {
+            let row = Rect::new(x, y, row_width, row_height);
+            y += row_height + spacing;
+            row
+        };
+        for length in [
+            Length::Work,
+            Length::Break,
+            Length::LongBreak,
+            Length::Sessions,
+        ] {
+            self.draw_stepper(cx, next(), length, WIDER_NAME);
+        }
+        for auto in [Auto::Breaks, Auto::Focus] {
+            self.draw_switch(cx, next(), auto);
+        }
+        let done = Rect::new(across - size / 2.0, next().y, size, size);
+        cx.round_button(
+            done,
+            "isle-check-symbolic",
+            DONE_ICON,
+            Action::Timer(Ask::More(false)),
+        );
     }
 
     /// Every length and what starts on its own, in two columns between the ring and Done.

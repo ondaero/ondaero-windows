@@ -35,6 +35,17 @@ use crate::win::text::Texts;
 /// Laid out from its top, not its middle, so nothing moves while the island grows.
 const PAGE_TOP: f64 = 6.0;
 const PAGE_HEIGHT: f64 = 150.0;
+/// On a tall tab (`layout::side`) the day is under the month, this far.
+const UPRIGHT_GAP: f64 = 14.0;
+
+/// How tall the day's side is before the island grows for it (CSS px).
+fn day_height(upright: bool) -> f64 {
+    if upright {
+        crate::layout::SIDE_PAGE - PAGE_HEIGHT - UPRIGHT_GAP
+    } else {
+        PAGE_HEIGHT - PAGE_TOP
+    }
+}
 /// The month's column (`.isle-cal-month`: 196 px, its rows 2 px apart), 24 px from the day's (the page's spacing).
 const MONTH_WIDTH: f64 = crate::calendar::MONTH_COLUMN;
 const MONTH_SPACING: f64 = 2.0;
@@ -398,7 +409,8 @@ impl CalendarPage {
 
     /// How much taller the open island grows for the page (CSS px) so no event or field is cut: by the time row while
     /// it is open, or by what the edit form needs past the events' room (`calendar::page_growth`), `room` at most.
-    pub fn growth(&self, small: f64, room: f64) -> f64 {
+    /// `upright` on a tall tab, the day under the month.
+    pub fn growth(&self, small: f64, room: f64, upright: bool) -> f64 {
         let world = self.world && !self.cities.is_empty();
         let adding = !world && self.editing.is_none();
         let title = if adding { self.title_extra.get() } else { 0.0 };
@@ -418,8 +430,7 @@ impl CalendarPage {
                 0.0
             } + title;
             // The events' room without the row, and what they take.
-            let room = PAGE_HEIGHT
-                - PAGE_TOP
+            let room = day_height(upright)
                 - self.header_h.get()
                 - AGENDA_SPACING
                 - CONTROL_H
@@ -441,8 +452,7 @@ impl CalendarPage {
             .editing
             .as_ref()
             .map(|_| crate::calendar::form(0.0, small).height);
-        let list = PAGE_HEIGHT
-            - PAGE_TOP
+        let list = day_height(upright)
             - self.header_h.get()
             - AGENDA_SPACING
             - if world { 0.0 } else { self.strip_h.get() };
@@ -570,6 +580,21 @@ impl CalendarPage {
         let today = Day::of(now);
         let height = cx.px(PAGE_HEIGHT - PAGE_TOP);
         let page = Rect::new(area.x, area.y + cx.px(PAGE_TOP), area.w, height);
+        if cx.upright {
+            let wide = cx.px(MONTH_WIDTH);
+            let month = Rect::new(
+                page.x + ((page.w - wide) / 2.0).round(),
+                page.y,
+                wide,
+                page.h,
+            );
+            let top = page.bottom() + cx.px(UPRIGHT_GAP);
+            let day = cx.px(day_height(true));
+            let tall = (area.bottom() - top).clamp(day, day + cx.px(self.grown.get()));
+            self.draw_month(cx, month, today);
+            self.draw_agenda(cx, Rect::new(page.x, top, page.w, tall), today, now, twelve);
+            return;
+        }
         let month = Rect::new(page.x, page.y, cx.px(MONTH_WIDTH), page.h);
         let left = cx.px(MONTH_WIDTH + COLUMNS_SPACING);
         // The day's side as tall as the island has grown for it (`grown`), never past that: a page it slides

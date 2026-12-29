@@ -61,6 +61,8 @@ mod settings_asks;
 mod settings_window;
 mod shelf;
 mod shortcuts;
+#[cfg(test)]
+mod side_tests;
 mod space;
 mod sync;
 mod tasks_hub;

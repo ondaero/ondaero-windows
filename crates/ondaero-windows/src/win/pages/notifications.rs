@@ -298,7 +298,10 @@ impl NotificationsPage {
         }
         // The heading, in what is left of the row.
         let heading_room = bell.x - cx.px(BAR_SPACING) - area.x;
-        if let Some(heading) = cx.fitted("Notifications", Style::NotificationsHeading, heading_room)
+        // (On a tall tab the line above says it.)
+        if !cx.upright
+            && let Some(heading) =
+                cx.fitted("Notifications", Style::NotificationsHeading, heading_room)
         {
             let _ = heading.draw(
                 cx.context,

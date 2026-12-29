@@ -42,6 +42,9 @@ const HOVER_SHOWS: u8 = 115;
 /// The page's spacing between the preview and the side (22); the head's icon (20) and its gap to the name (8,
 /// `.isle-call-head`); 2 px between the side's rows (`.isle-call-side`); 5 between the kind, the dot and the length.
 const SPACING: f64 = 22.0;
+/// On a tall tab the preview starts this far down, and takes this much of the page at most.
+const UPRIGHT_TOP: f64 = 6.0;
+const PREVIEW_SHARE: f64 = 0.58;
 const HEAD_ICON: f64 = 20.0;
 const HEAD_SPACING: f64 = 8.0;
 const SIDE_SPACING: f64 = 2.0;
@@ -176,12 +179,23 @@ impl CallPage {
         let wide = preview_width(frame.map(|f| f.size()));
         let tall = PREVIEW_HEIGHT;
         let (_, middle) = area.middle();
-        let preview = Rect::new(
-            area.x.round(),
-            (middle - cx.px(tall) / 2.0).round(),
-            cx.px(wide).round(),
-            cx.px(tall).round(),
-        );
+        let preview = if cx.upright {
+            // On a tall tab, across the page at its top; the rest under it.
+            let tall = (area.w * 9.0 / 16.0).min(area.h * PREVIEW_SHARE);
+            Rect::new(
+                area.x.round(),
+                (area.y + cx.px(UPRIGHT_TOP)).round(),
+                area.w.round(),
+                tall.round(),
+            )
+        } else {
+            Rect::new(
+                area.x.round(),
+                (middle - cx.px(tall) / 2.0).round(),
+                cx.px(wide).round(),
+                cx.px(tall).round(),
+            )
+        };
         let reachable = exists(call.window);
         let hovered = reachable && cx.hovered(preview);
         let radius = cx.px(PREVIEW_RADIUS);
@@ -221,10 +235,16 @@ impl CallPage {
         if reachable {
             cx.target(preview, Action::Call(Ask::Open));
         }
-        self.draw_side(cx, call, area, preview.right() + cx.px(SPACING), reachable);
+        if cx.upright {
+            let top = preview.bottom();
+            let under = Rect::new(area.x, top, area.w, (area.bottom() - top).max(0.0));
+            self.draw_side(cx, call, under, area.x, reachable);
+        } else {
+            self.draw_side(cx, call, area, preview.right() + cx.px(SPACING), reachable);
+        }
     }
 
-    /// The app, the kind and length, and the controls, centred down the side.
+    /// The app, the kind and length, and the controls, centred down the side (and across it on a tall tab).
     fn draw_side(&self, cx: &Cx, call: &Now, area: Rect, x: f64, reachable: bool) {
         let width = (area.right() - x).max(1.0);
         let head_icon = cx.px(HEAD_ICON);
@@ -268,6 +288,16 @@ impl CallPage {
             + cx.px(CONTROL_SPACING)
             + caption_height;
         let mut y = (area.middle().1 - total / 2.0).round();
+        // Where a row `wide` px wide starts.
+        let left = x;
+        let start = |wide: f64| {
+            if cx.upright {
+                (left + (width - wide) / 2.0).max(left).round()
+            } else {
+                left
+            }
+        };
+        let x = start(head_icon + cx.px(HEAD_SPACING) + name.width);
         self.app_icon(cx, call, x, y + (head - head_icon) / 2.0, head_icon);
         let _ = name.draw(
             cx.context,
@@ -277,14 +307,21 @@ impl CallPage {
         );
         y += head + cx.px(SIDE_SPACING);
         let quiet = cx.white(if cx.glass { 0.7 } else { 0.55 });
-        let mut at = x + cx.px(STATUS_INSET);
+        let mut at = start(kind.width + dot.width + length.width + cx.px(2.0 * STATUS_SPACING))
+            + cx.px(STATUS_INSET);
         let _ = kind.draw(cx.context, at, y, quiet);
         at += kind.width + cx.px(STATUS_SPACING);
         let _ = dot.draw(cx.context, at, y, quiet);
         at += dot.width + cx.px(STATUS_SPACING);
         let _ = length.draw(cx.context, at, y, cx.rgba(green(cx.glass), 1.0));
         y += status + cx.px(SIDE_SPACING + CONTROLS_TOP);
-        let mut at = x;
+        let mut at = start(
+            captions
+                .iter()
+                .map(|c| control.max(c.as_ref().map_or(0.0, |c| c.width)))
+                .sum::<f64>()
+                + cx.px(CONTROLS_SPACING),
+        );
         let controls = [
             (
                 if call.muted {

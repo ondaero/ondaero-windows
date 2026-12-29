@@ -201,7 +201,12 @@ impl AppsPage {
         if total > 0 {
             let words = format!("{} {}", apps::hours_minutes(total), self.period.total());
             if let Some(total) = cx.line(&words, Style::AppsTotal) {
-                right -= total.width;
+                // On a tall tab in the heading's place, the page's name being on the line above.
+                right = if cx.upright {
+                    area.x
+                } else {
+                    right - total.width
+                };
                 let _ = total.draw(
                     cx.context,
                     right,
@@ -211,7 +216,9 @@ impl AppsPage {
                 right -= cx.px(BAR_SPACING);
             }
         }
-        if let Some(heading) = cx.fitted("App Usage", Style::AppsHeading, right - area.x) {
+        if !cx.upright
+            && let Some(heading) = cx.fitted("App Usage", Style::AppsHeading, right - area.x)
+        {
             let _ = heading.draw(
                 cx.context,
                 area.x,
@@ -352,7 +359,11 @@ impl AppsPage {
 fn draw_empty(cx: &Cx, view: Rect, glass: &Glass) {
     let (Some(title), Some(hint)) = (
         cx.line("No usage yet", Style::Title),
-        cx.line("Use an app for a minute and it shows up here", Style::Hint),
+        cx.lines(
+            "Use an app for a minute and it shows up here",
+            Style::Hint,
+            view.w,
+        ),
     ) else {
         return;
     };

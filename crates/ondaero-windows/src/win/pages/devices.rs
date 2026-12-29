@@ -121,7 +121,7 @@ impl DevicesPage {
             } else {
                 "No devices connected"
             };
-            if let Some(text) = cx.fitted(words, Style::DeviceStatus, area.w) {
+            if let Some(text) = cx.lines(words, Style::DeviceStatus, area.w) {
                 let _ = text.draw(
                     cx.context,
                     area.x + (area.w - text.width) / 2.0,
@@ -138,7 +138,7 @@ impl DevicesPage {
             (area.h - cx.px(PAGE_TOP) - below).max(0.0),
         );
         // Up to three a row each, then two side by side; three rows to the page share its height, 52 px at most.
-        let columns = if count <= 3 { 1 } else { 2 };
+        let columns = if count <= 3 || cx.upright { 1 } else { 2 };
         let rows = count.div_ceil(columns);
         let gap = cx.px(GAP);
         let row = if rows < ROWS_SHOWN {
