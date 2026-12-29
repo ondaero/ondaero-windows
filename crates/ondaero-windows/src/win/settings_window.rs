@@ -391,7 +391,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::Do(act) => symbolic(match act {
             Act::Local | Act::Keep => "isle-laptop-symbolic",
             Act::NewHub | Act::Guide | Act::SelfHost => "isle-home",
-            Act::ApiGuide => "isle-globe",
+            Act::ApiGuide | Act::Terms | Act::Privacy => "isle-globe",
             Act::CreateKey => "isle-plus-symbolic",
             Act::KeyDone => "isle-check-symbolic",
             Act::LoadKeys => "isle-link",
@@ -404,7 +404,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             Act::Deny | Act::DeleteAccount => "isle-trash",
             Act::InvitePerson | Act::CreateInvite => "isle-invite",
             Act::WithEmail | Act::SendEmail | Act::EnterEmailCode => "isle-mail",
-            Act::SaveProfile => "isle-people",
+            Act::SaveProfile | Act::CreateAccount | Act::HaveAccount => "isle-people",
             Act::UseLink
             | Act::SetUp
             | Act::WithDevice

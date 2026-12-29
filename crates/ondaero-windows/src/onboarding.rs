@@ -119,6 +119,12 @@ pub enum Act {
     CopyLink,
     Allow,
     Deny,
+    /// An Ondaero account's e-mail step, for making an account and for signing in to one; and the pages a person
+    /// making one agrees to.
+    CreateAccount,
+    HaveAccount,
+    Terms,
+    Privacy,
     /// An Ondaero account's device no other device let in: a new code lets it in without them (a day after the
     /// first wait).
     Recover,
@@ -586,6 +592,9 @@ pub struct Flow {
     pub cloud_ready: bool,
     /// An Ondaero account: no new accounts are made yet (`/v1/info`'s `signup`); only existing ones sign in.
     pub signup_closed: bool,
+    /// An Ondaero account is being made, not signed in to: the hub is told which (`intent`), so a mistyped address
+    /// neither makes a second account nor waits for a letter.
+    pub creating: bool,
     /// An Ondaero account's device no other device let in: from when a new code lets it in without them (ms since
     /// 1970), whether that time has come (the way to it shown), and whether the next sign-in asks for it.
     pub recover_after_ms: Option<i64>,
@@ -653,6 +662,10 @@ impl Flow {
             self.quiet();
             return;
         }
+        if self.step == Some(Step::Email) && self.creating {
+            self.creating(false);
+            return;
+        }
         if let Some(step) = self.back.pop() {
             self.step = Some(step);
             self.quiet();
@@ -675,11 +688,18 @@ impl Flow {
     /// find, type or compare (its certificate is a public one, checked against the system's roots, not pinned).
     pub fn cloud(&mut self) {
         self.hub = Some(FoundHub::cloud());
+        self.creating = false;
         self.recovering = false;
         self.recover_after_ms = None;
         self.recover_at = None;
         self.recover_open = false;
         self.go(Step::Email);
+    }
+
+    /// The account's e-mail step, to make an account (`creating`) or to sign in to one; the e-mail typed stays.
+    pub fn creating(&mut self, creating: bool) {
+        self.creating = creating;
+        self.quiet();
     }
 
     /// Whether the hub chosen is an Ondaero account's.

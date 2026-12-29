@@ -73,6 +73,10 @@ pub(super) fn press(act: Act) {
                 note(|n| n.flow.go(Step::Cloud));
             }
         }
+        Act::CreateAccount => note(|n| n.flow.creating(true)),
+        Act::HaveAccount => note(|n| n.flow.creating(false)),
+        Act::Terms => open_page("terms"),
+        Act::Privacy => open_page("privacy"),
         Act::SelfHost => note(|n| n.flow.go(Step::SelfHost)),
         Act::NewHub => note(|n| n.flow.go(Step::NewHub)),
         Act::Guide => unsafe {
@@ -430,6 +434,22 @@ fn now_ms() -> i64 {
         .map_or(0, |since| since.as_millis() as i64)
 }
 
+/// A page of Ondaero's site, in the browser, in the language of Ondaero's words.
+fn open_page(page: &str) {
+    let lang = crate::cloud::ui_lang();
+    let page = format!("https://ondaero.com/{page}?lang={lang}");
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(page),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 /// An Ondaero account's code asked for, on a thread; then the step for it (with a word if only existing accounts
 /// sign in now).
 fn cloud_send_email(now: &HubNote) {
@@ -442,6 +462,7 @@ fn cloud_send_email(now: &HubNote) {
             n.flow.failed_at(Entry::Email, "Check the e-mail");
         });
     }
+    let creating = now.flow.creating;
     let mut attempt = 0;
     note(|n| {
         attempt = n.flow.next_attempt();
@@ -450,7 +471,7 @@ fn cloud_send_email(now: &HubNote) {
     let _ = std::thread::Builder::new()
         .name("ondaero-account-code".into())
         .spawn(move || {
-            let sent = super::joining::cloud_code(&email);
+            let sent = super::joining::cloud_code(&email, creating);
             note(|n| {
                 if n.flow.attempt != attempt {
                     return;
@@ -574,6 +595,7 @@ fn cloud_sign_in(now: &HubNote) {
         now.text(Entry::Email)
     };
     let recover = !pair && now.flow.recovering;
+    let creating = !pair && now.flow.creating;
     let Some(dir) = super::sync::dir() else {
         return;
     };
@@ -606,6 +628,7 @@ fn cloud_sign_in(now: &HubNote) {
                 &dir,
                 &email,
                 &code,
+                creating,
                 recover,
                 &pending,
                 &|| !mine(),
@@ -1078,5 +1101,104 @@ fn drop_approval(n: &mut HubNote, id: &str) {
         n.who = 0;
         n.approving = None;
         n.texts.remove(&Entry::NewPerson);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shelf::tests::{picture, run_for};
+    use super::*;
+
+    /// The whole app's Welcome against a test cloud hub with sign-up open (`ONDAERO_CLOUD_URL`), its data in
+    /// `ONDAERO_TEST_HOME`, the hub's mail in the file `ONDAERO_TEST_MAIL` (a line of JSON a letter: `to`, `body`): an
+    /// address without an account is told so, the account is made, and signing up with it again is refused. With
+    /// `ONDAERO_TEST_SHOTS`, pictures of each screen are asked for.
+    #[test]
+    #[ignore = "needs a desktop and a test hub: ONDAERO_TEST_HOME, ONDAERO_CLOUD_URL, ONDAERO_TEST_MAIL"]
+    fn an_account_is_made_in_the_window() {
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = super::super::paths::roaming();
+        assert!(dir.starts_with(&home) && crate::cloud::overridden().is_some());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            super::super::RoInitialize(super::super::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = super::super::start().unwrap();
+            super::super::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let shot = |name: &str| {
+            run_for(900);
+            if let Some(hwnd) = with_app(|app| app.shell.as_ref().map(|s| s.hwnd)).unwrap() {
+                picture(name, hwnd);
+            }
+        };
+        let settled = || {
+            for _ in 0..100 {
+                run_for(100);
+                if !panel::hub_note().flow.busy {
+                    return panel::hub_note();
+                }
+            }
+            panic!("the hub did not answer");
+        };
+        with_app(|app| {
+            if !app.welcome_shown() {
+                app.show_welcome();
+            }
+        });
+        let email = format!("new{}@example.test", now_ms());
+        shot("1-welcome");
+        press(Act::Cloud);
+        shot("2-sign-in");
+        note(|n| {
+            n.texts.insert(Entry::Email, email.clone());
+        });
+        press(Act::SendEmail);
+        let said = settled().flow;
+        assert_eq!(
+            said.error.as_deref(),
+            Some(crate::cloud::Problem::NoAccount.words())
+        );
+        shot("3-no-account");
+        press(Act::CreateAccount);
+        shot("4-create");
+        press(Act::SendEmail);
+        assert_eq!(settled().flow.step, Some(Step::EmailCode));
+        shot("5-code");
+        let mails =
+            std::fs::read_to_string(std::env::var_os("ONDAERO_TEST_MAIL").unwrap()).unwrap();
+        let letter = mails.lines().rfind(|line| line.contains(&email)).unwrap();
+        let letter: Value = serde_json::from_str(letter).unwrap();
+        // Its first six digits that stand alone and are no colour.
+        let code = letter["body"]
+            .as_str()
+            .unwrap()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
+            .find(|word| word.len() == 6 && word.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap()
+            .to_owned();
+        note(|n| {
+            n.texts.insert(Entry::AccountCode, code);
+        });
+        press(Act::SignInEmail);
+        for _ in 0..100 {
+            run_for(100);
+            if panel::hub_note().flow.step == Some(Step::Done) {
+                break;
+            }
+        }
+        shot("6-done");
+        assert_eq!(panel::hub_note().flow.step, Some(Step::Done));
+        assert_eq!(
+            crate::cloud::ask_code(&crate::cloud::endpoint(), &email, true),
+            Err(crate::cloud::Problem::AccountExists)
+        );
+        with_app(super::super::App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
     }
 }

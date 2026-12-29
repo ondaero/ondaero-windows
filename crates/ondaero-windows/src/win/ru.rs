@@ -2825,8 +2825,37 @@ const LINES: &[(&str, &str)] = &[
     // An Ondaero account (a cloud hub): signing in by e-mail, waiting for another device, the Devices page.
     ("Sending\u{2026}", "Отправляю\u{2026}"),
     (
-        "Sign in or create your account: a code goes to your e-mail.",
-        "Войдите или создайте аккаунт: код придёт на ваш e-mail.",
+        "Type the e-mail of your account: a code goes to it. You don\u{2019}t need a password.",
+        "Введите e-mail вашего аккаунта: на него придёт код. Пароль не нужен.",
+    ),
+    (
+        "Type your e-mail: a code goes to it. You don\u{2019}t need a password.",
+        "Введите ваш e-mail: на него придёт код. Пароль не нужен.",
+    ),
+    ("Create an Ondaero account", "Новый аккаунт Ondaero"),
+    ("Create account", "Создать аккаунт"),
+    ("I have an account", "У меня есть аккаунт"),
+    (
+        "You will sign in with this address",
+        "Вы будете входить с этим адресом",
+    ),
+    (
+        "By creating an account you accept the terms of use and the privacy policy:",
+        "Создавая аккаунт, вы принимаете условия использования и политику конфиденциальности:",
+    ),
+    ("Terms of use", "Условия использования"),
+    ("Privacy policy", "Политика конфиденциальности"),
+    (
+        "No Ondaero account has this e-mail. Check the address or create an account",
+        "Аккаунта с этим e-mail нет. Проверьте адрес или создайте аккаунт",
+    ),
+    (
+        "This e-mail already has an account. Sign in to it",
+        "С этим e-mail аккаунт уже есть. Войдите в него",
+    ),
+    (
+        "Create one or sign in: with your e-mail or phone.",
+        "Создать или войти: по e-mail или через телефон.",
     ),
     ("Your account is this address", "Ваш аккаунт — этот адрес"),
     (
