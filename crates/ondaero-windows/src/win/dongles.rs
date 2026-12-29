@@ -4,6 +4,7 @@
 //! receiver in its own protocol. Polled off the island's thread every POLL while the page or an alert wants
 //! devices; a receiver plugged in shows its device, its last battery kept with its age while the device sleeps.
 
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use hidapi::{HidApi, HidDevice};
 
 use super::desk::switches::{self, Radio};
-use crate::devices::{Device, FRESH_SECS, Link, age, device_icon};
+use crate::devices::{Device, FRESH_SECS, Link, Via, age, device_icon, receiver_instance};
 use windows::Devices::Radios::RadioKind;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
@@ -289,6 +290,7 @@ impl Dongles {
                 icon: device_icon("phone"),
                 battery: Some(phone.level),
                 age: phone.age(),
+                via: Via::Network,
                 ..Default::default()
             });
         }
@@ -301,6 +303,7 @@ impl Dongles {
                         icon: device_icon("computer"),
                         battery: Some(*level),
                         charging: *charging,
+                        via: Via::Network,
                         ..Default::default()
                     });
                 }
@@ -340,7 +343,7 @@ fn poll(
     tell: &dyn Fn(),
 ) {
     let mut api: Option<HidApi> = None;
-    let mut last: [Option<(Level, Instant)>; RECEIVERS.len()] = [None; RECEIVERS.len()];
+    let mut last: HashMap<String, (Level, Instant)> = HashMap::new();
     let mut phone_age = None;
     let mut adb: Option<Option<PathBuf>> = None;
     loop {
@@ -352,27 +355,35 @@ fn poll(
             let mut now = Vec::new();
             if let Some(api) = api.as_mut() {
                 let _ = api.refresh_devices();
-                for (index, receiver) in RECEIVERS.iter().enumerate() {
-                    let Some(answer) = read(api, receiver) else {
-                        last[index] = None;
-                        continue;
-                    };
-                    if let Some(level) = answer.level {
-                        last[index] = Some((level, Instant::now()));
+                let mut here = Vec::new();
+                for receiver in &RECEIVERS {
+                    for (instance, answer) in read(api, receiver) {
+                        let id = format!(
+                            "dongle-{:04x}-{:04x}-{instance}",
+                            receiver.vendor, receiver.product
+                        );
+                        if let Some(level) = answer.level {
+                            last.insert(id.clone(), (level, Instant::now()));
+                        }
+                        let known = last.get(&id).and_then(|(level, at)| {
+                            age(at.elapsed().as_secs(), FRESH_SECS).map(|age| (*level, age))
+                        });
+                        here.push(id.clone());
+                        now.push(Device {
+                            id,
+                            name: receiver.name.to_owned(),
+                            icon: device_icon(receiver.kind),
+                            battery: known.map(|(level, _)| level.percent),
+                            age: known.and_then(|(_, age)| age),
+                            charging: known
+                                .is_some_and(|(level, age)| level.charging && age.is_none()),
+                            link: answer.link,
+                            via: Via::Receiver,
+                        });
                     }
-                    let known = last[index].and_then(|(level, at)| {
-                        age(at.elapsed().as_secs(), FRESH_SECS).map(|age| (level, age))
-                    });
-                    now.push(Device {
-                        id: format!("dongle-{:04x}-{:04x}", receiver.vendor, receiver.product),
-                        name: receiver.name.to_owned(),
-                        icon: device_icon(receiver.kind),
-                        battery: known.map(|(level, _)| level.percent),
-                        age: known.and_then(|(_, age)| age),
-                        charging: known.is_some_and(|(level, age)| level.charging && age.is_none()),
-                        link: answer.link,
-                    });
                 }
+                // Unplugged: plugged in again, it starts afresh.
+                last.retain(|id, _| here.contains(id));
             }
             if adb.is_none() {
                 adb = Some(find_adb());
@@ -414,26 +425,30 @@ fn poll(
     }
 }
 
-/// What `receiver` answers; none while it is not plugged in.
-fn read(api: &HidApi, receiver: &Receiver) -> Option<Answer> {
-    let infos: Vec<_> = api
-        .device_list()
-        .filter(|info| info.vendor_id() == receiver.vendor && info.product_id() == receiver.product)
-        .collect();
-    if infos.is_empty() {
-        return None;
+/// What each receiver of this model plugged in answers, with what tells it from the others.
+fn read(api: &HidApi, receiver: &Receiver) -> Vec<(String, Answer)> {
+    let mut answers: Vec<(String, Answer)> = Vec::new();
+    for info in api.device_list().filter(|info| {
+        info.vendor_id() == receiver.vendor
+            && info.product_id() == receiver.product
+            && match receiver.protocol {
+                Protocol::Hator => info.usage_page() == 0xff02,
+                Protocol::Ajazz => info.interface_number() == 3,
+            }
+    }) {
+        let instance = receiver_instance(&info.path().to_string_lossy());
+        // Its first part that fits is the one asked.
+        if answers.iter().any(|(known, _)| *known == instance) {
+            continue;
+        }
+        let answer = match (info.open_device(api), receiver.protocol) {
+            (Ok(device), Protocol::Hator) => hator(&device),
+            (Ok(device), Protocol::Ajazz) => ajazz(&device),
+            (Err(_), _) => SILENT,
+        };
+        answers.push((instance, answer));
     }
-    let info = infos.iter().find(|info| match receiver.protocol {
-        Protocol::Hator => info.usage_page() == 0xff02,
-        Protocol::Ajazz => info.interface_number() == 3,
-    })?;
-    let Ok(device) = info.open_device(api) else {
-        return Some(SILENT);
-    };
-    Some(match receiver.protocol {
-        Protocol::Hator => hator(&device),
-        Protocol::Ajazz => ajazz(&device),
-    })
+    answers
 }
 
 /// Report 8, 16 bytes: the command first, the last byte 85 less the sum of the others, less the report's id.

@@ -114,10 +114,23 @@ impl DevicesPage {
             &glass,
         );
         let count = self.devices.len();
+        let below = switches + cx.px(GAP);
         if count == 0 {
+            let words = if self.radios[1] == Some(false) {
+                "Bluetooth is off. Turn it on above to see your devices"
+            } else {
+                "No devices connected"
+            };
+            if let Some(text) = cx.fitted(words, Style::DeviceStatus, area.w) {
+                let _ = text.draw(
+                    cx.context,
+                    area.x + (area.w - text.width) / 2.0,
+                    top + below + (area.bottom() - top - below - text.height) / 2.0,
+                    cx.white(glass.quiet(0.55, 0.7)),
+                );
+            }
             return;
         }
-        let below = switches + cx.px(GAP);
         let view = Rect::new(
             area.x,
             top + below,
@@ -223,11 +236,11 @@ fn draw_card(cx: &Cx, device: &Device, rect: Rect, card: &Card, glass: &Glass) {
     let texts_w = (power_left - cx.px(card.spacing) - texts_x).max(0.0);
     let name = cx.fitted(&device.name, card.name, texts_w);
     let said = device.status();
-    let status = cx.fitted(
-        &said.text,
-        card.status,
-        (texts_w - cx.px(DOT + STATUS_SPACING)).max(0.0),
-    );
+    let status_w = (texts_w - cx.px(DOT + STATUS_SPACING)).max(0.0);
+    let status = cx
+        .line(&said.text, card.status)
+        .filter(|text| text.width <= status_w)
+        .or_else(|| cx.fitted(&said.short, card.status, status_w));
     let (Some(name), Some(status)) = (name, status) else {
         return;
     };
@@ -327,7 +340,7 @@ pub enum Ask {
 
 #[cfg(test)]
 mod tests {
-    use crate::devices::{Device, Link, device_icon};
+    use crate::devices::{Device, Link, Via, device_icon};
     use crate::win::pages::Kind;
     use crate::win::shelf::tests::{picture, run_for};
     use crate::win::with_app;
@@ -364,6 +377,7 @@ mod tests {
         let mouse = Device {
             age: Some(120),
             link: Link::Receiver,
+            via: Via::Receiver,
             ..device("a", "HATOR Pulsar 3 Wireless", "input-mouse", Some(47))
         };
         let keyboard = Device {
@@ -372,12 +386,20 @@ mod tests {
         };
         let laptop = Device {
             charging: true,
+            via: Via::Network,
             ..device("c", "Ноутбук", "computer", Some(12))
         };
-        let buds = device("d", "Наушники", "audio-headphones", Some(9));
-        let speaker = device("e", "Колонка на кухне", "audio-speakers", None);
+        let buds = Device {
+            via: Via::Bluetooth,
+            ..device("d", "Наушники", "audio-headphones", Some(9))
+        };
+        let speaker = Device {
+            via: Via::Bluetooth,
+            ..device("e", "Колонка на кухне", "audio-speakers", None)
+        };
         let phone = device("f", "Телефон", "phone", Some(100));
         let sets = [
+            ("d0", vec![]),
             ("d1", vec![mouse.clone(), laptop.clone()]),
             ("d2", vec![keyboard.clone(), buds.clone(), speaker.clone()]),
             ("d3", vec![mouse, laptop, keyboard, buds, speaker, phone]),
@@ -388,6 +410,7 @@ mod tests {
                 with_app(|app| {
                     app.island.devices.on = true;
                     app.island.devices.devices = devices.clone();
+                    app.island.devices.radios = [Some(true), Some(!devices.is_empty())];
                     app.island.show_page(kind);
                     app.island
                         .go(&app.graphics, crate::layout::State::Open, &app.settings);

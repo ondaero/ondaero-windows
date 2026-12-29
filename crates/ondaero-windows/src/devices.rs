@@ -174,10 +174,24 @@ pub enum Link {
     Receiver,
 }
 
+/// What a device is connected through, where that is known: its cable tells nothing of its radio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Via {
+    #[default]
+    Unknown,
+    Bluetooth,
+    /// A 2.4G receiver of its own.
+    Receiver,
+    /// It tells of itself over the network: a phone, another computer.
+    Network,
+}
+
 /// How a device is, as its card says it: the words, and whether they are good, bad or neither.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     pub text: String,
+    /// The same without what it is connected through, where there is less room.
+    pub short: String,
     pub tone: Tone,
 }
 
@@ -195,6 +209,27 @@ pub struct Device {
     /// It says it is charging. A cable alone does not mean it.
     pub charging: bool,
     pub link: Link,
+    pub via: Via,
+}
+
+/// Devices of one name told apart by a number after it: "Mouse", "Mouse (2)".
+pub fn tell_apart(devices: &mut [Device]) {
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for device in devices {
+        let count = seen.entry(device.name.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            device.name = format!("{} ({count})", device.name);
+        }
+    }
+}
+
+/// One receiver among others of its model, from its HID path: the same for all of its parts, another for each
+/// receiver ("8&1a2b3c4d" of "\\\\?\\HID#VID_379A&PID_3907&MI_01&Col05#8&1a2b3c4d&0&0004#{…}").
+pub fn receiver_instance(path: &str) -> String {
+    let instance = path.split('#').nth(2).unwrap_or(path);
+    let parts: Vec<&str> = instance.split('&').take(2).collect();
+    parts.join("&").to_lowercase()
 }
 
 impl Device {
@@ -206,7 +241,7 @@ impl Device {
     }
 
     pub fn status(&self) -> Status {
-        let (text, tone) = match self.age {
+        let (text, tone): (String, Tone) = match self.age {
             Some(minutes) if self.battery.is_some() => {
                 (format!("Charge as of {}", ago(minutes)), Tone::Neutral)
             }
@@ -217,7 +252,23 @@ impl Device {
             }
             _ => ("Connected".into(), Tone::Good),
         };
-        Status { text, tone }
+        let through = match self.via {
+            Via::Bluetooth => " \u{b7} Bluetooth",
+            Via::Receiver => " \u{b7} receiver",
+            Via::Network => " \u{b7} network",
+            Via::Unknown => "",
+        };
+        // An old level and a receiver alone say how it is with the connection already.
+        let known = self.age.is_none() && (self.link == Link::Connected || self.battery.is_some());
+        Status {
+            text: if known {
+                format!("{text}{through}")
+            } else {
+                text.clone()
+            },
+            short: text,
+            tone,
+        }
     }
 
     /// The same beside its level where there is little room: its level's age, or that it charges.
@@ -575,6 +626,60 @@ mod tests {
             status(of(None, None, false, dongle)),
             is("Receiver only", Tone::Neutral)
         );
+    }
+
+    #[test]
+    fn a_card_says_what_the_device_is_connected_through() {
+        let of = |battery, via| Device {
+            via,
+            ..device("a", battery)
+        };
+        assert_eq!(
+            of(Some(80), Via::Bluetooth).status().text,
+            "Connected \u{b7} Bluetooth"
+        );
+        assert_eq!(of(Some(80), Via::Bluetooth).status().short, "Connected");
+        assert_eq!(
+            of(None, Via::Receiver).status().text,
+            "Connected \u{b7} receiver"
+        );
+        assert_eq!(
+            of(Some(5), Via::Network).status().text,
+            "Low battery \u{b7} network"
+        );
+        assert_eq!(of(Some(80), Via::Unknown).status().text, "Connected");
+        let alone = Device {
+            link: Link::Receiver,
+            ..of(None, Via::Receiver)
+        };
+        assert_eq!(alone.status().text, "Receiver only");
+    }
+
+    #[test]
+    fn two_of_one_name_are_told_apart() {
+        let mut devices = [device("a", None), device("b", None), device("c", None)];
+        devices[2].name = devices[0].name.clone();
+        tell_apart(&mut devices);
+        let names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Device a", "Device b", "Device a (2)"]);
+    }
+
+    #[test]
+    fn a_receiver_s_parts_are_one_and_two_receivers_two() {
+        let of = |part: &str, instance: &str| {
+            receiver_instance(&format!(
+                "\\\\?\\HID#VID_379A&PID_3907&{part}#{instance}#{{4d1e55b2}}"
+            ))
+        };
+        assert_eq!(
+            of("MI_01&Col05", "8&1A2B3C4D&0&0004"),
+            of("MI_01&Col06", "8&1a2b3c4d&0&0005")
+        );
+        assert_ne!(
+            of("MI_01&Col05", "8&1a2b3c4d&0&0004"),
+            of("MI_01&Col05", "8&2b2b3c4d&0&0004")
+        );
+        assert_eq!(receiver_instance("odd"), "odd");
     }
 
     #[test]

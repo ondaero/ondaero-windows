@@ -1522,6 +1522,26 @@ const LINES: &[(&str, &str)] = &[
     ("Low battery", "Низкий заряд"),
     ("No battery info", "Нет данных о заряде"),
     ("Receiver only", "Только приёмник"),
+    ("No devices connected", "Устройства не подключены"),
+    (
+        "Bluetooth is off. Turn it on above to see your devices",
+        "Bluetooth выключен. Включите его выше, чтобы увидеть устройства",
+    ),
+    ("Connected \u{b7} Bluetooth", "Подключено \u{b7} Bluetooth"),
+    ("Connected \u{b7} receiver", "Подключено \u{b7} приёмник"),
+    ("Connected \u{b7} network", "Подключено \u{b7} по сети"),
+    (
+        "Low battery \u{b7} Bluetooth",
+        "Низкий заряд \u{b7} Bluetooth",
+    ),
+    (
+        "Low battery \u{b7} receiver",
+        "Низкий заряд \u{b7} приёмник",
+    ),
+    ("Low battery \u{b7} network", "Низкий заряд \u{b7} по сети"),
+    ("Charging \u{b7} Bluetooth", "Заряжается \u{b7} Bluetooth"),
+    ("Charging \u{b7} receiver", "Заряжается \u{b7} приёмник"),
+    ("Charging \u{b7} network", "Заряжается \u{b7} по сети"),
     ("Bluetooth battery", "Заряд Bluetooth"),
     ("Bluetooth device", "Bluetooth-устройство"),
     (
