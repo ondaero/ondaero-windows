@@ -102,7 +102,7 @@ fn add(troubles: &mut std::collections::VecDeque<Trouble>, what: &str) {
 pub fn part_stopped(part: Option<&str>, line: &str) {
     trouble(&format!(
         "{} stopped: {line}",
-        part.unwrap_or("A part of Isle")
+        part.unwrap_or("A part of Ondaero")
     ));
 }
 
@@ -296,7 +296,7 @@ pub fn text(facts: &Facts, settings: &Settings) -> String {
         (false, false) => format!("Windows {}, build {}", facts.release, facts.build),
     };
     let lines = [
-        format!("Isle {} for Windows ({build})", facts.version),
+        format!("Ondaero {} for Windows ({build})", facts.version),
         windows,
         format!(
             "Displays: {}",
@@ -341,7 +341,7 @@ pub fn text(facts: &Facts, settings: &Settings) -> String {
         ),
         format!("Updates: {}", clean(&facts.update)),
         format!(
-            "Isle now: {:.1} MB of its own, running {}",
+            "Ondaero now: {:.1} MB of its own, running {}",
             facts.memory_mb,
             lasted(facts.running_s)
         ),
@@ -459,7 +459,7 @@ mod tests {
             ..Facts::default()
         };
         let report = text(&facts, &settings);
-        assert!(report.starts_with("Isle 1.8.0 for Windows (not signed)\r\n"));
+        assert!(report.starts_with("Ondaero 1.8.0 for Windows (not signed)\r\n"));
         assert!(report.contains("Windows 25H2, build 26200.7171"));
         assert!(report.contains(
             "Displays: 1920\u{d7}1080 at 150%, 60 Hz (main); 2560\u{d7}1440 at 100%, 144 Hz"

@@ -81,7 +81,7 @@ pub fn act(action: &Value) -> Outcome {
         ),
         "terminal" => command::terminal(text("command")),
         "volume" => switches::sound(text("command"), text("title")),
-        other => Outcome::failed(format!("Isle on Windows has no action {other}.")),
+        other => Outcome::failed(format!("Ondaero on Windows has no action {other}.")),
     }
 }
 

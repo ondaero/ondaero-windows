@@ -555,7 +555,7 @@ impl PhoneView {
         let copied = self.copied_at.is_some_and(|at| at + COPIED > cx.now);
         let (words, button, ask) = if shown.firewall {
             (
-                "Phone can\u{2019}t connect? Let Isle through Windows Firewall",
+                "Phone can\u{2019}t connect? Let Ondaero through Windows Firewall",
                 "Open",
                 PhoneAsk::Firewall,
             )

@@ -233,7 +233,7 @@ pub fn agenda(
             let from = if event.own.is_some() {
                 ""
             } else {
-                " (from a Windows calendar: Isle cannot change it)"
+                " (from a Windows calendar: Ondaero cannot change it)"
             };
             coming.push(format!(
                 "{id}{}, {time}: {}{from}",
@@ -415,7 +415,7 @@ mod tests {
             "Open to-dos:\n- [#1] Buy milk\n\
              Calendar, 2026-11-29 to 2026-12-05:\n\
              - [#5] Sun 2026-11-29, 19:00-20:30: Dinner\n\
-             - Mon 2026-11-30, 09:00-09:15: Standup (from a Windows calendar: Isle cannot change it)\n\
+             - Mon 2026-11-30, 09:00-09:15: Standup (from a Windows calendar: Ondaero cannot change it)\n\
              - [#6] Tue 2026-12-01, all day: Ana's birthday\n\
              Reminders:\n- [#3] Sun 2026-11-29 15:30: Stretch"
         );

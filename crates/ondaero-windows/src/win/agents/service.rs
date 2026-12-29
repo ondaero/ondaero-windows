@@ -130,7 +130,7 @@ impl Service {
                 agent,
                 on,
                 error: Some(format!(
-                    "Isle couldn\u{2019}t change {}\u{2019}s settings. Try again.",
+                    "Ondaero couldn\u{2019}t change {}\u{2019}s settings. Try again.",
                     agent.name()
                 )),
             });
@@ -423,7 +423,7 @@ fn this_isle() -> Result<(String, Option<String>), String> {
         .map_err(|err| format!("could not find Ondaero's own path: {err}"))?;
     let exe = exe
         .to_str()
-        .ok_or_else(|| format!("Isle's path {} is not Unicode", exe.display()))?
+        .ok_or_else(|| format!("Ondaero's path {} is not Unicode", exe.display()))?
         .to_owned();
     let wide = HSTRING::from(exe.as_str());
     let mut short = vec![0u16; 1024];

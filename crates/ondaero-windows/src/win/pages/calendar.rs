@@ -1585,7 +1585,7 @@ impl CalendarPage {
             Access::Denied => Some(("Allow calendar access in Privacy & security", true)),
             // Without Isle's identity: a build that isn't signed, or a copy not installed by its setup.
             Access::Unavailable if identity::status() == Status::Unsigned => {
-                Some(("Windows\u{2019} calendars need a signed Isle", false))
+                Some(("Windows\u{2019} calendars need a signed Ondaero", false))
             }
             Access::Unavailable => {
                 Some(("Windows\u{2019} calendars are not available here", false))

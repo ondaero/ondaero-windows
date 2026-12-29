@@ -146,6 +146,17 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
+    ("Updating to Ondaero {}…", "Обновляю Ondaero до {}…"),
+    (
+        "Couldn’t update to Ondaero {}",
+        "Не удалось обновить Ondaero до {}",
+    ),
+    ("Ondaero {} is out", "Вышла Ondaero {}"),
+    ("Ondaero {} didn’t install", "Ondaero {} не установилась"),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again in {} minutes",
+        "GitHub ограничивает частоту запросов из одной сети. Попробуйте через {} мин",
+    ),
     // What the assistant is doing.
     ("Searching the web for “{}”…", "Ищу в интернете: “{}”…"),
     (
@@ -285,7 +296,7 @@ const STARTS: &[(&str, &str)] = &[
     ("Updated ", "Обновлено "),
     ("As of ", "На "),
     ("Version ", "Версия "),
-    ("Update to Isle ", "Обновить Isle до "),
+    ("Update to Ondaero ", "Обновить Ondaero до "),
     ("Install ", "Установить "),
     ("Find ", "Найти "),
     ("Searching the web for ", "Ищу в интернете: "),
@@ -347,6 +358,224 @@ const DATE_WORDS: &[(&str, &str)] = &[
 ];
 
 const LINES: &[(&str, &str)] = &[
+    ("Your day is clear", "На сегодня дел нет"),
+    (
+        "Only this board. The person must already have an account on this hub.",
+        "Доступ только к этой доске. У человека уже должен быть аккаунт на этом хабе.",
+    ),
+    ("Also due today:", "Срок сегодня, но не в «Моём дне»:"),
+    ("Overdue tasks:", "Просрочено:"),
+    ("Delete the list", "Удалить список"),
+    ("Tasks deleted with it:", "Вместе с ним удалится задач:"),
+    (
+        "Completed tasks that will be deleted:",
+        "Будет удалено выполненных задач:",
+    ),
+    (
+        "Choose a person above to send the invitation",
+        "Выберите человека, чтобы отправить приглашение",
+    ),
+    (
+        "Type an email address to send the invitation",
+        "Впишите почту, чтобы отправить приглашение",
+    ),
+    (
+        "Type an email address or choose a person to send the invitation",
+        "Впишите почту или выберите человека, чтобы отправить приглашение",
+    ),
+    ("Checked today", "Проверено сегодня"),
+    ("Checked yesterday", "Проверено вчера"),
+    (
+        "Checked today; Ondaero isn’t looking on its own",
+        "Проверено сегодня; сама Ondaero не проверяет",
+    ),
+    (
+        "Checked yesterday; Ondaero isn’t looking on its own",
+        "Проверено вчера; сама Ondaero не проверяет",
+    ),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again now",
+        "GitHub ограничивает частоту запросов из одной сети. Сейчас можно попробовать снова",
+    ),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again in a minute",
+        "GitHub ограничивает частоту запросов из одной сети. Попробуйте через минуту",
+    ),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again in an hour",
+        "GitHub ограничивает частоту запросов из одной сети. Попробуйте через час",
+    ),
+    ("Invitation for:", "Приглашение для:"),
+    ("Earlier", "Раньше"),
+    ("Later", "Позже"),
+    ("Workspaces", "Пространства"),
+    (
+        "Ondaero couldn’t reach GitHub. Check the internet connection, then try again",
+        "Нет связи с GitHub. Проверьте интернет и попробуйте ещё раз",
+    ),
+    (
+        "That version isn’t all on GitHub yet. Try again in a while",
+        "Новая версия ещё не полностью выложена. Попробуйте позже",
+    ),
+    (
+        "The download didn’t come through whole. Try again",
+        "Файл скачался не полностью. Попробуйте ещё раз",
+    ),
+    (
+        "The download isn’t signed by Ondaero’s publisher. Nothing was installed",
+        "Скачанный файл не подписан издателем Ondaero. Ничего не установлено",
+    ),
+    (
+        "Ondaero couldn’t save the download. Free some space, then try again",
+        "Не удалось сохранить файл. Освободите место на диске и попробуйте ещё раз",
+    ),
+    (
+        "The setup stopped before it finished. Nothing was changed; try again",
+        "Установка прервалась. Ничего не изменилось, попробуйте ещё раз",
+    ),
+    ("Looking for a new version…", "Ищу новую версию…"),
+    (
+        "Couldn’t look for a new version",
+        "Не удалось проверить обновления",
+    ),
+    (
+        "Ondaero isn’t looking for new versions on its own",
+        "Ondaero не проверяет обновления сама",
+    ),
+    ("You’re up to date", "У вас последняя версия"),
+    ("No events · add one above", "Событий нет · добавьте сверху"),
+    (
+        "Windows’ calendars need a signed Ondaero",
+        "Календари Windows доступны только подписанной версии Ondaero",
+    ),
+    (
+        "Windows’ calendars are not available here",
+        "Календари Windows здесь недоступны",
+    ),
+    (
+        "Pick cards for Home in Settings → Pages → Home",
+        "Выберите карточки в «Настройки → Страницы → Главная»",
+    ),
+    (
+        "Ondaero would read Windows’ own notification list on this PC. Nothing leaves it.",
+        "Ondaero будет читать список уведомлений Windows на этом компьютере. Наружу ничего не уходит.",
+    ),
+    ("You’re all caught up", "Новых уведомлений нет"),
+    (
+        "Ondaero can’t read Windows’ notification list here",
+        "Не удаётся прочитать список уведомлений Windows",
+    ),
+    (
+        "This Windows keeps it in a way Ondaero doesn’t know yet",
+        "Эта версия Windows хранит его в незнакомом виде",
+    ),
+    (
+        "Ondaero reads it again as soon as it changes",
+        "Ondaero прочитает его снова, как только он изменится",
+    ),
+    (
+        "Windows didn’t let Ondaero read notifications",
+        "Windows не дала Ondaero читать уведомления",
+    ),
+    (
+        "This version of Windows doesn’t share them with apps",
+        "Эта версия Windows не показывает их программам",
+    ),
+    (
+        "Ondaero can’t read your notifications",
+        "Ondaero не может читать ваши уведомления",
+    ),
+    (
+        "Ondaero can’t read your notifications yet",
+        "Ondaero пока не может читать ваши уведомления",
+    ),
+    (
+        "Allow it in Windows’ privacy settings",
+        "Разрешите это в настройках приватности Windows",
+    ),
+    (
+        "Windows’ Do not disturb is on • Open its settings",
+        "В Windows включён режим «Не беспокоить» • Открыть настройки",
+    ),
+    (
+        "No reminders · add one with +",
+        "Напоминаний нет · добавьте кнопкой +",
+    ),
+    (
+        "Turn it on in Settings → Pages → Clipboard",
+        "Включите в «Настройки → Страницы → Буфер обмена»",
+    ),
+    (
+        "Allow it here with the code it shows",
+        "Разрешите здесь по коду с его экрана",
+    ),
+    (
+        "This network looks public · use your phone’s hotspot",
+        "Похоже, сеть общественная · раздайте интернет с телефона",
+    ),
+    (
+        "Open Wi-Fi: others nearby could see the files · try a hotspot",
+        "Wi-Fi без пароля: файлы могут увидеть рядом · раздайте интернет с телефона",
+    ),
+    (
+        "Phone can’t connect? Let Ondaero through Windows Firewall",
+        "Телефон не подключается? Разрешите Ondaero в брандмауэре Windows",
+    ),
+    (
+        "Can’t scan? Send the link another way",
+        "Не сканируется? Отправьте ссылку иначе",
+    ),
+    (
+        "Update from Ondaero's icon in the notification area, or in Settings.",
+        "Обновите через значок Ondaero возле часов или в настройках.",
+    ),
+    (
+        "Try again from Ondaero’s icon in a moment",
+        "Попробуйте ещё раз через значок Ondaero возле часов",
+    ),
+    (
+        "Nothing picked for today yet",
+        "На сегодня пока ничего не выбрано",
+    ),
+    (
+        "You can look at this list but not change it. Ask its owner for the right to edit.",
+        "Этот список можно только смотреть. Чтобы менять задачи, попросите у владельца право на изменения.",
+    ),
+    (
+        "This list is view only: its tasks can't be ticked or changed. Ask its owner for the right to edit.",
+        "Список только для просмотра: отмечать и менять задачи нельзя. Попросите у владельца право на изменения.",
+    ),
+    ("Type a time like 9:30", "Введите время, например 9:30"),
+    (
+        "No connection to the hub. Changes are sent once it is back.",
+        "Нет связи с хабом. Изменения уйдут, когда она вернётся.",
+    ),
+    (
+        "No connection to the hub yet. Your tasks show here once it is there.",
+        "Связи с хабом пока нет. Задачи появятся, когда она будет.",
+    ),
+    ("Delete list", "Удалить список"),
+    (
+        "Everyone in this workspace loses this list. It can't be brought back.",
+        "Список исчезнет у всех участников пространства. Вернуть его нельзя.",
+    ),
+    ("The list can't be brought back.", "Вернуть список нельзя."),
+    ("Clear completed tasks?", "Удалить выполненные задачи?"),
+    ("Clear completed…", "Удалить выполненные…"),
+    (
+        "They are deleted for everyone who sees them. You can undo it for a few seconds.",
+        "Они удалятся у всех, кто их видит. Сразу после удаления можно нажать «Отменить».",
+    ),
+    (
+        "Can add, change and complete tasks",
+        "Сможет добавлять, менять и выполнять задачи",
+    ),
+    (
+        "Can only look, not change anything",
+        "Сможет только смотреть, без изменений",
+    ),
+    ("Page settings", "Настройки страницы"),
+    ("Expand the menu", "Развернуть меню"),
     // The Tasks window.
     ("Ondaero Tasks", "Задачи Ondaero"),
     ("Tasks\u{2026}", "Задачи\u{2026}"),
@@ -376,8 +605,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Members", "Участники"),
     ("Owner", "Владелец"),
-    ("Can edit", "Редактор"),
-    ("View only", "Чтение"),
+    ("Can edit", "Может менять"),
+    ("View only", "Только просмотр"),
     ("Access · Can edit", "Права · Редактор"),
     ("Access · View only", "Права · Чтение"),
     ("Add people", "Добавить людей"),
@@ -587,10 +816,6 @@ const LINES: &[(&str, &str)] = &[
     ("Workspace created", "Пространство создано"),
     ("Workspace invitations", "Приглашения в пространства"),
     (
-        "Only this board. Use an existing account on this hub.",
-        "Только эта доска. Укажите аккаунт на этом хабе.",
-    ),
-    (
         "Update the hub to invite people to this board.",
         "Обновите хаб, чтобы приглашать на эту доску.",
     ),
@@ -648,7 +873,6 @@ const LINES: &[(&str, &str)] = &[
     ("Filter\u{2026}", "Фильтр\u{2026}"),
     ("3 days", "3 дня"),
     ("Filter", "Фильтр"),
-    ("Clear completed", "Очистить выполненные"),
     ("Add a task to My day", "Добавить задачу в «Мой день»"),
     (
         "Add a task · tomorrow 09:30 #work @pc",
@@ -665,7 +889,6 @@ const LINES: &[(&str, &str)] = &[
         "Pick tasks from Suggestions; nothing is added for you.",
         "Выберите задачи в «Предложениях»; сами они не добавляются.",
     ),
-    ("Your day is clear", "День свободен"),
     (
         "Open Suggestions to pick what to do today, or add a task above.",
         "Откройте «Предложения», чтобы выбрать дела на сегодня, или добавьте задачу выше.",
@@ -884,7 +1107,6 @@ const LINES: &[(&str, &str)] = &[
     ("Not done", "Не выполненные"),
     ("Completed only", "Выполненные"),
     ("Overdue", "Просроченные"),
-    ("Make it all day", "На весь день"),
     ("Set a time", "Указать время"),
     ("Remind me on", "Напомнить"),
     ("Due on", "Срок:"),
@@ -968,17 +1190,7 @@ const LINES: &[(&str, &str)] = &[
     ("Restored", "Восстановлено"),
     ("Rename list", "Переименовать список"),
     ("Delete list\u{2026}", "Удалить список\u{2026}"),
-    ("Delete this list?", "Удалить этот список?"),
     ("It has no tasks.", "Задач в нём нет."),
-    (
-        "Its 1 task goes with it.",
-        "Вместе с ним удалится 1 задача.",
-    ),
-    ("Tasks that go with it:", "Вместе с ним удалится задач:"),
-    (
-        "for everyone in its space.",
-        "у всех участников пространства.",
-    ),
     ("This can't be undone.", "Это нельзя отменить."),
     ("List deleted:", "Список удалён:"),
     ("This list can't be deleted", "Этот список нельзя удалить"),
@@ -2409,8 +2621,8 @@ const LINES: &[(&str, &str)] = &[
         "Скачайте установщик на antigravity.google, затем запустите agy и войдите через Google",
     ),
     (
-        "Isle has no AI or account of its own: answers use your plan with that AI, and count toward it",
-        "У Isle нет своего ИИ и аккаунта: ответы идут по вашему тарифу у этого ИИ и учитываются в нём",
+        "Ondaero has no AI or account of its own: answers use your plan with that AI, and count toward it",
+        "У Ondaero нет своего ИИ и аккаунта: ответы идут по вашему тарифу у этого ИИ и учитываются в нём",
     ),
     (
         "What you ask, and what you let it see above, goes to the AI you picked, nowhere else",
@@ -2418,12 +2630,12 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Antigravity\u{2019}s terms", "Условия Antigravity"),
     (
-        "Its terms bar third-party tools; Isle runs only the official agy, at your own risk",
-        "Его условия запрещают сторонние программы; Isle запускает только официальный agy, на ваш риск",
+        "Its terms bar third-party tools; Ondaero runs only the official agy, at your own risk",
+        "Его условия запрещают сторонние программы; Ondaero запускает только официальный agy, на ваш риск",
     ),
     (
-        "The shortcut and the \u{2726} in the open island. Off: Isle never asks an AI",
-        "Сочетание клавиш и \u{2726} в открытом острове. Выкл.: Isle не обращается к ИИ",
+        "The shortcut and the \u{2726} in the open island. Off: Ondaero never asks an AI",
+        "Сочетание клавиш и \u{2726} в открытом острове. Выкл.: Ondaero не обращается к ИИ",
     ),
     (
         "Never more than a day; then it is deleted, with the AI\u{2019}s copy",
@@ -2451,8 +2663,8 @@ const LINES: &[(&str, &str)] = &[
         "Свет по краю острова, пока открыт ассистент",
     ),
     (
-        "Once a day, on GitHub; Isle says when one is out and updates in a click",
-        "Раз в день, на GitHub; Isle сообщит о новой версии и обновится в один клик",
+        "Once a day, on GitHub; Ondaero says when one is out and updates in a click",
+        "Раз в день, на GitHub; Ondaero сообщит о новой версии и обновится в один клик",
     ),
     (
         "Copied: paste it in a new issue on Ondaero's GitHub",
@@ -2479,8 +2691,8 @@ const LINES: &[(&str, &str)] = &[
     ("10 seconds", "10 секунд"),
     ("30 seconds", "30 секунд"),
     (
-        "12- or 24-hour, wherever Isle shows the time",
-        "12- или 24-часовой, везде, где Isle показывает время",
+        "12- or 24-hour, wherever Ondaero shows the time",
+        "12- или 24-часовой, везде, где Ondaero показывает время",
     ),
     ("24-hour", "24-часовой"),
     ("12-hour", "12-часовой"),
@@ -2509,8 +2721,8 @@ const LINES: &[(&str, &str)] = &[
         "Открывает остров на этой странице; повторное нажатие закрывает",
     ),
     (
-        "Isle\u{2019}s own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
-        "Оповещения Isle ждут во время фокусировки; приложения не могут включить её в Windows",
+        "Its own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
+        "Оповещения Ondaero ждут во время фокусировки; приложения не могут включить её в Windows",
     ),
     (
         "The call\u{2019}s length, mute and a way back to it",
@@ -2553,8 +2765,8 @@ const LINES: &[(&str, &str)] = &[
         "Лимиты ваших тарифов ИИ и предупреждения, когда лимит близок",
     ),
     (
-        "Put the tabs back in Isle\u{2019}s own order",
-        "Вернуть вкладкам порядок Isle",
+        "Put the tabs back in Ondaero\u{2019}s own order",
+        "Вернуть вкладкам порядок Ondaero",
     ),
     (
         "Sign in to Claude Code, Codex or Antigravity to see your plan",
@@ -2615,8 +2827,8 @@ const LINES: &[(&str, &str)] = &[
         "Буква, цифра, пробел или F1–F12 \u{2022} Esc — отмена",
     ),
     (
-        "Isle uses this one already \u{2022} press another, Esc cancels",
-        "Isle уже использует это сочетание \u{2022} нажмите другое, Esc — отмена",
+        "Ondaero uses this one already \u{2022} press another, Esc cancels",
+        "Ondaero уже использует это сочетание \u{2022} нажмите другое, Esc — отмена",
     ),
     (
         "Another app uses this one \u{2022} press another, Esc cancels",

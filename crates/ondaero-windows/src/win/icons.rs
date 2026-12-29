@@ -86,6 +86,10 @@ static WINDOW_ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "isle-view",
+        symbol!("M2 12q4.5-7 10-7t10 7q-4.5 7-10 7T2 12Z M15 12a3 3 0 1 1 -6 0 3 3 0 0 1 6 0"),
+    ),
+    (
         "isle-mail",
         symbol!("M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M3 6l9 7 9-7"),
     ),

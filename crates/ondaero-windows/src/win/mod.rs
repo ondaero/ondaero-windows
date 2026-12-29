@@ -438,7 +438,7 @@ pub fn run() {
 /// with Windows' own words, rather than gone without a trace.
 fn cannot_start(error: &windows::core::Error) {
     let words = format!(
-        "Isle couldn\u{2019}t start.\n\nWindows said: {} (0x{:08X})\n\nRestarting the computer, or updating its graphics driver, usually helps.",
+        "Ondaero couldn\u{2019}t start.\n\nWindows said: {} (0x{:08X})\n\nRestarting the computer, or updating its graphics driver, usually helps.",
         error.message().trim(),
         error.code().0 as u32,
     );
@@ -490,7 +490,7 @@ unsafe fn start() -> windows::core::Result<App> {
     theme::follow_looks();
     if !settings_writable {
         crate::report::trouble(
-            "The settings couldn\u{2019}t be read; they are not saved until Isle starts again",
+            "The settings couldn\u{2019}t be read; they are not saved until Ondaero starts again",
         );
     }
     let hwnd = unsafe { window()? };
@@ -1642,7 +1642,7 @@ impl App {
                             tray::note(
                                 self.tray.menu_owner(),
                                 &format!("Ondaero {version} is out"),
-                                "Update from Isle's icon in the notification area, or in Settings.",
+                                "Update from Ondaero's icon in the notification area, or in Settings.",
                             );
                         } else {
                             self.post(Alert {
@@ -1663,12 +1663,12 @@ impl App {
                         // Why, as Settings says it; Update is offered again there and from the icon.
                         let why = match self.updates.note().updating {
                             crate::updating::Updating::Failed(_, why) => why.words(),
-                            _ => "Try again from Isle\u{2019}s icon in a moment",
+                            _ => "Try again from Ondaero\u{2019}s icon in a moment",
                         };
                         tray::note(
                             self.tray.menu_owner(),
-                            &format!("Isle {version} didn\u{2019}t install"),
-                            &format!("{why}."),
+                            &format!("Ondaero {version} didn\u{2019}t install"),
+                            &format!("{}.", ru::tr(why)),
                         );
                     }
                     _ => {}

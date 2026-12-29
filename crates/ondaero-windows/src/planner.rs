@@ -902,6 +902,20 @@ impl Board {
         tasks
     }
 
+    /// How many open tasks are overdue, and due today, that My day doesn't show.
+    pub fn due_unpicked(&self, today: Day) -> (usize, usize) {
+        let days: Vec<Day> = self
+            .tasks
+            .iter()
+            .filter(|t| !t.done && !Self::in_view(t, View::MyDay, today))
+            .filter_map(|t| t.due.map(|due| due.day))
+            .collect();
+        (
+            days.iter().filter(|day| **day < today).count(),
+            days.iter().filter(|day| **day == today).count(),
+        )
+    }
+
     /// A new task in `list` (a board's first column, or `column`); none without a title.
     pub fn add(
         &mut self,
@@ -980,22 +994,14 @@ impl Board {
                 (hour < 24 && minute < 60).then_some((rest.trim_end(), hour * 60 + minute))
             });
         let mut due = day.map(|day| Due { day, minute: None });
-        if let Some((rest, word)) = time
-            .map_or(title, |(text, _)| text)
-            .rsplit_once(char::is_whitespace)
-        {
-            let date = match word.to_lowercase().as_str() {
-                "сегодня" | "today" => Some(today),
-                "завтра" | "tomorrow" => Some(today.add(1)),
-                _ => None,
-            };
-            if let Some(day) = date {
-                due = Some(Due {
-                    day,
-                    minute: time.map(|(_, m)| m),
-                });
-                title = rest.trim_end();
-            }
+        // "tomorrow at 10:00" / "завтра в 10:00": the little word before the time goes with it.
+        let before = time.map_or(title, |(text, _)| without_last(text, &["at", "в", "во"]));
+        if let Some((rest, day)) = day_said(before, today) {
+            due = Some(Due {
+                day,
+                minute: time.map(|(_, m)| m),
+            });
+            title = rest;
         }
         let id = self.add(title, list, column, due, my_day)?;
         let task = self.task_mut(id)?;
@@ -2994,6 +3000,170 @@ pub fn next_weekday(day: Day, weekday: u32) -> Day {
     day.add(if ahead == 0 { 7 } else { ahead })
 }
 
+/// `text` without its last word when that is one of `words`.
+fn without_last<'a>(text: &'a str, words: &[&str]) -> &'a str {
+    match text.rsplit_once(char::is_whitespace) {
+        Some((rest, word)) if words.contains(&word.to_lowercase().as_str()) => rest.trim_end(),
+        _ => text,
+    }
+}
+
+/// The day said at the end of a title, and the title without it: "tomorrow", "on Friday", "January 5" / "на завтра",
+/// "в пятницу", "к 5 января". A weekday needs its "on" ("Black Friday" is a name), and what is said to be since, after
+/// or about a day is no due date. None if nothing of a title is left.
+fn day_said(text: &str, today: Day) -> Option<(&str, Day)> {
+    const NEAR: [(&str, i64); 5] = [
+        ("today", 0),
+        ("сегодня", 0),
+        ("tomorrow", 1),
+        ("завтра", 1),
+        ("послезавтра", 2),
+    ];
+    /// Sunday first: as "on Friday" / "в пятницу", "до пятницы", "к пятнице" say them.
+    const WEEKDAYS: [[&str; 4]; 7] = [
+        ["sunday", "воскресенье", "воскресенья", "воскресенью"],
+        ["monday", "понедельник", "понедельника", "понедельнику"],
+        ["tuesday", "вторник", "вторника", "вторнику"],
+        ["wednesday", "среду", "среды", "среде"],
+        ["thursday", "четверг", "четверга", "четвергу"],
+        ["friday", "пятницу", "пятницы", "пятнице"],
+        ["saturday", "субботу", "субботы", "субботе"],
+    ];
+    const FOR: [&str; 7] = ["on", "by", "for", "на", "до", "к", "ко"];
+    const NOT_DUE: [&str; 16] = [
+        "since",
+        "after",
+        "from",
+        "about",
+        "through",
+        "с",
+        "со",
+        "от",
+        "после",
+        "за",
+        "про",
+        "по",
+        "о",
+        "об",
+        "между",
+        "and",
+    ];
+    let (rest, last) = text.rsplit_once(char::is_whitespace)?;
+    let rest = rest.trim_end();
+    let word = last.to_lowercase();
+    let before = |text: &str| {
+        text.rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+    };
+    if let Some((_, ahead)) = NEAR.iter().find(|(name, _)| *name == word) {
+        return some_title(without_last(rest, &FOR), today.add(*ahead));
+    }
+    if let Some(weekday) = WEEKDAYS
+        .iter()
+        .position(|names| names.contains(&word.as_str()))
+    {
+        let names = WEEKDAYS[weekday];
+        let little = before(rest);
+        let fits = match little.as_str() {
+            "on" | "by" | "for" => word == names[0],
+            "в" | "во" | "на" => word == names[1],
+            "до" => word == names[2],
+            "к" | "ко" => word == names[3],
+            _ => false,
+        };
+        return fits
+            .then(|| rest.rsplit_once(char::is_whitespace))
+            .flatten()
+            .and_then(|(rest, _)| {
+                some_title(rest.trim_end(), next_weekday(today, weekday as u32))
+            });
+    }
+    // "5 January 2027" / "5 января 2027".
+    let (rest, word, year) = match word.parse::<i32>() {
+        Ok(year) if (2020..2100).contains(&year) => {
+            let (rest, word) = rest.rsplit_once(char::is_whitespace)?;
+            (
+                rest.trim_end(),
+                word.trim_end_matches(',').to_lowercase(),
+                Some(year),
+            )
+        }
+        _ => (rest, word, None),
+    };
+    let (rest, other) = rest.rsplit_once(char::is_whitespace)?;
+    let (rest, other) = (rest.trim_end(), other.to_lowercase());
+    let month = |word: &str| {
+        (0..12).find(|m| {
+            word == MONTHS_RU[*m]
+                || word == MONTHS_EN[*m].to_lowercase()
+                || word == MONTHS_LONG_EN[*m].to_lowercase()
+        })
+    };
+    // "5 января", "5 January", and the English "January 5".
+    let (number, month) = match (month(&word), month(&other)) {
+        (Some(month), _) => (other, month),
+        (None, Some(month)) if !other.chars().any(|c| ('а'..='я').contains(&c)) => (word, month),
+        _ => return None,
+    };
+    let number = number
+        .chars()
+        .all(|c| c.is_ascii_digit())
+        .then(|| number.parse::<u32>().ok())
+        .flatten()?;
+    if NOT_DUE.contains(&before(rest).as_str()) {
+        return None;
+    }
+    let of = |year| Day::new(year, month as u32 + 1, number);
+    let day = match year {
+        Some(year) => of(year)?,
+        // The next such day: one gone by this year is next year's.
+        None => of(today.year)
+            .filter(|day| *day >= today)
+            .or_else(|| of(today.year + 1))?,
+    };
+    some_title(without_last(rest, &FOR), day)
+}
+
+fn some_title(title: &str, day: Day) -> Option<(&str, Day)> {
+    (!title.trim().is_empty()).then_some((title, day))
+}
+
+/// A time as people type it, in minutes: "9", "9:30", "9.30", "930", "9:30 pm".
+pub fn time_said(text: &str) -> Option<u32> {
+    let text = text.trim().to_lowercase();
+    let (text, half) = match (text.strip_suffix("am"), text.strip_suffix("pm")) {
+        (Some(rest), _) => (rest.trim_end().to_owned(), Some(0)),
+        (_, Some(rest)) => (rest.trim_end().to_owned(), Some(12)),
+        _ => (text, None),
+    };
+    let (hour, minute) = match text.split_once([':', '.', ' ']) {
+        Some((h, m)) => (h, m),
+        None if text.len() > 2 && text.is_ascii() => text.split_at(text.len() - 2),
+        None => (text.as_str(), "00"),
+    };
+    let digits = |part: &str| {
+        (matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let (hour, minute) = (digits(hour)?, digits(minute).filter(|_| minute.len() == 2)?);
+    let hour = match half {
+        Some(half) if (1..=12).contains(&hour) => hour % 12 + half,
+        Some(_) => return None,
+        None => hour,
+    };
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+/// The six weeks a month's grid shows, from the week its first day is in.
+pub fn month_grid(month: Day, week_start: u32) -> [Day; 42] {
+    let first = Day { day: 1, ..month };
+    let start = week_of(first, week_start);
+    std::array::from_fn(|i| start.add(i as i64))
+}
+
 /// The first day of the week `day` is in, the week starting on `week_start` (0 Sunday).
 pub fn week_of(day: Day, week_start: u32) -> Day {
     let back = (i64::from(day.weekday()) - i64::from(week_start)).rem_euclid(7);
@@ -3211,6 +3381,138 @@ mod tests {
         assert_eq!(task.tags, ["work", "ondaero-phone"]);
         task.toggle_device("ondaero-phone");
         assert_eq!(task.tags, ["work"]);
+    }
+
+    #[test]
+    fn what_is_due_but_not_in_my_day_is_counted() {
+        let mut board = Board::demo(today());
+        for task in &mut board.tasks {
+            task.due = None;
+        }
+        assert_eq!(board.due_unpicked(today()), (0, 0));
+        let mut add = |ahead: i64, my_day| {
+            let due = Due {
+                day: today().add(ahead),
+                minute: None,
+            };
+            board.add("Task", WORK, 0, Some(due), my_day).unwrap()
+        };
+        let late = add(-3, false);
+        add(0, false);
+        add(0, false);
+        add(0, true);
+        add(1, false);
+        assert_eq!(board.due_unpicked(today()), (1, 2));
+        board.task_mut(late).unwrap().done = true;
+        assert_eq!(board.due_unpicked(today()), (0, 2));
+    }
+
+    #[test]
+    fn a_due_date_in_words() {
+        let mut board = Board::demo(today());
+        // Thursday, December 17, 2026.
+        let day = |y, m, d| Day::new(y, m, d).unwrap();
+        for (typed, title, due) in [
+            ("Отчёт на завтра", "Отчёт", Some((day(2026, 12, 18), None))),
+            (
+                "Созвон завтра в 10:00",
+                "Созвон",
+                Some((day(2026, 12, 18), Some(600))),
+            ),
+            (
+                "Call tomorrow at 9:30",
+                "Call",
+                Some((day(2026, 12, 18), Some(570))),
+            ),
+            (
+                "Стрижка послезавтра",
+                "Стрижка",
+                Some((day(2026, 12, 19), None)),
+            ),
+            (
+                "Сдать отчёт в пятницу",
+                "Сдать отчёт",
+                Some((day(2026, 12, 18), None)),
+            ),
+            (
+                "Сдать отчёт к четвергу в 18:00",
+                "Сдать отчёт",
+                Some((day(2026, 12, 24), Some(1080))),
+            ),
+            (
+                "Встреча во вторник",
+                "Встреча",
+                Some((day(2026, 12, 22), None)),
+            ),
+            (
+                "Send it by Monday",
+                "Send it",
+                Some((day(2026, 12, 21), None)),
+            ),
+            (
+                "Стоматолог 5 января",
+                "Стоматолог",
+                Some((day(2027, 1, 5), None)),
+            ),
+            (
+                "Оплатить до 20 декабря",
+                "Оплатить",
+                Some((day(2026, 12, 20), None)),
+            ),
+            (
+                "Dentist January 5 at 11:15",
+                "Dentist",
+                Some((day(2027, 1, 5), Some(675))),
+            ),
+            (
+                "Отпуск 1 июля 2028",
+                "Отпуск",
+                Some((day(2028, 7, 1), None)),
+            ),
+            // Names and other times are left alone.
+            ("Скидки на Чёрная пятница", "Скидки на Чёрная пятница", None),
+            ("Plan Black Friday", "Plan Black Friday", None),
+            ("Отчёт за пятницу", "Отчёт за пятницу", None),
+            ("Выписка с 5 января", "Выписка с 5 января", None),
+            ("Tomorrow is Friday", "Tomorrow is Friday", None),
+            ("Заметка 31 февраля", "Заметка 31 февраля", None),
+            ("Release version 5", "Release version 5", None),
+            ("в пятницу", "в пятницу", None),
+            ("завтра в 10:00", "завтра в 10:00", None),
+        ] {
+            let id = board
+                .quick_add(typed, WORK, 0, None, false, today())
+                .unwrap();
+            let task = board.task(id).unwrap();
+            assert_eq!(task.title, title, "{typed}");
+            assert_eq!(task.due.map(|d| (d.day, d.minute)), due, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_time_as_typed() {
+        for (typed, minute) in [
+            ("9", Some(540)),
+            ("9:30", Some(570)),
+            ("9.30", Some(570)),
+            ("930", Some(570)),
+            ("1430", Some(870)),
+            (" 21:05 ", Some(1265)),
+            ("9:30 pm", Some(1290)),
+            ("12 am", Some(0)),
+            ("12pm", Some(720)),
+            ("24:00", None),
+            ("9:3", None),
+            ("9:75", None),
+            ("13 pm", None),
+            ("скоро", None),
+            ("", None),
+        ] {
+            assert_eq!(time_said(typed), minute, "{typed}");
+        }
+        let grid = month_grid(Day::new(2027, 1, 20).unwrap(), 1);
+        assert_eq!(grid[0], Day::new(2026, 12, 28).unwrap());
+        assert_eq!(grid[4], Day::new(2027, 1, 1).unwrap());
     }
 
     #[test]

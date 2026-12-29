@@ -129,7 +129,9 @@ impl Desk for Hands<'_> {
             } else {
                 Outcome {
                     ok: false,
-                    detail: format!("Isle on Windows has no action called \u{201c}{kind}\u{201d}."),
+                    detail: format!(
+                        "Ondaero on Windows has no action called \u{201c}{kind}\u{201d}."
+                    ),
                 }
             });
         }

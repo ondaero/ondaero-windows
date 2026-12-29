@@ -542,7 +542,7 @@ impl App {
                 done("copied to the clipboard: tell the user to paste it with Ctrl+V")
             }
             other => failed(format!(
-                "Isle on Windows has no action called \u{201c}{other}\u{201d}."
+                "Ondaero on Windows has no action called \u{201c}{other}\u{201d}."
             )),
         }
     }

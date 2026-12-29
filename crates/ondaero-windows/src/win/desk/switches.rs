@@ -147,7 +147,7 @@ pub fn radio(which: Radio, on: bool) -> Outcome {
     }
     let opened = super::open(which.page());
     Outcome::failed(format!(
-        "Windows did not let Isle switch {name} (Settings > Privacy & security > Radios decides which apps may).{}",
+        "Windows did not let Ondaero switch {name} (Settings > Privacy & security > Radios decides which apps may).{}",
         if opened {
             format!(" Opened Settings at {name} for the user to switch it.")
         } else {

@@ -711,7 +711,7 @@ fn assistant(settings: &Settings) -> Vec<Group> {
         Row {
             key: Key::AboutAi(4),
             title: "Your own subscription",
-            subtitle: "Isle has no AI or account of its own: answers use your plan with that AI, and count toward it",
+            subtitle: "Ondaero has no AI or account of its own: answers use your plan with that AI, and count toward it",
             control: Control::Note,
         },
         Row {
@@ -725,7 +725,7 @@ fn assistant(settings: &Settings) -> Vec<Group> {
         notes.push(Row {
             key: Key::AboutAi(6),
             title: "Antigravity\u{2019}s terms",
-            subtitle: "Its terms bar third-party tools; Isle runs only the official agy, at your own risk",
+            subtitle: "Its terms bar third-party tools; Ondaero runs only the official agy, at your own risk",
             control: Control::Note,
         });
     }
@@ -739,7 +739,7 @@ fn assistant(settings: &Settings) -> Vec<Group> {
                     subtitle: if installed.is_empty() {
                         "Off until Ondaero finds an AI: install one of the three below"
                     } else {
-                        "The shortcut and the \u{2726} in the open island. Off: Isle never asks an AI"
+                        "The shortcut and the \u{2726} in the open island. Off: Ondaero never asks an AI"
                     },
                     control: Control::Switch,
                 },
@@ -955,7 +955,7 @@ fn about(settings: &Settings) -> Vec<Group> {
                 Row {
                     key: Key::CheckUpdates,
                     title: "Look for new versions",
-                    subtitle: "Once a day, on GitHub; Isle says when one is out and updates in a click",
+                    subtitle: "Once a day, on GitHub; Ondaero says when one is out and updates in a click",
                     control: Control::Switch,
                 },
             ],
@@ -2457,7 +2457,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
             let mut clock = vec![Row {
                 key: Key::ClockFormat,
                 title: "Time format",
-                subtitle: "12- or 24-hour, wherever Isle shows the time",
+                subtitle: "12- or 24-hour, wherever Ondaero shows the time",
                 control: Control::Choice(&["As Windows", "24-hour", "12-hour"]),
             }];
             clock.push(Row {
@@ -2657,7 +2657,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                     key: Key::FocusDnd,
                     title: "Do not disturb while focusing",
                     // Windows lets an app switch its Do Not Disturb only with a token from Microsoft (see focus.rs).
-                    subtitle: "Isle\u{2019}s own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
+                    subtitle: "Its own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
                     control: Control::Switch,
                 }],
             },
@@ -2952,7 +2952,7 @@ fn tab_rows(settings: &Settings, rows: Vec<Row>) -> Vec<Row> {
         ordered.push(Row {
             key: Key::ResetPageOrder,
             title: "Reset order",
-            subtitle: "Put the tabs back in Isle\u{2019}s own order",
+            subtitle: "Put the tabs back in Ondaero\u{2019}s own order",
             control: Control::Button("Reset"),
         });
     }

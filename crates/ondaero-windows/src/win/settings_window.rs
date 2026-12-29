@@ -1776,7 +1776,7 @@ impl SettingsWindow {
             });
         if mine {
             self.record_hint =
-                Some("Isle uses this one already \u{2022} press another, Esc cancels");
+                Some("Ondaero uses this one already \u{2022} press another, Esc cancels");
             return Asked::Nothing;
         }
         // Another app's: Windows gives a hot key to one app alone (Isle's own are let go while it records).
@@ -3027,7 +3027,7 @@ fn draw_row(
 /// The About page's lines and links: (words, link), after its Updates group.
 const ABOUT: [(&str, Option<&str>); 4] = [
     (
-        concat!("Isle ", env!("CARGO_PKG_VERSION"), " for Windows"),
+        concat!("Ondaero ", env!("CARGO_PKG_VERSION"), " for Windows"),
         None,
     ),
     (
