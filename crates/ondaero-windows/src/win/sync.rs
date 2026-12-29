@@ -1149,6 +1149,7 @@ impl App {
             tasks,
             whole,
             &mut self.reminders.shared.value,
+            super::reminders::start_of_day(self.sync.now_ms()),
         ) {
             self.sync_tasks_saved();
         }
