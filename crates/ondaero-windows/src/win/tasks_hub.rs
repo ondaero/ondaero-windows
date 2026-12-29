@@ -21,7 +21,7 @@ pub const FILE_REFUSED: &str = "tasks_file_refused";
 /// The local message a file thread sends back about a file between people.
 pub const PEOPLE_FILE: &str = "people_file";
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -115,6 +115,7 @@ impl App {
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
+                board.hub_holders(message, now_ms());
                 if board.private_planning() {
                     board.query_private_plans(new_id());
                 }
@@ -123,6 +124,7 @@ impl App {
             // Left (or taken off) the hub: only this computer's own tasks stay.
             "removed" => board.hub_left(clock.today),
             "team_result" => board.private_plan_reply(message, clock.today),
+            "team_navigation_changed" => board.menu_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_invites_changed" | "assistant_chat_result" => {}
@@ -142,6 +144,7 @@ impl App {
             "member" => board.hub_member(&message["member"]),
             "comment" if op == "delete" => board.hub_comment_gone(&text("task_id"), &text("id")),
             "comment" => board.hub_comment(&message["comment"]),
+            "task_work" => board.hub_holder(message),
             "comments" => board.hub_comments(&text("task_id"), &message["items"]),
             "people_transfer" => board.files.put(&message["transfer"]),
             PEOPLE_FILE => {
@@ -192,6 +195,7 @@ impl App {
         if let Some(window) = &mut self.tasks_window {
             window.hub_chat_message(message);
             window.lists_heard(refused.as_deref());
+            window.arm_holder_timer();
         }
         // Moving this computer's tasks waited for the hub's lists.
         if message["t"] == "welcome" && self.local_move {
@@ -199,6 +203,9 @@ impl App {
         }
         if message["t"] == "welcome" {
             self.first_device_tasks();
+            if let Some(window) = &mut self.tasks_window {
+                window.menu_came();
+            }
         }
         self.tasks_tell();
         self.draw_tasks();
@@ -334,6 +341,19 @@ impl App {
         }
     }
 
+    /// Changes the hub hasn't taken yet written to their file if they changed (removed once it has them all).
+    fn unsent_save(&mut self, clock: &Clock) {
+        let unsent = self.planner_mut().unsent(clock);
+        if unsent == self.unsent_saved {
+            return;
+        }
+        if let Some(dir) = super::sync::dir()
+            && crate::unsent::save(&dir, unsent.as_ref()).is_ok()
+        {
+            self.unsent_saved = unsent;
+        }
+    }
+
     /// What the planner has for the hub, sent; what it asks of files, done on threads.
     pub(super) fn tasks_tell(&mut self) {
         let clock = Clock {
@@ -341,11 +361,17 @@ impl App {
             ms_of: &ms_of,
             today: today(),
         };
+        // By the hub's clock: it keeps the newer of two changes, and says when it took one.
+        let now = now_ms() + self.sync.offset_ms;
         let board = self.planner_mut();
-        let mut messages = board.changes(now_ms(), &clock, &mut new_id);
+        let mut messages = board.changes(now, &clock, &mut new_id);
         messages.append(&mut board.outbox);
         let asks = std::mem::take(&mut board.asks);
+        // On disk before it goes, and before tasks moved to the hub leave this computer's own file.
+        self.unsent_save(&clock);
         for message in &messages {
+            #[cfg(test)]
+            super::assistant::asks::sent(message);
             send(message);
         }
         for ask in asks {

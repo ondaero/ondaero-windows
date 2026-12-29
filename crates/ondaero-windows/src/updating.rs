@@ -22,14 +22,16 @@ impl Why {
     pub fn words(self) -> &'static str {
         match self {
             Why::Network => {
-                "Isle couldn\u{2019}t reach GitHub. Check the internet connection, then try again"
+                "Ondaero couldn\u{2019}t reach GitHub. Check the internet connection, then try again"
             }
             Why::NotUploaded => "That version isn\u{2019}t all on GitHub yet. Try again in a while",
             Why::Damaged => "The download didn\u{2019}t come through whole. Try again",
             Why::Unsigned => {
-                "The download isn\u{2019}t signed by Isle\u{2019}s publisher. Nothing was installed"
+                "The download isn\u{2019}t signed by Ondaero\u{2019}s publisher. Nothing was installed"
             }
-            Why::Disk => "Isle couldn\u{2019}t save the download. Free some space, then try again",
+            Why::Disk => {
+                "Ondaero couldn\u{2019}t save the download. Free some space, then try again"
+            }
             Why::Setup => "The setup stopped before it finished. Nothing was changed; try again",
         }
     }
@@ -88,7 +90,7 @@ pub fn update_row(
 ) -> (String, String, Option<&'static str>) {
     match &note.updating {
         Updating::Downloading(version) => (
-            format!("Updating to Isle {version}\u{2026}"),
+            format!("Updating to Ondaero {version}\u{2026}"),
             "Downloading and installing; Settings can be closed".into(),
             None,
         ),
@@ -123,7 +125,7 @@ pub fn update_row(
             if on {
                 "Ondaero asks GitHub once a day".into()
             } else {
-                "Isle isn\u{2019}t looking for new versions on its own".into()
+                "Ondaero isn\u{2019}t looking for new versions on its own".into()
             },
             Some("Check now"),
         ),
@@ -135,7 +137,7 @@ pub fn update_row(
                 if on {
                     ""
                 } else {
-                    "; Isle isn\u{2019}t looking on its own"
+                    "; Ondaero isn\u{2019}t looking on its own"
                 }
             ),
             Some("Check now"),

@@ -115,6 +115,12 @@ enum Hit {
     SpacesMenu,
     WorkspaceMenu(usize),
     Workspace(usize),
+    PinSpace(usize),
+    /// A space one place up (`true`) or down in the person's own menu.
+    MoveSpace(usize, bool),
+    FoldAll,
+    /// Whether the spaces start as they were left.
+    KeepOpen,
     ManageSpace(usize),
     EmptyList(usize),
     PreviewSpace,
@@ -215,9 +221,14 @@ enum Hit {
     SubAdd,
     TagAdd,
     TagRemove(usize),
+    /// A task given to Claude Code or Codex.
+    Given(give_view::Press),
     Delete,
     Pop(usize),
-    PickDay(i32),
+    /// A day of the month's grid (its number), the month before or after, the time's field.
+    PickDate(i64),
+    PickMonth(bool),
+    PickTime,
     PickMinute(i32),
     PickAllDay,
     PickSave,
@@ -228,6 +239,7 @@ enum Hit {
     DialogField,
     SearchField,
     Found(u32),
+    FoundList(u32),
     FeedItem(usize),
     FeedClear,
     ToastUndo,
@@ -274,6 +286,8 @@ enum Edit {
     Tag,
     Search,
     Dialog,
+    /// The time in the date and time picker.
+    PickTime,
     Comment,
 }
 
@@ -306,6 +320,10 @@ enum ListAction {
     /// Its workspace's name.
     RenameSpace,
     ClearDone,
+    Pin,
+    Unpin,
+    Up,
+    Down,
     Delete,
 }
 
@@ -327,7 +345,11 @@ impl ListAction {
         match self {
             Self::Rename => "Rename list",
             Self::RenameSpace => "Workspace name\u{2026}",
-            Self::ClearDone => "Clear completed",
+            Self::ClearDone => "Clear completed\u{2026}",
+            Self::Pin => "Pin at the top",
+            Self::Unpin => "Unpin",
+            Self::Up => "Move up",
+            Self::Down => "Move down",
             Self::Delete => "Delete list\u{2026}",
         }
     }
@@ -348,6 +370,26 @@ struct Picker {
     remind: bool,
     day: Day,
     minute: Option<u32>,
+    /// A day of the month its grid shows.
+    month: Day,
+    /// What is typed as the time isn't one.
+    wrong: bool,
+}
+
+impl Picker {
+    fn new(remind: bool, day: Day, minute: Option<u32>) -> Self {
+        Self {
+            remind,
+            day,
+            minute,
+            month: day,
+            wrong: false,
+        }
+    }
+
+    fn go(&mut self, day: Day) {
+        (self.day, self.month) = (day, day);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -357,6 +399,8 @@ enum Dialog {
     EmptyList,
     /// A list and its tasks, for everyone in its space: the one delete that asks first (it can't be undone).
     DeleteList(u32),
+    /// The done tasks of a view, all at once.
+    ClearDone(View),
     CreateView,
     /// A new task on a day (and at a time) from the calendar: its title asked for.
     NewTask(Due),
@@ -364,6 +408,8 @@ enum Dialog {
     DeleteColumn(u32, usize),
     /// A board with no columns yet: its first column's name asked for.
     NewColumn(u32),
+    /// A task for Claude Code or Codex: which, in what folder, and what it is told.
+    Give(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -392,6 +438,9 @@ mod hosted_chat;
 #[path = "files_view.rs"]
 mod files_view;
 
+#[path = "give_view.rs"]
+pub(super) mod give_view;
+
 struct ColumnDrag {
     list: u32,
     from: usize,
@@ -407,6 +456,7 @@ pub struct TasksWindow {
     hub_chat_scroll: f64,
     hub_chat_limit: Cell<f64>,
     files: files_view::State,
+    give: give_view::State,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
     pub wants_settings: bool,
@@ -426,7 +476,10 @@ pub struct TasksWindow {
     menu_over: bool,
     lists_open: bool,
     space_open: bool,
-    folded: std::collections::HashSet<String>,
+    /// The spaces turned from how they start: folded with the person's own menu, unfolded with an older hub.
+    turned: std::collections::HashSet<String>,
+    /// Whose menu `turned` is for.
+    menu_of: Option<String>,
     people: Option<String>,
     board_only: bool,
     inviting: Option<String>,
@@ -534,6 +587,28 @@ fn size_words(size: u64) -> String {
 }
 
 /// A file picked in Windows' own Open dialog, if one was.
+/// A folder, in Windows' own dialog.
+fn pick_folder(owner: HWND) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        dialog.Show(Some(owner)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(std::path::PathBuf::from)
+    }
+}
+
 fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
     pick_kind_of_file(owner, None)
 }
@@ -564,6 +639,44 @@ pub(super) fn pick_kind_of_file(
             };
             let _ = dialog.SetFileTypes(&[spec]);
         }
+        dialog.Show(Some(owner)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(std::path::PathBuf::from)
+    }
+}
+
+/// Where to save a file, in Windows' own Save dialog, which asks before it replaces one; `name` is offered.
+pub(super) fn name_a_file(
+    owner: HWND,
+    (kind, pattern): (&str, &str),
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog,
+        SIGDN_FILESYSPATH,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        let extension = HSTRING::from(pattern.trim_start_matches("*."));
+        let (kind, pattern) = (HSTRING::from(kind), HSTRING::from(pattern));
+        let spec = COMDLG_FILTERSPEC {
+            pszName: PCWSTR(kind.as_ptr()),
+            pszSpec: PCWSTR(pattern.as_ptr()),
+        };
+        dialog.SetFileTypes(&[spec]).ok()?;
+        dialog.SetDefaultExtension(&extension).ok()?;
+        dialog.SetFileName(&HSTRING::from(name)).ok()?;
         dialog.Show(Some(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
@@ -614,6 +727,8 @@ const TEAM_WAIT: Duration = Duration::from_secs(45);
 pub const TEAM_TIMER: usize = 98;
 /// When the newest delete can no longer be undone (its delete then goes to the hub).
 pub const UNDO_TIMER: usize = 97;
+/// An agent's time on a task is over: drawn again without it.
+pub const HOLDER_TIMER: usize = 992;
 
 fn team_pages(count: usize, space: f64, requested: usize) -> (usize, usize, usize) {
     let reserve = if count as f64 * 42. > space { 36. } else { 0. };
@@ -785,7 +900,8 @@ impl TasksWindow {
             menu_over: false,
             lists_open: true,
             space_open: true,
-            folded: Default::default(),
+            turned: Default::default(),
+            menu_of: None,
             people: None,
             board_only: false,
             inviting: None,
@@ -817,6 +933,7 @@ impl TasksWindow {
             error: None,
             toast: None,
             undos: planner::Undos::default(),
+            give: give_view::State::default(),
 
             comment_drafts: Default::default(),
             step_id: String::new(),
@@ -853,8 +970,54 @@ impl TasksWindow {
             twelve: Cell::new(true),
         };
         window.theme();
+        window.menu_came();
         window.resize(graphics)?;
         Ok(window)
+    }
+
+    fn space_open_now(&self, id: &str) -> bool {
+        self.turned.contains(id) == self.board.menu.is_some()
+    }
+
+    fn open_space(&mut self, id: &str, open: bool) {
+        if open == self.board.menu.is_some() {
+            self.turned.insert(id.to_owned());
+        } else {
+            self.turned.remove(id);
+        }
+        self.keep_open();
+    }
+
+    /// What is unfolded now, for the next start.
+    fn keep_open(&self) {
+        if let Some(person) = &self.menu_of
+            && let Some(dir) = super::sync::dir()
+        {
+            crate::own_menu::save(&dir, person, self.turned.iter().cloned().collect());
+        }
+    }
+
+    /// The hub said how the person keeps their menu: the spaces start folded, or as they were left.
+    pub fn menu_came(&mut self) {
+        let whose = self.board.menu.is_some().then(|| self.board.me.0.clone());
+        if self.menu_of == whose {
+            return;
+        }
+        self.turned.clear();
+        if let Some(menu) = &self.board.menu
+            && menu.remember_open
+            && let Some(dir) = super::sync::dir()
+        {
+            self.turned = crate::own_menu::load(&dir, &self.board.me.0)
+                .into_iter()
+                .collect();
+        }
+        self.menu_of = whose;
+    }
+
+    /// Whether a list of this space is in sight: its folded name says so.
+    fn space_here(&self, id: &str) -> bool {
+        matches!(self.view, View::List(list) if self.board.list(list).is_some_and(|l| l.space == id))
     }
 
     fn scale(&self) -> f64 {
@@ -920,11 +1083,16 @@ impl TasksWindow {
     }
 
     /// The graphics device gone: its icons read again on the new one.
-    /// The tasks, for the app to keep while the window is closed.
-    pub fn take_board(&mut self) -> Board {
-        // The window going: what could still be undone is deleted for good.
+    /// The window or the app going: what is being typed is kept, and what could still be undone is deleted for good.
+    pub fn settle(&mut self) {
+        self.finish_edit(true);
         let ids = self.undos.drain();
         self.board.release(&ids);
+    }
+
+    /// The tasks, for the app to keep while the window is closed.
+    pub fn take_board(&mut self) -> Board {
+        self.settle();
         std::mem::replace(&mut self.board, Board::empty())
     }
 
@@ -986,6 +1154,48 @@ impl TasksWindow {
         }
     }
 
+    /// `HOLDER_TIMER` for the next agent whose time on a task ends.
+    pub(super) fn arm_holder_timer(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        let now = super::tasks_hub::now_ms();
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), HOLDER_TIMER);
+            if let Some(until) = self.board.next_release(now) {
+                let ms = u32::try_from(until - now).unwrap_or(u32::MAX).max(1);
+                SetTimer(Some(self.hwnd), HOLDER_TIMER, ms, None);
+            }
+        }
+    }
+
+    /// How important a task is and whether it is blocked, in words.
+    fn mark_words(&self, task: &planner::Task) -> Vec<String> {
+        let (priority, blocked) = self.board.marks(task);
+        let priority = priority.map(|priority| match priority {
+            0 => tr("P0 · critical"),
+            1 => tr("P1 · high"),
+            2 => tr("P2 · normal"),
+            _ => tr("P3 · low"),
+        });
+        priority
+            .into_iter()
+            .chain(blocked.then(|| tr("Blocked")))
+            .collect()
+    }
+
+    /// The agent on a task, in words, and its mark.
+    fn holder_words(&self, task: &planner::Task) -> Option<(String, &'static str)> {
+        let held = self.board.holder(task, super::tasks_hub::now_ms())?;
+        let words = if held.until_ms.is_none() {
+            tr("Assigned: {name}")
+        } else {
+            tr("{name} is on it")
+        };
+        Some((
+            words.replace("{name}", &held.name),
+            planner::CommentAgent::icon_of(&held.name),
+        ))
+    }
+
     /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub); whether anything changed.
     pub(super) fn undo_expired(&mut self) -> bool {
         let ids = self.undos.expire(Instant::now());
@@ -1004,6 +1214,12 @@ impl TasksWindow {
             if self.board.email_invites && self.team_request.is_none() {
                 actions.push(("Join by code", Hit::ClaimEmailInvite));
             }
+        }
+        if self.board.menu.is_some() {
+            if !self.turned.is_empty() {
+                actions.push(("Fold all", Hit::FoldAll));
+            }
+            actions.push(("Remember open spaces", Hit::KeepOpen));
         }
         actions
     }
@@ -1029,14 +1245,28 @@ impl TasksWindow {
             ));
         }
         actions.push(("Members", Hit::People(i)));
-        if writable && space.role == "owner" {
-            if let Some(list) = anchor {
-                actions.push(("Add people", Hit::AddPeople(list.id)));
+        if let Some(list) = anchor.filter(|_| writable && space.role == "owner") {
+            actions.push(("Add people", Hit::AddPeople(list.id)));
+        }
+        // This computer's own tasks are no space of the hub's: they stay last.
+        if self.board.menu.is_some() && id != planner::LOCAL_SPACE {
+            let pinned = self.board.space_pinned(id);
+            actions.push((
+                if pinned { "Unpin" } else { "Pin at the top" },
+                Hit::PinSpace(i),
+            ));
+            let group = self.board.space_group(id);
+            if group.first().is_some_and(|first| first != id) {
+                actions.push(("Move up", Hit::MoveSpace(i, true)));
             }
-            if self.board.team.is_some_and(|v| v.space_manage) {
-                actions.push(("Manage workspace", Hit::ManageSpace(i)));
-                actions.push(("Delete workspace", Hit::DeleteSpace(i)));
+            if group.last().is_some_and(|last| last != id) {
+                actions.push(("Move down", Hit::MoveSpace(i, false)));
             }
+        }
+        let managed = self.board.team.is_some_and(|v| v.space_manage);
+        if managed && writable && space.role == "owner" {
+            actions.push(("Manage workspace", Hit::ManageSpace(i)));
+            actions.push(("Delete workspace", Hit::DeleteSpace(i)));
         }
         actions
     }
@@ -1071,6 +1301,21 @@ impl TasksWindow {
             .is_empty()
         {
             actions.push(ListAction::ClearDone);
+        }
+        if self.board.menu.is_some() && self.board.list(list).is_some_and(|l| !l.hub.is_empty()) {
+            let pinned = self.board.pinned_lists();
+            match pinned.iter().position(|l| l.id == list) {
+                None => actions.push(ListAction::Pin),
+                Some(at) => {
+                    actions.push(ListAction::Unpin);
+                    if at > 0 {
+                        actions.push(ListAction::Up);
+                    }
+                    if at + 1 < pinned.len() {
+                        actions.push(ListAction::Down);
+                    }
+                }
+            }
         }
         if self.board.list_deletable(list) {
             actions.push(ListAction::Delete);
@@ -1121,13 +1366,13 @@ impl TasksWindow {
         } else if matches!(self.view, View::MyDay | View::All)
             && !self.board.completed_in(self.view, now().day).is_empty()
         {
-            actions.push(("Clear completed", PageAction::ClearDone, false));
+            actions.push(("Clear completed\u{2026}", PageAction::ClearDone, false));
         }
         actions
     }
 
-    /// Done tasks of `view` cleared, with an Undo.
-    fn clear_done(&mut self, view: View) {
+    /// The done tasks of `view` that clearing it would delete: only what is in sight.
+    fn done_shown(&self, view: View) -> Vec<u32> {
         let today = now().day;
         let mut ids = self.board.completed_in(view, today);
         if view == self.view {
@@ -1137,6 +1382,23 @@ impl TasksWindow {
                     .is_some_and(|t| self.visible_task(t, today))
             });
         }
+        ids
+    }
+
+    /// Asked first, with how many they are.
+    fn ask_clear_done(&mut self, view: View) {
+        if self.done_shown(view).is_empty() {
+            self.toast = Some(tr("No completed tasks here"));
+            return;
+        }
+        self.dialog = Some(Dialog::ClearDone(view));
+        self.over = Some(Over::Dialog);
+        self.focus = Some(Hit::DialogNo);
+    }
+
+    /// Done tasks of `view` cleared, with an Undo.
+    fn clear_done(&mut self, view: View) {
+        let ids = self.done_shown(view);
         if ids.is_empty() {
             self.toast = Some(tr("No completed tasks here"));
             return;
@@ -1265,6 +1527,104 @@ impl TasksWindow {
         self.side != Side::Nothing
     }
 
+    /// The menu shows icons alone.
+    fn mini(&self) -> bool {
+        self.collapsed || self.narrow()
+    }
+
+    /// The hub these tasks live on is out of reach.
+    fn cut_off(&self) -> bool {
+        !self.board.online && !self.board.only_local()
+    }
+
+    /// What an icon with no words by it is, for the pointer over it.
+    fn tip(&self, hit: Hit) -> Option<String> {
+        let words = match hit {
+            Hit::Gear if self.narrow() => "Page settings",
+            Hit::Bell => "Notifications",
+            Hit::Search if self.mini() => "Search",
+            Hit::CalStep(false) => "Earlier",
+            Hit::CalStep(true) => "Later",
+            Hit::RowDelete(_) => "Delete",
+            Hit::RowMenu(_) | Hit::HeadMenu(_) => "More",
+            Hit::BoardTeam(_) => "Members",
+            Hit::InviteBoard(_) => "Invite to board",
+            Hit::Look(BoardLook::Rows) => "List",
+            Hit::Look(BoardLook::Columns) => "Board",
+            Hit::Look(BoardLook::Calendar) => "Calendar",
+            Hit::Collapse if self.mini() => "Expand the menu",
+            Hit::AppSettings if self.mini() => "Settings",
+            Hit::Files if self.mini() => "Files",
+            Hit::HubChat if self.mini() => "Hub chat",
+            Hit::ListsHead if self.mini() => "My lists",
+            Hit::SpaceHead if self.mini() => "Workspaces",
+            Hit::NewList if self.mini() => "New list",
+            Hit::Workspace(i) if self.mini() => {
+                return self.board.shared_spaces().get(i).map(|s| s.name.clone());
+            }
+            Hit::Nav(view) if self.mini() => {
+                return Some(match view {
+                    View::MyDay => tr("My day"),
+                    View::Next7 => tr("Next 7 days"),
+                    View::All => tr("All tasks"),
+                    View::Calendar => tr("Calendar"),
+                    View::List(id) => self.board.list(id).map(|l| tr(&l.name))?,
+                    View::Custom(id) => self
+                        .board
+                        .views
+                        .iter()
+                        .find(|(v, _)| *v == id)
+                        .map(|(_, name)| tr(name))?,
+                });
+            }
+            _ => return None,
+        };
+        Some(tr(words))
+    }
+
+    /// The words of the icon under the pointer: beside the menu's, under the others.
+    fn draw_tip(&self, p: &Painter) {
+        if self.over.is_some() || self.menu_over || self.dragging.is_some() {
+            return;
+        }
+        // The words by keyboard too, as the ring shows where it is.
+        let Some(hit) = self.hover.or(p.focus) else {
+            return;
+        };
+        let Some(words) = self.tip(hit) else {
+            return;
+        };
+        let s = p.s;
+        let at = self.rect_of(hit);
+        // A button that has its words on it needs no others.
+        if at[2] <= 0.0 || at[2] > 48.0 * s {
+            return;
+        }
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        let wide = (p.measure(&words, &p.f.small) + 20.0 * s).min(w - 16.0 * s);
+        let tall = 26.0 * s;
+        let (x, y) = if at[0] + at[2] <= self.menu_width() {
+            (at[0] + at[2] + 8.0 * s, at[1] + (at[3] - tall) / 2.0)
+        } else {
+            (at[0] + (at[2] - wide) / 2.0, at[1] + at[3] + 6.0 * s)
+        };
+        let r = [
+            x.clamp(8.0 * s, w - wide - 8.0 * s),
+            y.min(h - tall - 8.0 * s),
+            wide,
+            tall,
+        ];
+        p.fill(r, 6.0 * s, p.ui.text);
+        p.text_mid(
+            &words,
+            &p.f.small,
+            r[0] + 10.0 * s,
+            r,
+            p.ui.background,
+            wide - 18.0 * s,
+        );
+    }
+
     /// The middle's left and right.
     fn middle(&self) -> (f64, f64) {
         let right = if self.side_open() && !self.panel_over() && !self.board_dialog() {
@@ -1383,6 +1743,7 @@ impl TasksWindow {
                     Over::Files => self.draw_files(&p),
                 }
             }
+            self.draw_tip(&p);
             let preview = self
                 .dragging
                 .and_then(|id| self.board.task(id))
@@ -1490,6 +1851,14 @@ impl TasksWindow {
             let lit = p.lit(hit) || p.lit(menu) || p.focus == Some(menu);
             let actions = !mini && !self.list_actions(list.id).is_empty();
             let (symbol, words) = list_symbol(&list.name);
+            // Icons alone: every list would look the same, so its first letter stands for it.
+            let letter: String = list
+                .name
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_default();
+            let symbol = symbol.or((mini && !letter.is_empty()).then_some(letter.as_str()));
             let r = column.item();
             ink.item_with_symbol(
                 r,
@@ -1575,6 +1944,13 @@ impl TasksWindow {
             |column: &mut nav::Column, name: &str, open: bool, hit: Hit, action: Option<Hit>| {
                 let mut r = column.label();
                 let team = !mini && matches!(hit, Hit::Workspace(_));
+                // A space's name says what its folded lists would: that one of them is in sight.
+                let space = match hit {
+                    Hit::Workspace(i) => self.board.shared_spaces().get(i).copied(),
+                    _ => None,
+                };
+                let here = !open && space.is_some_and(|space| self.space_here(&space.id));
+                let pinned = space.is_some_and(|space| self.board.space_pinned(&space.id));
                 if team {
                     r[0] += 8. * s;
                     r[2] -= 8. * s;
@@ -1586,8 +1962,29 @@ impl TasksWindow {
                 if mini {
                     ink.label(r, name, Some(open), true, state(hit, false));
                 } else {
-                    if p.lit(hit) {
+                    if p.lit(hit) || here {
                         p.fill(r, nav::RADIUS * s, ui.nav_hover);
+                    }
+                    if here {
+                        let bar = [r[0], r[1] + r[3] / 2.0 - 8.0 * s, 3.0 * s, 16.0 * s];
+                        p.fill(bar, 1.5 * s, ui.accent);
+                    }
+                    let mut room = r[2] - 29.0 * s;
+                    if pinned {
+                        let at = r[0] + r[2] - 20.0 * s;
+                        let top = r[1] + (r[3] - 14.0 * s) / 2.0;
+                        ink.icon("isle-pin-fill", at, top, 14.0 * s, ui.secondary);
+                        room -= 22.0 * s;
+                    }
+                    // Folded, it says how much is open in its lists, as each of them would.
+                    let left = space.filter(|_| !open).map_or(0, |space| {
+                        let lists = self.board.lists.iter().filter(|l| l.space == space.id);
+                        lists.filter_map(|l| count(View::List(l.id))).sum::<usize>()
+                    });
+                    if left > 0 {
+                        let right = r[0] + 26.0 * s + room - 4.0 * s;
+                        p.text_right(&left.to_string(), &p.f.small, right, r, ui.secondary);
+                        room -= 30.0 * s;
                     }
                     let chevron = if open {
                         "isle-chevron-down-symbolic"
@@ -1607,7 +2004,7 @@ impl TasksWindow {
                         r[0] + 26.0 * s,
                         r,
                         if team { ui.text } else { ui.secondary },
-                        r[2] - 29.0 * s,
+                        room,
                     );
                     p.ring_if(hit, r, nav::RADIUS * s);
                 }
@@ -1653,6 +2050,18 @@ impl TasksWindow {
             p.ring_if(Hit::Search, search, 11. * s);
             column.room(10. * s);
         }
+        // Above the lists: below them it is out of sight once there are a few.
+        if self.cut_off() {
+            note(
+                &mut column,
+                if self.board.lists.is_empty() {
+                    "Not connected to the hub yet. Your tasks show here once this computer reaches it."
+                } else {
+                    "Not connected to the hub. Changes made now are sent once it is back."
+                },
+            );
+            column.room(10. * s);
+        }
         for (view, icon, name) in [
             (View::MyDay, "isle-sun-symbolic", "My day"),
             (View::Next7, "isle-week", "Next 7 days"),
@@ -1694,6 +2103,40 @@ impl TasksWindow {
             0,
             None,
         );
+        let pinned = self.board.pinned_lists();
+        if !pinned.is_empty() {
+            let r = column.label();
+            if mini {
+                p.fill(
+                    [r[0] + 8.0 * s, r[1] + r[3] / 2.0, r[2] - 16.0 * s, s],
+                    0.0,
+                    ui.separator,
+                );
+            } else {
+                let words = tr("Pinned lists");
+                ink.words(
+                    &words,
+                    &p.f.nav.head,
+                    r[0] + 5.0 * s,
+                    r,
+                    ui.secondary,
+                    r[2] - 8.0 * s,
+                );
+            }
+            for list in pinned {
+                // Lists of two spaces may be named alike: a shared one says whose it is.
+                let name = if list.kind == Kind::Board {
+                    format!(
+                        "{} \u{b7} {}",
+                        list.name,
+                        self.board.space_name(&list.space)
+                    )
+                } else {
+                    list.name.clone()
+                };
+                list_item(&mut column, list, &name, 0);
+            }
+        }
         // My lists, then each space: a label each that folds its lists away.
         label(
             &mut column,
@@ -1736,7 +2179,7 @@ impl TasksWindow {
                 item(
                     &mut column,
                     "isle-devices",
-                    "Connect a hub",
+                    "Sign in to Ondaero",
                     Hit::ConnectHub,
                     false,
                     0,
@@ -1744,7 +2187,7 @@ impl TasksWindow {
                 );
                 note(
                     &mut column,
-                    "Connect a hub to create spaces and invite people.",
+                    "Sign in to create shared spaces and invite people.",
                 );
             } else if self.board.online && !self.board.teams() {
                 note(&mut column, "This hub does not support shared spaces.");
@@ -1791,7 +2234,7 @@ impl TasksWindow {
             }
             // Each shared space, with its lists.
             for (idx, space) in self.board.shared_spaces().into_iter().enumerate() {
-                let open = !self.folded.contains(&space.id);
+                let open = self.space_open_now(&space.id);
                 label(
                     &mut column,
                     &space.name,
@@ -1868,17 +2311,6 @@ impl TasksWindow {
                 None,
             );
         }
-        if !self.board.online && !self.board.only_local() {
-            column.room(12.0 * s);
-            note(
-                &mut column,
-                if self.board.lists.is_empty() {
-                    "Not connected to the hub yet. Your tasks show here once this computer reaches it."
-                } else {
-                    "Not connected to the hub. Changes made now are sent once it is back."
-                },
-            );
-        }
         p.unclip();
         let (line, foot) = nav::foot(w, h, s);
         ink.separator([line[0], line[1] - files_h, line[2], line[3]]);
@@ -1909,15 +2341,31 @@ impl TasksWindow {
             .set((column.y + self.menu_scroll - body[1] - body[3] + 20.0 * s).max(0.0));
     }
 
+    /// How wide the page's own settings' button is: named, but where there is no room its icon alone.
+    fn view_button(&self, p: &Painter) -> f64 {
+        if self.narrow() {
+            36.0 * p.s
+        } else {
+            p.measure(&tr("View"), &p.f.body) + 48.0 * p.s
+        }
+    }
+
     fn draw_top_icons(&self, p: &Painter) {
         let s = p.s;
         let w = f64::from(self.size.0);
-        let mut x = w - 12.0 * s - 36.0 * s;
-        for (icon, hit) in [
-            ("isle-settings", Hit::Gear),
-            ("isle-bell", Hit::Bell),
-            ("isle-search", Hit::Search),
-        ] {
+        let view = [
+            w - 12.0 * s - self.view_button(p),
+            12.0 * s,
+            self.view_button(p),
+            32.0 * s,
+        ];
+        if self.narrow() {
+            p.button_icon(view, "isle-view", Hit::Gear);
+        } else {
+            p.pill_button(view, "isle-view", "View", Hit::Gear, false);
+        }
+        let mut x = view[0] - 40.0 * s;
+        for (icon, hit) in [("isle-bell", Hit::Bell), ("isle-search", Hit::Search)] {
             if hit == Hit::Search && !self.collapsed && !self.narrow() {
                 continue;
             }
@@ -2472,8 +2920,26 @@ impl TasksWindow {
         let s = p.s;
         let ui = p.ui;
         let (left, right) = self.middle();
-        let h = f64::from(self.size.1);
+        let mut h = f64::from(self.size.1);
         let room = (right - left - 2.0 * PAD * s).max(80.0 * s);
+        // The menu says when the hub is out of reach; with its icons alone, the page does.
+        if self.mini() && self.cut_off() {
+            h -= 34.0 * s;
+            let line = [left, h, right - left, 34.0 * s];
+            p.fill(line, 0.0, ui.accent_error_soft());
+            p.text_mid(
+                if self.board.lists.is_empty() {
+                    "No connection to the hub yet. Your tasks show here once it is there."
+                } else {
+                    "No connection to the hub. Changes are sent once it is back."
+                },
+                &p.f.small,
+                left + PAD * s,
+                line,
+                ui.text,
+                room,
+            );
+        }
         // List layouts share one toolbar origin, even with a detail panel open.
         let width = if matches!(self.view, View::MyDay | View::All | View::Custom(_)) {
             room.min(820.0 * s)
@@ -2483,7 +2949,7 @@ impl TasksWindow {
         let x = left + (right - left - width) * 0.5;
         // The title (and the date in My day), then the view's tools.
         let title = self.view_name();
-        let top_room = 3.0 * 40.0 * s + 12.0 * s;
+        let top_room = 2.0 * 40.0 * s + self.view_button(p) + 16.0 * s;
         let title_width = (right - x - top_room).max(60.0 * s);
         let sub = match self.view {
             View::MyDay => planner::long_date(p.now.day, p.lang),
@@ -2562,8 +3028,8 @@ impl TasksWindow {
             _ => {
                 if self.view == View::All {
                     for (pc, label, tag) in [
-                        (true, "PC", "ondaero-pc"),
-                        (false, "Phone", "ondaero-phone"),
+                        (true, "PC only", "ondaero-pc"),
+                        (false, "Phone only", "ondaero-phone"),
                     ] {
                         tool(
                             label,
@@ -2584,7 +3050,7 @@ impl TasksWindow {
                     Hit::FilterButton,
                     self.filter != Filter::Everything,
                 );
-                tool("Clear completed", "", Hit::ClearDone, false);
+                tool("Clear completed\u{2026}", "", Hit::ClearDone, false);
             }
         }
         top = if list.is_some() {
@@ -2595,6 +3061,30 @@ impl TasksWindow {
         let quick = matches!(self.view, View::MyDay | View::All | View::Custom(_))
             || (matches!(self.view, View::List(_)) && self.board_shown().is_none());
         let quick_top = top;
+        // A list one may only look at has no field to add in, and says why.
+        let closed = match self.view {
+            View::List(id) if !self.board.writable(id) => {
+                let used = p.wrapped(
+                    "You can look at this list but not change it. Ask its owner for the right to edit.",
+                    &p.f.small,
+                    x + 28.0 * s,
+                    top + 4.0 * s,
+                    width - 32.0 * s,
+                    ui.secondary,
+                );
+                p.icon(
+                    "isle-lock",
+                    x + 4.0 * s,
+                    top + 4.0 * s,
+                    16.0 * s,
+                    ui.secondary,
+                );
+                top += used + 16.0 * s;
+                true
+            }
+            _ => false,
+        };
+        let quick = quick && !closed;
         if quick {
             top += (QUICK + 10.0) * s;
         }
@@ -2648,14 +3138,17 @@ impl TasksWindow {
             };
             let editing = self.edit == Some(Edit::Quick);
             if !editing {
-                p.field(r, "", hint, false);
-                p.icon(
-                    "isle-plus-symbolic",
-                    r[0] + 10.0 * s,
-                    r[1] + (r[3] - 16.0 * s) / 2.0,
-                    16.0 * s,
-                    ui.accent,
-                );
+                let draft = self.draft(Edit::Quick);
+                p.field(r, draft, hint, false);
+                if draft.is_empty() {
+                    p.icon(
+                        "isle-plus-symbolic",
+                        r[0] + 10.0 * s,
+                        r[1] + (r[3] - 16.0 * s) / 2.0,
+                        16.0 * s,
+                        ui.accent,
+                    );
+                }
             }
             p.hit(r, Hit::Quick);
             if editing {
@@ -2687,7 +3180,9 @@ impl TasksWindow {
         let mut tasks = self.board.tasks_for_filter(self.view, today, &self.filter);
         tasks.retain(|t| self.matches_scope(t));
         let mut y = top;
-        if self.view == View::MyDay {
+        // With nothing in the day and nothing due, the empty page says it once.
+        let clear = tasks.is_empty() && self.board.due_unpicked(today) == (0, 0);
+        if self.view == View::MyDay && !clear {
             // Today's card: the date big, how many are left.
             let r = [x, y, width, 78.0 * s];
             p.fill(r, RADIUS * s, ui.card);
@@ -2702,6 +3197,9 @@ impl TasksWindow {
             );
             let left = tasks.iter().filter(|t| !t.done).count();
             let words = match (p.lang, left) {
+                (_, 0) if tasks.is_empty() && self.board.due_unpicked(today) != (0, 0) => {
+                    tr("Nothing picked for today yet")
+                }
                 (_, 0) => tr("Nothing left for today"),
                 (Lang::En, 1) => "1 task left for today".to_owned(),
                 (Lang::En, n) => format!("{n} tasks left for today"),
@@ -2738,8 +3236,45 @@ impl TasksWindow {
                 );
             }
             y += r[3] + 14.0 * s;
+            // What is due but not picked: said here, or an empty day reads as a free one.
+            let (late, due) = self.board.due_unpicked(today);
+            if late + due > 0 && self.side != Side::Suggestions {
+                let words = match (due, late) {
+                    (due, 0) => format!("{} {due}", tr("Also due today:")),
+                    (0, late) => format!("{} {late}", tr("Overdue tasks:")),
+                    (due, late) => format!(
+                        "{} {due}  \u{b7}  {} {late}",
+                        tr("Also due today:"),
+                        tr("Overdue tasks:")
+                    ),
+                };
+                let r = [x, y, width, 44.0 * s];
+                p.fill(r, RADIUS * s, ui.accent_error_soft());
+                let show = tr("Show");
+                let bw = p.measure(&show, &p.f.body) + 32.0 * s;
+                p.text_mid(
+                    &words,
+                    &p.f.body,
+                    x + 18.0 * s,
+                    r,
+                    ui.text,
+                    width - bw - 36.0 * s,
+                );
+                p.pill_button(
+                    [x + width - bw - 8.0 * s, y + 7.0 * s, bw, 30.0 * s],
+                    "",
+                    "Show",
+                    Hit::Suggest,
+                    true,
+                );
+                y += r[3] + 14.0 * s;
+            }
         }
         if tasks.is_empty() {
+            // Not a clear day: the lines above say so.
+            if self.view == View::MyDay && self.board.due_unpicked(today) != (0, 0) {
+                return y - top;
+            }
             let (head, line) = match self.view {
                 View::MyDay => (
                     "Your day is clear",
@@ -2754,6 +3289,7 @@ impl TasksWindow {
                         "Choose another filter, or show everything.",
                     )
                 }
+                View::List(id) if !self.board.writable(id) => ("No tasks here yet", ""),
                 _ => ("No tasks here yet", "Type a title above to add one."),
             };
             return y - top
@@ -2851,6 +3387,10 @@ impl TasksWindow {
                 details.push(tr(&list.name));
             }
         }
+        details.extend(self.mark_words(task));
+        if let Some((words, _)) = self.holder_words(task) {
+            details.push(words);
+        }
         if !task.assignees.is_empty() {
             details.push(
                 task.assignees
@@ -2945,8 +3485,11 @@ impl TasksWindow {
         let d = 20.0 * s;
         let r = [x, y, d, d];
         let hit = Hit::Check(id);
+        // One that can't be ticked looks it.
+        let mine = self.board.task_writable(id);
+        let ink = if mine { p.ui.accent } else { p.ui.secondary };
         if done {
-            p.circle(x + d / 2.0, y + d / 2.0, d / 2.0, p.ui.accent);
+            p.circle(x + d / 2.0, y + d / 2.0, d / 2.0, ink);
             p.icon(
                 "isle-check-symbolic",
                 x + 3.0 * s,
@@ -2955,7 +3498,7 @@ impl TasksWindow {
                 p.ui.on_accent,
             );
         } else {
-            if p.lit(hit) {
+            if mine && p.lit(hit) {
                 p.circle(x + d / 2.0, y + d / 2.0, d / 2.0, p.ui.nav_hover);
                 p.icon(
                     "isle-check-symbolic",
@@ -2965,7 +3508,7 @@ impl TasksWindow {
                     p.ui.secondary,
                 );
             }
-            p.stroke_width(r, d / 2.0, p.ui.accent, 1.5 * s);
+            p.stroke_width(r, d / 2.0, ink, 1.5 * s);
         }
         p.hit([x - 4.0 * s, y - 4.0 * s, d + 8.0 * s, d + 8.0 * s], hit);
         p.ring_if(hit, r, d / 2.0);
@@ -3050,12 +3593,13 @@ impl TasksWindow {
                     16.0 * s,
                     ui.accent,
                 );
+                let draft = self.draft(Edit::QuickDay(number));
                 p.text_mid(
-                    "Add task",
+                    if draft.is_empty() { "Add task" } else { draft },
                     &p.f.body,
                     add[0] + 44.0 * s,
                     add,
-                    ui.accent,
+                    if draft.is_empty() { ui.accent } else { ui.text },
                     add[2] - 60.0 * s,
                 );
             }
@@ -3303,12 +3847,13 @@ impl TasksWindow {
                     16.0 * s,
                     ui.accent,
                 );
+                let draft = self.draft(Edit::QuickColumn(i));
                 p.text_mid(
-                    "Add task",
+                    if draft.is_empty() { "Add task" } else { draft },
                     &p.f.body,
                     add[0] + 32.0 * s,
                     add,
-                    ui.accent,
+                    if draft.is_empty() { ui.accent } else { ui.text },
                     add[2] - 40.0 * s,
                 );
             }
@@ -3432,6 +3977,24 @@ impl TasksWindow {
                     p.ring_if(action, b, 7. * s);
                     x += 36. * s;
                 }
+                let held = self.holder_words(task);
+                let mut words = self.mark_words(task);
+                if let Some((_, icon)) = &held {
+                    p.icon(icon, x + 2. * s, r[1] + 76. * s, 14. * s, ui.accent);
+                    x += 18. * s;
+                }
+                words.extend(held.map(|(words, _)| words));
+                if !words.is_empty() {
+                    let end = r[0] + r[2] - 44. * s;
+                    p.text(
+                        &words.join("  ·  "),
+                        &p.f.tiny,
+                        x + 2. * s,
+                        r[1] + 76. * s,
+                        ui.secondary,
+                        (end - x - 2. * s).max(0.),
+                    );
+                }
                 let more = Hit::RowMenu(task.id);
                 let b = [r[0] + r[2] - 40. * s, r[1] + 68. * s, 32. * s, 30. * s];
                 if p.lit(more) {
@@ -3519,13 +4082,13 @@ impl TasksWindow {
         }
         let band_top = top + 50.0 * s;
         let band_h = (band.max(1) as f64) * 26.0 * s + 6.0 * s;
-        p.text(
+        p.wrapped(
             "All day",
             &p.f.tiny,
             x,
-            band_top + 6.0 * s,
-            ui.secondary,
+            band_top + 2.0 * s,
             gutter - 4.0 * s,
+            ui.secondary,
         );
         p.fill(
             [x + gutter, band_top + band_h - s, width - gutter, s],
@@ -4016,7 +4579,7 @@ impl TasksWindow {
                     &mut y,
                     "isle-board",
                     "Column",
-                    &column.name,
+                    &format!("{}: {}", tr("Column"), column.name),
                     true,
                     Hit::StageButton,
                     None,
@@ -4325,6 +4888,7 @@ impl TasksWindow {
         } else {
             y += 12. * s;
         }
+        y = self.draw_given(p, id, x, y, inner);
         // Files: each opens on a click; those who may change the task put and take them.
         section(
             x,
@@ -4386,9 +4950,9 @@ impl TasksWindow {
             p.ring_if(Hit::FileAdd, fr, 4.0 * s);
             y += 30.0 * s;
         }
-        // Comments: where the space is shared.
+        // Comments: where the space is shared, or there are some already (an assistant's word).
         let mut discussion_end = 0.0_f64;
-        if shared {
+        if shared || self.board.comments.get(&id).is_some_and(|c| !c.is_empty()) {
             let (x, inner, mut y) = if discussion {
                 let start = x + inner + 40. * s;
                 p.fill(
@@ -4417,7 +4981,26 @@ impl TasksWindow {
                 } else {
                     comment.by_name.clone()
                 };
-                p.avatar(&who, [x, y, 26. * s, 26. * s]);
+                // An assistant wrote it with that account: its name first, on a square instead of a face.
+                let who = match &comment.agent {
+                    Some(agent) => {
+                        let r = [x, y, 26. * s, 26. * s];
+                        p.fill(r, 7. * s, color(0.34, 0.36, 0.42, 1.));
+                        p.icon(
+                            agent.icon(),
+                            x + 5. * s,
+                            y + 5. * s,
+                            16. * s,
+                            color(1., 1., 1., 1.),
+                        );
+                        let mark = tr(if agent.ai { "AI" } else { "API key" });
+                        format!("{} ({mark}) \u{2022} {who}", agent.name)
+                    }
+                    None => {
+                        p.avatar(&who, [x, y, 26. * s, 26. * s]);
+                        who
+                    }
+                };
                 let x = x + 34. * s;
                 let inner = inner - 34. * s;
                 p.text(
@@ -4601,6 +5184,7 @@ impl TasksWindow {
                 .map(|d| planner::due_words(d, today, p.lang, p.twelve))
                 .unwrap_or_default();
             let late = task.due.is_some_and(|d| d.day < today);
+            let dw = p.measure(&due, &p.f.small);
             p.text(
                 &list,
                 &p.f.tiny,
@@ -4615,9 +5199,8 @@ impl TasksWindow {
                 x + 4.0 * s,
                 y + 22.0 * s,
                 ui.text,
-                inner - 120.0 * s,
+                inner - 60.0 * s - dw,
             );
-            let dw = p.measure(&due, &p.f.small);
             p.text(
                 &due,
                 &p.f.small,
@@ -4656,7 +5239,8 @@ impl TasksWindow {
         let (left, right) = self.middle();
         let words = tr(words);
         let tw = p.measure(&words, &p.f.body);
-        let width = tw + if undo { 100.0 } else { 32.0 } * s;
+        let u = p.measure(&tr("Undo"), &p.f.head) + 28.0 * s;
+        let width = tw + if undo { u + 32.0 * s } else { 32.0 * s };
         let h = f64::from(self.size.1);
         let r = [
             left + (right - left - width) / 2.0,
@@ -4674,11 +5258,13 @@ impl TasksWindow {
             tw + 2.0 * s,
         );
         if undo {
-            let u = [r[0] + r[2] - 76.0 * s, r[1] + 4.0 * s, 68.0 * s, 30.0 * s];
+            let u = [r[0] + r[2] - u - 5.0 * s, r[1] + 5.0 * s, u, 28.0 * s];
             if p.lit(Hit::ToastUndo) {
                 p.fill(u, 15.0 * s, paint::color(0.5, 0.5, 0.5, 0.25));
             }
-            p.text_center("Undo", &p.f.head, u, ui.accent);
+            // The words' own colour: the accent hardly shows on this ground.
+            p.stroke(u, 15.0 * s, ui.secondary);
+            p.text_center("Undo", &p.f.head, u, ui.background);
             p.hit(u, Hit::ToastUndo);
             p.ring_if(Hit::ToastUndo, u, 15.0 * s);
         }
@@ -4846,7 +5432,11 @@ impl TasksWindow {
                 };
                 actions
                     .into_iter()
-                    .map(|(name, _)| (tr(name), String::new(), false))
+                    .map(|(name, hit)| {
+                        let on = hit == Hit::KeepOpen
+                            && self.board.menu.as_ref().is_some_and(|m| m.remember_open);
+                        (tr(name), String::new(), on)
+                    })
                     .collect()
             }
             PopKind::ListMenu(id) => self
@@ -5004,9 +5594,15 @@ impl TasksWindow {
                 let icon = match action {
                     Hit::NewWorkspace => "isle-plus-symbolic",
                     Hit::RefreshInvites => "isle-invite",
+                    Hit::FoldAll => "isle-chevron-right-symbolic",
+                    // A tick once it is on, as the other menus have it.
+                    Hit::KeepOpen if *on => "isle-check-symbolic",
+                    Hit::KeepOpen => "",
                     _ => "isle-mail",
                 };
-                p.icon(icon, r[0] + 8. * s, r[1] + 9. * s, 16. * s, ui.secondary);
+                if !icon.is_empty() {
+                    p.icon(icon, r[0] + 8. * s, r[1] + 9. * s, 16. * s, ui.secondary);
+                }
             } else if *on {
                 p.icon(
                     "isle-check-symbolic",
@@ -5114,7 +5710,7 @@ impl TasksWindow {
             if !self.board_only {
                 "Members have access to every list and board in this workspace."
             } else if self.board_capable() {
-                "Only this board. Use an existing account on this hub."
+                "Only this board. The person must already have an account on this hub."
             } else {
                 "Update the hub to invite people to this board."
             },
@@ -5189,7 +5785,20 @@ impl TasksWindow {
                     self.read_only == (i == 1),
                 );
             }
-            y += 44. * s;
+            y += 36. * s;
+            p.text(
+                if self.read_only {
+                    "Can only look, not change anything"
+                } else {
+                    "Can add, change and complete tasks"
+                },
+                &p.f.small,
+                x,
+                y,
+                ui.secondary,
+                w,
+            );
+            y += 26. * s;
             if self.can_address() {
                 let active = self.edit == Some(Edit::InviteEmail(anchor));
                 let field = [x, y, w, 38. * s];
@@ -5206,7 +5815,7 @@ impl TasksWindow {
                     y += p.wrapped(err, &p.f.small, x, y, w, ui.accent_error()) + 4. * s;
                 }
             }
-            if let Some(recipient) = self
+            let recipient = self
                 .recipient
                 .as_ref()
                 .and_then(|id| {
@@ -5219,17 +5828,28 @@ impl TasksWindow {
                     self.edit
                         .filter(|e| *e == Edit::InviteEmail(anchor) && !self.text.trim().is_empty())
                         .map(|_| self.text.trim())
-                })
-            {
-                end -= 68. * s;
-                p.text(recipient, &p.f.small, x, end + 4. * s, ui.secondary, w);
-                p.pill_button(
-                    [x, end + 30. * s, w, 38. * s],
+                });
+            // Always in sight: without anyone to send it to, it says what is missing.
+            end -= 68. * s;
+            let line = match recipient {
+                Some(name) => format!("{} {name}", tr("Invitation for:")),
+                None if !self.can_address() => tr("Choose a person above to send the invitation"),
+                None if contacts.is_empty() => tr("Type an email address to send the invitation"),
+                None => tr("Type an email address or choose a person to send the invitation"),
+            };
+            p.text(&line, &p.f.small, x, end + 4. * s, ui.secondary, w);
+            let send = [x, end + 26. * s, w, 40. * s];
+            if recipient.is_some() {
+                p.main_button(
+                    send,
                     "isle-send-symbolic",
                     "Send invitation",
                     Hit::SendInvite,
-                    true,
                 );
+            } else {
+                p.fill(send, 9. * s, ui.control);
+                p.stroke(send, 9. * s, ui.stroke);
+                p.text_center("Send invitation", &p.f.body, send, ui.secondary);
             }
             if contacts.is_empty()
                 || (self.edit == Some(Edit::InviteEmail(anchor)) && !self.text.is_empty())
@@ -5365,10 +5985,10 @@ impl TasksWindow {
         let Some(pick) = self.picker else {
             return;
         };
-        let r = self.modal(p, 400.0 * s, 300.0 * s, false);
+        let r = self.modal(p, 380.0 * s, 410.0 * s, false);
         let x = r[0] + 20.0 * s;
         let inner = r[2] - 40.0 * s;
-        let mut y = r[1] + 18.0 * s;
+        let mut y = r[1] + 14.0 * s;
         p.text(
             if pick.remind { "Remind me" } else { "Due" },
             &p.f.title,
@@ -5377,60 +5997,140 @@ impl TasksWindow {
             ui.text,
             inner,
         );
-        y += 40.0 * s;
-        let stepper = |y: f64, label: &str, value: &str, minus: Hit, plus: Hit| {
-            p.text(label, &p.f.small, x, y + 8.0 * s, ui.secondary, 80.0 * s);
-            p.button_icon(
-                [x + 84.0 * s, y, 36.0 * s, 32.0 * s],
-                "isle-chevron-left-symbolic",
-                minus,
-            );
-            let v = [x + 124.0 * s, y, inner - 168.0 * s, 32.0 * s];
-            p.fill(v, 4.0 * s, ui.control);
-            p.text_center(value, &p.f.body, v, ui.text);
-            p.button_icon(
-                [x + inner - 40.0 * s, y, 36.0 * s, 32.0 * s],
-                "isle-chevron-right-symbolic",
-                plus,
-            );
-        };
-        stepper(
-            y,
-            &tr("Date"),
-            &planner::long_date(pick.day, p.lang),
-            Hit::PickDay(-1),
-            Hit::PickDay(1),
+        y += 34.0 * s;
+        // The month's grid.
+        let month = [x, y, inner, 30.0 * s];
+        p.text_mid(
+            &planner::month_title(pick.month, p.lang),
+            &p.f.head,
+            x + 4.0 * s,
+            month,
+            ui.text,
+            inner - 80.0 * s,
         );
-        y += 42.0 * s;
-        let time = pick
-            .minute
-            .map(|m| planner::time_words(m, p.twelve))
-            .unwrap_or_else(|| tr("All day"));
-        stepper(
-            y,
-            &tr("Time"),
-            &time,
+        p.button_icon(
+            [x + inner - 72.0 * s, y, 34.0 * s, 30.0 * s],
+            "isle-chevron-left-symbolic",
+            Hit::PickMonth(false),
+        );
+        p.button_icon(
+            [x + inner - 36.0 * s, y, 34.0 * s, 30.0 * s],
+            "isle-chevron-right-symbolic",
+            Hit::PickMonth(true),
+        );
+        y += 32.0 * s;
+        let grid = planner::month_grid(pick.month, self.board.prefs.week_start);
+        let (cell, line) = (inner / 7.0, 28.0 * s);
+        for (i, day) in grid.iter().take(7).enumerate() {
+            let at = [x + i as f64 * cell, y, cell, 18.0 * s];
+            p.text_center(
+                planner::weekday_short(*day, p.lang),
+                &p.f.small,
+                at,
+                ui.secondary,
+            );
+        }
+        y += 20.0 * s;
+        for (i, day) in grid.iter().enumerate() {
+            let at = [
+                x + (i % 7) as f64 * cell + 2.0 * s,
+                y + (i / 7) as f64 * line + s,
+                cell - 4.0 * s,
+                line - 2.0 * s,
+            ];
+            let hit = Hit::PickDate(day.number());
+            let chosen = *day == pick.day;
+            if chosen {
+                p.fill(at, 7.0 * s, ui.accent);
+            } else if p.lit(hit) {
+                p.fill(at, 7.0 * s, ui.nav_hover);
+            }
+            if *day == p.now.day && !chosen {
+                p.stroke(at, 7.0 * s, ui.accent);
+            }
+            p.text_center(
+                &day.day.to_string(),
+                &p.f.body,
+                at,
+                if chosen {
+                    ui.on_accent
+                } else if day.month == pick.month.month {
+                    ui.text
+                } else {
+                    ui.secondary
+                },
+            );
+            p.hit(at, hit);
+            p.ring_if(hit, at, 7.0 * s);
+        }
+        y += 6.0 * line + 8.0 * s;
+        // The time: typed, or by quarters of an hour.
+        p.text("Time", &p.f.small, x, y + 8.0 * s, ui.secondary, 54.0 * s);
+        p.button_icon(
+            [x + 56.0 * s, y, 30.0 * s, 32.0 * s],
+            "isle-chevron-left-symbolic",
             Hit::PickMinute(-15),
+        );
+        let typing = self.edit == Some(Edit::PickTime);
+        let field = [x + 88.0 * s, y, 104.0 * s, 32.0 * s];
+        if typing {
+            p.field(field, &self.text, "9:30", true);
+        } else {
+            p.fill(field, RADIUS * s, ui.control);
+            p.stroke(field, RADIUS * s, ui.stroke);
+            let time = pick
+                .minute
+                .map(|m| planner::time_words(m, p.twelve))
+                .unwrap_or_else(|| tr("All day"));
+            p.text_center(&time, &p.f.body, field, ui.text);
+        }
+        p.hit(field, Hit::PickTime);
+        p.ring_if(Hit::PickTime, field, RADIUS * s);
+        p.button_icon(
+            [x + 194.0 * s, y, 30.0 * s, 32.0 * s],
+            "isle-chevron-right-symbolic",
             Hit::PickMinute(15),
         );
-        y += 42.0 * s;
         if !pick.remind {
             let label = if pick.minute.is_some() {
-                "Make it all day"
+                "All day"
             } else {
                 "Set a time"
             };
-            let bw = p.measure(&tr(label), &p.f.small) + 24.0 * s;
             p.pill_button(
-                [x + 124.0 * s, y, bw, 28.0 * s],
+                [x + 228.0 * s, y, inner - 228.0 * s, 32.0 * s],
                 "",
                 label,
                 Hit::PickAllDay,
                 false,
             );
-            y += 36.0 * s;
         }
-        // Exactly when, before it is saved.
+        y += 38.0 * s;
+        if let Some((Edit::PickTime, words)) = self.error {
+            p.text(words, &p.f.head, x, y, ui.accent_error(), inner);
+        } else {
+            self.draw_picked(p, pick, [x, y, inner]);
+        }
+        let foot = r[1] + r[3] - 46.0 * s;
+        let bw = 110.0 * s;
+        p.pill_button(
+            [x + inner - 2.0 * bw - 8.0 * s, foot, bw, 34.0 * s],
+            "",
+            "Cancel",
+            Hit::PickCancel,
+            false,
+        );
+        p.pill_button(
+            [x + inner - bw, foot, bw, 34.0 * s],
+            "",
+            "Save",
+            Hit::PickSave,
+            true,
+        );
+    }
+
+    /// Exactly when, before it is saved.
+    fn draw_picked(&self, p: &Painter, pick: Picker, [x, y, inner]: [f64; 3]) {
         let words = match (pick.remind, pick.minute) {
             (true, Some(m)) => format!(
                 "{} {}",
@@ -5463,24 +6163,7 @@ impl TasksWindow {
                 pick.day.year
             ),
         };
-        y += 4.0 * s;
-        p.wrapped(&words, &p.f.head, x, y, inner, ui.accent);
-        let foot = r[1] + r[3] - 50.0 * s;
-        let bw = 110.0 * s;
-        p.pill_button(
-            [x + inner - 2.0 * bw - 8.0 * s, foot, bw, 34.0 * s],
-            "",
-            "Cancel",
-            Hit::PickCancel,
-            false,
-        );
-        p.pill_button(
-            [x + inner - bw, foot, bw, 34.0 * s],
-            "",
-            "Save",
-            Hit::PickSave,
-            true,
-        );
+        p.text(&words, &p.f.head, x, y, p.ui.accent, inner);
     }
 
     fn draw_dialog(&self, p: &Painter) {
@@ -5519,19 +6202,40 @@ impl TasksWindow {
                 let n = self.board.tasks_of(id);
                 let tasks = match n {
                     0 => tr("It has no tasks."),
-                    1 => tr("Its 1 task goes with it."),
-                    n => format!("{} {n}", tr("Tasks that go with it:")),
+                    n => format!("{} {n}.", tr("Tasks deleted with it:")),
                 };
+                let shared = self.board.list(id).is_some_and(|l| l.kind == Kind::Board);
                 (
-                    tr("Delete this list?"),
+                    format!("{} \u{201C}{name}\u{201D}?", tr("Delete the list")),
                     format!(
-                        "\u{201C}{name}\u{201D} \u{2014} {} {tasks} {}",
-                        tr("for everyone in its space."),
-                        tr("This can't be undone.")
+                        "{tasks}\n{}",
+                        tr(if shared {
+                            "Everyone in this workspace loses this list. It can't be brought back."
+                        } else {
+                            "The list can't be brought back."
+                        })
                     ),
-                    "Delete",
+                    "Delete list",
                 )
             }
+            Dialog::ClearDone(view) => (
+                tr("Clear completed tasks?"),
+                format!(
+                    "\u{201C}{}\u{201D}. {} {}.\n{}",
+                    match view {
+                        View::List(id) => {
+                            self.board.list(id).map(|l| tr(&l.name)).unwrap_or_default()
+                        }
+                        _ => self.view_name(),
+                    },
+                    tr("Completed tasks that will be deleted:"),
+                    self.done_shown(view).len(),
+                    tr(
+                        "They are deleted for everyone who sees them. You can undo it for a few seconds."
+                    )
+                ),
+                "Delete",
+            ),
             Dialog::DeleteColumn(list, column) => {
                 let name = self
                     .board
@@ -5564,10 +6268,25 @@ impl TasksWindow {
                 tr("A view gathers tasks from every list. Pick how it is organized."),
                 "Create",
             ),
+            Dialog::Give(id) => (
+                tr("Give this task to an agent"),
+                self.board
+                    .task(id)
+                    .map(|t| {
+                        let line = t.title.lines().next().unwrap_or_default().trim();
+                        let mut short: String = line.chars().take(90).collect();
+                        if short.len() < line.len() {
+                            short.push('\u{2026}');
+                        }
+                        short
+                    })
+                    .unwrap_or_default(),
+                "Start",
+            ),
             Dialog::NewTask(due) => (
                 tr("New task"),
                 format!(
-                    "{} {}",
+                    "{}: {}",
                     tr("Due"),
                     planner::due_words(due, p.now.day, p.lang, p.twelve)
                 ),
@@ -5581,9 +6300,12 @@ impl TasksWindow {
             Dialog::CreateView => 330.0,
             Dialog::NewTask(_) => 230.0,
             Dialog::NewColumn(_) => 270.0,
+            Dialog::Give(_) => 520.0,
+            Dialog::DeleteList(_) | Dialog::ClearDone(_) => 212.0,
             _ => 190.0,
         } * s;
-        let r = self.modal(p, 440.0 * s, height, false);
+        let wide = matches!(dialog, Dialog::Give(_));
+        let r = self.modal(p, if wide { 540.0 } else { 440.0 } * s, height, false);
         let x = r[0] + 22.0 * s;
         let inner = r[2] - 44.0 * s;
         let mut y = r[1] + 20.0 * s;
@@ -5647,13 +6369,16 @@ impl TasksWindow {
                     .map(|l| tr(&l.name))
                     .unwrap_or_default();
                 p.text(
-                    &format!("{} {}", tr("Goes to"), list),
+                    &format!("{} \u{ab}{}\u{bb}", tr("Goes to"), list),
                     &p.f.small,
                     x,
                     y + 58.0 * s,
                     ui.secondary,
                     inner,
                 );
+            }
+            Dialog::Give(id) => {
+                self.draw_give(p, id, x, y, inner, r[1] + r[3] - 52.0 * s);
             }
             Dialog::DeleteSpace => {
                 let r = [x, y, inner, 36. * s];
@@ -5726,15 +6451,20 @@ impl TasksWindow {
             _ => {}
         }
         let foot = r[1] + r[3] - 52.0 * s;
-        let bw = 110.0 * s;
+        let bw = (p.measure(&tr(yes), &p.f.body) + 32.0 * s).max(110.0 * s);
+        let no = 110.0 * s;
         p.pill_button(
-            [x + inner - 2.0 * bw - 8.0 * s, foot, bw, 34.0 * s],
+            [x + inner - bw - no - 8.0 * s, foot, no, 34.0 * s],
             "",
             "Cancel",
             Hit::DialogNo,
             false,
         );
         let deleting = dialog == Dialog::DeleteSpace;
+        if matches!(dialog, Dialog::DeleteList(_) | Dialog::ClearDone(_)) {
+            p.grave_button([x + inner - bw, foot, bw, 34.0 * s], yes, Hit::DialogYes);
+            return;
+        }
         p.pill_button_of(
             [x + inner - bw, foot, bw, 34.0 * s],
             "",
@@ -5870,7 +6600,10 @@ impl TasksWindow {
         let ui = p.ui;
         let today = p.now.day;
         let found = self.board.search(&self.text);
-        let rows = found.len().clamp(1, 8) as f64;
+        // Lists and boards first, a few of them: the tasks keep room.
+        let lists = self.board.search_lists(&self.text);
+        let lists = &lists[..lists.len().min(if found.is_empty() { 8 } else { 3 })];
+        let rows = (lists.len() + found.len()).clamp(1, 8) as f64;
         let r = self.modal(p, 560.0 * s, 120.0 * s + rows * 48.0 * s, true);
         let x = r[0] + 16.0 * s;
         let inner = r[2] - 32.0 * s;
@@ -5878,7 +6611,7 @@ impl TasksWindow {
         p.field(
             f,
             &self.text,
-            "Search tasks, notes, subtasks and tags",
+            "Search lists, tasks, notes and tags",
             self.edit == Some(Edit::Search),
         );
         p.icon(
@@ -5901,7 +6634,7 @@ impl TasksWindow {
             );
             return;
         }
-        if found.is_empty() {
+        if found.is_empty() && lists.is_empty() {
             p.text("No results", &p.f.head, x, y + 8.0 * s, ui.text, inner);
             p.text(
                 "Try other words, or look in Completed.",
@@ -5913,7 +6646,30 @@ impl TasksWindow {
             );
             return;
         }
-        for task in found.into_iter().take(8) {
+        for list in lists {
+            let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
+            let hit = Hit::FoundList(list.id);
+            if p.lit(hit) {
+                p.fill(row, 4.0 * s, ui.nav_hover);
+            }
+            let board = list.kind == Kind::Board;
+            let icon = if board { "isle-board" } else { list.icon };
+            p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.secondary);
+            let words = inner - 28.0 * s;
+            let name = tr(&list.name);
+            p.text(&name, &p.f.body, x + 28.0 * s, y + 4.0 * s, ui.text, words);
+            let sub = if board {
+                self.board.space_name(&list.space)
+            } else {
+                tr("My lists")
+            };
+            let under = y + 24.0 * s;
+            p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.secondary, words);
+            p.hit(row, hit);
+            p.ring_if(hit, row, 4.0 * s);
+            y += 48.0 * s;
+        }
+        for task in found.into_iter().take(8 - lists.len()) {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
             let hit = Hit::Found(task.id);
             if p.lit(hit) {
@@ -6395,6 +7151,9 @@ impl TasksWindow {
         if self.over == Some(Over::Files) {
             return self.files_wheel(step);
         }
+        if self.over == Some(Over::Dialog) && matches!(self.dialog, Some(Dialog::Give(_))) {
+            return self.give_wheel(step);
+        }
         if self.over.is_some() {
             return false;
         }
@@ -6532,7 +7291,10 @@ impl TasksWindow {
         }
         self.picker = None;
         self.dialog = None;
-        if matches!(self.edit, Some(Edit::Search | Edit::Dialog | Edit::HubChat)) {
+        if matches!(
+            self.edit,
+            Some(Edit::Search | Edit::Dialog | Edit::HubChat | Edit::PickTime)
+        ) {
             self.edit = None;
             self.text.clear();
             self.high_surrogate = None;
@@ -6573,8 +7335,9 @@ impl TasksWindow {
         self.targets
             .borrow()
             .iter()
-            .rev()
-            .find(|(_, h)| *h == hit)
+            .filter(|(_, h)| *h == hit)
+            // A pinned list is in the menu twice: the one under the pointer, else the last.
+            .max_by_key(|(r, _)| nav::hit(&[*r], self.pointer.0, self.pointer.1).is_some())
             .map(|(r, _)| *r)
             .unwrap_or([self.pointer.0, self.pointer.1, 0.0, 0.0])
     }
@@ -6583,7 +7346,40 @@ impl TasksWindow {
         self.finish_edit(true);
         self.edit = Some(edit);
         self.text = text;
+        // A new task left unfinished here goes on.
+        if self.text.is_empty()
+            && let Some(draft) = self
+                .draft_place(edit)
+                .and_then(|place| self.board.quick_drafts.remove(&place))
+        {
+            self.text = draft;
+        }
         self.error = None;
+    }
+
+    /// Where a new task is being typed, as its draft is kept by; none for any other field.
+    fn draft_place(&self, edit: Edit) -> Option<String> {
+        match edit {
+            Edit::Quick => Some(format!("{:?}", self.view)),
+            Edit::QuickDay(day) => Some(format!("{:?} day {day}", self.view)),
+            Edit::QuickColumn(i) => {
+                let list = self.board.list(self.board_shown()?)?;
+                let column = list.columns.get(i).map_or("", |c| c.hub.as_str());
+                Some(if column.is_empty() {
+                    format!("list {} column {i}", list.id)
+                } else {
+                    format!("list {} column {column}", list.id)
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A new task typed there and not added yet.
+    fn draft(&self, edit: Edit) -> &str {
+        self.draft_place(edit)
+            .and_then(|place| self.board.quick_drafts.get(&place))
+            .map_or("", String::as_str)
     }
 
     /// The text typed so far, kept (or let go with `cancel`... kept only where it means something on its own).
@@ -6641,6 +7437,14 @@ impl TasksWindow {
             Edit::Note => {
                 if let Some(t) = task.and_then(|id| self.board.task_mut(id)) {
                     t.note = text.trim_end().to_owned();
+                }
+            }
+            // Only Enter or Add adds a task. A click elsewhere keeps its words in the field.
+            Edit::Quick | Edit::QuickDay(_) | Edit::QuickColumn(_) => {
+                if let Some(place) = self.draft_place(edit)
+                    && !text.trim().is_empty()
+                {
+                    self.board.quick_drafts.insert(place, text);
                 }
             }
             Edit::Comment => {
@@ -7182,11 +7986,14 @@ impl TasksWindow {
             }
             Edit::HubChat => self.submit_hub_chat(),
             Edit::Search => {
-                if let Some(first) = self.board.search(&self.text).first().map(|t| t.id) {
+                if let Some(first) = self.board.search_lists(&self.text).first().map(|l| l.id) {
+                    self.activate(Hit::FoundList(first), true);
+                } else if let Some(first) = self.board.search(&self.text).first().map(|t| t.id) {
                     self.found(first);
                 }
             }
             Edit::Dialog => self.dialog_yes(),
+            Edit::PickTime => self.activate(Hit::PickSave, true),
             Edit::Comment => {
                 if let Some(id) = task
                     && self.board.task_writable(id)
@@ -7254,6 +8061,10 @@ impl TasksWindow {
                     self.close_over(false);
                 }else{self.error=Some((Edit::Dialog,"Try again later"));}
             }
+            Dialog::ClearDone(view) => {
+                self.close_over(false);
+                self.clear_done(view);
+            }
             Dialog::DeleteList(id) => {
                 let name = self
                     .board
@@ -7307,6 +8118,7 @@ impl TasksWindow {
                     self.error = Some((Edit::Dialog, "Type a name first"));
                 }
             }
+            Dialog::Give(id) => self.give_yes(id),
             Dialog::NewTask(due) => match self.board.add(
                 &self.text,
                 self.board.first_list().unwrap_or(0),
@@ -7385,7 +8197,11 @@ impl TasksWindow {
                 self.start_edit(edit, name);
             }
             ListAction::RenameSpace => self.activate(Hit::HeadSpace(id), keyboard),
-            ListAction::ClearDone => self.clear_done(View::List(id)),
+            ListAction::ClearDone => self.ask_clear_done(View::List(id)),
+            ListAction::Pin | ListAction::Unpin => self.board.pin_list(id),
+            ListAction::Up | ListAction::Down => {
+                self.board.move_pinned_list(id, action == ListAction::Up);
+            }
             ListAction::Delete => {
                 self.dialog = Some(Dialog::DeleteList(id));
                 self.over = Some(Over::Dialog);
@@ -7423,11 +8239,7 @@ impl TasksWindow {
                             .as_ref()
                             .and_then(|t| t.remind.map(|r| r.at))
                             .unwrap_or(planner::tomorrow_morning(now, planner::MORNING));
-                        self.picker = Some(Picker {
-                            remind: true,
-                            day: at.day,
-                            minute: Some(at.minute),
-                        });
+                        self.picker = Some(Picker::new(true, at.day, Some(at.minute)));
                         self.over = Some(Over::Picker);
                         self.focus = Some(Hit::PickSave);
                     }
@@ -7454,11 +8266,7 @@ impl TasksWindow {
                             day: today,
                             minute: None,
                         });
-                        self.picker = Some(Picker {
-                            remind: false,
-                            day: due.day,
-                            minute: due.minute,
-                        });
+                        self.picker = Some(Picker::new(false, due.day, due.minute));
                         self.over = Some(Over::Picker);
                         self.focus = Some(Hit::PickSave);
                     }
@@ -7552,7 +8360,7 @@ impl TasksWindow {
                 Some(PageAction::Suggestions) => self.activate(Hit::Suggest, keyboard),
                 Some(PageAction::Period(n)) => self.activate(Hit::CalPeriod(n), keyboard),
                 Some(PageAction::Filter) => self.open_pop(PopKind::Filter, pop.under, pop.from),
-                Some(PageAction::ClearDone) => self.clear_done(self.view),
+                Some(PageAction::ClearDone) => self.ask_clear_done(self.view),
                 Some(PageAction::List(action)) => {
                     if let View::List(id) = self.view {
                         self.list_action(id, action, keyboard);
@@ -7696,7 +8504,9 @@ impl TasksWindow {
                     | Hit::RepeatButton
             )
         {
-            self.toast = Some(tr("View only"));
+            self.toast = Some(tr(
+                "This list is view only: its tasks can't be ticked or changed. Ask its owner for the right to edit.",
+            ));
             return;
         }
         if !matches!(hit, Hit::ToastUndo) {
@@ -7760,6 +8570,31 @@ impl TasksWindow {
             }
             Hit::ListsHead => self.lists_open = !self.lists_open,
             Hit::SpaceHead => self.space_open = !self.space_open,
+            Hit::PinSpace(i) | Hit::MoveSpace(i, _) => {
+                if let Some(id) = self.board.shared_spaces().get(i).map(|s| s.id.clone()) {
+                    match hit {
+                        Hit::MoveSpace(_, up) => self.board.move_space(&id, up),
+                        _ => self.board.pin_space(&id),
+                    }
+                    // The space is elsewhere now: the focus goes with it.
+                    let spaces = self.board.shared_spaces();
+                    self.focus = spaces
+                        .iter()
+                        .position(|s| s.id == id)
+                        .map(Hit::WorkspaceMenu);
+                }
+            }
+            Hit::FoldAll => {
+                self.turned.clear();
+                self.keep_open();
+            }
+            Hit::KeepOpen => {
+                if let Some(on) = self.board.menu.as_ref().map(|m| m.remember_open) {
+                    self.board
+                        .change_menu(crate::own_menu::Part::RememberOpen(!on));
+                    self.keep_open();
+                }
+            }
             Hit::ConnectHub => {
                 if matches!(self.over, Some(Over::Team(_))) {
                     self.close_over(false);
@@ -7827,11 +8662,11 @@ impl TasksWindow {
                         {
                             self.open_team(list.id, id.starts_with("board:"), false);
                         } else {
-                            self.folded.remove(&id);
+                            self.open_space(&id, true);
                             self.people = (self.people.as_ref() != Some(&id)).then_some(id);
                         }
-                    } else if !self.folded.remove(&id) {
-                        self.folded.insert(id);
+                    } else {
+                        self.open_space(&id, !self.space_open_now(&id));
                     }
                     self.collapsed = false;
                 }
@@ -7926,8 +8761,8 @@ impl TasksWindow {
                 }
             }
             Hit::NewTeamList(anchor) => {
-                if let Some(list) = self.board.list(anchor) {
-                    self.folded.remove(&list.space);
+                if let Some(space) = self.board.list(anchor).map(|l| l.space.clone()) {
+                    self.open_space(&space, true);
                 }
                 if self.collapsed && !self.narrow() {
                     self.collapsed = false;
@@ -8027,6 +8862,9 @@ impl TasksWindow {
             Hit::Column(_) | Hit::ColumnHead(_) => {}
             Hit::Check(id) => {
                 if !self.board.task_writable(id) {
+                    self.toast = Some(tr(
+                        "This list is view only: its tasks can't be ticked or changed. Ask its owner for the right to edit.",
+                    ));
                     return;
                 }
                 if let Some(task) = self.board.task_mut(id) {
@@ -8183,7 +9021,7 @@ impl TasksWindow {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::Filter, under, Some(hit));
             }
-            Hit::ClearDone => self.clear_done(self.view),
+            Hit::ClearDone => self.ask_clear_done(self.view),
             Hit::CalToday => self.cal_start = self.period_start(today),
             Hit::CalStep(forward) => {
                 let step = i64::from(self.period);
@@ -8394,19 +9232,47 @@ impl TasksWindow {
             }
             Hit::RowDelete(id) => self.delete_tasks(&[id], "Task deleted"),
             Hit::Pop(i) => self.pick(i),
-            Hit::PickDay(step) => {
+            Hit::PickDate(n) => {
                 if let Some(pick) = &mut self.picker {
-                    pick.day = pick.day.add(i64::from(step));
+                    pick.go(Day::from_number(n));
+                }
+            }
+            Hit::PickMonth(forward) => {
+                if let Some(pick) = &mut self.picker {
+                    let first = Day {
+                        day: 1,
+                        ..pick.month
+                    };
+                    let there = first.add(if forward { 31 } else { -1 });
+                    pick.month = Day { day: 1, ..there };
+                }
+            }
+            Hit::PickTime => {
+                if self.edit != Some(Edit::PickTime) {
+                    let twelve = self.twelve.get();
+                    let words = self
+                        .picker
+                        .and_then(|pick| pick.minute)
+                        .map(|minute| planner::time_words(minute, twelve))
+                        .unwrap_or_default();
+                    self.start_edit(Edit::PickTime, words);
+                    self.caret.sync(&self.text, &format!("{:?}", self.edit));
+                    self.caret.place(&self.text, 0, false);
+                    self.caret.place(&self.text, self.text.len(), true);
                 }
             }
             Hit::PickMinute(step) => {
+                self.finish_edit(false);
                 if let Some(pick) = &mut self.picker {
+                    pick.wrong = false;
                     let m = pick.minute.unwrap_or(planner::MORNING) as i32 + step;
                     pick.minute = Some(m.rem_euclid(24 * 60) as u32);
                 }
             }
             Hit::PickAllDay => {
+                self.finish_edit(false);
                 if let Some(pick) = &mut self.picker {
+                    pick.wrong = false;
                     pick.minute = if pick.minute.is_some() {
                         None
                     } else {
@@ -8415,7 +9281,9 @@ impl TasksWindow {
                 }
             }
             Hit::PickSave => {
-                if let Some(pick) = self.picker {
+                if self.picker.is_some_and(|pick| pick.wrong) {
+                    self.error = Some((Edit::PickTime, "Type a time like 9:30"));
+                } else if let Some(pick) = self.picker {
                     self.close_over(keyboard);
                     if pick.remind {
                         self.set_remind(At {
@@ -8436,8 +9304,13 @@ impl TasksWindow {
             Hit::DialogYes => self.dialog_yes(),
             Hit::DialogPick(i) => self.dialog_pick = i,
             Hit::DialogField => self.edit = Some(Edit::Dialog),
+            Hit::Given(press) => self.given(press),
             Hit::SearchField => self.edit = Some(Edit::Search),
             Hit::Found(id) => self.found(id),
+            Hit::FoundList(id) => {
+                self.close_over(false);
+                self.go(View::List(id));
+            }
             Hit::FeedItem(i) => {
                 let task = self.board.feed.get(i).and_then(|n| n.task);
                 if let Some(note) = self.board.feed.get_mut(i) {
@@ -8508,6 +9381,16 @@ impl TasksWindow {
             self.focus = Some(Hit::SearchField);
         } else if let Some(Edit::InviteEmail(id)) = self.edit {
             self.focus = Some(Hit::InviteEmail(id));
+        } else if self.edit == Some(Edit::PickTime)
+            && let Some(pick) = &mut self.picker
+        {
+            // As it is typed, so the line under it says what will be saved.
+            let empty = self.text.trim().is_empty();
+            let said = planner::time_said(&self.text);
+            pick.wrong = said.is_none() && (pick.remind || !empty);
+            if said.is_some() || (empty && !pick.remind) {
+                pick.minute = said;
+            }
         }
     }
 
@@ -8518,6 +9401,7 @@ impl TasksWindow {
             Some(Edit::RenameStep(_) | Edit::Subtask | Edit::Title) => 500,
             Some(Edit::Comment) => 1000,
             Some(Edit::InviteEmail(_)) => 254,
+            Some(Edit::PickTime) => 8,
             _ => 200,
         }
     }
@@ -8629,6 +9513,21 @@ impl TasksWindow {
             }
         }
         self.ringed = true;
+        // In the date picker the arrows go over the days, as in any calendar.
+        if self.over == Some(Over::Picker)
+            && let Some(pick) = &mut self.picker
+            && let Some(step) = [
+                (VK_LEFT.0, -1),
+                (VK_RIGHT.0, 1),
+                (VK_UP.0, -7),
+                (VK_DOWN.0, 7),
+            ]
+            .iter()
+            .find_map(|(k, step)| (*k == key).then_some(*step))
+        {
+            pick.go(pick.day.add(step));
+            return true;
+        }
         match key {
             k if k == VK_TAB.0 => {
                 self.focus_step(!shift);
@@ -8808,6 +9707,7 @@ impl TasksWindow {
                     Hit::Row(_)
                         | Hit::Pop(_)
                         | Hit::Found(_)
+                        | Hit::FoundList(_)
                         | Hit::Nav(_)
                         | Hit::DialogPick(_)
                         | Hit::FeedItem(_)
@@ -9199,6 +10099,44 @@ impl Painter<'_> {
     }
 
     /// The same, `grave` (red) for one that deletes.
+    /// The one thing to do here: the whole button in the accent.
+    fn main_button(&self, r: [f64; 4], icon: &'static str, label: &str, hit: Hit) {
+        let s = self.s;
+        let mut fill = self.ui.accent;
+        if self.lit(hit) {
+            fill.a *= 0.85;
+        }
+        self.fill(r, 9.0 * s, fill);
+        let label = tr(label);
+        let wide = self.measure(&label, &self.f.body) + 24.0 * s;
+        let x = r[0] + ((r[2] - wide) / 2.0).max(8.0 * s);
+        let ink = self.ui.on_accent;
+        self.icon(icon, x, r[1] + (r[3] - 16.0 * s) / 2.0, 16.0 * s, ink);
+        self.text_mid(
+            &label,
+            &self.f.body,
+            x + 24.0 * s,
+            r,
+            ink,
+            r[0] + r[2] - x - 30.0 * s,
+        );
+        self.hit(r, hit);
+        self.ring_if(hit, r, 4.0 * s);
+    }
+
+    /// What can't be taken back lightly: the whole button red.
+    fn grave_button(&self, r: [f64; 4], label: &str, hit: Hit) {
+        let s = self.s;
+        let mut fill = self.ui.accent_error();
+        if self.lit(hit) {
+            fill.a *= 0.85;
+        }
+        self.fill(r, 9.0 * s, fill);
+        self.text_center(label, &self.f.body, r, self.ui.background);
+        self.hit(r, hit);
+        self.ring_if(hit, r, 4.0 * s);
+    }
+
     fn pill_button_of(
         &self,
         r: [f64; 4],
@@ -9380,6 +10318,352 @@ mod layout_tests {
         assert_eq!(list_symbol("👩🏽‍💻  Dev"), (Some("👩🏽‍💻"), "Dev"));
         assert_eq!(list_symbol("❤️ Дом"), (Some("❤️"), "Дом"));
         assert_eq!(list_symbol("🚀"), (Some("🚀"), ""));
+    }
+
+    // Spaces pinned, moved and folded, a board pinned at the top and found by its space. Its pictures are looked at.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn the_own_menu_pins_and_folds() {
+        use crate::win::shelf::tests::{picture, run_for};
+        use crate::win::{App, with_app};
+        use serde_json::json;
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        with_app(App::open_tasks);
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let shot = |name: &str| {
+            with_app(App::draw_tasks);
+            run_for(500);
+            picture(name, hwnd);
+        };
+        let mut lists =
+            vec![json!({"id": "p", "name": "Дом", "space_id": "home", "default": true})];
+        let mut spaces = vec![json!({"id": "home", "name": "Личное", "role": "owner"})];
+        for (id, name, role) in [
+            ("a", "Пекарня", "owner"),
+            ("b", "PIXEL", "editor"),
+            ("c", "По кайфу", "editor"),
+            ("d", "Поставщик муки и дрожжей для пекарни", "viewer"),
+        ] {
+            spaces.push(json!({"id": id, "name": name, "role": role}));
+            for (n, list) in ["IT", "Склад", "Реклама"].iter().enumerate() {
+                lists.push(json!({"id": format!("{id}{n}"), "name": list, "space_id": id}));
+            }
+        }
+        let welcome = json!({
+            "t": "welcome",
+            "me": {"person_id": "anna", "name": "Анна"},
+            "team_capabilities": {"team": true, "navigation": true, "space_manage": true},
+            "navigation": {"spaces": [], "pinned_spaces": [], "pinned_lists": [], "remember_open": false},
+            "spaces": spaces, "lists": lists, "members": [],
+            "tasks": [{"id": "t", "title": "Настроить принтер", "done": false, "list_id": "c0", "updated_ms": 5}]
+        });
+        with_app(|app| app.tasks_heard(&welcome));
+        shot("m1-folded");
+        let names = |w: &TasksWindow| -> Vec<String> {
+            w.board
+                .shared_spaces()
+                .iter()
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        let choose = |w: &mut TasksWindow, words: &str| {
+            let kind = w.pop.clone().unwrap().kind;
+            let items = w.pop_items(&kind, lang(), true);
+            let at = items.iter().position(|i| i.0 == tr(words)).unwrap();
+            w.pick(at);
+        };
+        let mut it = 0;
+        window(&mut |w| {
+            // PIXEL at the top, and По кайфу over Пекарня.
+            assert!(names(w).iter().all(|n| !n.is_empty()));
+            w.activate(Hit::WorkspaceMenu(1), false);
+        });
+        shot("m2-space-menu");
+        window(&mut |w| {
+            choose(w, "Pin at the top");
+            assert_eq!(names(w)[0], "PIXEL");
+            w.activate(Hit::WorkspaceMenu(2), false);
+            choose(w, "Move up");
+            assert_eq!(names(w)[..3], ["PIXEL", "По кайфу", "Пекарня"]);
+            assert_eq!(w.focus, Some(Hit::WorkspaceMenu(1)));
+            it = w.board.lists.iter().find(|l| l.hub == "c0").unwrap().id;
+            w.board.pin_list(it);
+            w.activate(Hit::Nav(View::List(it)), false);
+            // Opened from the top, its space stays folded.
+            assert!(!w.space_open_now("c"));
+        });
+        shot("m3-pinned");
+        window(&mut |w| {
+            w.activate(Hit::Workspace(1), false);
+            w.activate(Hit::SpacesMenu, false);
+        });
+        shot("m4-open");
+        window(&mut |w| {
+            choose(w, "Remember open spaces");
+            w.activate(Hit::SpacesMenu, false);
+        });
+        shot("m6-remembered");
+        window(&mut |w| {
+            w.close_over(false);
+            w.activate(Hit::Search, false);
+            for c in "кайфу it".chars() {
+                w.typed(c);
+            }
+        });
+        shot("m5-search");
+        window(&mut |w| {
+            w.finish_edit(true);
+            assert_eq!(w.view, View::List(it));
+            // The next start with the same person: as they were left.
+            w.turned.clear();
+            w.menu_of = None;
+            w.menu_came();
+            assert!(w.space_open_now("c") && !w.space_open_now("a"));
+            w.activate(Hit::FoldAll, false);
+            assert!(!w.space_open_now("c"));
+        });
+    }
+
+    // What a newcomer meets: a day with overdue tasks, a list to look at only, dates, deletes, an invitation, a narrow
+    // window without the hub. Its pictures are looked at.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn the_tasks_window_explains_itself() {
+        use crate::win::shelf::tests::{picture, run_for};
+        use crate::win::{App, with_app};
+        use serde_json::json;
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOMOVE, SetWindowPos};
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        with_app(App::open_tasks);
+        let today = now().day;
+        let (mut mine, mut team, mut seen) = (0, 0, 0);
+        window(&mut |w| {
+            let b = w.board_mut();
+            b.online = true;
+            b.email_invites = true;
+            b.team = Some(planner::TeamCapabilities {
+                team: true,
+                board_columns: true,
+                board_invites: true,
+                space_manage: true,
+                invite_email: true,
+                ..Default::default()
+            });
+            b.me = ("anna".into(), "Анна".into());
+            b.hub_space(&json!({"id": "home", "name": "Личное", "role": "owner"}));
+            b.hub_space(&json!({"id": "s", "name": "Пекарня", "role": "owner"}));
+            b.hub_space(&json!({"id": "v", "name": "Поставщик", "role": "viewer"}));
+            b.hub_list(&json!({"id": "p", "name": "Дом", "space_id": "home", "default": true}));
+            b.hub_list(&json!({"id": "b", "name": "Сайт", "space_id": "s"}));
+            b.hub_list(&json!({"id": "c", "name": "Рецепты", "space_id": "s"}));
+            b.hub_list(&json!({"id": "l", "name": "Поставки муки", "space_id": "v"}));
+            let of = |b: &Board, hub: &str| b.lists.iter().find(|l| l.hub == hub).unwrap().id;
+            (mine, team, seen) = (of(b, "p"), of(b, "b"), of(b, "l"));
+            let due = |ahead| {
+                Some(Due {
+                    day: today.add(ahead),
+                    minute: None,
+                })
+            };
+            b.add("Оплатить аренду", mine, 0, due(-2), false).unwrap();
+            b.add("Позвонить мастеру", mine, 0, due(0), false).unwrap();
+            for name in ["Заказать муку", "Помыть витрину"] {
+                let id = b.add(name, team, 0, None, false).unwrap();
+                b.task_mut(id).unwrap().done = true;
+            }
+            b.add("Обновить меню", team, 0, due(1), false).unwrap();
+            // From the hub: a viewer adds none, and one the hub was not told of is let go at the next sync.
+            let clock = planner::Clock {
+                at_of: &|_| None,
+                ms_of: &|_| None,
+                today,
+            };
+            b.hub_task(
+                &json!({"id": "k", "list_id": "l", "title": "Мешки по 50 кг",
+                        "due_date": today.add(3).key(), "updated_ms": 1}),
+                &clock,
+            );
+            w.go(View::MyDay);
+        });
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let size = |wide: i32, high: i32| unsafe {
+            SetWindowPos(hwnd, None, 0, 0, wide, high, SWP_NOMOVE | SWP_NOACTIVATE).unwrap();
+        };
+        let shot = |name: &str| {
+            with_app(App::draw_tasks);
+            run_for(500);
+            picture(name, hwnd);
+        };
+        size(1180, 760);
+        run_for(400);
+        shot("c1-my-day");
+        window(&mut |w| {
+            assert_eq!(w.board.due_unpicked(today), (1, 1));
+            assert!(w.rect_of(Hit::Suggest)[2] > 0.0);
+            w.go(View::List(seen));
+        });
+        with_app(App::draw_tasks);
+        window(&mut |w| {
+            assert_eq!(w.rect_of(Hit::Quick)[2], 0.0, "no field where none may add");
+            let id = w.board.tasks.iter().find(|t| t.list == seen).unwrap().id;
+            w.activate(Hit::Check(id), false);
+            assert!(!w.board.task(id).unwrap().done && w.toast.is_some());
+        });
+        shot("c2-view-only");
+        // The date: a day pressed, a time typed.
+        window(&mut |w| {
+            w.go(View::List(mine));
+            let id = w
+                .board
+                .tasks
+                .iter()
+                .find(|t| t.title == "Позвонить мастеру")
+                .unwrap()
+                .id;
+            w.open_task(id, None);
+            w.picker = Some(Picker::new(false, today, None));
+            w.over = Some(Over::Picker);
+            w.focus = Some(Hit::PickSave);
+        });
+        shot("c3-date");
+        window(&mut |w| {
+            w.activate(Hit::PickMonth(true), false);
+            w.activate(Hit::PickDate(today.add(9).number()), false);
+            w.activate(Hit::PickTime, false);
+            for c in "25:00".chars() {
+                w.typed(c);
+            }
+            w.activate(Hit::PickSave, false);
+            assert!(
+                w.over.is_some() && w.error.is_some(),
+                "a wrong time is kept back"
+            );
+        });
+        shot("c4-wrong-time");
+        window(&mut |w| {
+            w.caret.place(&w.text, 0, false);
+            w.caret.place(&w.text, w.text.len(), true);
+            for c in "930".chars() {
+                w.typed(c);
+            }
+        });
+        shot("c5-time");
+        window(&mut |w| {
+            w.key(VK_RETURN.0, false, false);
+            assert!(w.over.is_none());
+            let Side::Task(id) = w.side else { panic!() };
+            let due = w.board.task(id).unwrap().due.unwrap();
+            assert_eq!((due.day, due.minute), (today.add(9), Some(570)));
+            // The arrows go over the days.
+            w.picker = Some(Picker::new(false, today, Some(570)));
+            w.over = Some(Over::Picker);
+            w.key(VK_DOWN.0, false, false);
+            w.key(VK_LEFT.0, false, false);
+            assert_eq!(w.picker.unwrap().day, today.add(6));
+            w.close_over(false);
+            w.close_side(false);
+            // Clearing asks first, and only then clears.
+            w.go(View::List(team));
+            w.activate(Hit::ClearDone, false);
+            assert_eq!(w.dialog, Some(Dialog::ClearDone(View::List(team))));
+            assert_eq!(w.board.tasks_of(team), 3);
+        });
+        shot("c6-clear");
+        window(&mut |w| {
+            w.activate(Hit::DialogYes, false);
+            assert_eq!(w.board.tasks_of(team), 1);
+        });
+        shot("c7-undo");
+        window(&mut |w| {
+            assert!(w.undo());
+            w.list_action(team, ListAction::Delete, false);
+        });
+        shot("c8-delete-list");
+        window(&mut |w| {
+            w.close_over(false);
+            assert!(w.board.list(team).is_some());
+            w.open_team(team, false, true);
+        });
+        shot("c9-invite");
+        window(&mut |w| {
+            assert_eq!(w.rect_of(Hit::SendInvite)[2], 0.0);
+            w.start_edit(Edit::InviteEmail(team), "olga@example.test".into());
+        });
+        shot("c10-invite-ready");
+        window(&mut |w| {
+            assert!(w.rect_of(Hit::SendInvite)[2] > 0.0);
+            w.close_over(false);
+            w.board_mut().online = false;
+        });
+        size(620, 640);
+        run_for(400);
+        window(&mut |w| {
+            assert!(w.narrow());
+            w.hover = Some(Hit::Nav(View::List(team)));
+        });
+        shot("c11-narrow");
+        window(&mut |w| w.go(View::All));
+        shot("c12-narrow-all");
+        window(&mut |w| {
+            let id = w.board.tasks.iter().find(|t| t.list == team).unwrap().id;
+            w.open_task(id, None);
+        });
+        shot("c13-narrow-task");
+        size(1180, 760);
+        window(&mut |w| {
+            w.close_side(false);
+            w.board_mut().online = true;
+            w.theme_dark = Some(false);
+            w.go(View::MyDay);
+        });
+        shot("c14-light");
+        window(&mut |w| {
+            w.picker = Some(Picker::new(false, today, None));
+            w.over = Some(Over::Picker);
+        });
+        shot("c15-light-date");
+        window(&mut |w| {
+            w.close_over(false);
+            w.go(View::List(team));
+            w.activate(Hit::ClearDone, false);
+        });
+        shot("c16-light-clear");
+        window(&mut |w| w.activate(Hit::DialogYes, false));
+        shot("c17-light-undo");
     }
 
     // Requires Windows Desktop composition. No live hub or profile writes.
@@ -9924,7 +11208,7 @@ mod layout_tests {
         w.activate(Hit::WorkspaceMenu(0), true);
         w.pick(0);
         assert_eq!(w.edit, Some(Edit::NewTeamList(id)));
-        assert!(!w.folded.contains("s"));
+        assert!(w.space_open_now("s"));
         w.finish_edit(false);
         w.activate(Hit::WorkspaceMenu(0), true);
         w.pick(1);
@@ -10232,5 +11516,82 @@ mod layout_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_new_task_being_typed_is_kept_by_a_click_elsewhere() -> windows::core::Result<()> {
+        use crate::win;
+        unsafe {
+            win::RoInitialize(win::RO_INIT_SINGLETHREADED)?;
+        }
+        let _queue = unsafe {
+            win::CreateDispatcherQueueController(win::DispatcherQueueOptions {
+                dwSize: size_of::<win::DispatcherQueueOptions>() as u32,
+                threadType: win::DQTYPE_THREAD_CURRENT,
+                apartmentType: win::DQTAT_COM_STA,
+            })?
+        };
+        let g = Graphics::new(win::Compositor::new()?)?;
+        let hwnd = unsafe { win::main_window_handle()? };
+        let root = g.compositor.CreateContainerVisual()?;
+        let mut b = Board::empty();
+        b.take_local(None, true, now().day);
+        let list = b.lists[0].id;
+        let task = b.add("There", list, 0, None, false).unwrap();
+        let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        w.size = (1440, 900);
+        w.go(View::List(list));
+        w.activate(Hit::Quick, false);
+        w.text = "Buy bread".into();
+        // A click on a task, then on another page: the words wait where they were typed, and only there.
+        w.activate(Hit::Row(task), false);
+        assert_eq!(w.draft(Edit::Quick), "Buy bread");
+        w.draw(&g, false)?;
+        w.go(View::MyDay);
+        assert_eq!(w.draft(Edit::Quick), "");
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "");
+        w.go(View::List(list));
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "Buy bread");
+        // The window closed and opened again.
+        let b = w.take_board();
+        assert!(b.tasks.iter().all(|t| t.title != "Buy bread"));
+        let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        w.go(View::List(list));
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "Buy bread");
+        w.commit();
+        assert_eq!(
+            w.board
+                .tasks
+                .iter()
+                .filter(|t| t.title == "Buy bread")
+                .count(),
+            1
+        );
+        assert_eq!((w.text.as_str(), w.draft(Edit::Quick)), ("", ""));
+        // Cancelled: let go.
+        w.start_edit(Edit::Quick, "Never mind".into());
+        w.key(VK_ESCAPE.0, false, false);
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.text, "");
+        w.finish_edit(false);
+        // A day's field and a board's column keep theirs apart.
+        w.go(View::Next7);
+        let day = now().day.number();
+        w.start_edit(Edit::QuickDay(day), "Today's".into());
+        w.finish_edit(true);
+        assert_eq!(w.draft(Edit::QuickDay(day)), "Today's");
+        assert_eq!(w.draft(Edit::QuickDay(day + 1)), "");
+        w.board.layouts.insert(list, BoardLook::Columns);
+        w.go(View::List(list));
+        w.start_edit(Edit::QuickColumn(0), "In a column".into());
+        w.finish_edit(true);
+        assert_eq!(w.draft(Edit::QuickColumn(0)), "In a column");
+        assert_eq!(w.draft(Edit::QuickColumn(1)), "");
+        w.draw(&g, false)?;
+        Ok(())
     }
 }

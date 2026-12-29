@@ -25,6 +25,8 @@ mod call;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cava;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod cities;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod clips;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod clock;
@@ -42,6 +44,8 @@ mod edit;
 mod fetch;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod focus;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod handoff;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod header;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -66,6 +70,7 @@ mod notifications;
 mod onboarding;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod osd;
+mod own_menu;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod package;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -98,6 +103,8 @@ mod spring;
 mod swipe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sync;
+#[cfg(test)]
+mod testing;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod text_glow;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -108,6 +115,8 @@ mod toast;
 mod transfers;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod typing;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod unsent;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod updating;
 #[cfg_attr(not(windows), allow(dead_code))]

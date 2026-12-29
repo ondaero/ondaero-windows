@@ -600,7 +600,9 @@ impl App {
         let windows_banners = self.settings.windows_banners;
         // Open (or the assistant open), the page shows them; hidden behind something full screen, only if Settings
         // brings alerts out over it (`alerts-over-fullscreen`).
-        let can_show = !matches!(self.island.state, State::Open | State::Voice)
+        // Pinned with no one at it, the assistant steps aside for them (`post`).
+        let can_show = (!matches!(self.island.state, State::Open | State::Voice)
+            || self.assistant_left())
             && (!self.island.hidden
                 || (self.settings.alerts_over_fullscreen && self.settings.island_on));
         let on_page = self.island.showing() == Some(Kind::Notifications);

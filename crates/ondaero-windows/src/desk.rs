@@ -1085,7 +1085,7 @@ const KEPT: [&str; 9] = [
 pub fn command(action: &Value) -> Result<Command, String> {
     let asked = action["command"].as_str().unwrap_or_default().trim();
     let refused = |why: &str| format!("run: {why} {COMMANDS}");
-    let words = split(asked).ok_or_else(|| refused("Isle runs no shell lines."))?;
+    let words = split(asked).ok_or_else(|| refused("Ondaero runs no shell lines."))?;
     let lower: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
     let why = one_line(action["why"].as_str().unwrap_or_default(), 60);
     let detail = one_line(action["detail"].as_str().unwrap_or_default(), 160);
@@ -1135,7 +1135,7 @@ pub fn command(action: &Value) -> Result<Command, String> {
                     Ok(power("Shut down this PC", "/s"))
                 }
                 _ => Err(refused(
-                    "Isle only restarts or shuts down plainly, never forced or timed.",
+                    "Ondaero only restarts or shuts down plainly, never forced or timed.",
                 )),
             }
         }
@@ -1143,7 +1143,7 @@ pub fn command(action: &Value) -> Result<Command, String> {
             winget(verb, &words[2..], &made).map_err(|why| refused(&why))
         }
         [] => Err(refused("No command was given.")),
-        _ => Err(refused("That is not a command Isle offers.")),
+        _ => Err(refused("That is not a command Ondaero offers.")),
     }
 }
 
@@ -1186,7 +1186,7 @@ fn winget(verb: &str, rest: &[String], made: Made) -> Result<Command, String> {
                 _ => return Err("winget's scope is user or machine.".into()),
             },
             option if option.starts_with('-') => {
-                return Err(format!("Isle does not pass winget {option}."));
+                return Err(format!("Ondaero does not pass winget {option}."));
             }
             _ if id.is_none() => id = Some(word.clone()),
             _ => return Err("One package at a time, by its exact id (no spaces).".into()),

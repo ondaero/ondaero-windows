@@ -210,7 +210,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     act: Act::Cloud,
                     icon: "isle-globe",
                     title: "Ondaero account".into(),
-                    line: "Sign in with your phone or e-mail.".into(),
+                    line: "Create one or sign in: with your e-mail or phone.".into(),
                     badge: (!flow.cloud_ready).then(|| "Soon".to_owned()),
                 }),
                 Part::Card(Card {
@@ -447,6 +447,24 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 parts.push(Part::Status("Getting a QR code…".into()));
             }
         }
+        Step::Email if flow.is_cloud() && flow.creating => {
+            screen.header = Some("Create an Ondaero account".into());
+            parts.extend([
+                note("Type your e-mail: a code goes to it. You don\u{2019}t need a password."),
+                field(
+                    Entry::Email,
+                    "E-mail",
+                    "You will sign in with this address",
+                    "name@example.com",
+                ),
+                Part::Link(Act::EnterEmailCode, "I already have a code".into()),
+                note("By creating an account you accept the terms of use and the privacy policy:"),
+                Part::Link(Act::Terms, "Terms of use".into()),
+                Part::Link(Act::Privacy, "Privacy policy".into()),
+            ]);
+            screen.secondary = Some((Act::HaveAccount, "I have an account".into()));
+            screen.primary = Some((Act::SendEmail, "Send code".into()));
+        }
         Step::Email if flow.is_cloud() => {
             if !flow.recovering {
                 parts.push(card(
@@ -461,7 +479,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 note(if flow.recovering {
                     "A new code lets this device in without your other devices. They and your mailbox are told."
                 } else {
-                    "Sign in or create your account: a code goes to your e-mail."
+                    "Type the e-mail of your account: a code goes to it. You don\u{2019}t need a password."
                 }),
                 field(
                     Entry::Email,
@@ -478,6 +496,9 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 ));
             } else {
                 parts.push(note("Request a fresh code 24 hours after the first approval request. You can close Ondaero while you wait."));
+            }
+            if !flow.recovering {
+                screen.secondary = Some((Act::CreateAccount, "Create account".into()));
             }
             screen.primary = Some((Act::SendEmail, "Send code".into()));
         }
@@ -533,7 +554,12 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     ));
                 }
                 screen.secondary = Some((Act::SendEmail, "Send a new code".into()));
-                screen.primary = Some((Act::SignInEmail, "Sign in".into()));
+                let words = if flow.creating {
+                    "Create account"
+                } else {
+                    "Sign in"
+                };
+                screen.primary = Some((Act::SignInEmail, words.into()));
             }
         },
         Step::Email => {
@@ -1050,6 +1076,7 @@ mod tests {
                 Act::ShowQr,
                 Act::WithDevice,
                 Act::EnterEmailCode,
+                Act::CreateAccount,
                 Act::SendEmail
             ]
         );
@@ -1088,6 +1115,45 @@ mod tests {
         );
         assert!(screen(&note).unwrap().parts.iter().any(|part| matches!(part,
             Part::Field(field) if field.error.as_deref() == Some("That code is wrong or has expired. Ask for a new one"))));
+    }
+
+    #[test]
+    fn an_account_is_made_on_a_screen_of_its_own() {
+        let mut note = account();
+        note.texts.insert(Entry::Email, "anna@example.test".into());
+        // No account has the address: said under it, with "Create account" beside "Send code".
+        let none = crate::cloud::Problem::NoAccount.words();
+        note.flow.failed_at(Entry::Email, none);
+        assert!(acts(&screen(&note).unwrap()).contains(&Act::CreateAccount));
+        note.flow.creating(true);
+        let first = screen(&note).unwrap();
+        assert_eq!(first.header.as_deref(), Some("Create an Ondaero account"));
+        assert_eq!(
+            acts(&first),
+            [
+                Act::Back,
+                Act::EnterEmailCode,
+                Act::Terms,
+                Act::Privacy,
+                Act::HaveAccount,
+                Act::SendEmail
+            ]
+        );
+        // The e-mail stays, what was said of it does not.
+        assert_eq!(note.text(Entry::Email), "anna@example.test");
+        assert!(note.flow.error.is_none());
+        note.flow.go(Step::EmailCode);
+        assert_eq!(
+            screen(&note).unwrap().primary,
+            Some((Act::SignInEmail, "Create account".into()))
+        );
+        // Back to the e-mail, then to signing in, then to Welcome.
+        note.flow.back();
+        assert!(note.flow.creating && note.flow.step == Some(Step::Email));
+        note.flow.back();
+        assert!(!note.flow.creating && note.flow.step == Some(Step::Email));
+        note.flow.back();
+        assert_eq!(note.flow.step, Some(Step::Welcome));
     }
 
     #[test]

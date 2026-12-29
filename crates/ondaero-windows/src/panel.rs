@@ -158,6 +158,12 @@ pub enum Key {
     EventAlerts,
     EventAlertMinutes,
     WorldClocks,
+    /// The cities beside the closed island's time; one picked, by its place; one found, by its place among them; and
+    /// the words when none is.
+    IslandCities,
+    City(usize),
+    CityFound(usize),
+    CityNone,
     PrivacyIndicators,
     AppUsage,
     DevicesPage,
@@ -166,6 +172,9 @@ pub enum Key {
     /// The tabs back in Isle's own order, and every setting back to how Isle came.
     ResetPageOrder,
     ResetSettings,
+    /// Buttons: the settings to a file, and from one, to take them to another computer.
+    SaveSettings,
+    LoadSettings,
     AlertPower,
     AlertBluetooth,
     AlertBluetoothBattery,
@@ -271,6 +280,9 @@ pub struct Notes {
     pub now: u64,
     pub offset: i64,
     pub report_copied: bool,
+    /// What came of saving the settings to a file, and of loading them, last.
+    pub settings_saved: Option<bool>,
+    pub settings_loaded: Option<bool>,
     pub chat: bool,
     /// The clipboard's history still holds copies from programs left out since.
     pub left_out_kept: bool,
@@ -278,28 +290,41 @@ pub struct Notes {
     pub agents_refused: [Option<String>; 2],
 }
 
-static NOTES: std::sync::Mutex<Option<Notes>> = std::sync::Mutex::new(None);
+/// Isle's one set of notes, for all its threads.
+#[cfg(not(test))]
+fn with_notes<T>(then: impl FnOnce(&mut Option<Notes>) -> T) -> T {
+    static NOTES: std::sync::Mutex<Option<Notes>> = std::sync::Mutex::new(None);
+    then(
+        &mut NOTES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Each test's own: tests run side by side in one process, and rows come and go with what is noted.
+#[cfg(test)]
+fn with_notes<T>(then: impl FnOnce(&mut Option<Notes>) -> T) -> T {
+    thread_local! {
+        static NOTES: std::cell::RefCell<Option<Notes>> = const { std::cell::RefCell::new(None) };
+    }
+    NOTES.with_borrow_mut(then)
+}
 
 /// Notes what Settings says besides the settings; whether anything changed.
 pub fn note(change: impl FnOnce(&mut Notes)) -> bool {
-    let mut notes = NOTES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let before = notes.clone().unwrap_or_default();
-    let mut next = before.clone();
-    change(&mut next);
-    let changed = next != before;
-    *notes = Some(next);
-    changed
+    with_notes(|notes| {
+        let before = notes.clone().unwrap_or_default();
+        let mut next = before.clone();
+        change(&mut next);
+        let changed = next != before;
+        *notes = Some(next);
+        changed
+    })
 }
 
 /// What was last noted.
 pub fn notes() -> Notes {
-    NOTES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-        .unwrap_or_default()
+    with_notes(|notes| notes.clone()).unwrap_or_default()
 }
 
 /// Words made as Isle runs (a program's name, a version found) for a row, which holds its words for good: each
@@ -343,6 +368,31 @@ static TURNED_AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 pub fn notifications_turned_away(away: bool) {
     TURNED_AWAY.store(away, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The shortcuts set in Settings that Windows did not give, as another app has them: the pages' names, and
+/// `ASSISTANT_KEYS`.
+static KEYS_TAKEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+pub const ASSISTANT_KEYS: &str = "assistant";
+
+/// Notes whether `name`'s shortcut is another app's; its row says so.
+pub fn set_keys_taken(name: &'static str, taken: bool) {
+    if let Ok(mut names) = KEYS_TAKEN.lock() {
+        names.retain(|kept| *kept != name);
+        if taken {
+            names.push(name);
+        }
+    }
+}
+
+/// What a shortcut's row says: what it does, or that pressing it does nothing.
+fn keys_line(name: &str, does: &'static str) -> &'static str {
+    let taken = KEYS_TAKEN.lock().is_ok_and(|names| names.contains(&name));
+    if taken {
+        "Another app has these keys. Click them to choose others"
+    } else {
+        does
+    }
 }
 
 /// The AIs installed here, by their ids.
@@ -674,7 +724,7 @@ fn assistant(settings: &Settings) -> Vec<Group> {
         Row {
             key: Key::AboutAi(4),
             title: "Your own subscription",
-            subtitle: "Isle has no AI or account of its own: answers use your plan with that AI, and count toward it",
+            subtitle: "Ondaero has no AI or account of its own: answers use your plan with that AI, and count toward it",
             control: Control::Note,
         },
         Row {
@@ -688,7 +738,7 @@ fn assistant(settings: &Settings) -> Vec<Group> {
         notes.push(Row {
             key: Key::AboutAi(6),
             title: "Antigravity\u{2019}s terms",
-            subtitle: "Its terms bar third-party tools; Isle runs only the official agy, at your own risk",
+            subtitle: "Its terms bar third-party tools; Ondaero runs only the official agy, at your own risk",
             control: Control::Note,
         });
     }
@@ -702,14 +752,17 @@ fn assistant(settings: &Settings) -> Vec<Group> {
                     subtitle: if installed.is_empty() {
                         "Off until Ondaero finds an AI: install one of the three below"
                     } else {
-                        "The shortcut and the \u{2726} in the open island. Off: Isle never asks an AI"
+                        "The shortcut and the \u{2726} in the open island. Off: Ondaero never asks an AI"
                     },
                     control: Control::Switch,
                 },
                 Row {
                     key: Key::VoiceShortcut,
                     title: "Shortcut",
-                    subtitle: "Opens the assistant, ready to type to",
+                    subtitle: keys_line(
+                        ASSISTANT_KEYS,
+                        "Opens the assistant. There Ctrl+C stops it, Esc closes it",
+                    ),
                     control: Control::Recorder,
                 },
                 Row {
@@ -915,7 +968,7 @@ fn about(settings: &Settings) -> Vec<Group> {
                 Row {
                     key: Key::CheckUpdates,
                     title: "Look for new versions",
-                    subtitle: "Once a day, on GitHub; Isle says when one is out and updates in a click",
+                    subtitle: "Once a day, on GitHub; Ondaero says when one is out and updates in a click",
                     control: Control::Switch,
                 },
             ],
@@ -940,12 +993,36 @@ fn about(settings: &Settings) -> Vec<Group> {
         },
         Group {
             title: "Settings",
-            rows: vec![Row {
-                key: Key::ResetSettings,
-                title: "Reset all settings",
-                subtitle: "Back to how Ondaero came; your data stays",
-                control: Control::Button("Reset"),
-            }],
+            rows: vec![
+                Row {
+                    key: Key::SaveSettings,
+                    title: "Save settings to a file",
+                    subtitle: match notes.settings_saved {
+                        None => "To take to another computer; no passwords, tasks or clipboard",
+                        Some(true) => "Saved. On the other computer, load it here, in About",
+                        Some(false) => "The file couldn\u{2019}t be written. Choose another folder",
+                    },
+                    control: Control::Button("Save\u{2026}"),
+                },
+                Row {
+                    key: Key::LoadSettings,
+                    title: "Load settings from a file",
+                    subtitle: match notes.settings_loaded {
+                        None => "The ones here are replaced; your data stays",
+                        Some(true) => "Loaded: Ondaero is set as in the file",
+                        Some(false) => {
+                            "Not a file of Ondaero\u{2019}s settings. Nothing was changed"
+                        }
+                    },
+                    control: Control::Button("Load\u{2026}"),
+                },
+                Row {
+                    key: Key::ResetSettings,
+                    title: "Reset all settings",
+                    subtitle: "Back to how Ondaero came; your data stays",
+                    control: Control::Button("Reset"),
+                },
+            ],
         },
     ]
 }
@@ -2169,6 +2246,8 @@ pub enum Control {
     Choice(&'static [&'static str]),
     /// On or off, with arrows to move its tab left or right (prefs.js's `pagesGroup`).
     Ordered,
+    /// A button with this word, with arrows to move its row up or down its list.
+    Listed(&'static str),
     /// One of these, by their names, each shown as a picture of what it gives (prefs.js's `pickerRow`).
     Picker(&'static [&'static str], Tiles),
     /// 0 to 100, its ends named.
@@ -2391,7 +2470,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
             let mut clock = vec![Row {
                 key: Key::ClockFormat,
                 title: "Time format",
-                subtitle: "12- or 24-hour, wherever Isle shows the time",
+                subtitle: "12- or 24-hour, wherever Ondaero shows the time",
                 control: Control::Choice(&["As Windows", "24-hour", "12-hour"]),
             }];
             clock.push(Row {
@@ -2526,12 +2605,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                 },
                 Group {
                     title: "World Clocks",
-                    rows: vec![Row {
-                        key: Key::WorldClocks,
-                        title: "Show world clocks",
-                        subtitle: "Windows\u{2019} additional clocks, under the day\u{2019}s events; click them for more",
-                        control: Control::Switch,
-                    }],
+                    rows: city_rows(settings, &hub_note().text(Entry::City)),
                 },
             ]
         }
@@ -2572,7 +2646,10 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                     .map(|(name, title)| Row {
                         key: Key::PageShortcut(name),
                         title,
-                        subtitle: "Opens the island on this page; pressed again, closes it",
+                        subtitle: keys_line(
+                            name,
+                            "Opens the island on this page; pressed again, closes it",
+                        ),
                         control: Control::Recorder,
                     })
                     .collect(),
@@ -2593,7 +2670,7 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                     key: Key::FocusDnd,
                     title: "Do not disturb while focusing",
                     // Windows lets an app switch its Do Not Disturb only with a token from Microsoft (see focus.rs).
-                    subtitle: "Isle\u{2019}s own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
+                    subtitle: "Its own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
                     control: Control::Switch,
                 }],
             },
@@ -2888,7 +2965,7 @@ fn tab_rows(settings: &Settings, rows: Vec<Row>) -> Vec<Row> {
         ordered.push(Row {
             key: Key::ResetPageOrder,
             title: "Reset order",
-            subtitle: "Put the tabs back in Isle\u{2019}s own order",
+            subtitle: "Put the tabs back in Ondaero\u{2019}s own order",
             control: Control::Button("Reset"),
         });
     }
@@ -2931,14 +3008,105 @@ pub fn tab_name(key: Key) -> Option<&'static str> {
 /// `settings` with `key`'s tab moved one place left (`step` -1) or right (1).
 pub fn move_tab(settings: &Settings, key: Key, step: i32) -> Settings {
     let mut next = settings.clone();
+    if let Key::City(place) = key {
+        next.cities = crate::cities::moved(&settings.cities, place, step);
+    }
     if let Some(name) = tab_name(key) {
         next.page_order = crate::settings::move_page(&settings.page_order, name, step);
     }
     next
 }
 
-/// Whether `key`'s tab can move `step` (-1 left, 1 right): not past either end.
+/// The World Clocks group: the switch; then while it is on the cities picked, the field that looks for one, what it
+/// found for `typed`, and whether the closed island shows them.
+fn city_rows(settings: &Settings, typed: &str) -> Vec<Row> {
+    use crate::cities;
+    let ahead = |zone: &str| {
+        cities::minutes_ahead(zone).map_or("", |minutes| kept(&cities::ahead_words(minutes)))
+    };
+    let mut rows = vec![Row {
+        key: Key::WorldClocks,
+        title: "Show world clocks",
+        subtitle: if settings.cities.is_empty() {
+            "Under the day\u{2019}s events. Until you add a city, Windows\u{2019} own additional clocks"
+        } else {
+            "Under the day\u{2019}s events on the Calendar page; click them for more"
+        },
+        control: Control::Switch,
+    }];
+    if !settings.world_clocks {
+        return rows;
+    }
+    rows.extend(
+        settings
+            .cities
+            .iter()
+            .enumerate()
+            .map(|(place, clock)| Row {
+                key: Key::City(place),
+                title: kept(cities::shown_name(clock)),
+                subtitle: ahead(&clock.zone),
+                control: Control::Listed("Remove"),
+            }),
+    );
+    if settings.cities.len() >= cities::MOST {
+        rows.push(Row {
+            key: Key::CityNone,
+            title: "Eight cities at most",
+            subtitle: "Remove one to add another",
+            control: Control::Note,
+        });
+    } else {
+        rows.push(field(
+            Entry::City,
+            "Add a city",
+            "Type its name, then press Add beside it",
+            "Kyiv, New York\u{2026}",
+        ));
+        let found = cities::search(cities::all(), typed);
+        if found.is_empty() && !typed.trim().is_empty() {
+            rows.push(Row {
+                key: Key::CityNone,
+                title: "No such city in the list",
+                subtitle: "Check the spelling, or take a large city with the same time",
+                control: Control::Note,
+            });
+        }
+        rows.extend(found.into_iter().enumerate().map(|(place, city)| {
+            let clock = city.clock();
+            let picked = settings.cities.contains(&clock);
+            Row {
+                key: Key::CityFound(place),
+                title: kept(cities::shown_name(&clock)),
+                subtitle: if picked {
+                    "Already in your list"
+                } else {
+                    ahead(&clock.zone)
+                },
+                control: if picked {
+                    Control::Note
+                } else {
+                    Control::Button("Add")
+                },
+            }
+        }));
+    }
+    if !settings.cities.is_empty() {
+        rows.push(Row {
+            key: Key::IslandCities,
+            title: "Show them in the island",
+            subtitle: "The first three beside the time, while the island is at the top or bottom",
+            control: Control::Switch,
+        });
+    }
+    rows
+}
+
+/// Whether `key`'s tab can move `step` (-1 left, 1 right), or its city (-1 up, 1 down): not past either end.
 pub fn tab_can_move(settings: &Settings, key: Key, step: i32) -> bool {
+    if let Key::City(place) = key {
+        return crate::cities::moved(&settings.cities, place, step) != settings.cities;
+    }
     let order = crate::settings::page_order(&settings.page_order);
     tab_name(key)
         .and_then(|name| order.iter().position(|n| *n == name))
@@ -3152,6 +3320,8 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
                 .unwrap_or(2),
         ),
         Key::WorldClocks => Value::On(settings.world_clocks),
+        Key::IslandCities => Value::On(settings.island_cities),
+        Key::City(_) | Key::CityFound(_) | Key::CityNone => Value::On(false),
         Key::PrivacyIndicators => Value::On(settings.privacy_indicators),
         Key::AppUsage => Value::On(settings.app_usage),
         Key::DevicesPage => Value::On(settings.devices_page),
@@ -3159,6 +3329,8 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         Key::ClearAppUsage
         | Key::ResetPageOrder
         | Key::ResetSettings
+        | Key::SaveSettings
+        | Key::LoadSettings
         | Key::ClearClipboard
         | Key::ClearLeftOut
         | Key::IgnoredApp(_)
@@ -3364,6 +3536,21 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
             next.event_alert_minutes = EVENT_ALERT_MINUTES[i.min(EVENT_ALERT_MINUTES.len() - 1)];
         }
         (Key::WorldClocks, Value::On(on)) => next.world_clocks = on,
+        (Key::IslandCities, Value::On(on)) => next.island_cities = on,
+        (Key::City(place), _) => {
+            if place < next.cities.len() {
+                next.cities.remove(place);
+            }
+        }
+        (Key::CityFound(place), _) => {
+            let typed = hub_note().text(Entry::City);
+            if let Some(found) = crate::cities::search(crate::cities::all(), &typed).get(place) {
+                let clock = found.clock();
+                if next.cities.len() < crate::cities::MOST && !next.cities.contains(&clock) {
+                    next.cities.push(clock);
+                }
+            }
+        }
         (Key::PrivacyIndicators, Value::On(on)) => next.privacy_indicators = on,
         (Key::AppUsage, Value::On(on)) => next.app_usage = on,
         (Key::DevicesPage, Value::On(on)) => next.devices_page = on,
@@ -3767,6 +3954,7 @@ mod tests {
                         }
                         // A field's words and a QR code are the Devices page's, not settings.
                         Control::Button(_)
+                        | Control::Listed(_)
                         | Control::Note
                         | Control::Asking(_)
                         | Control::Field(_)
@@ -3910,7 +4098,6 @@ mod tests {
 
     #[test]
     fn about_and_the_assistant_say_what_isle_noted() {
-        // The only test that notes anything: the others read whatever is noted.
         note(|notes| {
             notes.update.updating = crate::updating::Updating::Out("9.9.9".into());
             notes.chat = true;
@@ -3995,6 +4182,18 @@ mod tests {
         };
         assert!(!rows(&off).contains(&Key::CallPreview));
         assert!(rows(&off).contains(&Key::CallActivity));
+    }
+
+    #[test]
+    fn a_shortcut_another_app_has_says_so_in_its_row() {
+        assert_eq!(keys_line("usage", "Opens it"), "Opens it");
+        set_keys_taken("usage", true);
+        set_keys_taken("usage", true);
+        assert!(keys_line("usage", "Opens it").starts_with("Another app"));
+        assert_eq!(keys_line("music", "Opens it"), "Opens it");
+        // Free again: once is enough.
+        set_keys_taken("usage", false);
+        assert_eq!(keys_line("usage", "Opens it"), "Opens it");
     }
 
     #[test]
@@ -4344,6 +4543,50 @@ mod tests {
     }
 
     #[test]
+    fn cities_are_found_added_ordered_and_removed() {
+        let keys = |settings: &Settings, typed: &str| {
+            city_rows(settings, typed)
+                .into_iter()
+                .map(|row| (row.key, row.control))
+                .collect::<Vec<_>>()
+        };
+        let none = Settings::default();
+        // Nothing in the island to switch without a city; the switch alone while the clocks are off.
+        assert_eq!(keys(&none, "").len(), 2);
+        let off = set(&none, Key::WorldClocks, Value::On(false));
+        assert_eq!(keys(&off, "odesa").len(), 1);
+        assert_eq!(
+            keys(&none, "odesa")[2],
+            (Key::CityFound(0), Control::Button("Add"))
+        );
+        assert_eq!(keys(&none, "zzzz")[2], (Key::CityNone, Control::Note));
+        let clock = |name: &str| crate::cities::CityClock {
+            name: name.into(),
+            zone: "Europe/Kyiv".into(),
+        };
+        let two = Settings {
+            cities: vec![clock("Odesa"), clock("Lviv")],
+            ..none
+        };
+        // One in the list is not offered again.
+        assert!(keys(&two, "odesa").contains(&(Key::CityFound(0), Control::Note)));
+        assert!(keys(&two, "").contains(&(Key::IslandCities, Control::Switch)));
+        assert!(!tab_can_move(&two, Key::City(0), -1) && tab_can_move(&two, Key::City(0), 1));
+        let swapped = move_tab(&two, Key::City(0), 1);
+        assert_eq!(swapped.cities, [clock("Lviv"), clock("Odesa")]);
+        assert_eq!(swapped.page_order, two.page_order);
+        let left = set(&swapped, Key::City(0), Value::On(true));
+        assert_eq!(left.cities, [clock("Odesa")]);
+        assert_eq!(set(&left, Key::City(9), Value::On(true)), left);
+        let full = Settings {
+            cities: vec![clock("x"); crate::cities::MOST],
+            ..left
+        };
+        assert!(!keys(&full, "").contains(&(Key::Entry(Entry::City), Control::Field(""))));
+        assert!(keys(&full, "lviv").contains(&(Key::CityNone, Control::Note)));
+    }
+
+    #[test]
     fn no_subtitle_is_cut_short() {
         // The words beside a row's control have the Settings window's width less the control's room (as
         // `settings_window::draw_row` takes it): about 530 DIP less the room, at any scale.
@@ -4351,6 +4594,7 @@ mod tests {
             let room = match control {
                 Control::Switch => 100.0,
                 Control::Ordered => 172.0,
+                Control::Listed(_) => 206.0,
                 Control::Recorder => 190.0,
                 Control::Slider(..) => 280.0,
                 Control::Button(_) => 134.0,

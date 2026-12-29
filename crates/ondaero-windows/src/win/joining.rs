@@ -517,11 +517,12 @@ pub fn email_code(hub: &FoundHub, email: &str) -> Result<(), Problem> {
     Err(last)
 }
 
-/// An Ondaero account's code mailed to `email`, the cloud hub asked first what it is (whether new accounts are made).
-pub fn cloud_code(email: &str) -> Result<cloud::Info, cloud::Problem> {
+/// An Ondaero account's code mailed to `email`, to make it (`creating`) or to sign in, the cloud hub asked first what
+/// it is (whether new accounts are made).
+pub fn cloud_code(email: &str, creating: bool) -> Result<cloud::Info, cloud::Problem> {
     let at = cloud::endpoint();
     let info = cloud::info(&at)?;
-    cloud::ask_code(&at, email)?;
+    cloud::ask_code(&at, email, creating)?;
     Ok(info)
 }
 
@@ -554,14 +555,15 @@ pub fn pc_finish(
     .map_err(|_| cloud::Problem::NotReached)
 }
 
-/// This computer signs in to the Ondaero account of `email` with its e-mailed `code` (`recover`: without another
-/// device's yes). The first device of an account comes in at once; another waits for one of the account's devices,
+/// This computer signs in to the Ondaero account of `email` with its e-mailed `code` (`creating`: the account is made;
+/// `recover`: without another device's yes). The first device of an account comes in at once; another waits for one of the account's devices,
 /// `pending` told the number they show, until it answers, the request runs out or `stop` says nobody waits. Kept
 /// as `keep` keeps a self-hosted hub's, its kind of TLS and the account with it; whether the account was made now.
 pub fn cloud_sign_in(
     dir: &Path,
     email: &str,
     code: &str,
+    creating: bool,
     recover: bool,
     pending: &dyn Fn(&cloud::Pending),
     stop: &dyn Fn() -> bool,
@@ -577,13 +579,14 @@ pub fn cloud_sign_in(
     if let Some(zone) = super::zone::this_zone() {
         device["tz"] = json!(zone);
     }
-    let approved = match cloud::sign_in(&at, &info.binding, email, code, &device, recover)? {
-        cloud::SignedIn::Approved(approved) => approved,
-        cloud::SignedIn::Pending(asked) => {
-            pending(&asked);
-            cloud::wait(&at, &asked, Duration::from_secs(25), stop)?
-        }
-    };
+    let approved =
+        match cloud::sign_in(&at, &info.binding, email, code, &device, creating, recover)? {
+            cloud::SignedIn::Approved(approved) => approved,
+            cloud::SignedIn::Pending(asked) => {
+                pending(&asked);
+                cloud::wait(&at, &asked, Duration::from_secs(25), stop)?
+            }
+        };
     let hub = at.hub(&approved.name, &approved.role, &email.trim().to_lowercase());
     let device = Some(approved.device_id.as_str()).filter(|id| !id.is_empty());
     keep_hub(dir, hub, &at.pin(), &approved.token, device)

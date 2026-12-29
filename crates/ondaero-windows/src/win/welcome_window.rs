@@ -27,7 +27,7 @@ use windows_numerics::Vector2;
 use super::graphics::Graphics;
 use super::icons::Icons;
 use super::paint::{self, Format, Text, color};
-use super::settings_window::{Asked, Palette, accent, backdrop, extend_frame, palette, ring};
+use super::settings_window::{Asked, Palette, backdrop, extend_frame, ring};
 use crate::onboarding::{CodeKind, Entry, Step};
 use crate::panel::{self, Key};
 use crate::welcome::{self, Measure, Part, Placed, Screen, Stop};
@@ -225,7 +225,8 @@ impl WelcomeWindow {
         let placed = welcome::place(&screen, size, s, self.scroll, &measure);
         self.scroll = self.scroll.clamp(0.0, placed.most_scroll);
         let dark = super::nav::dark();
-        let ui = palette(dark, accent());
+        // The same colours as the window it stands before.
+        let ui = super::nav::window_colors(dark);
         let pen = Pen {
             g: graphics,
             ui,

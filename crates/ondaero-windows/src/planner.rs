@@ -10,6 +10,8 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::calendar::Day;
+use crate::own_menu::{OwnMenu, Part};
+use crate::unsent::{Deleted, Unsent, UnsentList, UnsentTask};
 
 /// A moment on the wall clock: a day and the minutes into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -97,8 +99,45 @@ pub struct Comment {
     /// Its writer's person id, and name.
     pub by: String,
     pub by_name: String,
+    /// The integration that wrote it with that person's account; `None`: they did, or it is not known.
+    pub agent: Option<CommentAgent>,
     pub created_ms: i64,
     pub updated_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentAgent {
+    pub name: String,
+    /// An assistant that signed in, not an API key that anything may use.
+    pub ai: bool,
+}
+
+/// The agent on a task, and when its time is over by this computer's clock (`None`: given to it by a person).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub name: String,
+    pub until_ms: Option<i64>,
+}
+
+impl CommentAgent {
+    /// Its mark, by the name it signed in with; one we do not know gets the plain one.
+    pub fn icon(&self) -> &'static str {
+        Self::icon_of(&self.name)
+    }
+
+    pub fn icon_of(name: &str) -> &'static str {
+        let name = name.to_lowercase();
+        if name.contains("claude") {
+            "isle-claude"
+        } else if ["codex", "chatgpt", "openai"]
+            .iter()
+            .any(|known| name.contains(known))
+        {
+            "isle-openai"
+        } else {
+            "isle-sparkle-symbolic"
+        }
+    }
 }
 
 /// A space this person is in, and their role there (`owner`, `editor` or `viewer`).
@@ -107,6 +146,30 @@ pub struct Space {
     pub id: String,
     pub name: String,
     pub role: String,
+    /// What AI may do here: its owners' word and this person's own, whichever is stricter.
+    pub ai: AiAccess,
+}
+
+/// What a space lets AI do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum AiAccess {
+    Off,
+    Read,
+    /// Also where a hub says nothing of it (one before `ai` in `spaces`).
+    #[default]
+    Write,
+}
+
+impl AiAccess {
+    fn of(space: &Value) -> Self {
+        match &space["ai"] {
+            Value::Null => Self::Write,
+            word if word == "write" => Self::Write,
+            word if word == "read" => Self::Read,
+            // `off`, or a word this version does not know.
+            _ => Self::Off,
+        }
+    }
 }
 
 /// Someone in a space.
@@ -339,6 +402,11 @@ pub struct Board {
     pub members: Vec<Member>,
     /// Comments by task, as the hub last sent them (asked for when a task opens).
     pub comments: HashMap<u32, Vec<Comment>>,
+    /// The agents on tasks now, by the task's hub id, and how far the hub's clock is ahead.
+    holders: HashMap<String, Holder>,
+    holder_offset_ms: i64,
+    /// How important tasks are (0 to 3) and whether they are blocked, by the task's hub id.
+    marks: HashMap<String, (Option<u8>, bool)>,
     /// The tasks whose comments are all here since the hub last connected (others may have a few, told live).
     pub comments_read: HashSet<u32>,
     /// Whether the hub has spoken (its tasks are here).
@@ -353,10 +421,28 @@ pub struct Board {
     // The hub left these cards unassigned. They appear in the first column.
     implicit_column: HashSet<u32>,
     told_lists: HashMap<u32, Value>,
+    /// What was sent of them and the hub has not answered yet: it answers a change it took with the thing as it
+    /// then is, and says nothing of one it did not take. `changes` compares with these first.
+    sent_tasks: HashMap<u32, Sent>,
+    sent_lists: HashMap<u32, Sent>,
+    /// Task deletes sent and not answered, by the hub's id: when.
+    sent_deletes: HashMap<String, i64>,
+    /// Comments sent and not answered.
+    sent_comments: Vec<Value>,
+    /// Kept from the app's last run, until the hub's lists are here to put it in.
+    kept: Option<Unsent>,
+    /// What the hub last announced, also while its line is down.
+    last_team: Option<TeamCapabilities>,
+    /// New tasks typed and not added yet, by where they were being typed.
+    pub quick_drafts: HashMap<String, String>,
     /// The day `my_day` was last read for.
     today: Option<Day>,
     pub layouts: HashMap<u32, BoardLook>,
     pending_layouts: HashMap<u32, BoardLook>,
+    /// The person's own menu; none with a hub that does not keep it. It stays while the hub is out of reach.
+    pub menu: Option<OwnMenu>,
+    /// What they changed in it that the hub was not told yet.
+    menu_changes: Vec<Part>,
     private_plans: HashMap<String, Day>,
     private_plan_query: Option<String>,
     private_plan_pending: HashMap<String, String>,
@@ -371,6 +457,13 @@ pub struct Board {
     held: Vec<u32>,
     /// Lists deleted here, to be (or being) asked of the hub.
     list_deletes: Vec<ListDelete>,
+}
+
+/// A change sent to the hub: the thing as it was sent, and when.
+#[derive(Debug, Clone)]
+struct Sent {
+    wire: Value,
+    at: i64,
 }
 
 /// A list deleted here: its hub id, when, and (once asked of the hub) the request's id.
@@ -452,6 +545,8 @@ pub struct TeamCapabilities {
     pub team: bool,
     pub personal_plan: bool,
     pub list_layouts: bool,
+    /// The hub keeps the person's own menu (own_menu.rs).
+    pub navigation: bool,
     pub invite_email: bool,
     pub assistant_chat: bool,
     /// The hub deletes a whole list (`t:"list"`, `op:"delete"`) and answers with `list_result`.
@@ -473,6 +568,7 @@ impl TeamCapabilities {
             team: on("team"),
             personal_plan: on("personal_plan"),
             list_layouts: on("list_layouts"),
+            navigation: on("navigation"),
             invite_email: on("invite_email"),
             assistant_chat: on("assistant_chat"),
             list_delete: on("list_delete"),
@@ -617,11 +713,13 @@ impl Board {
                 id: "mine".to_owned(),
                 name: "Personal".to_owned(),
                 role: "owner".to_owned(),
+                ai: AiAccess::Write,
             },
             Space {
                 id: "team".to_owned(),
                 name: SPACE.to_owned(),
                 role: "owner".to_owned(),
+                ai: AiAccess::Write,
             },
         ];
         let d = |n: i64| today.add(n);
@@ -800,7 +898,12 @@ impl Board {
                 Self::in_view(t, view, today) && (show_done || !t.done) && passes(filter, t, today)
             })
             .collect();
-        tasks.sort_by_key(|t| (t.done, !t.pinned, t.due.is_none(), t.due, t.id));
+        // My day by what matters first, as on the web; without a priority a task is an ordinary one.
+        let weight = |t: &Task| match view {
+            View::MyDay => self.marks(t).0.unwrap_or(2),
+            _ => 0,
+        };
+        tasks.sort_by_key(|t| (t.done, !t.pinned, weight(t), t.due.is_none(), t.due, t.id));
         tasks
     }
 
@@ -853,6 +956,20 @@ impl Board {
             .collect();
         tasks.sort_by_key(|t| (t.due, t.id));
         tasks
+    }
+
+    /// How many open tasks are overdue, and due today, that My day doesn't show.
+    pub fn due_unpicked(&self, today: Day) -> (usize, usize) {
+        let days: Vec<Day> = self
+            .tasks
+            .iter()
+            .filter(|t| !t.done && !Self::in_view(t, View::MyDay, today))
+            .filter_map(|t| t.due.map(|due| due.day))
+            .collect();
+        (
+            days.iter().filter(|day| **day < today).count(),
+            days.iter().filter(|day| **day == today).count(),
+        )
     }
 
     /// A new task in `list` (a board's first column, or `column`); none without a title.
@@ -933,22 +1050,14 @@ impl Board {
                 (hour < 24 && minute < 60).then_some((rest.trim_end(), hour * 60 + minute))
             });
         let mut due = day.map(|day| Due { day, minute: None });
-        if let Some((rest, word)) = time
-            .map_or(title, |(text, _)| text)
-            .rsplit_once(char::is_whitespace)
-        {
-            let date = match word.to_lowercase().as_str() {
-                "сегодня" | "today" => Some(today),
-                "завтра" | "tomorrow" => Some(today.add(1)),
-                _ => None,
-            };
-            if let Some(day) = date {
-                due = Some(Due {
-                    day,
-                    minute: time.map(|(_, m)| m),
-                });
-                title = rest.trim_end();
-            }
+        // "tomorrow at 10:00" / "завтра в 10:00": the little word before the time goes with it.
+        let before = time.map_or(title, |(text, _)| without_last(text, &["at", "в", "во"]));
+        if let Some((rest, day)) = day_said(before, today) {
+            due = Some(Due {
+                day,
+                minute: time.map(|(_, m)| m),
+            });
+            title = rest;
         }
         let id = self.add(title, list, column, due, my_day)?;
         let task = self.task_mut(id)?;
@@ -1223,8 +1332,10 @@ impl Board {
         for task in tasks {
             let held = self.held.contains(&task.id);
             self.held.retain(|id| *id != task.id);
-            let known = task.hub.is_empty() || self.told_tasks.contains_key(&task.id);
+            let known = task.hub.is_empty() || self.hub_id(task.id).is_some();
             if held && known && self.writable(task.list) && self.task(task.id).is_none() {
+                // Told again if the hub's answer to it is still to come: it may never have had it.
+                self.sent_tasks.remove(&task.id);
                 self.tasks.push(task);
                 back += 1;
             }
@@ -1264,8 +1375,10 @@ impl Board {
         }
         let at = self.lists.iter().position(|l| l.id == list)?;
         let gone = self.lists.remove(at);
+        let known =
+            self.told_lists.remove(&list).is_some() | self.sent_lists.remove(&list).is_some();
         let n = self.forget_list(list, &gone.hub);
-        if self.told_lists.remove(&list).is_some() && !gone.hub.is_empty() {
+        if known && !gone.hub.is_empty() {
             self.list_deletes.push(ListDelete {
                 hub: gone.hub,
                 updated_ms: now_ms,
@@ -1288,9 +1401,12 @@ impl Board {
         for id in &ids {
             self.comments.remove(id);
         }
-        self.told_tasks.retain(|id, told| {
-            !ids.contains(id) && (hub.is_empty() || text(told, "list_id") != hub)
-        });
+        let stays = |id: &u32, wire: &Value| {
+            !ids.contains(id) && (hub.is_empty() || text(wire, "list_id") != hub)
+        };
+        self.told_tasks.retain(|id, told| stays(id, told));
+        self.sent_tasks.retain(|id, sent| stays(id, &sent.wire));
+        self.sent_lists.remove(&list);
         self.held.retain(|id| !ids.contains(id));
         ids.len()
     }
@@ -1437,6 +1553,10 @@ fn comment_of(value: &Value) -> Option<Comment> {
         text: text(value, "text"),
         by: text(value, "by"),
         by_name: text(value, "by_name"),
+        agent: value["agent"]["name"].as_str().map(|name| CommentAgent {
+            name: name.to_owned(),
+            ai: value["agent"]["kind"] == "oauth",
+        }),
         created_ms: value["created_ms"].as_i64().unwrap_or(0),
         updated_ms: value["updated_ms"].as_i64().unwrap_or(0),
     })
@@ -1456,6 +1576,9 @@ impl Board {
             spaces: Vec::new(),
             members: Vec::new(),
             comments: HashMap::new(),
+            holders: HashMap::new(),
+            holder_offset_ms: 0,
+            marks: HashMap::new(),
             comments_read: HashSet::new(),
             online: false,
             email_invites: false,
@@ -1463,9 +1586,18 @@ impl Board {
             told_tasks: HashMap::new(),
             implicit_column: HashSet::new(),
             told_lists: HashMap::new(),
+            sent_tasks: HashMap::new(),
+            sent_lists: HashMap::new(),
+            sent_deletes: HashMap::new(),
+            sent_comments: Vec::new(),
+            kept: None,
+            last_team: None,
+            quick_drafts: HashMap::new(),
             today: None,
             layouts: HashMap::new(),
             pending_layouts: HashMap::new(),
+            menu: None,
+            menu_changes: Vec::new(),
             private_plans: HashMap::new(),
             private_plan_query: None,
             private_plan_pending: HashMap::new(),
@@ -1486,10 +1618,38 @@ impl Board {
             .map_or("", |s| s.role.as_str())
     }
 
+    /// What AI may do in `space`.
+    pub fn ai_in(&self, space: &str) -> AiAccess {
+        self.spaces
+            .iter()
+            .find(|s| s.id == space)
+            .map_or(AiAccess::Write, |s| s.ai)
+    }
+
     /// Whether this person may put tasks in `list` and change them.
     pub fn writable(&self, list: u32) -> bool {
         self.list(list)
             .is_some_and(|l| WRITERS.contains(&self.role(&l.space)))
+    }
+
+    /// The task to its board's column of one of these names (in small letters), if it has one and may be moved.
+    pub fn move_to_stage(&mut self, id: u32, names: &[&str]) -> bool {
+        let Some(task) = self.task(id).filter(|t| !t.done && self.writable(t.list)) else {
+            return false;
+        };
+        let column = self.list(task.list).and_then(|list| {
+            list.columns.iter().position(|column| {
+                let name = column.name.to_lowercase().replace(['_', '-'], " ");
+                names.contains(&name.trim())
+            })
+        });
+        match (column, self.task_mut(id)) {
+            (Some(column), Some(task)) => {
+                task.column = column;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn task_writable(&self, id: u32) -> bool {
@@ -1529,12 +1689,113 @@ impl Board {
             .unwrap_or_default()
     }
 
-    /// The shared spaces (not this person's own), in the hub's order.
+    /// The shared spaces (not this person's own): the pinned ones first, then in the person's order, then in the hub's.
     pub fn shared_spaces(&self) -> Vec<&Space> {
         let own = self.own_space();
-        self.spaces
+        let mut spaces: Vec<&Space> = self
+            .spaces
             .iter()
-            .filter(|s| Some(&s.id) != own.as_ref())
+            // This computer is shared with nobody: its lists are among the person's own.
+            .filter(|s| Some(&s.id) != own.as_ref() && s.id != LOCAL_SPACE)
+            .collect();
+        if let Some(menu) = &self.menu {
+            let place = |ids: &[String], id: &str| {
+                ids.iter().position(|one| one == id).unwrap_or(usize::MAX)
+            };
+            spaces.sort_by_key(|s| {
+                let pinned = place(&menu.pinned_spaces, &s.id);
+                (pinned, place(&menu.spaces, &s.id))
+            });
+        }
+        spaces
+    }
+
+    pub fn space_pinned(&self, id: &str) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| menu.pinned_spaces.iter().any(|one| one == id))
+    }
+
+    /// The lists pinned at the top that the person still has.
+    pub fn pinned_lists(&self) -> Vec<&List> {
+        let ids = self.menu.iter().flat_map(|menu| &menu.pinned_lists);
+        ids.filter_map(|id| self.lists.iter().find(|l| l.hub == *id))
+            .collect()
+    }
+
+    /// The spaces `id` moves among: the pinned ones, or the others.
+    pub fn space_group(&self, id: &str) -> Vec<String> {
+        let pinned = self.space_pinned(id);
+        self.shared_spaces()
+            .iter()
+            .filter(|s| s.id != LOCAL_SPACE && self.space_pinned(&s.id) == pinned)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Something of the person's own menu given anew: here at once, and to the hub with the next changes.
+    pub fn change_menu(&mut self, part: Part) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        menu.take(part.clone());
+        self.menu_changes.retain(|one| !one.same_part(&part));
+        self.menu_changes.push(part);
+    }
+
+    pub fn pin_space(&mut self, id: &str) {
+        if let Some(menu) = &self.menu {
+            self.change_menu(Part::PinnedSpaces(turned(&menu.pinned_spaces, id)));
+        }
+    }
+
+    pub fn pin_list(&mut self, id: u32) {
+        let hub = self.list(id).map(|l| l.hub.clone());
+        if let (Some(menu), Some(hub)) = (&self.menu, hub.filter(|hub| !hub.is_empty())) {
+            self.change_menu(Part::PinnedLists(turned(&menu.pinned_lists, &hub)));
+        }
+    }
+
+    pub fn move_space(&mut self, id: &str, up: bool) {
+        let ids = crate::own_menu::moved(&self.space_group(id), id, up);
+        self.change_menu(if self.space_pinned(id) {
+            Part::PinnedSpaces(ids)
+        } else {
+            Part::Spaces(ids)
+        });
+    }
+
+    pub fn move_pinned_list(&mut self, id: u32, up: bool) {
+        let ids: Vec<String> = self.pinned_lists().iter().map(|l| l.hub.clone()).collect();
+        if let Some(hub) = self.list(id).map(|l| l.hub.clone()) {
+            self.change_menu(Part::PinnedLists(crate::own_menu::moved(&ids, &hub, up)));
+        }
+    }
+
+    /// The person's own menu changed on another of their devices. What was changed here and not told yet stays.
+    pub fn menu_changed(&mut self, value: &Value) {
+        if self.menu.is_some() {
+            let mut menu = OwnMenu::of(value);
+            for part in &self.menu_changes {
+                menu.take(part.clone());
+            }
+            self.menu = Some(menu);
+        }
+    }
+
+    /// The lists whose name, or whose space's, has every word of `query`.
+    pub fn search_lists(&self, query: &str) -> Vec<&List> {
+        let own = self.own_space();
+        self.lists
+            .iter()
+            .filter(|l| {
+                let space = if Some(&l.space) == own.as_ref() || l.space == LOCAL_SPACE {
+                    String::new()
+                } else {
+                    self.space_name(&l.space)
+                };
+                crate::own_menu::named(query, &[&l.name, &space])
+            })
             .collect()
     }
 
@@ -1591,9 +1852,29 @@ impl Board {
 
     /// All of it, as one connects: the person, their spaces and people, lists and tasks.
     pub fn hub_welcome(&mut self, message: &Value, clock: &Clock) {
+        // What the hub may not have goes back over what it says, below.
+        let unsent = self
+            .unsent(clock)
+            .filter(|unsent| unsent.person == text(&message["me"], "person_id"))
+            .unwrap_or_default();
+        self.kept = None;
+        // One whose delete can still be undone is known by what was sent of it.
+        self.sent_tasks.retain(|id, _| self.held.contains(id));
+        self.sent_lists.clear();
+        self.sent_deletes.clear();
+        self.list_deletes = unsent
+            .deleted_lists
+            .iter()
+            .map(|list| ListDelete {
+                hub: list.id.clone(),
+                updated_ms: list.at_ms.unwrap_or_default(),
+                request: None,
+            })
+            .collect();
         self.online = true;
         self.comments_read.clear();
         self.team = TeamCapabilities::of(message);
+        self.last_team = self.team;
         self.files.welcome(message);
         self.email_invites = self.team.is_some_and(|team| team.team && team.invite_email);
         if self.me.0 != text(&message["me"], "person_id") {
@@ -1603,6 +1884,16 @@ impl Board {
                     .any(|l| l.id == *id && l.space == LOCAL_SPACE)
             });
             self.pending_layouts.clear();
+            self.menu_changes.clear();
+        }
+        self.menu = self
+            .team
+            .is_some_and(|team| team.navigation)
+            .then(|| OwnMenu::of(&message["navigation"]));
+        if let Some(menu) = &mut self.menu {
+            for part in &self.menu_changes {
+                menu.take(part.clone());
+            }
         }
         self.me = (
             text(&message["me"], "person_id"),
@@ -1616,6 +1907,7 @@ impl Board {
                 id: text(s, "id"),
                 name: text(s, "name"),
                 role: text(s, "role"),
+                ai: AiAccess::of(s),
             })
             .collect();
         if self.lists.iter().any(|l| l.space == LOCAL_SPACE) {
@@ -1633,8 +1925,14 @@ impl Board {
             .filter(|s| WRITERS.contains(&s.role.as_str()))
             .map(|s| s.id.as_str())
             .collect();
+        let made: HashSet<String> = unsent
+            .lists
+            .iter()
+            .filter(|list| list.new)
+            .map(|list| text(&list.list, "id"))
+            .collect();
         self.lists.retain(|l| {
-            if l.hub.is_empty() {
+            if l.hub.is_empty() || made.contains(&l.hub) {
                 l.space == LOCAL_SPACE || writers.contains(l.space.as_str())
             } else {
                 keep.contains(&l.hub)
@@ -1650,6 +1948,11 @@ impl Board {
         self.list_deletes.retain(|d| deletable.contains(&d.hub));
         for list in &lists {
             self.hub_list(list);
+        }
+        for list in &unsent.lists {
+            let id = text(&list.list, "id");
+            let said = lists.iter().find(|l| text(l, "id") == id).copied();
+            self.keep_list(list, said);
         }
         let known: HashSet<_> = self.lists.iter().map(|l| l.id).collect();
         self.layouts.retain(|id, _| known.contains(id));
@@ -1667,8 +1970,14 @@ impl Board {
             .collect();
         let tasks: Vec<&Value> = message["tasks"].as_array().into_iter().flatten().collect();
         let keep: HashSet<String> = tasks.iter().map(|t| text(t, "id")).collect();
+        let made: HashSet<String> = unsent
+            .tasks
+            .iter()
+            .filter(|task| task.new)
+            .map(|task| text(&task.task, "id"))
+            .collect();
         self.tasks.retain(|t| {
-            if t.hub.is_empty() {
+            if t.hub.is_empty() || made.contains(&t.hub) {
                 writable.contains(&t.list)
             } else {
                 keep.contains(&t.hub) && known.contains(&t.list)
@@ -1680,31 +1989,241 @@ impl Board {
             .filter(|t| deletable.contains(&text(t, "list_id")))
             .map(|t| text(t, "id"))
             .collect();
-        // Refresh viewer rows even when the former editor has an unconfirmed deletion.
         // A task held for Undo can be local-only and have no wire record at all.
         self.told_tasks
-            .retain(|_, told| editable.contains(&text(told, "id")));
-
+            .retain(|id, told| self.held.contains(id) && editable.contains(&text(told, "id")));
         for task in &tasks {
-            let hub = text(task, "id");
-            // A change made here while the line was down is kept, to be told (the newer wins at the hub).
-            let pending = match self.task_by_hub(&hub) {
-                Some(id) => {
-                    self.told_tasks
-                        .get(&id)
-                        .zip(self.task(id))
-                        .is_some_and(|(told, local)| {
-                            let list = self.list(local.list).map_or("", |l| l.hub.as_str());
-                            *told != task_wire(local, list, self.column_wire(local), clock)
-                        })
-                }
-                None => self.told_tasks.values().any(|told| text(told, "id") == hub),
-            };
-            if !pending || !deletable.contains(&text(task, "list_id")) {
-                self.hub_task(task, clock);
+            self.hub_task(task, clock);
+        }
+        // Changes made here and not taken yet, over it: they are told with the next `changes`.
+        let said = |id: &str| tasks.iter().find(|t| text(t, "id") == id).copied();
+        for task in &unsent.tasks {
+            self.keep_task(task, said(&text(&task.task, "id")), clock);
+        }
+        for gone in &unsent.deleted {
+            let newer = said(&gone.id)
+                .and_then(|task| task["updated_ms"].as_i64())
+                .zip(gone.at_ms)
+                .is_some_and(|(said, sent)| said > sent);
+            // Someone changed it after the delete was sent: it stays. Else what the hub was told of it stands, so
+            // `changes` finds it gone here.
+            if !newer
+                && let Some(id) = self.task_by_hub(&gone.id)
+                && self.task_writable(id)
+            {
+                self.tasks.retain(|t| t.id != id);
             }
         }
+        // The hub keeps a comment once however often it is told, and answers only to a newer one.
+        let now = message["server_ms"].as_i64().unwrap_or_default();
+        self.sent_comments = unsent.comments;
+        self.sent_comments.retain(|comment| {
+            let hub = text(comment, "task_id");
+            self.tasks
+                .iter()
+                .any(|t| t.hub == hub && writable.contains(&t.list))
+        });
+        for comment in &mut self.sent_comments {
+            let last = comment["updated_ms"].as_i64().unwrap_or_default();
+            comment["updated_ms"] = json!(now.max(last + 1));
+            self.outbox
+                .push(json!({"t": "comment", "op": "put", "comment": comment}));
+        }
         self.prune_workspace_state();
+    }
+
+    /// A list changed here put back over what the hub said of it (`said`; none if it isn't there).
+    fn keep_list(&mut self, kept: &UnsentList, said: Option<&Value>) {
+        let hub = text(&kept.list, "id");
+        let space = text(&kept.list, "space_id");
+        let Some(said) = said else {
+            // Made here: here again, and told. One the hub had is deleted there.
+            if kept.new && WRITERS.contains(&self.role(&space)) && self.list_by_hub(&hub).is_none()
+            {
+                self.hub_list(&kept.list);
+                if let Some(id) = self.list_by_hub(&hub) {
+                    self.told_lists.remove(&id);
+                }
+            }
+            return;
+        };
+        if taken(said, kept.sent_ms) {
+            return;
+        }
+        let Some(id) = self.list_by_hub(&hub).filter(|id| self.writable(*id)) else {
+            return;
+        };
+        if (kept.name || kept.new)
+            && let Some(list) = self.lists.iter_mut().find(|l| l.id == id)
+        {
+            list.name = text(&kept.list, "name");
+        }
+        if (kept.columns || kept.new)
+            && self.board_columns()
+            && let Some(columns) = columns_of(&kept.list)
+        {
+            self.set_columns(id, columns);
+        }
+    }
+
+    /// A task changed here put back over what the hub said of it (`said`; none if it isn't there).
+    fn keep_task(&mut self, kept: &UnsentTask, said: Option<&Value>, clock: &Clock) {
+        let hub = text(&kept.task, "id");
+        // One the hub had and has no more is deleted there; one it took is as it says.
+        if said.map_or(!kept.new, |said| taken(said, kept.sent_ms)) {
+            return;
+        }
+        if self
+            .list_by_hub(&text(&kept.task, "list_id"))
+            .is_none_or(|list| !self.writable(list))
+        {
+            return;
+        }
+        let before = self.task_by_hub(&hub);
+        if before.is_some_and(|id| said.is_some() && !self.task_writable(id)) {
+            return;
+        }
+        let told = before.and_then(|id| self.told_tasks.get(&id).cloned());
+        let implicit = before.is_some_and(|id| self.implicit_column.contains(&id));
+        let files = before
+            .and_then(|id| self.task(id))
+            .map(|task| task.attachments.clone())
+            .unwrap_or_default();
+        self.hub_task(&kept.task, clock);
+        let Some(id) = self.task_by_hub(&hub) else {
+            return;
+        };
+        if let Some(task) = self.task_mut(id) {
+            task.attachments = files;
+        }
+        match told {
+            Some(told) => self.told_tasks.insert(id, told),
+            None => self.told_tasks.remove(&id),
+        };
+        if implicit {
+            self.implicit_column.insert(id);
+        } else {
+            self.implicit_column.remove(&id);
+        }
+    }
+
+    /// What the app kept from its last run, to be put in once the hub's lists are here.
+    pub fn keep_unsent(&mut self, kept: Option<Unsent>) {
+        self.kept = kept;
+    }
+
+    /// Everything changed here in the hub's lists that the hub hasn't said it has; none if it has it all.
+    pub fn unsent(&self, clock: &Clock) -> Option<Unsent> {
+        if self.kept.is_some() {
+            return self.kept.clone();
+        }
+        let columns = self.last_team.is_some_and(|team| team.board_columns);
+        let private = self.last_team.is_some_and(|team| team.personal_plan);
+        let mut unsent = Unsent {
+            person: self.me.0.clone(),
+            comments: self.sent_comments.clone(),
+            ..Unsent::default()
+        };
+        for list in self
+            .lists
+            .iter()
+            .filter(|l| l.space != LOCAL_SPACE && !l.hub.is_empty() && self.writable(l.id))
+        {
+            let wire = list_wire(list, columns);
+            let told = self.told_lists.get(&list.id);
+            let sent = self.sent_lists.get(&list.id);
+            let changed = |key: &str| {
+                told.is_some_and(|told| told.get(key).is_some_and(|told| *told != wire[key]))
+                    || sent.is_some_and(|sent| sent.wire[key] != wire[key])
+            };
+            let (new, name, columns) = (told.is_none(), changed("name"), changed("columns"));
+            if new || name || columns {
+                unsent.lists.push(UnsentList {
+                    sent_ms: sent.filter(|sent| sent.wire == wire).map(|sent| sent.at),
+                    list: wire,
+                    new,
+                    name,
+                    columns,
+                });
+            }
+        }
+        for task in self.tasks.iter().filter(|t| !t.hub.is_empty()) {
+            let Some(list) = self
+                .list(task.list)
+                .filter(|l| l.space != LOCAL_SPACE && self.writable(l.id))
+            else {
+                continue;
+            };
+            let mut now = task.clone();
+            // My day is written on the task as it is told (`changes`): a choice made since is only in `my_day`.
+            if !(private && list.kind == Kind::Board) && self.today.is_some() {
+                if now.my_day {
+                    now.plan_day = self.today;
+                } else if now.plan_day == self.today {
+                    now.plan_day = None;
+                }
+            }
+            let mut wire = task_wire(&now, &list.hub, self.column_of(task, columns), clock);
+            let sent = self.sent_tasks.get(&task.id);
+            let told = self.told_tasks.get(&task.id);
+            if told == Some(&wire) && sent.is_none() {
+                continue;
+            }
+            let sent_ms = sent.filter(|sent| sent.wire == wire).map(|sent| sent.at);
+            wire["done_at_ms"] = json!(task.done_at_ms);
+            unsent.tasks.push(UnsentTask {
+                task: wire,
+                new: told.is_none(),
+                sent_ms,
+            });
+        }
+        let mut gone: Vec<Deleted> = self
+            .gone_tasks()
+            .into_iter()
+            .filter_map(|id| {
+                Some(Deleted {
+                    id: self.hub_id(id)?,
+                    at_ms: None,
+                })
+            })
+            .chain(self.sent_deletes.iter().map(|(id, at)| Deleted {
+                id: id.clone(),
+                at_ms: Some(*at),
+            }))
+            .collect();
+        gone.sort_by(|a, b| a.id.cmp(&b.id));
+        unsent.deleted = gone;
+        unsent.deleted_lists = self
+            .list_deletes
+            .iter()
+            .map(|list| Deleted {
+                id: list.hub.clone(),
+                at_ms: Some(list.updated_ms),
+            })
+            .collect();
+        (!unsent.is_empty()).then_some(unsent)
+    }
+
+    /// Tasks the hub was told of that are deleted here, past their Undo.
+    fn gone_tasks(&self) -> Vec<u32> {
+        let mut gone: Vec<u32> = self
+            .told_tasks
+            .keys()
+            .chain(self.sent_tasks.keys())
+            .filter(|id| !self.held.contains(id) && self.task(**id).is_none())
+            .copied()
+            .collect();
+        gone.sort_unstable();
+        gone.dedup();
+        gone
+    }
+
+    /// The hub's id of a task it was told of, also of one deleted here.
+    fn hub_id(&self, id: u32) -> Option<String> {
+        self.told_tasks
+            .get(&id)
+            .or_else(|| self.sent_tasks.get(&id).map(|sent| &sent.wire))
+            .map(|wire| text(wire, "id"))
     }
 
     fn prune_workspace_state(&mut self) {
@@ -1726,6 +2245,15 @@ impl Board {
         // Deleted here, the hub not yet answering: it stays gone.
         if self.list_deletes.iter().any(|d| d.hub == hub) {
             return;
+        }
+        // Changed here since: the hub's answer to that is still to come, and this is older.
+        if let Some(id) = self.list_by_hub(&hub)
+            && let Some(sent) = self.sent_lists.get(&id)
+        {
+            if self.writable(id) && !taken(value, Some(sent.at)) {
+                return;
+            }
+            self.sent_lists.remove(&id);
         }
         let space = text(value, "space_id");
         let own = value["default"].as_bool() == Some(true) && self.role(&space) == "owner";
@@ -1800,11 +2328,13 @@ impl Board {
                 .get(task.column)
                 .and_then(|hub| new.iter().position(|h| h == hub));
             task.column = kept.unwrap_or(0);
-            if kept.is_none()
-                && let Some(told) = self.told_tasks.get_mut(&task.id)
-                && told.get("column_id").is_some()
-            {
-                told["column_id"] = new.first().map_or(Value::Null, |c| json!(c));
+            if kept.is_none() {
+                let sent = self.sent_tasks.get_mut(&task.id).map(|sent| &mut sent.wire);
+                for wire in self.told_tasks.get_mut(&task.id).into_iter().chain(sent) {
+                    if wire.get("column_id").is_some() {
+                        wire["column_id"] = new.first().map_or(Value::Null, |c| json!(c));
+                    }
+                }
             }
         }
     }
@@ -1812,7 +2342,11 @@ impl Board {
     /// A task's `column_id` for the hub: its column's id (null on a board without columns); none unless the hub
     /// keeps columns.
     fn column_wire(&self, task: &Task) -> Option<Value> {
-        if !self.board_columns() {
+        self.column_of(task, self.board_columns())
+    }
+
+    fn column_of(&self, task: &Task, columns: bool) -> Option<Value> {
+        if !columns {
             return None;
         }
         Some(
@@ -1826,12 +2360,37 @@ impl Board {
     pub fn hub_task(&mut self, value: &Value, clock: &Clock) {
         let hub = text(value, "id");
         // Deleted here, its delete held for Undo: it stays gone (the delete is told when the time is up).
-        if self.held.iter().any(|id| {
-            self.told_tasks
-                .get(id)
-                .is_some_and(|told| text(told, "id") == hub)
-        }) {
+        if let Some(id) = self
+            .held
+            .iter()
+            .copied()
+            .find(|id| self.hub_id(*id).as_ref() == Some(&hub))
+        {
+            if let Some(sent) = self
+                .sent_tasks
+                .get(&id)
+                .filter(|sent| taken(value, Some(sent.at)))
+            {
+                self.told_tasks.insert(id, sent.wire.clone());
+                self.sent_tasks.remove(&id);
+            }
             return;
+        }
+        // Deleted here and told: only a change made after that brings it back.
+        if let Some(at) = self.sent_deletes.get(&hub) {
+            if value["updated_ms"].as_i64().is_some_and(|said| said <= *at) {
+                return;
+            }
+            self.sent_deletes.remove(&hub);
+        }
+        // Changed here since: the hub's answer to that is still to come, and this is older.
+        if let Some(id) = self.task_by_hub(&hub)
+            && let Some(sent) = self.sent_tasks.get(&id)
+        {
+            if self.task_writable(id) && !taken(value, Some(sent.at)) {
+                return;
+            }
+            self.sent_tasks.remove(&id);
         }
         let Some(list) = self.list_by_hub(&text(value, "list_id")) else {
             // A list this person doesn't see (or not yet): not theirs to show.
@@ -1960,10 +2519,12 @@ impl Board {
 
     /// A task deleted (on any device).
     pub fn hub_task_gone(&mut self, hub: &str) {
+        self.sent_deletes.remove(hub);
         if let Some(id) = self.task_by_hub(hub) {
             self.tasks.retain(|t| t.id != id);
             self.implicit_column.remove(&id);
             self.told_tasks.remove(&id);
+            self.sent_tasks.remove(&id);
             self.comments.remove(&id);
         }
         // One deleted here too, its delete held: nothing left to tell.
@@ -1971,14 +2532,11 @@ impl Board {
             .held
             .iter()
             .copied()
-            .filter(|id| {
-                self.told_tasks
-                    .get(id)
-                    .is_some_and(|told| text(told, "id") == hub)
-            })
+            .filter(|id| self.hub_id(*id).is_some_and(|id| id == hub))
             .collect();
         for id in held {
             self.told_tasks.remove(&id);
+            self.sent_tasks.remove(&id);
             self.comments.remove(&id);
         }
     }
@@ -2026,6 +2584,7 @@ impl Board {
             id: text(value, "id"),
             name: text(value, "name"),
             role: text(value, "role"),
+            ai: AiAccess::of(value),
         };
         match self.spaces.iter_mut().find(|s| s.id == space.id) {
             Some(known) => *known = space,
@@ -2079,8 +2638,71 @@ impl Board {
         self.prune_workspace_state();
     }
 
+    /// The agents on tasks, whole, from a welcome (an older hub says nothing of them).
+    pub fn hub_holders(&mut self, welcome: &Value, now_ms: i64) {
+        self.holders.clear();
+        self.marks.clear();
+        self.holder_offset_ms = welcome["server_ms"].as_i64().map_or(0, |at| at - now_ms);
+        for held in welcome["task_work"].as_array().into_iter().flatten() {
+            self.hub_holder(held);
+        }
+    }
+
+    /// An agent took a task, was given it, or (`agent` null) let it go.
+    pub fn hub_holder(&mut self, value: &Value) {
+        let (task, name) = (text(value, "task_id"), text(&value["agent"], "name"));
+        self.holders.remove(&task);
+        let priority = match value["priority"].as_str() {
+            Some("P0") => Some(0),
+            Some("P1") => Some(1),
+            Some("P2") => Some(2),
+            Some("P3") => Some(3),
+            _ => None,
+        };
+        let blocked = value["blocked"] == true;
+        if priority.is_some() || blocked {
+            self.marks.insert(task.clone(), (priority, blocked));
+        } else {
+            self.marks.remove(&task);
+        }
+        if !task.is_empty() && !name.is_empty() {
+            let until_ms = value["until_ms"]
+                .as_i64()
+                .map(|at| at - self.holder_offset_ms);
+            self.holders.insert(task, Holder { name, until_ms });
+        }
+    }
+
+    /// How important an open task is (0: critical, to 3), and whether it is blocked.
+    pub fn marks(&self, task: &Task) -> (Option<u8>, bool) {
+        if task.done {
+            return (None, false);
+        }
+        self.marks.get(&task.hub).copied().unwrap_or_default()
+    }
+
+    /// The agent on an open task.
+    pub fn holder(&self, task: &Task, now_ms: i64) -> Option<&Holder> {
+        if task.done {
+            return None;
+        }
+        self.holders
+            .get(&task.hub)
+            .filter(|held| held.until_ms.is_none_or(|until| until > now_ms))
+    }
+
+    /// When the next of them ends by itself: the hub says nothing then.
+    pub fn next_release(&self, now_ms: i64) -> Option<i64> {
+        self.holders
+            .values()
+            .filter_map(|held| held.until_ms)
+            .filter(|until| *until > now_ms)
+            .min()
+    }
+
     /// A comment made or changed.
     pub fn hub_comment(&mut self, value: &Value) {
+        self.comment_answered(&text(value, "id"));
         let (Some(task), Some(comment)) =
             (self.task_by_hub(&text(value, "task_id")), comment_of(value))
         else {
@@ -2094,7 +2716,14 @@ impl Board {
         comments.sort_by_key(|c| (c.created_ms, c.id.clone()));
     }
 
+    /// A comment the hub has (or that is taken away): not to be sent again.
+    fn comment_answered(&mut self, id: &str) {
+        self.sent_comments
+            .retain(|comment| text(comment, "id") != id);
+    }
+
     pub fn hub_comment_gone(&mut self, task: &str, id: &str) {
+        self.comment_answered(id);
         if let Some(task) = self.task_by_hub(task)
             && let Some(comments) = self.comments.get_mut(&task)
         {
@@ -2124,6 +2753,21 @@ impl Board {
                 .flatten()
                 .filter_map(comment_of)
                 .collect();
+            for comment in &comments {
+                self.comment_answered(&comment.id);
+            }
+            // One still on its way there stays.
+            comments.extend(
+                self.comments
+                    .remove(&task)
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| {
+                        self.sent_comments
+                            .iter()
+                            .any(|sent| text(sent, "id") == c.id)
+                    }),
+            );
             comments.sort_by_key(|c| (c.created_ms, c.id.clone()));
             self.comments.insert(task, comments);
             self.comments_read.insert(task);
@@ -2149,7 +2793,8 @@ impl Board {
     /// Whether My Day may change for `task`: always with an older hub (its shared `plan_day`); for a shared list
     /// with a newer one, only once its private plans have been read.
     pub fn may_plan_my_day(&self, task: u32) -> bool {
-        if !self.private_planning() {
+        // Also while the line is down: a shared list's plan is changed only at the hub.
+        if !self.last_team.is_some_and(|team| team.personal_plan) {
             return true;
         }
         self.task(task)
@@ -2300,6 +2945,8 @@ impl Board {
         new_id: &mut dyn FnMut() -> String,
     ) -> Vec<Value> {
         let mut out = Vec::new();
+        // Also while the line is down: what is kept until it is back is known by its id.
+        self.name_new(new_id);
         if !self.online {
             return out;
         }
@@ -2314,6 +2961,15 @@ impl Board {
                     out.push(json!({"t":"team","op":"layout_set","request_id":new_id(),"list_id":list.hub,"layout":layout}));
                 }
             }
+        }
+        if self.team.is_some_and(|team| team.navigation) && !self.menu_changes.is_empty() {
+            let mut menu = json!({});
+            for part in std::mem::take(&mut self.menu_changes) {
+                part.put_in(&mut menu);
+            }
+            out.push(
+                json!({"t":"team","op":"navigation_set","request_id":new_id(),"navigation":menu}),
+            );
         }
         // My day is the day's: as the day turns, a task planned for the day before is no longer in it.
         if self.today != Some(clock.today) {
@@ -2348,18 +3004,20 @@ impl Board {
             let Some(list) = self.lists.iter_mut().find(|l| l.id == id) else {
                 continue;
             };
-            if list.hub.is_empty() {
-                list.hub = new_id();
-            }
-            for column in list.columns.iter_mut().filter(|c| c.hub.is_empty()) {
-                column.hub = new_id();
-            }
             let wire = list_wire(list, columns);
-            if self.told_lists.get(&id) == Some(&wire) {
+            if !writable {
+                self.sent_lists.remove(&id);
+            }
+            let told = self
+                .sent_lists
+                .get(&id)
+                .map(|sent| &sent.wire)
+                .or_else(|| self.told_lists.get(&id));
+            if told == Some(&wire) {
                 continue;
             }
             let mut back = None;
-            match self.told_lists.get(&id) {
+            match told {
                 Some(told) if !writable => {
                     list.name = text(told, "name");
                     back = columns_of(told);
@@ -2368,7 +3026,7 @@ impl Board {
                     let mut put = wire.clone();
                     put["updated_ms"] = json!(now_ms);
                     out.push(json!({"t": "list", "op": "put", "list": put}));
-                    self.told_lists.insert(id, wire);
+                    self.sent_lists.insert(id, Sent { wire, at: now_ms });
                 }
             }
             // Columns changed in a space this person only views: as the hub has them.
@@ -2400,14 +3058,16 @@ impl Board {
             let Some(task) = self.tasks.iter_mut().find(|t| t.id == id) else {
                 continue;
             };
-            if task.hub.is_empty() {
-                task.hub = new_id();
+            if !writable {
+                self.sent_tasks.remove(&id);
             }
-            for sub in task.subtasks.iter_mut().filter(|s| s.id.is_empty()) {
-                sub.id = new_id();
-            }
+            let told = self
+                .sent_tasks
+                .get(&id)
+                .map(|sent| &sent.wire)
+                .or_else(|| self.told_tasks.get(&id));
             if shared {
-                if let Some(previous) = self.told_tasks.get(&id)
+                if let Some(previous) = told
                     && text(previous, "list_id") != list_hub
                     && self.lists.iter().any(|list| {
                         list.hub == text(previous, "list_id") && list.kind == Kind::Personal
@@ -2436,7 +3096,6 @@ impl Board {
                 task.plan_day = None;
             }
             let wire = task_wire(task, &list_hub, column, clock);
-            let told = self.told_tasks.get(&id);
             if told == Some(&wire) {
                 continue;
             }
@@ -2459,7 +3118,7 @@ impl Board {
             if wire["column_id"].is_string() {
                 self.implicit_column.remove(&id);
             }
-            self.told_tasks.insert(id, wire);
+            self.sent_tasks.insert(id, Sent { wire, at: now_ms });
         }
         self.tasks
             .retain(|t| !t.hub.is_empty() || local.contains(&t.list));
@@ -2467,18 +3126,13 @@ impl Board {
             self.hub_task(&told, clock);
         }
         // A task deleted here is told once its delete can no longer be undone.
-        let gone: Vec<u32> = self
-            .told_tasks
-            .keys()
-            .filter(|id| !self.tasks.iter().any(|t| t.id == **id) && !self.held.contains(id))
-            .copied()
-            .collect();
-        for id in gone {
-            if let Some(told) = self.told_tasks.remove(&id) {
-                out.push(
-                    json!({"t": "task", "op": "delete", "id": told["id"], "updated_ms": now_ms}),
-                );
+        for id in self.gone_tasks() {
+            if let Some(hub) = self.hub_id(id) {
+                out.push(json!({"t": "task", "op": "delete", "id": hub, "updated_ms": now_ms}));
+                self.sent_deletes.insert(hub, now_ms);
             }
+            self.told_tasks.remove(&id);
+            self.sent_tasks.remove(&id);
             self.comments.remove(&id);
         }
         out.extend(private_writes);
@@ -2489,6 +3143,27 @@ impl Board {
             delete.request = Some(request);
         }
         out
+    }
+
+    /// Ids for what was made here in the hub's lists: a list, its columns, a task, its steps.
+    fn name_new(&mut self, new_id: &mut dyn FnMut() -> String) {
+        let local = self.local_lists();
+        for list in self.lists.iter_mut().filter(|l| !local.contains(&l.id)) {
+            if list.hub.is_empty() {
+                list.hub = new_id();
+            }
+            for column in list.columns.iter_mut().filter(|c| c.hub.is_empty()) {
+                column.hub = new_id();
+            }
+        }
+        for task in self.tasks.iter_mut().filter(|t| !local.contains(&t.list)) {
+            if task.hub.is_empty() {
+                task.hub = new_id();
+            }
+            for step in task.subtasks.iter_mut().filter(|s| s.id.is_empty()) {
+                step.id = new_id();
+            }
+        }
     }
 
     /// A comment from this person on a task; its message for the hub (none if it may not be made).
@@ -2503,12 +3178,14 @@ impl Board {
             text: words.chars().take(10_000).collect(),
             by: self.me.0.clone(),
             by_name: self.me.1.clone(),
+            agent: None,
             created_ms: now_ms,
             updated_ms: now_ms,
         };
         let message = json!({"t": "comment", "op": "put", "comment": {
             "id": id, "task_id": hub, "text": comment.text, "created_ms": now_ms, "updated_ms": now_ms}});
         self.comments.entry(task).or_default().push(comment);
+        self.sent_comments.push(message["comment"].clone());
         Some(message)
     }
 
@@ -2518,6 +3195,7 @@ impl Board {
         let comments = self.comments.get_mut(&task)?;
         let at = comments.iter().position(|c| c.id == id && c.by == me)?;
         comments.remove(at);
+        self.comment_answered(id);
         Some(json!({"t": "comment", "op": "delete", "id": id}))
     }
 }
@@ -2530,6 +3208,7 @@ fn local_space() -> Space {
         id: LOCAL_SPACE.into(),
         name: "This computer".into(),
         role: "owner".into(),
+        ai: AiAccess::Write,
     }
 }
 
@@ -2773,6 +3452,21 @@ impl Board {
     }
 }
 
+/// `ids` without `id`, or with it at the end.
+fn turned(ids: &[String], id: &str) -> Vec<String> {
+    let mut left: Vec<String> = ids.iter().filter(|one| *one != id).cloned().collect();
+    if left.len() == ids.len() {
+        left.push(id.to_owned());
+    }
+    left
+}
+
+/// Whether what the hub says of a thing (`said`) has in it the change sent at `sent`: it is that one or a newer.
+/// A hub that doesn't say when is taken at its word.
+fn taken(said: &Value, sent: Option<i64>) -> bool {
+    sent.is_some_and(|sent| said["updated_ms"].as_i64().is_none_or(|said| said >= sent))
+}
+
 /// A list as the hub's put has it; its columns only to a hub that keeps them.
 fn list_wire(list: &List, columns: bool) -> Value {
     let mut wire = json!({"id": list.hub, "space_id": list.space, "name": list.name});
@@ -2855,6 +3549,170 @@ pub fn tomorrow_morning(now: At, minute: u32) -> At {
 pub fn next_weekday(day: Day, weekday: u32) -> Day {
     let ahead = (i64::from(weekday) - i64::from(day.weekday())).rem_euclid(7);
     day.add(if ahead == 0 { 7 } else { ahead })
+}
+
+/// `text` without its last word when that is one of `words`.
+fn without_last<'a>(text: &'a str, words: &[&str]) -> &'a str {
+    match text.rsplit_once(char::is_whitespace) {
+        Some((rest, word)) if words.contains(&word.to_lowercase().as_str()) => rest.trim_end(),
+        _ => text,
+    }
+}
+
+/// The day said at the end of a title, and the title without it: "tomorrow", "on Friday", "January 5" / "на завтра",
+/// "в пятницу", "к 5 января". A weekday needs its "on" ("Black Friday" is a name), and what is said to be since, after
+/// or about a day is no due date. None if nothing of a title is left.
+fn day_said(text: &str, today: Day) -> Option<(&str, Day)> {
+    const NEAR: [(&str, i64); 5] = [
+        ("today", 0),
+        ("сегодня", 0),
+        ("tomorrow", 1),
+        ("завтра", 1),
+        ("послезавтра", 2),
+    ];
+    /// Sunday first: as "on Friday" / "в пятницу", "до пятницы", "к пятнице" say them.
+    const WEEKDAYS: [[&str; 4]; 7] = [
+        ["sunday", "воскресенье", "воскресенья", "воскресенью"],
+        ["monday", "понедельник", "понедельника", "понедельнику"],
+        ["tuesday", "вторник", "вторника", "вторнику"],
+        ["wednesday", "среду", "среды", "среде"],
+        ["thursday", "четверг", "четверга", "четвергу"],
+        ["friday", "пятницу", "пятницы", "пятнице"],
+        ["saturday", "субботу", "субботы", "субботе"],
+    ];
+    const FOR: [&str; 7] = ["on", "by", "for", "на", "до", "к", "ко"];
+    const NOT_DUE: [&str; 16] = [
+        "since",
+        "after",
+        "from",
+        "about",
+        "through",
+        "с",
+        "со",
+        "от",
+        "после",
+        "за",
+        "про",
+        "по",
+        "о",
+        "об",
+        "между",
+        "and",
+    ];
+    let (rest, last) = text.rsplit_once(char::is_whitespace)?;
+    let rest = rest.trim_end();
+    let word = last.to_lowercase();
+    let before = |text: &str| {
+        text.rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+    };
+    if let Some((_, ahead)) = NEAR.iter().find(|(name, _)| *name == word) {
+        return some_title(without_last(rest, &FOR), today.add(*ahead));
+    }
+    if let Some(weekday) = WEEKDAYS
+        .iter()
+        .position(|names| names.contains(&word.as_str()))
+    {
+        let names = WEEKDAYS[weekday];
+        let little = before(rest);
+        let fits = match little.as_str() {
+            "on" | "by" | "for" => word == names[0],
+            "в" | "во" | "на" => word == names[1],
+            "до" => word == names[2],
+            "к" | "ко" => word == names[3],
+            _ => false,
+        };
+        return fits
+            .then(|| rest.rsplit_once(char::is_whitespace))
+            .flatten()
+            .and_then(|(rest, _)| {
+                some_title(rest.trim_end(), next_weekday(today, weekday as u32))
+            });
+    }
+    // "5 January 2027" / "5 января 2027".
+    let (rest, word, year) = match word.parse::<i32>() {
+        Ok(year) if (2020..2100).contains(&year) => {
+            let (rest, word) = rest.rsplit_once(char::is_whitespace)?;
+            (
+                rest.trim_end(),
+                word.trim_end_matches(',').to_lowercase(),
+                Some(year),
+            )
+        }
+        _ => (rest, word, None),
+    };
+    let (rest, other) = rest.rsplit_once(char::is_whitespace)?;
+    let (rest, other) = (rest.trim_end(), other.to_lowercase());
+    let month = |word: &str| {
+        (0..12).find(|m| {
+            word == MONTHS_RU[*m]
+                || word == MONTHS_EN[*m].to_lowercase()
+                || word == MONTHS_LONG_EN[*m].to_lowercase()
+        })
+    };
+    // "5 января", "5 January", and the English "January 5".
+    let (number, month) = match (month(&word), month(&other)) {
+        (Some(month), _) => (other, month),
+        (None, Some(month)) if !other.chars().any(|c| ('а'..='я').contains(&c)) => (word, month),
+        _ => return None,
+    };
+    let number = number
+        .chars()
+        .all(|c| c.is_ascii_digit())
+        .then(|| number.parse::<u32>().ok())
+        .flatten()?;
+    if NOT_DUE.contains(&before(rest).as_str()) {
+        return None;
+    }
+    let of = |year| Day::new(year, month as u32 + 1, number);
+    let day = match year {
+        Some(year) => of(year)?,
+        // The next such day: one gone by this year is next year's.
+        None => of(today.year)
+            .filter(|day| *day >= today)
+            .or_else(|| of(today.year + 1))?,
+    };
+    some_title(without_last(rest, &FOR), day)
+}
+
+fn some_title(title: &str, day: Day) -> Option<(&str, Day)> {
+    (!title.trim().is_empty()).then_some((title, day))
+}
+
+/// A time as people type it, in minutes: "9", "9:30", "9.30", "930", "9:30 pm".
+pub fn time_said(text: &str) -> Option<u32> {
+    let text = text.trim().to_lowercase();
+    let (text, half) = match (text.strip_suffix("am"), text.strip_suffix("pm")) {
+        (Some(rest), _) => (rest.trim_end().to_owned(), Some(0)),
+        (_, Some(rest)) => (rest.trim_end().to_owned(), Some(12)),
+        _ => (text, None),
+    };
+    let (hour, minute) = match text.split_once([':', '.', ' ']) {
+        Some((h, m)) => (h, m),
+        None if text.len() > 2 && text.is_ascii() => text.split_at(text.len() - 2),
+        None => (text.as_str(), "00"),
+    };
+    let digits = |part: &str| {
+        (matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let (hour, minute) = (digits(hour)?, digits(minute).filter(|_| minute.len() == 2)?);
+    let hour = match half {
+        Some(half) if (1..=12).contains(&hour) => hour % 12 + half,
+        Some(_) => return None,
+        None => hour,
+    };
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+/// The six weeks a month's grid shows, from the week its first day is in.
+pub fn month_grid(month: Day, week_start: u32) -> [Day; 42] {
+    let first = Day { day: 1, ..month };
+    let start = week_of(first, week_start);
+    std::array::from_fn(|i| start.add(i as i64))
 }
 
 /// The first day of the week `day` is in, the week starting on `week_start` (0 Sunday).
@@ -3077,6 +3935,138 @@ mod tests {
     }
 
     #[test]
+    fn what_is_due_but_not_in_my_day_is_counted() {
+        let mut board = Board::demo(today());
+        for task in &mut board.tasks {
+            task.due = None;
+        }
+        assert_eq!(board.due_unpicked(today()), (0, 0));
+        let mut add = |ahead: i64, my_day| {
+            let due = Due {
+                day: today().add(ahead),
+                minute: None,
+            };
+            board.add("Task", WORK, 0, Some(due), my_day).unwrap()
+        };
+        let late = add(-3, false);
+        add(0, false);
+        add(0, false);
+        add(0, true);
+        add(1, false);
+        assert_eq!(board.due_unpicked(today()), (1, 2));
+        board.task_mut(late).unwrap().done = true;
+        assert_eq!(board.due_unpicked(today()), (0, 2));
+    }
+
+    #[test]
+    fn a_due_date_in_words() {
+        let mut board = Board::demo(today());
+        // Thursday, December 17, 2026.
+        let day = |y, m, d| Day::new(y, m, d).unwrap();
+        for (typed, title, due) in [
+            ("Отчёт на завтра", "Отчёт", Some((day(2026, 12, 18), None))),
+            (
+                "Созвон завтра в 10:00",
+                "Созвон",
+                Some((day(2026, 12, 18), Some(600))),
+            ),
+            (
+                "Call tomorrow at 9:30",
+                "Call",
+                Some((day(2026, 12, 18), Some(570))),
+            ),
+            (
+                "Стрижка послезавтра",
+                "Стрижка",
+                Some((day(2026, 12, 19), None)),
+            ),
+            (
+                "Сдать отчёт в пятницу",
+                "Сдать отчёт",
+                Some((day(2026, 12, 18), None)),
+            ),
+            (
+                "Сдать отчёт к четвергу в 18:00",
+                "Сдать отчёт",
+                Some((day(2026, 12, 24), Some(1080))),
+            ),
+            (
+                "Встреча во вторник",
+                "Встреча",
+                Some((day(2026, 12, 22), None)),
+            ),
+            (
+                "Send it by Monday",
+                "Send it",
+                Some((day(2026, 12, 21), None)),
+            ),
+            (
+                "Стоматолог 5 января",
+                "Стоматолог",
+                Some((day(2027, 1, 5), None)),
+            ),
+            (
+                "Оплатить до 20 декабря",
+                "Оплатить",
+                Some((day(2026, 12, 20), None)),
+            ),
+            (
+                "Dentist January 5 at 11:15",
+                "Dentist",
+                Some((day(2027, 1, 5), Some(675))),
+            ),
+            (
+                "Отпуск 1 июля 2028",
+                "Отпуск",
+                Some((day(2028, 7, 1), None)),
+            ),
+            // Names and other times are left alone.
+            ("Скидки на Чёрная пятница", "Скидки на Чёрная пятница", None),
+            ("Plan Black Friday", "Plan Black Friday", None),
+            ("Отчёт за пятницу", "Отчёт за пятницу", None),
+            ("Выписка с 5 января", "Выписка с 5 января", None),
+            ("Tomorrow is Friday", "Tomorrow is Friday", None),
+            ("Заметка 31 февраля", "Заметка 31 февраля", None),
+            ("Release version 5", "Release version 5", None),
+            ("в пятницу", "в пятницу", None),
+            ("завтра в 10:00", "завтра в 10:00", None),
+        ] {
+            let id = board
+                .quick_add(typed, WORK, 0, None, false, today())
+                .unwrap();
+            let task = board.task(id).unwrap();
+            assert_eq!(task.title, title, "{typed}");
+            assert_eq!(task.due.map(|d| (d.day, d.minute)), due, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_time_as_typed() {
+        for (typed, minute) in [
+            ("9", Some(540)),
+            ("9:30", Some(570)),
+            ("9.30", Some(570)),
+            ("930", Some(570)),
+            ("1430", Some(870)),
+            (" 21:05 ", Some(1265)),
+            ("9:30 pm", Some(1290)),
+            ("12 am", Some(0)),
+            ("12pm", Some(720)),
+            ("24:00", None),
+            ("9:3", None),
+            ("9:75", None),
+            ("13 pm", None),
+            ("скоро", None),
+            ("", None),
+        ] {
+            assert_eq!(time_said(typed), minute, "{typed}");
+        }
+        let grid = month_grid(Day::new(2027, 1, 20).unwrap(), 1);
+        assert_eq!(grid[0], Day::new(2026, 12, 28).unwrap());
+        assert_eq!(grid[4], Day::new(2027, 1, 1).unwrap());
+    }
+
+    #[test]
     fn a_task_needs_a_title_and_nothing_else() {
         let mut board = Board::demo(today());
         assert_eq!(board.add("   ", WORK, 0, None, false), None);
@@ -3287,6 +4277,45 @@ mod tests {
         board.layout_changed("l1", &json!("list"));
         assert_eq!(board.layouts[&personal], BoardLook::Rows);
         assert_eq!(board.layouts[&viewer], BoardLook::Columns);
+    }
+
+    #[test]
+    fn the_own_menu_orders_spaces_and_waits_for_the_hub() {
+        let mut board = Board::empty();
+        let mut welcome = team_welcome();
+        board.hub_welcome(&welcome, &clock());
+        assert_eq!(board.menu, None);
+        welcome["team_capabilities"]["navigation"] = json!(true);
+        for id in ["x", "y"] {
+            let space = json!({"id": id, "name": id, "role": "viewer"});
+            welcome["spaces"].as_array_mut().unwrap().push(space);
+        }
+        welcome["navigation"] = json!({"spaces": ["y"], "pinned_spaces": [], "pinned_lists": ["l3", "gone"],
+                                       "remember_open": false});
+        board.hub_welcome(&welcome, &clock());
+        let ids =
+            |b: &Board| -> Vec<String> { b.shared_spaces().iter().map(|s| s.id.clone()).collect() };
+        assert_eq!(ids(&board)[0], "y");
+        // A list the person no longer has is not shown among the pinned.
+        assert_eq!(board.pinned_lists().len(), 1);
+        // Changed with the hub out of reach: here at once, and told as it is back, over what it says.
+        board.hub_gone();
+        board.pin_space("x");
+        assert_eq!(ids(&board)[..2], ["x", "y"]);
+        board.hub_welcome(&welcome, &clock());
+        assert_eq!(ids(&board)[..2], ["x", "y"]);
+        let sent = board.changes(12, &clock(), &mut || "request".into());
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["op"], "navigation_set");
+        assert_eq!(sent[0]["navigation"], json!({"pinned_spaces": ["x"]}));
+        assert!(board.changes(13, &clock(), &mut || "r".into()).is_empty());
+        // Another device's change.
+        board.menu_changed(&json!({"spaces": [], "pinned_spaces": ["y", "x"], "pinned_lists": []}));
+        assert_eq!(ids(&board)[..2], ["y", "x"]);
+        board.move_space("x", true);
+        assert_eq!(ids(&board)[..2], ["x", "y"]);
+        board.pin_space("x");
+        assert_eq!(ids(&board)[0], "y");
     }
 
     /// A hub announcing every team feature.
@@ -3599,6 +4628,58 @@ mod tests {
     }
 
     #[test]
+    fn my_day_puts_what_matters_first_and_knows_what_is_blocked() {
+        let mut b = Board::empty();
+        for (id, name) in [(1, "low"), (2, "plain"), (3, "urgent"), (4, "pinned")] {
+            let mut task = Task::new(id, name, 1);
+            task.hub = name.into();
+            task.my_day = true;
+            task.pinned = name == "pinned";
+            b.tasks.push(task);
+        }
+        let mark = |id: &str, priority: Value, blocked: bool| json!({"task_id": id, "agent": null, "until_ms": null, "priority": priority, "blocked": blocked});
+        b.hub_holders(
+            &json!({"task_work": [mark("low", json!("P3"), false), mark("urgent", json!("P0"), true)]}),
+            0,
+        );
+        let names = |b: &Board, view| -> Vec<String> {
+            let found = b.tasks_in(view, today());
+            found.iter().map(|t| t.title.clone()).collect()
+        };
+        assert_eq!(names(&b, View::MyDay), ["pinned", "urgent", "plain", "low"]);
+        assert_eq!(names(&b, View::All), ["pinned", "low", "plain", "urgent"]);
+        assert_eq!(b.marks(b.task(3).unwrap()), (Some(0), true));
+        b.hub_holder(&mark("urgent", Value::Null, false));
+        assert_eq!(b.marks(b.task(3).unwrap()), (None, false));
+    }
+
+    #[test]
+    fn the_agent_on_a_task_shows_until_it_lets_go_or_its_time_is_over() {
+        let mut b = Board::empty();
+        let mut task = Task::new(1, "Shared", 1);
+        task.hub = "t1".into();
+        b.hub_holders(&json!({}), 0);
+        assert_eq!(b.holder(&task, 0), None);
+        // The hub's clock is 500 ahead.
+        let held =
+            json!({"task_id": "t1", "agent": {"id": "a", "name": "Claude"}, "until_ms": 2500});
+        b.hub_holders(&json!({"server_ms": 1500, "task_work": [held]}), 1000);
+        assert_eq!(b.holder(&task, 1999).unwrap().name, "Claude");
+        assert_eq!(b.holder(&task, 2000), None);
+        assert_eq!(
+            (b.next_release(1999), b.next_release(2000)),
+            (Some(2000), None)
+        );
+        b.hub_holder(&json!({"task_id": "t1", "agent": {"name": "Codex"}, "until_ms": null}));
+        assert_eq!(b.holder(&task, 9000).unwrap().until_ms, None);
+        task.done = true;
+        assert_eq!(b.holder(&task, 9000), None);
+        task.done = false;
+        b.hub_holder(&json!({"task_id": "t1", "agent": null, "until_ms": null}));
+        assert_eq!(b.holder(&task, 9000), None);
+    }
+
+    #[test]
     fn comments_come_and_go() {
         let mut board = Board::empty();
         board.hub_welcome(&welcome(), &clock());
@@ -3612,6 +4693,17 @@ mod tests {
         assert_eq!(sent["comment"]["text"], "Almost");
         assert_eq!(sent["comment"]["task_id"], "t1");
         assert_eq!(board.comments[&id].len(), 2);
+        assert_eq!(board.comments[&id][0].agent, None);
+        // An assistant with this person's account is not the person.
+        board.hub_comments(
+            "t1",
+            &json!([{"id": "c1", "text": "Ready?", "by": "p2", "by_name": "Anna", "agent": null},
+                {"id": "c2", "text": "Almost", "by": board.me.0, "by_name": "Me",
+                 "agent": {"id": "a1", "name": "Claude", "kind": "oauth"}}]),
+        );
+        let agent = board.comments[&id][1].agent.clone().unwrap();
+        assert_eq!((agent.name.as_str(), agent.ai), ("Claude", true));
+        assert_eq!(agent.icon(), "isle-claude");
         // Only one's own is taken away.
         assert_eq!(board.uncomment(id, "c1"), None);
         assert_eq!(
@@ -3886,6 +4978,230 @@ mod tests {
         let out = board.changes(6, &clock(), &mut fresh_ids());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["task"]["note"], "Written offline");
+    }
+
+    /// `board` as the app has it after being closed and started again: what the file kept, and nothing else.
+    fn restarted(board: &Board) -> Board {
+        let kept = board.unsent(&clock()).unwrap();
+        let kept = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        let mut again = Board::empty();
+        again.keep_unsent(Some(kept));
+        again
+    }
+
+    #[test]
+    fn a_change_sent_as_the_line_drops_is_told_again() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        let office = list_of(&board, "l2");
+        board.task_mut(id).unwrap().note = "Lost on the way".to_owned();
+        let new = board.add("New here", office, 0, None, false).unwrap();
+        assert_eq!(board.changes(50, &clock(), &mut fresh_ids()).len(), 2);
+        // Told once while the line is up.
+        assert!(board.changes(51, &clock(), &mut fresh_ids()).is_empty());
+        board.hub_gone();
+        let hub = board.task(new).unwrap().hub.clone();
+        for mut board in [restarted(&board), board] {
+            // The hub never got them.
+            board.hub_welcome(&welcome(), &clock());
+            let id = board.task_by_hub("t1").unwrap();
+            assert_eq!(board.task(id).unwrap().note, "Lost on the way");
+            assert_eq!(board.task(id).unwrap().attachments.len(), 1);
+            assert!(board.task_by_hub(&hub).is_some());
+            let out = board.changes(60, &clock(), &mut fresh_ids());
+            assert_eq!(out.len(), 2);
+            assert_eq!(out[0]["task"]["note"], "Lost on the way");
+            assert_eq!(out[1]["task"]["title"], "New here");
+            assert_eq!(out[1]["task"]["id"], hub.as_str());
+            // Taken: nothing is left to keep.
+            for put in &out {
+                board.hub_task(&put["task"], &clock());
+            }
+            assert_eq!(board.unsent(&clock()), None);
+            assert!(board.changes(61, &clock(), &mut fresh_ids()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_change_the_hub_took_before_the_line_dropped_gives_way_to_a_newer_one() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        board.task_mut(id).unwrap().title = "Mine".to_owned();
+        board.changes(50, &clock(), &mut fresh_ids());
+        board.hub_gone();
+        let mut said = welcome();
+        said["tasks"][0]["title"] = json!("Anna's, after mine");
+        said["tasks"][0]["updated_ms"] = json!(55);
+        let mut again = restarted(&board);
+        again.hub_welcome(&said, &clock());
+        board.hub_welcome(&said, &clock());
+        for mut board in [again, board] {
+            let id = board.task_by_hub("t1").unwrap();
+            assert_eq!(board.task(id).unwrap().title, "Anna's, after mine");
+            assert!(board.changes(60, &clock(), &mut fresh_ids()).is_empty());
+            assert_eq!(board.unsent(&clock()), None);
+        }
+    }
+
+    #[test]
+    fn an_older_word_from_the_hub_does_not_undo_a_change_on_its_way() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        board.task_mut(id).unwrap().title = "Mine".to_owned();
+        let put = board.changes(50, &clock(), &mut fresh_ids())[0]["task"].clone();
+        let mut other = welcome()["tasks"][0].clone();
+        other["updated_ms"] = json!(49);
+        board.hub_task(&other, &clock());
+        assert_eq!(board.task(id).unwrap().title, "Mine");
+        assert!(board.unsent(&clock()).is_some());
+        board.hub_task(&put, &clock());
+        assert_eq!(board.unsent(&clock()), None);
+        // Put back as it was, while the first change is on its way: told too.
+        board.task_mut(id).unwrap().title = "Other".to_owned();
+        board.changes(60, &clock(), &mut fresh_ids());
+        board.task_mut(id).unwrap().title = "Mine".to_owned();
+        let out = board.changes(61, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"]["title"], "Mine");
+    }
+
+    #[test]
+    fn a_delete_sent_as_the_line_drops_is_told_again() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let report = board.task_by_hub("t1").unwrap();
+        board.delete_held(&[report]);
+        board.release(&[report]);
+        assert_eq!(board.changes(50, &clock(), &mut fresh_ids()).len(), 1);
+        board.hub_task(&welcome()["tasks"][0], &clock());
+        assert!(board.task_by_hub("t1").is_none());
+        board.hub_gone();
+        let mut newer = restarted(&board);
+        for mut board in [restarted(&board), board] {
+            board.hub_welcome(&welcome(), &clock());
+            assert!(board.task_by_hub("t1").is_none());
+            let out = board.changes(60, &clock(), &mut fresh_ids());
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0]["op"], "delete");
+            board.hub_task_gone("t1");
+            assert_eq!(board.unsent(&clock()), None);
+        }
+        // Changed by someone after it was sent: it stays.
+        let mut said = welcome();
+        said["tasks"][0]["updated_ms"] = json!(55);
+        newer.hub_welcome(&said, &clock());
+        assert!(newer.task_by_hub("t1").is_some());
+        assert!(newer.changes(60, &clock(), &mut fresh_ids()).is_empty());
+    }
+
+    #[test]
+    fn a_new_task_undeleted_after_the_line_dropped_is_told() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let new = board
+            .add("New", list_of(&board, "l2"), 0, None, false)
+            .unwrap();
+        assert_eq!(board.changes(50, &clock(), &mut fresh_ids()).len(), 1);
+        let gone = board.delete_held(&[new]);
+        board.hub_gone();
+        board.hub_welcome(&welcome(), &clock());
+        assert!(board.changes(60, &clock(), &mut fresh_ids()).is_empty());
+        assert_eq!(board.restore(gone), 1);
+        let out = board.changes(61, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["task"]["title"], "New");
+    }
+
+    #[test]
+    fn lists_changed_while_away_outlive_the_app() {
+        let mut board = Board::empty();
+        board.hub_welcome(&columns_welcome(), &clock());
+        let office = list_of(&board, "l2");
+        // Made as the line drops (a list is made only while it is up), the rest after that.
+        let made = board.add_to_space("s2", "Made offline").unwrap();
+        assert_eq!(board.changes(49, &clock(), &mut fresh_ids()).len(), 1);
+        board.hub_gone();
+        board.add("First in it", made, 0, None, false).unwrap();
+        board
+            .lists
+            .iter_mut()
+            .find(|l| l.id == office)
+            .unwrap()
+            .name = "Renamed offline".to_owned();
+        assert!(board.changes(50, &clock(), &mut fresh_ids()).is_empty());
+        for mut board in [restarted(&board), board] {
+            // Anna meanwhile added a column: only the name was changed here.
+            let mut said = columns_welcome();
+            let columns = said["lists"][1]["columns"].as_array_mut().unwrap();
+            columns.push(json!({"id": "anna", "name": "Hers"}));
+            let columns = said["lists"][1]["columns"].clone();
+            board.hub_welcome(&said, &clock());
+            let out = board.changes(60, &clock(), &mut fresh_ids());
+            let lists: Vec<_> = out.iter().filter(|m| m["t"] == "list").collect();
+            assert_eq!(lists.len(), 2);
+            let renamed = lists.iter().find(|m| m["list"]["id"] == "l2").unwrap();
+            assert_eq!(renamed["list"]["name"], "Renamed offline");
+            assert_eq!(renamed["list"]["columns"], columns);
+            let new = lists.iter().find(|m| m["list"]["id"] != "l2").unwrap();
+            assert_eq!(new["list"]["name"], "Made offline");
+            let tasks: Vec<_> = out.iter().filter(|m| m["t"] == "task").collect();
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0]["task"]["title"], "First in it");
+            assert_eq!(tasks[0]["task"]["list_id"], new["list"]["id"]);
+        }
+    }
+
+    #[test]
+    fn unsent_changes_go_to_no_other_person_and_to_nothing_deleted_at_the_hub() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        board.hub_gone();
+        let id = board.task_by_hub("t1").unwrap();
+        board.task_mut(id).unwrap().title = "Mine".to_owned();
+        board.changes(50, &clock(), &mut fresh_ids());
+        let mut other = welcome();
+        other["me"]["person_id"] = json!("p9");
+        let mut deleted = welcome();
+        deleted["tasks"].as_array_mut().unwrap().remove(0);
+        let mut viewer = welcome();
+        viewer["spaces"][1]["role"] = json!("viewer");
+        viewer["members"][1]["role"] = json!("viewer");
+        for said in [other, deleted, viewer] {
+            let mut again = restarted(&board);
+            again.hub_welcome(&said, &clock());
+            assert!(again.tasks.iter().all(|t| t.title != "Mine"));
+            assert!(again.changes(60, &clock(), &mut fresh_ids()).is_empty());
+            assert_eq!(again.unsent(&clock()), None);
+        }
+        // Left the hub: nothing of it is kept.
+        board.hub_left(today());
+        assert_eq!(board.unsent(&clock()), None);
+    }
+
+    #[test]
+    fn my_day_chosen_while_away_and_a_comment_on_its_way_are_kept() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        board.changes(5, &clock(), &mut fresh_ids());
+        assert!(board.comment(id, "On its way", 50, "c1".into()).is_some());
+        board.hub_gone();
+        board.task_mut(id).unwrap().my_day = false;
+        board.changes(51, &clock(), &mut fresh_ids());
+        for mut board in [restarted(&board), board] {
+            board.outbox.clear();
+            board.hub_welcome(&welcome(), &clock());
+            let out = board.changes(60, &clock(), &mut fresh_ids());
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0]["task"]["plan_day"], Value::Null);
+            board.hub_task(&out[0]["task"], &clock());
+            assert_eq!(board.outbox.len(), 1);
+            assert_eq!(board.outbox[0]["comment"]["text"], "On its way");
+            board.hub_comment(&board.outbox[0]["comment"].clone());
+            assert_eq!(board.unsent(&clock()), None);
+        }
     }
 
     /// A hub that keeps boards' columns, Office's three of them, the report in the second.

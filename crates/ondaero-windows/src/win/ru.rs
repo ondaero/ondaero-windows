@@ -83,6 +83,12 @@ pub fn tr(text: &str) -> Cow<'_, str> {
             return Cow::Owned(format!("{russian}{rest}"));
         }
     }
+    if let Some(time) = text.strip_prefix("resets in ").and_then(span) {
+        return Cow::Owned(format!("сброс через {time}"));
+    }
+    if let Some(time) = span(text) {
+        return Cow::Owned(time);
+    }
     // A date or a time: every word a day's or month's name, or digits and marks.
     let parts: Vec<&str> = text.split(' ').collect();
     let mut any = false;
@@ -92,7 +98,14 @@ pub fn tr(text: &str) -> Cow<'_, str> {
             Some(at) if at > 0 => part.split_at(at),
             _ => (*part, ""),
         };
-        if let Some(russian) = words().get(word) {
+        // "29 December" is a day of it: "29 декабря".
+        let of_day = out
+            .last()
+            .is_some_and(|before: &String| before.len() <= 2 && before.parse::<u8>().is_ok());
+        if let Some(russian) = of_day.then(|| of_month(word)).flatten() {
+            any = true;
+            out.push(format!("{russian}{tail}"));
+        } else if let Some(russian) = words().get(word) {
             any = true;
             out.push(format!("{russian}{tail}"));
         } else if part
@@ -109,6 +122,44 @@ pub fn tr(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(text)
     }
+}
+
+/// A length of time ("6d 3h", "20m") in Russian; none if `text` isn't one.
+fn span(text: &str) -> Option<String> {
+    let parts: Option<Vec<String>> = text
+        .split(' ')
+        .map(|part| {
+            let (number, unit) = part.split_at_checked(part.len().checked_sub(1)?)?;
+            number.parse::<u32>().ok()?;
+            let unit = match unit {
+                "d" => "д",
+                "h" => "ч",
+                "m" => "мин",
+                _ => return None,
+            };
+            Some(format!("{number} {unit}"))
+        })
+        .collect();
+    parts.map(|parts| parts.join(" "))
+}
+
+/// A month's full name as it follows its day's number.
+fn of_month(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "January" => "января",
+        "February" => "февраля",
+        "March" => "марта",
+        "April" => "апреля",
+        "May" => "мая",
+        "June" => "июня",
+        "July" => "июля",
+        "August" => "августа",
+        "September" => "сентября",
+        "October" => "октября",
+        "November" => "ноября",
+        "December" => "декабря",
+        _ => return None,
+    })
 }
 
 /// `text` as `english` with its `{}` filled in, given as `russian` with the same filled in the same order (a name, a
@@ -147,6 +198,58 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
     (
+        "Sign in to {} to choose from your plan\u{2019}s models",
+        "Войдите в {}, чтобы выбрать модель из вашего тарифа",
+    ),
+    ("Ondaero {} for Windows", "Ondaero {} для Windows"),
+    (
+        "{} already sends its alerts to another app.",
+        "{} уже отправляет оповещения другому приложению.",
+    ),
+    (
+        "{}\u{2019}s settings file has a mistake. Ondaero connects once it is fixed.",
+        "В файле настроек {} ошибка. Ondaero подключится, когда её исправят.",
+    ),
+    (
+        "Ondaero couldn\u{2019}t change {}\u{2019}s settings. It tries again when they change.",
+        "Не удалось изменить настройки {}. Ondaero попробует снова, когда они изменятся.",
+    ),
+    ("Updating to Ondaero {}…", "Обновляю Ondaero до {}…"),
+    (
+        "Couldn’t update to Ondaero {}",
+        "Не удалось обновить Ondaero до {}",
+    ),
+    ("Ondaero {} is out", "Вышла Ondaero {}"),
+    ("Ondaero {} didn’t install", "Ondaero {} не установилась"),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again in {} minutes",
+        "GitHub ограничивает частоту запросов из одной сети. Попробуйте через {} мин",
+    ),
+    // What the assistant is doing.
+    ("Searching the web for “{}”…", "Ищу в интернете: “{}”…"),
+    (
+        "Searching your files for “{}”…",
+        "Ищу в ваших файлах: “{}”…",
+    ),
+    ("Searching {} for “{}”…", "Ищу в папке {}: “{}”…"),
+    ("Looking for an app for “{}”…", "Ищу приложение: “{}”…"),
+    ("Looking in {}…", "Смотрю папку {}…"),
+    ("Reading {}…", "Читаю {}…"),
+    ("Waiting for you: {}…", "Жду вас: {}…"),
+    ("Running: {}…", "Выполняю: {}…"),
+    ("{} took too long", "{}: слишком долго нет ответа"),
+    ("{} isn’t installed", "{} не установлен"),
+    (
+        "Open a terminal, type “{}” to sign in, then ask again.",
+        "Откройте терминал, введите “{}”, чтобы войти, и спросите снова.",
+    ),
+    // A device's battery.
+    ("Charge as of {} min ago", "Заряд {} мин назад"),
+    ("Charge as of {} h ago", "Заряд {} ч назад"),
+    ("{} min ago \u{b7} {}%", "{} мин назад \u{b7} {}%"),
+    ("{} h ago \u{b7} {}%", "{} ч назад \u{b7} {}%"),
+    ("Charging \u{b7} {}%", "Заряжается \u{b7} {}%"),
+    (
         "{} of {} \u{b7} click to copy, \u{2193} to save, or drag out",
         "{} из {} \u{b7} щёлкните, чтобы скопировать, \u{2193} \u{2014} сохранить, или перетащите",
     ),
@@ -154,6 +257,15 @@ const PATTERNS: &[(&str, &str)] = &[
         "{} of {} \u{b7} click to copy, or drag into any app",
         "{} из {} \u{b7} щёлкните, чтобы скопировать, или перетащите",
     ),
+    ("{} h ahead of here", "На {} ч больше, чем здесь"),
+    ("{} h behind here", "На {} ч меньше, чем здесь"),
+    ("Delete tasks: {}?", "Удалить задачи: {}?"),
+    ("Delete done tasks: {}?", "Удалить выполненные задачи: {}?"),
+    (
+        "Delete the list and its tasks: {}?",
+        "Удалить список и задачи в нём: {}?",
+    ),
+    ("Open {}?", "Открыть {}?"),
     ("Only {} more fit", "Поместится ещё только {}"),
     ("Certificate {}", "Сертификат {}"),
     ("{} \u{2022} Certificate {}", "{} \u{2022} Сертификат {}"),
@@ -259,8 +371,10 @@ const STARTS: &[(&str, &str)] = &[
     ("Updated ", "Обновлено "),
     ("As of ", "На "),
     ("Version ", "Версия "),
-    ("Update to Isle ", "Обновить Isle до "),
+    ("Update to Ondaero ", "Обновить Ondaero до "),
     ("Install ", "Установить "),
+    ("Uninstall ", "Удалить "),
+    ("Update ", "Обновить "),
     ("Find ", "Найти "),
     ("Searching the web for ", "Ищу в интернете: "),
 ];
@@ -321,6 +435,247 @@ const DATE_WORDS: &[(&str, &str)] = &[
 ];
 
 const LINES: &[(&str, &str)] = &[
+    (
+        "Allow or deny, and when it is done \u{b7} in Codex, type /hooks once and allow Ondaero",
+        "Разрешить или запретить, и когда готово \u{b7} один раз введите /hooks в Codex и разрешите Ondaero",
+    ),
+    (
+        "In Codex, type /hooks once and allow Ondaero",
+        "Один раз введите /hooks в Codex и разрешите Ondaero",
+    ),
+    (
+        "Install Node.js, then in a terminal: npm i -g @openai/codex. Then run codex login",
+        "Установите Node.js, затем в терминале: npm i -g @openai/codex. Потом запустите codex login",
+    ),
+    ("resets soon", "скоро сброс"),
+    ("View", "Вид"),
+    ("PC only", "Только для ПК"),
+    ("Phone only", "Только для телефона"),
+    ("5 hours", "5 часов"),
+    ("Check time", "Проверьте время"),
+    ("Sign in to Ondaero", "Войти в Ondaero"),
+    (
+        "Sign in to create shared spaces and invite people.",
+        "Войдите, чтобы создавать общие пространства и приглашать людей.",
+    ),
+    ("Your day is clear", "На сегодня дел нет"),
+    (
+        "Only this board. The person must already have an account on this hub.",
+        "Доступ только к этой доске. У человека уже должен быть аккаунт на этом хабе.",
+    ),
+    ("Also due today:", "Срок сегодня, но не в «Моём дне»:"),
+    ("Overdue tasks:", "Просрочено:"),
+    ("Delete the list", "Удалить список"),
+    ("Tasks deleted with it:", "Вместе с ним удалится задач:"),
+    (
+        "Completed tasks that will be deleted:",
+        "Будет удалено выполненных задач:",
+    ),
+    (
+        "Choose a person above to send the invitation",
+        "Выберите человека, чтобы отправить приглашение",
+    ),
+    (
+        "Type an email address to send the invitation",
+        "Впишите почту, чтобы отправить приглашение",
+    ),
+    (
+        "Type an email address or choose a person to send the invitation",
+        "Впишите почту или выберите человека, чтобы отправить приглашение",
+    ),
+    ("Checked today", "Проверено сегодня"),
+    ("Checked yesterday", "Проверено вчера"),
+    (
+        "Checked today; Ondaero isn’t looking on its own",
+        "Проверено сегодня; сама Ondaero не проверяет",
+    ),
+    (
+        "Checked yesterday; Ondaero isn’t looking on its own",
+        "Проверено вчера; сама Ondaero не проверяет",
+    ),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again now",
+        "GitHub ограничивает частоту запросов из одной сети. Сейчас можно попробовать снова",
+    ),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again in a minute",
+        "GitHub ограничивает частоту запросов из одной сети. Попробуйте через минуту",
+    ),
+    (
+        "GitHub limits how often it is asked from one network, and this one reached it. Try again in an hour",
+        "GitHub ограничивает частоту запросов из одной сети. Попробуйте через час",
+    ),
+    ("Invitation for:", "Приглашение для:"),
+    ("Earlier", "Раньше"),
+    ("Later", "Позже"),
+    ("Workspaces", "Пространства"),
+    (
+        "Ondaero couldn’t reach GitHub. Check the internet connection, then try again",
+        "Нет связи с GitHub. Проверьте интернет и попробуйте ещё раз",
+    ),
+    (
+        "That version isn’t all on GitHub yet. Try again in a while",
+        "Новая версия ещё не полностью выложена. Попробуйте позже",
+    ),
+    (
+        "The download didn’t come through whole. Try again",
+        "Файл скачался не полностью. Попробуйте ещё раз",
+    ),
+    (
+        "The download isn’t signed by Ondaero’s publisher. Nothing was installed",
+        "Скачанный файл не подписан издателем Ondaero. Ничего не установлено",
+    ),
+    (
+        "Ondaero couldn’t save the download. Free some space, then try again",
+        "Не удалось сохранить файл. Освободите место на диске и попробуйте ещё раз",
+    ),
+    (
+        "The setup stopped before it finished. Nothing was changed; try again",
+        "Установка прервалась. Ничего не изменилось, попробуйте ещё раз",
+    ),
+    ("Looking for a new version…", "Ищу новую версию…"),
+    (
+        "Couldn’t look for a new version",
+        "Не удалось проверить обновления",
+    ),
+    (
+        "Ondaero isn’t looking for new versions on its own",
+        "Ondaero не проверяет обновления сама",
+    ),
+    ("You’re up to date", "У вас последняя версия"),
+    ("No events · add one above", "Событий нет · добавьте сверху"),
+    (
+        "Windows’ calendars need a signed Ondaero",
+        "Календари Windows доступны только подписанной версии Ondaero",
+    ),
+    (
+        "Windows’ calendars are not available here",
+        "Календари Windows здесь недоступны",
+    ),
+    (
+        "Pick cards for Home in Settings → Pages → Home",
+        "Выберите карточки в «Настройки → Страницы → Главная»",
+    ),
+    (
+        "Ondaero would read Windows’ own notification list on this PC. Nothing leaves it.",
+        "Ondaero будет читать список уведомлений Windows на этом компьютере. Наружу ничего не уходит.",
+    ),
+    ("You’re all caught up", "Новых уведомлений нет"),
+    (
+        "Ondaero can’t read Windows’ notification list here",
+        "Не удаётся прочитать список уведомлений Windows",
+    ),
+    (
+        "This Windows keeps it in a way Ondaero doesn’t know yet",
+        "Эта версия Windows хранит его в незнакомом виде",
+    ),
+    (
+        "Ondaero reads it again as soon as it changes",
+        "Ondaero прочитает его снова, как только он изменится",
+    ),
+    (
+        "Windows didn’t let Ondaero read notifications",
+        "Windows не дала Ondaero читать уведомления",
+    ),
+    (
+        "This version of Windows doesn’t share them with apps",
+        "Эта версия Windows не показывает их программам",
+    ),
+    (
+        "Ondaero can’t read your notifications",
+        "Ondaero не может читать ваши уведомления",
+    ),
+    (
+        "Ondaero can’t read your notifications yet",
+        "Ondaero пока не может читать ваши уведомления",
+    ),
+    (
+        "Allow it in Windows’ privacy settings",
+        "Разрешите это в настройках приватности Windows",
+    ),
+    (
+        "Windows’ Do not disturb is on • Open its settings",
+        "В Windows включён режим «Не беспокоить» • Открыть настройки",
+    ),
+    (
+        "No reminders · add one with +",
+        "Задач нет · добавьте кнопкой +",
+    ),
+    (
+        "Turn it on in Settings → Pages → Clipboard",
+        "Включите в «Настройки → Страницы → Буфер обмена»",
+    ),
+    (
+        "Allow it here with the code it shows",
+        "Разрешите здесь по коду с его экрана",
+    ),
+    (
+        "This network looks public · use your phone’s hotspot",
+        "Похоже, сеть общественная · раздайте интернет с телефона",
+    ),
+    (
+        "Open Wi-Fi: others nearby could see the files · try a hotspot",
+        "Wi-Fi без пароля: файлы могут увидеть рядом · раздайте интернет с телефона",
+    ),
+    (
+        "Phone can’t connect? Let Ondaero through Windows Firewall",
+        "Телефон не подключается? Разрешите Ondaero в брандмауэре Windows",
+    ),
+    (
+        "Can’t scan? Send the link another way",
+        "Не сканируется? Отправьте ссылку иначе",
+    ),
+    (
+        "Update from Ondaero's icon in the notification area, or in Settings.",
+        "Обновите через значок Ondaero возле часов или в настройках.",
+    ),
+    (
+        "Try again from Ondaero’s icon in a moment",
+        "Попробуйте ещё раз через значок Ondaero возле часов",
+    ),
+    (
+        "Nothing picked for today yet",
+        "На сегодня пока ничего не выбрано",
+    ),
+    (
+        "You can look at this list but not change it. Ask its owner for the right to edit.",
+        "Этот список можно только смотреть. Чтобы менять задачи, попросите у владельца право на изменения.",
+    ),
+    (
+        "This list is view only: its tasks can't be ticked or changed. Ask its owner for the right to edit.",
+        "Список только для просмотра: отмечать и менять задачи нельзя. Попросите у владельца право на изменения.",
+    ),
+    ("Type a time like 9:30", "Введите время, например 9:30"),
+    (
+        "No connection to the hub. Changes are sent once it is back.",
+        "Нет связи с хабом. Изменения уйдут, когда она вернётся.",
+    ),
+    (
+        "No connection to the hub yet. Your tasks show here once it is there.",
+        "Связи с хабом пока нет. Задачи появятся, когда она будет.",
+    ),
+    ("Delete list", "Удалить список"),
+    (
+        "Everyone in this workspace loses this list. It can't be brought back.",
+        "Список исчезнет у всех участников пространства. Вернуть его нельзя.",
+    ),
+    ("The list can't be brought back.", "Вернуть список нельзя."),
+    ("Clear completed tasks?", "Удалить выполненные задачи?"),
+    ("Clear completed…", "Удалить выполненные…"),
+    (
+        "They are deleted for everyone who sees them. You can undo it for a few seconds.",
+        "Они удалятся у всех, кто их видит. Сразу после удаления можно нажать «Отменить».",
+    ),
+    (
+        "Can add, change and complete tasks",
+        "Сможет добавлять, менять и выполнять задачи",
+    ),
+    (
+        "Can only look, not change anything",
+        "Сможет только смотреть, без изменений",
+    ),
+    ("Page settings", "Настройки страницы"),
+    ("Expand the menu", "Развернуть меню"),
     // The Tasks window.
     ("Ondaero Tasks", "Задачи Ondaero"),
     ("Tasks\u{2026}", "Задачи\u{2026}"),
@@ -329,7 +684,7 @@ const LINES: &[(&str, &str)] = &[
     ("My day", "Мой день"),
     ("Next 7 days", "Следующие 7 дней"),
     ("All tasks", "Все задачи"),
-    ("Create view", "Создать представление"),
+    ("Create view", "Новая подборка"),
     ("My lists", "Мои списки"),
     (
         "Private My day is not available for this workspace yet",
@@ -350,8 +705,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Members", "Участники"),
     ("Owner", "Владелец"),
-    ("Can edit", "Редактор"),
-    ("View only", "Чтение"),
+    ("Can edit", "Может менять"),
+    ("View only", "Только просмотр"),
     ("Access · Can edit", "Права · Редактор"),
     ("Access · View only", "Права · Чтение"),
     ("Add people", "Добавить людей"),
@@ -561,10 +916,6 @@ const LINES: &[(&str, &str)] = &[
     ("Workspace created", "Пространство создано"),
     ("Workspace invitations", "Приглашения в пространства"),
     (
-        "Only this board. Use an existing account on this hub.",
-        "Только эта доска. Укажите аккаунт на этом хабе.",
-    ),
-    (
         "Update the hub to invite people to this board.",
         "Обновите хаб, чтобы приглашать на эту доску.",
     ),
@@ -622,7 +973,6 @@ const LINES: &[(&str, &str)] = &[
     ("Filter\u{2026}", "Фильтр\u{2026}"),
     ("3 days", "3 дня"),
     ("Filter", "Фильтр"),
-    ("Clear completed", "Очистить выполненные"),
     ("Add a task to My day", "Добавить задачу в «Мой день»"),
     (
         "Add a task · tomorrow 09:30 #work @pc",
@@ -639,7 +989,6 @@ const LINES: &[(&str, &str)] = &[
         "Pick tasks from Suggestions; nothing is added for you.",
         "Выберите задачи в «Предложениях»; сами они не добавляются.",
     ),
-    ("Your day is clear", "День свободен"),
     (
         "Open Suggestions to pick what to do today, or add a task above.",
         "Откройте «Предложения», чтобы выбрать дела на сегодня, или добавьте задачу выше.",
@@ -705,6 +1054,13 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("People:", "Участников:"),
     ("Pin", "Закрепить"),
+    ("Pin at the top", "Закрепить наверху"),
+    ("Pinned lists", "Закреплённые списки"),
+    ("Move up", "Выше"),
+    ("Move down", "Ниже"),
+    ("Fold all", "Свернуть все"),
+    ("Remember open spaces", "Запоминать открытые пространства"),
+    ("Unpin", "Открепить"),
     ("Nobody", "Никому"),
     ("Assigned to", "Исполнители"),
     (
@@ -712,8 +1068,87 @@ const LINES: &[(&str, &str)] = &[
         "В этом пространстве вы только смотрите: изменения не сохранятся.",
     ),
     ("Add file", "Добавить файл"),
+    (
+        "Give to Claude Code or Codex",
+        "Поручить Claude Code или Codex",
+    ),
+    ("Give this task to an agent", "Поручить задачу агенту"),
+    ("{who} is working on it", "{who} работает над задачей"),
+    (
+        "It asks in its window when it needs you",
+        "Если понадобитесь вы, он спросит в своём окне",
+    ),
+    ("{who} finished", "{who}: работа закончена"),
+    (
+        "{who} was closed before it finished",
+        "Окно {who} закрыли до конца работы",
+    ),
+    (
+        "To add something, write to it in its window, which is still open",
+        "Если нужно что-то ещё, напишите ему в его окне: оно открыто",
+    ),
+    (
+        "What it changed in the folder is still there",
+        "То, что он успел изменить в папке, осталось",
+    ),
+    ("Add to comments", "Добавить в комментарии"),
+    ("Give again", "Поручить снова"),
+    (
+        "Its words are in the comments. Check the work before you mark it done",
+        "Итог в комментариях. Проверьте работу, прежде чем отметить задачу выполненной",
+    ),
+    ("Not on this computer", "Нет на этом компьютере"),
+    ("Will ask you to sign in", "Попросит войти"),
+    ("On this computer", "Есть на этом компьютере"),
+    ("Folder:", "Папка:"),
+    ("Choose the project's folder", "Выберите папку проекта"),
+    (
+        "Choose the project's folder first",
+        "Сначала выберите папку проекта",
+    ),
+    (
+        "It may change files in this folder. Its window opens, and it asks you there and on the island",
+        "Он сможет менять файлы в этой папке. Откроется его окно; вопросы придут туда и на остров",
+    ),
+    (
+        "It may change files in this folder. Turn on its alerts in Settings, or Ondaero will not hear when it is done",
+        "Он сможет менять файлы в этой папке. Включите его уведомления в Настройках, иначе Ondaero не узнает, что он закончил",
+    ),
+    ("It will be told:", "Он получит:"),
+    (
+        "It is not on this computer. Install it or choose the other one",
+        "Его нет на этом компьютере. Установите его или выберите другого",
+    ),
+    ("It is not on this computer", "Его нет на этом компьютере"),
+    ("It is being worked on already", "Над задачей уже работают"),
+    (
+        "Another agent is at work in this folder. Wait for it or choose another",
+        "В этой папке уже работает другой агент. Дождитесь его или выберите другую",
+    ),
+    ("Its window is open already", "Его окно уже открыто"),
+    ("It could not be started", "Не удалось запустить"),
+    (
+        "This folder is not there any more. Choose another",
+        "Этой папки больше нет. Выберите другую",
+    ),
+    (
+        "Choose the project's own folder, not the whole disk",
+        "Выберите папку самого проекта, а не весь диск",
+    ),
+    (
+        "Do this task in this folder.",
+        "Выполни эту задачу в этой папке.",
+    ),
+    ("Steps:", "Шаги:"),
+    (
+        "Ask before you publish, send or delete anything, or change anything outside this folder. End with a short summary: what changed, what you checked and how, what is left. A person will check it.",
+        "Спроси, прежде чем что-то публиковать, отправлять, удалять или менять вне этой папки. В конце коротко напиши: что изменилось, что и как ты проверил, что осталось. Работу проверит человек.",
+    ),
+    ("Open task", "Открыть задачу"),
     ("Comments", "Комментарии"),
     ("Write a comment", "Написать комментарий"),
+    ("AI", "ИИ"),
+    ("API key", "ключ API"),
     ("Sending", "Отправляю"),
     ("Opening", "Открываю"),
     ("me", "я"),
@@ -758,8 +1193,8 @@ const LINES: &[(&str, &str)] = &[
     ("Every year", "Каждый год"),
     ("Due today", "Срок — сегодня"),
     ("Due tomorrow", "Срок — завтра"),
-    ("On PC unlock", "При входе на ПК"),
-    ("On phone unlock", "При разблокировке телефона"),
+    ("On PC unlock", "Показать при входе на ПК"),
+    ("On phone unlock", "Показать при разблокировке телефона"),
     ("Remove a tag first", "Сначала удалите один тег"),
     ("Remind me this evening", "Напомнить сегодня вечером"),
     ("Move to the next column", "В следующую колонку"),
@@ -778,16 +1213,15 @@ const LINES: &[(&str, &str)] = &[
     ("Not done", "Не выполненные"),
     ("Completed only", "Выполненные"),
     ("Overdue", "Просроченные"),
-    ("Make it all day", "На весь день"),
     ("Set a time", "Указать время"),
     ("Remind me on", "Напомнить"),
     ("Due on", "Срок:"),
     ("Save", "Сохранить"),
     ("Clear", "Очистить"),
-    ("Create a view", "Создать представление"),
+    ("Create a view", "Новая подборка"),
     (
         "A view gathers tasks from every list. Pick how it is organized.",
-        "Представление собирает задачи из всех списков. Выберите, как их упорядочить.",
+        "Подборка собирает задачи из всех списков. Выберите, как их упорядочить.",
     ),
     ("Create", "Создать"),
     ("New task", "Новая задача"),
@@ -806,8 +1240,8 @@ const LINES: &[(&str, &str)] = &[
     ("Completed tasks", "Выполненные задачи"),
     ("What was done, newest first", "Что сделано, сначала новое"),
     (
-        "Search tasks, notes, subtasks and tags",
-        "Поиск по задачам, заметкам, подзадачам и тегам",
+        "Search lists, tasks, notes and tags",
+        "Поиск по спискам, задачам, заметкам и меткам",
     ),
     (
         "Type to search. Enter opens the first result, Esc closes.",
@@ -821,14 +1255,14 @@ const LINES: &[(&str, &str)] = &[
     ("Completed", "Выполнено"),
     (
         "What happened in this window. A preview: nothing here reaches your phone or Windows.",
-        "Что происходило в этом окне. Предпросмотр: отсюда ничего не уходит на телефон или в Windows.",
+        "Что происходило в этом окне. На телефон и в уведомления Windows это не приходит.",
     ),
     ("Nothing new", "Ничего нового"),
     ("Theme", "Тема"),
     ("As Windows", "Как в Windows"),
     (
         "Buttons, marks and tints, in this window and the Dock",
-        "Кнопки, отметки и оттенки в этом окне и в Dock",
+        "Кнопки, отметки и оттенки в этом окне и в острове",
     ),
     ("Blue", "Синий"),
     ("Green", "Зелёный"),
@@ -862,17 +1296,7 @@ const LINES: &[(&str, &str)] = &[
     ("Restored", "Восстановлено"),
     ("Rename list", "Переименовать список"),
     ("Delete list\u{2026}", "Удалить список\u{2026}"),
-    ("Delete this list?", "Удалить этот список?"),
     ("It has no tasks.", "Задач в нём нет."),
-    (
-        "Its 1 task goes with it.",
-        "Вместе с ним удалится 1 задача.",
-    ),
-    ("Tasks that go with it:", "Вместе с ним удалится задач:"),
-    (
-        "for everyone in its space.",
-        "у всех участников пространства.",
-    ),
     ("This can't be undone.", "Это нельзя отменить."),
     ("List deleted:", "Список удалён:"),
     ("This list can't be deleted", "Этот список нельзя удалить"),
@@ -889,7 +1313,7 @@ const LINES: &[(&str, &str)] = &[
         "Хаб не смог удалить список. Он вернулся как был.",
     ),
     ("Completed tasks cleared:", "Выполненных удалено:"),
-    ("View created", "Представление создано"),
+    ("View created", "Подборка создана"),
     ("Added to", "Добавлено в"),
     ("Added to My day:", "В «Мой день»:"),
     ("Moved to", "Перенесено в"),
@@ -998,7 +1422,7 @@ const LINES: &[(&str, &str)] = &[
     ("Usage", "Лимиты"),
     ("Notifications", "Уведомления"),
     ("Focus", "Фокус"),
-    ("Reminders", "Напоминания"),
+    ("Reminders", "Задачи"),
     ("Calendar", "Календарь"),
     ("Clipboard", "Буфер обмена"),
     ("Files", "Файлы"),
@@ -1029,6 +1453,13 @@ const LINES: &[(&str, &str)] = &[
         "There is no text on the clipboard. Copy some first.",
         "В буфере обмена нет текста. Сначала скопируйте его.",
     ),
+    ("{name} is on it", "В работе у {name}"),
+    ("Assigned: {name}", "Поручено: {name}"),
+    ("P0 · critical", "P0 · критично"),
+    ("P1 · high", "P1 · высокий"),
+    ("P2 · normal", "P2 · обычный"),
+    ("P3 · low", "P3 · низкий"),
+    ("Blocked", "Заблокировано"),
     (
         "{name} wants to send you text",
         "{name} хочет передать вам текст",
@@ -1043,11 +1474,11 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Text from {name}", "Текст. Отправитель: {name}"),
     ("Text sent to {name}", "Текст отправлен: {name}"),
-    ("Dock", "Dock"),
-    ("Show the Dock", "Показывать Dock"),
+    ("Dock", "Остров на экране"),
+    ("Show the Dock", "Показывать остров"),
     (
         "Off: Tasks and the icon by the clock stay; news comes from Windows",
-        "Без него остаются задачник и значок у часов, новости покажет Windows",
+        "Выкл.: останутся «Задачи» и значок у часов, а новости покажет Windows",
     ),
     ("Place", "Место"),
     (
@@ -1198,6 +1629,37 @@ const LINES: &[(&str, &str)] = &[
     ("App Usage", "Экранное время"),
     ("Timer", "Таймер"),
     ("World Clocks", "Мировые часы"),
+    (
+        "Under the day\u{2019}s events. Until you add a city, Windows\u{2019} own additional clocks",
+        "Под событиями дня. Пока городов нет \u{2014} дополнительные часы Windows",
+    ),
+    ("Add a city", "Добавить город"),
+    (
+        "Type its name, then press Add beside it",
+        "Введите название и нажмите «Добавить» рядом с городом",
+    ),
+    ("Kyiv, New York\u{2026}", "Киев, Нью-Йорк\u{2026}"),
+    ("No such city in the list", "Такого города в списке нет"),
+    (
+        "Check the spelling, or take a large city with the same time",
+        "Проверьте название или выберите крупный город с тем же временем",
+    ),
+    (
+        "Type a city \u{2022} Enter adds the first one found",
+        "Введите город \u{2022} Enter добавит первый найденный",
+    ),
+    ("Already in your list", "Уже в вашем списке"),
+    ("Eight cities at most", "Не больше восьми городов"),
+    (
+        "Remove one to add another",
+        "Уберите один, чтобы добавить другой",
+    ),
+    ("Show them in the island", "Показывать в острове"),
+    (
+        "The first three beside the time, while the island is at the top or bottom",
+        "Первые три рядом со временем, если остров сверху или снизу",
+    ),
+    ("The same time as here", "Время как здесь"),
     ("Settings", "Настройки"),
     ("Ondaero Settings", "Настройки Ondaero"),
     ("Ondaero Assistant", "Ассистент Ondaero"),
@@ -1250,6 +1712,44 @@ const LINES: &[(&str, &str)] = &[
     ("Reset", "Сбросить"),
     ("Reset order", "Сбросить порядок"),
     ("Reset all settings", "Сбросить все настройки"),
+    ("Save settings to a file", "Сохранить настройки в файл"),
+    (
+        "To take to another computer; no passwords, tasks or clipboard",
+        "Чтобы перенести на другой компьютер. Без паролей и задач",
+    ),
+    (
+        "Saved. On the other computer, load it here, in About",
+        "Сохранено. На другом компьютере загрузите его здесь же",
+    ),
+    (
+        "The file couldn\u{2019}t be written. Choose another folder",
+        "Файл не записался. Выберите другую папку",
+    ),
+    ("Load settings from a file", "Загрузить настройки из файла"),
+    (
+        "The ones here are replaced; your data stays",
+        "Заменят настройки на этом компьютере; данные останутся",
+    ),
+    (
+        "Loaded: Ondaero is set as in the file",
+        "Загружено: всё настроено, как в файле",
+    ),
+    (
+        "Not a file of Ondaero\u{2019}s settings. Nothing was changed",
+        "Это не файл настроек Ondaero. Ничего не изменилось",
+    ),
+    (
+        "Load settings from a file?",
+        "Загрузить настройки из файла?",
+    ),
+    (
+        "The ones here are replaced. To be able to go back, save them to a file first",
+        "Настройки здесь заменятся. Чтобы можно было вернуться, сначала сохраните их в файл",
+    ),
+    ("Choose file\u{2026}", "Выбрать файл\u{2026}"),
+    ("Ondaero settings", "Настройки Ondaero"),
+    ("Save\u{2026}", "Сохранить\u{2026}"),
+    ("Load\u{2026}", "Загрузить\u{2026}"),
     ("Reset every setting?", "Сбросить все настройки?"),
     ("Resume", "Продолжить"),
     ("Pause", "Пауза"),
@@ -1358,6 +1858,27 @@ const LINES: &[(&str, &str)] = &[
     ("None connected", "Ничего не подключено"),
     ("Low battery", "Низкий заряд"),
     ("No battery info", "Нет данных о заряде"),
+    ("Receiver only", "Только приёмник"),
+    ("No devices connected", "Устройства не подключены"),
+    (
+        "Bluetooth is off. Turn it on above to see your devices",
+        "Bluetooth выключен. Включите его выше, чтобы увидеть устройства",
+    ),
+    ("Connected \u{b7} Bluetooth", "Подключено \u{b7} Bluetooth"),
+    ("Connected \u{b7} receiver", "Подключено \u{b7} приёмник"),
+    ("Connected \u{b7} network", "Подключено \u{b7} по сети"),
+    (
+        "Low battery \u{b7} Bluetooth",
+        "Низкий заряд \u{b7} Bluetooth",
+    ),
+    (
+        "Low battery \u{b7} receiver",
+        "Низкий заряд \u{b7} приёмник",
+    ),
+    ("Low battery \u{b7} network", "Низкий заряд \u{b7} по сети"),
+    ("Charging \u{b7} Bluetooth", "Заряжается \u{b7} Bluetooth"),
+    ("Charging \u{b7} receiver", "Заряжается \u{b7} приёмник"),
+    ("Charging \u{b7} network", "Заряжается \u{b7} по сети"),
     ("Bluetooth battery", "Заряд Bluetooth"),
     ("Bluetooth device", "Bluetooth-устройство"),
     (
@@ -1544,8 +2065,8 @@ const LINES: &[(&str, &str)] = &[
         "Звук в конце фокуса или перерыва и для напоминаний",
     ),
     // Reminders and calendar.
-    ("No reminders", "Нет напоминаний"),
-    ("New reminder", "Новое напоминание"),
+    ("No reminders", "Нет задач"),
+    ("New reminder", "Новая задача"),
     ("Reminder", "Напоминание"),
     ("Add to Reminders", "Добавить в напоминания"),
     ("Added to Reminders", "Добавлено в напоминания"),
@@ -1734,9 +2255,61 @@ const LINES: &[(&str, &str)] = &[
     ("Your AI", "Ваш ИИ"),
     ("No AI is set up", "ИИ не настроен"),
     ("Ask anything…", "Спросите что угодно…"),
+    ("Thinking…", "Думаю…"),
+    ("Working…", "Работаю…"),
+    ("Today’s plan", "План на сегодня"),
+    (
+        "What’s on my calendar today?",
+        "Что у меня сегодня в календаре?",
+    ),
+    ("Install an app…", "Установить приложение…"),
+    ("Install ", "Установи "),
+    ("Find a file…", "Найти файл…"),
+    ("Find ", "Найди "),
+    ("Searching the web…", "Ищу в интернете…"),
+    ("Searching your files…", "Ищу в ваших файлах…"),
+    ("Reading the file…", "Читаю файл…"),
+    ("Reading a page…", "Читаю страницу…"),
+    ("Reading the system log…", "Читаю системный журнал…"),
+    ("Looking in your folder…", "Смотрю вашу папку…"),
+    ("Looking at your recent files…", "Смотрю недавние файлы…"),
+    (
+        "Looking at your browser’s profiles…",
+        "Смотрю профили браузера…",
+    ),
+    (
+        "Checking what’s using the computer…",
+        "Смотрю, чем занят компьютер…",
+    ),
+    ("Checking what’s installed…", "Проверяю, что установлено…"),
+    ("Checking the network…", "Проверяю сеть…"),
+    ("Checking this computer…", "Проверяю компьютер…"),
+    (
+        "Try again, or ask for less at once.",
+        "Попробуйте снова или спросите покороче.",
+    ),
+    (
+        "Install it, or pick another in Settings.",
+        "Установите его или выберите другой в настройках.",
+    ),
+    (
+        "Install Claude Code, Codex or Antigravity (agy) and sign in, then pick it in Settings.",
+        "Установите Claude Code, Codex или Antigravity (agy), войдите и выберите его в настройках.",
+    ),
     ("Ask again.", "Спросите снова."),
     ("Asked to run it", "Просит выполнить"),
     ("Ondaero wants to run this", "Ondaero хочет выполнить это"),
+    (
+        "Ondaero asks you first",
+        "Ondaero спрашивает, прежде чем сделать",
+    ),
+    ("Delete a subtask?", "Удалить подзадачу?"),
+    ("Delete an event?", "Удалить событие?"),
+    ("Delete a reminder?", "Удалить напоминание?"),
+    ("Invite as an editor?", "Пригласить с правом изменять?"),
+    ("Invite as a viewer?", "Пригласить только для просмотра?"),
+    ("Start this e-mail?", "Начать это письмо?"),
+    ("Contact this address?", "Обратиться к этому адресу?"),
     (
         "Answer it from here when it asks",
         "Отвечайте отсюда, когда он спрашивает",
@@ -1761,8 +2334,12 @@ const LINES: &[(&str, &str)] = &[
     ("Use selected text", "Использовать выделенный текст"),
     ("How the assistant looks", "Как выглядит ассистент"),
     (
-        "Opens the assistant, ready to type to",
-        "Открывает ассистента для ввода",
+        "Opens the assistant. There Ctrl+C stops it, Esc closes it",
+        "Открывает ассистента. Ctrl+C останавливает, Esc закрывает",
+    ),
+    (
+        "Another app has these keys. Click them to choose others",
+        "Занято другим приложением. Нажмите, чтобы выбрать другие",
     ),
     (
         "Which AI answers, signed in as you",
@@ -2102,7 +2679,7 @@ const LINES: &[(&str, &str)] = &[
     // Settings' other lines.
     (
         "Read with agy when the Usage page opens, at most every 30 minutes",
-        "Читается через agy при открытии страницы «Расход», не чаще раза в 30 минут",
+        "Читается через agy при открытии страницы «Лимиты», не чаще раза в 30 минут",
     ),
     ("Automatic (Claude Code)", "Автоматически (Claude Code)"),
     ("Automatic (Codex)", "Автоматически (Codex)"),
@@ -2161,8 +2738,8 @@ const LINES: &[(&str, &str)] = &[
         "Скачайте установщик на antigravity.google, затем запустите agy и войдите через Google",
     ),
     (
-        "Isle has no AI or account of its own: answers use your plan with that AI, and count toward it",
-        "У Isle нет своего ИИ и аккаунта: ответы идут по вашему тарифу у этого ИИ и учитываются в нём",
+        "Ondaero has no AI or account of its own: answers use your plan with that AI, and count toward it",
+        "У Ondaero нет своего ИИ и аккаунта: ответы идут по вашему тарифу у этого ИИ и учитываются в нём",
     ),
     (
         "What you ask, and what you let it see above, goes to the AI you picked, nowhere else",
@@ -2170,12 +2747,12 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Antigravity\u{2019}s terms", "Условия Antigravity"),
     (
-        "Its terms bar third-party tools; Isle runs only the official agy, at your own risk",
-        "Его условия запрещают сторонние программы; Isle запускает только официальный agy, на ваш риск",
+        "Its terms bar third-party tools; Ondaero runs only the official agy, at your own risk",
+        "Его условия запрещают сторонние программы; Ondaero запускает только официальный agy, на ваш риск",
     ),
     (
-        "The shortcut and the \u{2726} in the open island. Off: Isle never asks an AI",
-        "Сочетание клавиш и \u{2726} в открытом острове. Выкл.: Isle не обращается к ИИ",
+        "The shortcut and the \u{2726} in the open island. Off: Ondaero never asks an AI",
+        "Сочетание клавиш и \u{2726} в открытом острове. Выкл.: Ondaero не обращается к ИИ",
     ),
     (
         "Never more than a day; then it is deleted, with the AI\u{2019}s copy",
@@ -2203,8 +2780,8 @@ const LINES: &[(&str, &str)] = &[
         "Свет по краю острова, пока открыт ассистент",
     ),
     (
-        "Once a day, on GitHub; Isle says when one is out and updates in a click",
-        "Раз в день, на GitHub; Isle сообщит о новой версии и обновится в один клик",
+        "Once a day, on GitHub; Ondaero says when one is out and updates in a click",
+        "Раз в день, на GitHub; Ondaero сообщит о новой версии и обновится в один клик",
     ),
     (
         "Copied: paste it in a new issue on Ondaero's GitHub",
@@ -2231,8 +2808,8 @@ const LINES: &[(&str, &str)] = &[
     ("10 seconds", "10 секунд"),
     ("30 seconds", "30 секунд"),
     (
-        "12- or 24-hour, wherever Isle shows the time",
-        "12- или 24-часовой, везде, где Isle показывает время",
+        "12- or 24-hour, wherever Ondaero shows the time",
+        "12- или 24-часовой, везде, где Ondaero показывает время",
     ),
     ("24-hour", "24-часовой"),
     ("12-hour", "12-часовой"),
@@ -2253,16 +2830,16 @@ const LINES: &[(&str, &str)] = &[
         "Когда показано оповещение, и ещё раз при начале",
     ),
     (
-        "Windows\u{2019} additional clocks, under the day\u{2019}s events; click them for more",
-        "Дополнительные часы Windows под событиями дня; нажмите, чтобы увидеть больше",
+        "Under the day\u{2019}s events on the Calendar page; click them for more",
+        "Под событиями дня на странице «Календарь»; нажмите, чтобы увидеть больше",
     ),
     (
         "Opens the island on this page; pressed again, closes it",
         "Открывает остров на этой странице; повторное нажатие закрывает",
     ),
     (
-        "Isle\u{2019}s own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
-        "Оповещения Isle ждут во время фокусировки; приложения не могут включить её в Windows",
+        "Its own alerts wait during focus sessions; apps can\u{2019}t turn on Windows\u{2019} own",
+        "Оповещения Ondaero ждут во время фокусировки; приложения не могут включить её в Windows",
     ),
     (
         "The call\u{2019}s length, mute and a way back to it",
@@ -2305,8 +2882,8 @@ const LINES: &[(&str, &str)] = &[
         "Лимиты ваших тарифов ИИ и предупреждения, когда лимит близок",
     ),
     (
-        "Put the tabs back in Isle\u{2019}s own order",
-        "Вернуть вкладкам порядок Isle",
+        "Put the tabs back in Ondaero\u{2019}s own order",
+        "Вернуть вкладкам порядок Ondaero",
     ),
     (
         "Sign in to Claude Code, Codex or Antigravity to see your plan",
@@ -2314,7 +2891,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The Usage page and its warnings",
-        "Страница «Расход» и её предупреждения",
+        "Страница «Лимиты» и её предупреждения",
     ),
     (
         "Not installed now: install Antigravity (agy) and its limits show again",
@@ -2322,13 +2899,13 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "How the Usage page shows more than one plan",
-        "Как страница «Расход» показывает несколько тарифов",
+        "Как страница «Лимиты» показывает несколько тарифов",
     ),
     ("All, in rows", "Все, строками"),
     ("All, side by side", "Все, рядом"),
     (
         "Its place on the Usage page",
-        "Его место на странице «Расход»",
+        "Его место на странице «Лимиты»",
     ),
     (
         "An alert once a plan has used this much of its limit",
@@ -2367,8 +2944,8 @@ const LINES: &[(&str, &str)] = &[
         "Буква, цифра, пробел или F1–F12 \u{2022} Esc — отмена",
     ),
     (
-        "Isle uses this one already \u{2022} press another, Esc cancels",
-        "Isle уже использует это сочетание \u{2022} нажмите другое, Esc — отмена",
+        "Ondaero uses this one already \u{2022} press another, Esc cancels",
+        "Ondaero уже использует это сочетание \u{2022} нажмите другое, Esc — отмена",
     ),
     (
         "Another app uses this one \u{2022} press another, Esc cancels",
@@ -2399,10 +2976,10 @@ const LINES: &[(&str, &str)] = &[
     ("Profile", "Профиль"),
     ("Mine", "Моё"),
     ("Someone new\u{2026}", "Новый человек\u{2026}"),
-    ("Connect to a hub", "Подключиться к хабу"),
+    ("Connect to a hub", "Войти или подключить свой сервер"),
     (
         "Your tasks stay on this computer until you do",
-        "До этого задачи хранятся на этом компьютере",
+        "Пока вы не вошли, задачи хранятся только на этом компьютере",
     ),
     ("Connect\u{2026}", "Подключить\u{2026}"),
     ("Advanced", "Дополнительно"),
@@ -2610,6 +3187,21 @@ const LINES: &[(&str, &str)] = &[
         "Хаб уже работает дома или на работе.",
     ),
     ("Install a new server", "Установить новый сервер"),
+    ("Restart this PC", "Перезагрузить компьютер"),
+    (
+        "Update Antigravity (agy) to 1.1.11 or newer",
+        "Обновите Antigravity (agy) до 1.1.11 или новее",
+    ),
+    (
+        "Update from Isle's icon in the notification area, or in Settings.",
+        "Обновите через значок Ondaero в области уведомлений или в настройках.",
+    ),
+    ("Shut down this PC", "Выключить компьютер"),
+    ("Put this PC to sleep", "Перевести компьютер в сон"),
+    (
+        "Update every app that has an update",
+        "Обновить все приложения, у которых есть обновление",
+    ),
     (
         "Step-by-step guide: Docker, Raspberry Pi or NAS.",
         "Пошаговая инструкция: Docker, Raspberry Pi или NAS.",
@@ -2825,8 +3417,37 @@ const LINES: &[(&str, &str)] = &[
     // An Ondaero account (a cloud hub): signing in by e-mail, waiting for another device, the Devices page.
     ("Sending\u{2026}", "Отправляю\u{2026}"),
     (
-        "Sign in or create your account: a code goes to your e-mail.",
-        "Войдите или создайте аккаунт: код придёт на ваш e-mail.",
+        "Type the e-mail of your account: a code goes to it. You don\u{2019}t need a password.",
+        "Введите e-mail вашего аккаунта: на него придёт код. Пароль не нужен.",
+    ),
+    (
+        "Type your e-mail: a code goes to it. You don\u{2019}t need a password.",
+        "Введите ваш e-mail: на него придёт код. Пароль не нужен.",
+    ),
+    ("Create an Ondaero account", "Новый аккаунт Ondaero"),
+    ("Create account", "Создать аккаунт"),
+    ("I have an account", "У меня есть аккаунт"),
+    (
+        "You will sign in with this address",
+        "Вы будете входить с этим адресом",
+    ),
+    (
+        "By creating an account you accept the terms of use and the privacy policy:",
+        "Создавая аккаунт, вы принимаете условия использования и политику конфиденциальности:",
+    ),
+    ("Terms of use", "Условия использования"),
+    ("Privacy policy", "Политика конфиденциальности"),
+    (
+        "No Ondaero account has this e-mail. Check the address or create an account",
+        "Аккаунта с этим e-mail нет. Проверьте адрес или создайте аккаунт",
+    ),
+    (
+        "This e-mail already has an account. Sign in to it",
+        "С этим e-mail аккаунт уже есть. Войдите в него",
+    ),
+    (
+        "Create one or sign in: with your e-mail or phone.",
+        "Создать или войти: по e-mail или через телефон.",
     ),
     ("Your account is this address", "Ваш аккаунт — этот адрес"),
     (
@@ -3185,6 +3806,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dates_and_lengths_of_time_read_as_russian() {
+        choose(Language::Russian);
+        for (english, russian) in [
+            ("Today, 29 December", "Сегодня, 29 декабря"),
+            ("DECEMBER", "ДЕКАБРЬ"),
+            ("resets in 6d 3h", "сброс через 6 д 3 ч"),
+            ("20m", "20 мин"),
+            ("Ondaero 0.8.0 for Windows", "Ondaero 0.8.0 для Windows"),
+            (
+                "Sign in to Codex to choose from your plan\u{2019}s models",
+                "Войдите в Codex, чтобы выбрать модель из вашего тарифа",
+            ),
+        ] {
+            assert_eq!(tr(english), russian);
+        }
+        assert_eq!(span("Room"), None);
+        assert_eq!(span(""), None);
+        choose(Language::System);
     }
 
     #[test]

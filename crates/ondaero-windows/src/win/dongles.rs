@@ -2,8 +2,9 @@
 
 //! Devices on a 2.4G receiver of their own, whose battery Windows never hears of: each maker's software asks the
 //! receiver in its own protocol. Polled off the island's thread every POLL while the page or an alert wants
-//! devices; a receiver plugged in shows its device, its last battery kept while the device sleeps.
+//! devices; a receiver plugged in shows its device, its last battery kept with its age while the device sleeps.
 
+use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use hidapi::{HidApi, HidDevice};
 
 use super::desk::switches::{self, Radio};
-use crate::devices::{Device, device_icon};
+use crate::devices::{Device, FRESH_SECS, Link, Via, age, device_icon, receiver_instance};
 use windows::Devices::Radios::RadioKind;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
@@ -66,6 +67,8 @@ const RECEIVERS: [Receiver; 2] = [
 pub const PHONE_PORT: u16 = 47800;
 /// A phone not heard from this long is no longer shown.
 const PHONE_STALE: Duration = Duration::from_secs(3 * 60 * 60);
+/// It speaks as its level changes, which can take a while: its level is the one now for this long.
+const PHONE_FRESH_SECS: u64 = 30 * 60;
 
 /// Another computer (the laptop) not heard from this long is no longer shown: asleep, off or away.
 const REMOTE_STALE: Duration = Duration::from_secs(10 * 60);
@@ -110,6 +113,31 @@ struct Phone {
     heard: Instant,
 }
 
+impl Phone {
+    /// How old its level is, in minutes, once it is not the one now.
+    fn age(&self) -> Option<u32> {
+        age(self.heard.elapsed().as_secs(), PHONE_FRESH_SECS).flatten()
+    }
+}
+
+/// What a device said of its battery.
+#[derive(Clone, Copy)]
+struct Level {
+    percent: u8,
+    charging: bool,
+}
+
+/// What a receiver answered: whether its device is there, and its battery if it said.
+struct Answer {
+    link: Link,
+    level: Option<Level>,
+}
+
+const SILENT: Answer = Answer {
+    link: Link::Receiver,
+    level: None,
+};
+
 /// Wi-Fi's and Bluetooth's state (none: this PC has no such radio).
 pub type Radios = [Option<bool>; 2];
 
@@ -134,13 +162,20 @@ impl Dongles {
         let radios: Arc<Mutex<Radios>> = Arc::default();
         let (thread_on, thread_devices, thread_radios, poll_tell) =
             (on.clone(), devices.clone(), radios.clone(), tell.clone());
+        let thread_phone = phone.clone();
         let _ = thread::Builder::new()
             .name("isle-dongles".into())
             .spawn(move || {
                 unsafe {
                     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
                 }
-                poll(&thread_on, &thread_devices, &thread_radios, &*poll_tell)
+                poll(
+                    &thread_on,
+                    &thread_devices,
+                    &thread_radios,
+                    &thread_phone,
+                    &*poll_tell,
+                )
             });
         let token = phone_token(dir);
         let own_token = token.clone();
@@ -254,6 +289,9 @@ impl Dongles {
                 name: "Phone".into(),
                 icon: device_icon("phone"),
                 battery: Some(phone.level),
+                age: phone.age(),
+                via: Via::Network,
+                ..Default::default()
             });
         }
         if let Ok(remotes) = REMOTES.lock() {
@@ -261,13 +299,12 @@ impl Dongles {
                 if heard.elapsed() < REMOTE_STALE {
                     devices.push(Device {
                         id: format!("hub-{id}"),
-                        name: if *charging {
-                            format!("{name} \u{26a1}")
-                        } else {
-                            name.clone()
-                        },
+                        name: name.clone(),
                         icon: device_icon("computer"),
                         battery: Some(*level),
+                        charging: *charging,
+                        via: Via::Network,
+                        ..Default::default()
                     });
                 }
             }
@@ -298,9 +335,16 @@ fn read_radios() -> Radios {
     radios
 }
 
-fn poll(on: &AtomicBool, shown: &Mutex<Vec<Device>>, radios: &Mutex<Radios>, tell: &dyn Fn()) {
+fn poll(
+    on: &AtomicBool,
+    shown: &Mutex<Vec<Device>>,
+    radios: &Mutex<Radios>,
+    phone: &Mutex<Option<Phone>>,
+    tell: &dyn Fn(),
+) {
     let mut api: Option<HidApi> = None;
-    let mut last: [Option<u8>; RECEIVERS.len()] = [None; RECEIVERS.len()];
+    let mut last: HashMap<String, (Level, Instant)> = HashMap::new();
+    let mut phone_age = None;
     let mut adb: Option<Option<PathBuf>> = None;
     loop {
         let started = Instant::now();
@@ -311,21 +355,35 @@ fn poll(on: &AtomicBool, shown: &Mutex<Vec<Device>>, radios: &Mutex<Radios>, tel
             let mut now = Vec::new();
             if let Some(api) = api.as_mut() {
                 let _ = api.refresh_devices();
-                for (index, receiver) in RECEIVERS.iter().enumerate() {
-                    let Some(level) = read(api, receiver) else {
-                        last[index] = None;
-                        continue;
-                    };
-                    if level.is_some() {
-                        last[index] = level;
+                let mut here = Vec::new();
+                for receiver in &RECEIVERS {
+                    for (instance, answer) in read(api, receiver) {
+                        let id = format!(
+                            "dongle-{:04x}-{:04x}-{instance}",
+                            receiver.vendor, receiver.product
+                        );
+                        if let Some(level) = answer.level {
+                            last.insert(id.clone(), (level, Instant::now()));
+                        }
+                        let known = last.get(&id).and_then(|(level, at)| {
+                            age(at.elapsed().as_secs(), FRESH_SECS).map(|age| (*level, age))
+                        });
+                        here.push(id.clone());
+                        now.push(Device {
+                            id,
+                            name: receiver.name.to_owned(),
+                            icon: device_icon(receiver.kind),
+                            battery: known.map(|(level, _)| level.percent),
+                            age: known.and_then(|(_, age)| age),
+                            charging: known
+                                .is_some_and(|(level, age)| level.charging && age.is_none()),
+                            link: answer.link,
+                            via: Via::Receiver,
+                        });
                     }
-                    now.push(Device {
-                        id: format!("dongle-{:04x}-{:04x}", receiver.vendor, receiver.product),
-                        name: receiver.name.to_owned(),
-                        icon: device_icon(receiver.kind),
-                        battery: last[index],
-                    });
                 }
+                // Unplugged: plugged in again, it starts afresh.
+                last.retain(|id, _| here.contains(id));
             }
             if adb.is_none() {
                 adb = Some(find_adb());
@@ -345,7 +403,11 @@ fn poll(on: &AtomicBool, shown: &Mutex<Vec<Device>>, radios: &Mutex<Radios>, tel
                     true
                 }
             });
+            // The phone's level grows old with nobody telling of it.
+            let aged = phone.lock().ok().and_then(|p| p.and_then(|p| p.age()));
+            let phone_changed = std::mem::replace(&mut phone_age, aged) != aged;
             let changed = radios_changed
+                | phone_changed
                 | shown.lock().is_ok_and(|mut shown| {
                     on.load(Ordering::Relaxed) && *shown != now && {
                         *shown = now;
@@ -363,31 +425,35 @@ fn poll(on: &AtomicBool, shown: &Mutex<Vec<Device>>, radios: &Mutex<Radios>, tel
     }
 }
 
-/// None: its receiver is not plugged in. Some(None): plugged in, its device asleep or not saying.
-fn read(api: &HidApi, receiver: &Receiver) -> Option<Option<u8>> {
-    let infos: Vec<_> = api
-        .device_list()
-        .filter(|info| info.vendor_id() == receiver.vendor && info.product_id() == receiver.product)
-        .collect();
-    if infos.is_empty() {
-        return None;
+/// What each receiver of this model plugged in answers, with what tells it from the others.
+fn read(api: &HidApi, receiver: &Receiver) -> Vec<(String, Answer)> {
+    let mut answers: Vec<(String, Answer)> = Vec::new();
+    for info in api.device_list().filter(|info| {
+        info.vendor_id() == receiver.vendor
+            && info.product_id() == receiver.product
+            && match receiver.protocol {
+                Protocol::Hator => info.usage_page() == 0xff02,
+                Protocol::Ajazz => info.interface_number() == 3,
+            }
+    }) {
+        let instance = receiver_instance(&info.path().to_string_lossy());
+        // Its first part that fits is the one asked.
+        if answers.iter().any(|(known, _)| *known == instance) {
+            continue;
+        }
+        let answer = match (info.open_device(api), receiver.protocol) {
+            (Ok(device), Protocol::Hator) => hator(&device),
+            (Ok(device), Protocol::Ajazz) => ajazz(&device),
+            (Err(_), _) => SILENT,
+        };
+        answers.push((instance, answer));
     }
-    let info = infos.iter().find(|info| match receiver.protocol {
-        Protocol::Hator => info.usage_page() == 0xff02,
-        Protocol::Ajazz => info.interface_number() == 3,
-    })?;
-    let Ok(device) = info.open_device(api) else {
-        return Some(None);
-    };
-    Some(match receiver.protocol {
-        Protocol::Hator => hator(&device),
-        Protocol::Ajazz => ajazz(&device),
-    })
+    answers
 }
 
 /// Report 8, 16 bytes: the command first, the last byte 85 less the sum of the others, less the report's id.
 /// 3: whether the mouse is connected (answer[5] 1); 4: its battery (answer[5] %, [6] charging, [7..8] mV).
-fn hator(device: &HidDevice) -> Option<u8> {
+fn hator(device: &HidDevice) -> Answer {
     const REPORT: u8 = 8;
     let ask = |command: u8| -> Option<[u8; 16]> {
         let mut packet = [0u8; 17];
@@ -407,25 +473,43 @@ fn hator(device: &HidDevice) -> Option<u8> {
             out
         })
     };
-    let online = ask(3)?;
-    if online[5] != 1 {
-        return None;
+    if ask(3).is_none_or(|online| online[5] != 1) {
+        return SILENT;
     }
-    ask(4).map(|r| r[5]).filter(|level| *level <= 100)
+    Answer {
+        link: Link::Connected,
+        level: ask(4).filter(|r| r[5] <= 100).map(|r| Level {
+            percent: r[5],
+            charging: r[6] == 1,
+        }),
+    }
 }
 
 /// Report 0, 32 bytes, the last the sum of the others. 20 01: the keyboard's battery (answer[3] %, 0xff none).
-fn ajazz(device: &HidDevice) -> Option<u8> {
+fn ajazz(device: &HidDevice) -> Answer {
     let mut packet = [0u8; 33];
     packet[1] = 0x20;
     packet[2] = 0x01;
     packet[32] = packet[1..32]
         .iter()
         .fold(0u8, |sum, b| sum.wrapping_add(*b));
-    device.write(&packet).ok()?;
-    answer(device, |r| r.len() >= 4 && r[0] == 0x20 && r[1] == 0x01)
+    let level = device
+        .write(&packet)
+        .ok()
+        .and_then(|_| answer(device, |r| r.len() >= 4 && r[0] == 0x20 && r[1] == 0x01))
         .map(|r| r[3])
-        .filter(|level| *level <= 100)
+        .filter(|level| *level <= 100);
+    // The receiver answers for a keyboard that is off as well: only a level says it is there.
+    match level {
+        Some(percent) => Answer {
+            link: Link::Connected,
+            level: Some(Level {
+                percent,
+                charging: false,
+            }),
+        },
+        None => SILENT,
+    }
 }
 
 fn answer(device: &HidDevice, matches: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
@@ -882,31 +966,35 @@ fn phones(adb: &Path) -> Vec<Device> {
         let Some(battery) = adb_run(adb, &["-s", serial, "shell", "dumpsys", "battery"]) else {
             continue;
         };
-        let value = |key: &str| {
-            battery
-                .lines()
-                .find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_owned()))
-        };
-        let level = value("level:")
-            .and_then(|v| v.parse::<u8>().ok())
-            .filter(|l| *l <= 100);
-        let charging = value("status:").is_some_and(|s| s == "2");
-        let name = if charging {
-            format!("{model} ⚡")
-        } else {
-            model
-        };
-        if found.iter().any(|d: &Device| d.name == name) {
+        let phone = adb_phone(&model, &battery);
+        if found.iter().any(|d: &Device| d.id == phone.id) {
             continue;
         }
-        found.push(Device {
-            id: format!("adb-{}", name.to_lowercase().replace(' ', "-")),
-            name,
-            icon: device_icon("phone"),
-            battery: level,
-        });
+        found.push(phone);
     }
     found
+}
+
+/// The phone named `model`, with what `dumpsys battery` says. Its id is the same on the charger and off it: another
+/// id would be another device, told of as one gone and one come.
+fn adb_phone(model: &str, battery: &str) -> Device {
+    let value = |key: &str| {
+        battery
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_owned()))
+    };
+    let level = value("level:")
+        .and_then(|v| v.parse::<u8>().ok())
+        .filter(|l| *l <= 100);
+    let charging = value("status:").is_some_and(|s| s == "2");
+    Device {
+        id: format!("adb-{}", model.to_lowercase().replace(' ', "-")),
+        name: model.to_owned(),
+        charging,
+        icon: device_icon("phone"),
+        battery: level,
+        ..Default::default()
+    }
 }
 
 /// How old Phone Link's card may be and still count: it is written again as the phone's state changes.
@@ -941,17 +1029,18 @@ fn phone_link() -> Option<Device> {
         .parse::<u8>()
         .ok()
         .filter(|l| *l <= 100)?;
-    let charging = text.contains("harging");
+    let charging = text.contains("harging")
+        && !["ischarging", "ot charging", "ot Charging"]
+            .iter()
+            .any(|not| text.contains(not));
     let model = short_name(name);
     Some(Device {
         id: "phone-link".into(),
-        name: if charging {
-            format!("{model} ⚡")
-        } else {
-            model
-        },
+        name: model,
+        charging,
         icon: device_icon("phone"),
         battery: Some(level),
+        ..Default::default()
     })
 }
 
@@ -995,5 +1084,20 @@ mod hub_tests {
         assert!(pushed_of("/device?id=fedora&level=101", None).is_err());
         assert!(pushed_of("/device?level=50", None).is_err());
         assert!(pushed_of("/device?id=x&level=5", Some("secret")).is_err());
+    }
+
+    #[test]
+    fn a_phone_put_on_the_charger_is_the_same_phone() {
+        use super::adb_phone;
+        let off = adb_phone("S23 Ultra", "  status: 3\n  level: 41\n");
+        let on = adb_phone("S23 Ultra", "  status: 2\n  level: 42\n");
+        assert_eq!((off.name.as_str(), off.battery), ("S23 Ultra", Some(41)));
+        assert_eq!((on.name.as_str(), on.battery), ("S23 Ultra", Some(42)));
+        assert!(on.charging);
+        // Nothing gone, nothing come.
+        let mut seen = crate::devices::Bluetooth::default();
+        seen.update(0, &[off], true);
+        assert!(seen.update(1, std::slice::from_ref(&on), true).is_empty());
+        assert!(seen.update(10_000, &[on], true).is_empty());
     }
 }

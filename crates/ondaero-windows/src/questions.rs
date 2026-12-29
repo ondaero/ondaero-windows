@@ -40,6 +40,11 @@ pub fn question(key: Key) -> Option<Question> {
             "Back to how Ondaero came, the Timer\u{2019}s lengths too; your data stays",
             "Reset",
         ),
+        Key::LoadSettings => (
+            "Load settings from a file?",
+            "The ones here are replaced. To be able to go back, save them to a file first",
+            "Choose file\u{2026}",
+        ),
         Key::HubDevice(_) => (
             "Remove this device?",
             "It stops syncing at once; to come back it needs a new code",
@@ -96,6 +101,7 @@ mod tests {
             Key::ClearAppUsage,
             Key::ClearChat,
             Key::ResetSettings,
+            Key::LoadSettings,
         ] {
             let asked = question(key).unwrap();
             assert!(asked.title.ends_with('?'));

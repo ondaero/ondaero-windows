@@ -44,6 +44,14 @@ pub fn run(args: &[String]) {
         }
         return;
     }
+    // Started for a task: its last words are kept for it, whether or not Ondaero is there to hear.
+    let folder = crate::win::handoff::folder();
+    let run = std::env::var(crate::handoff::VARIABLE)
+        .ok()
+        .or_else(|| crate::handoff::run_of(&folder, &parents));
+    if let Some(run) = run {
+        crate::handoff::leave(&folder, &run, &payload);
+    }
     if let Some(event) = payload::event_of(ai, &payload, pids)
         && let Some(mut pipe) = pipe::connect(TIMEOUT)
     {

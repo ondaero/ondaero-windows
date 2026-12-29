@@ -4,6 +4,8 @@
 mod act;
 mod agent;
 mod agy;
+#[cfg(test)]
+pub(super) mod asks;
 mod claude;
 mod codex;
 mod context;
@@ -35,8 +37,9 @@ use super::alert::{Alert, Lead};
 use super::voice::Ask;
 use crate::ai;
 use crate::ai::files;
+use crate::ai::guard::{Question, Went};
 use crate::ai::think::{STOPPED, TOO_LONG, after_close, is_tool};
-use crate::desk::{Command as Offered, Outcome};
+use crate::desk::Command as Offered;
 use crate::layout::State;
 use crate::voice::{Chat, Item, Keep, Phase, Report, Role};
 
@@ -74,17 +77,31 @@ pub(super) struct Shared {
     /// Counts requests: a stopped one's late words are not shown.
     request: u64,
     /// Actions the worker hands the island's thread, and where how each went goes back.
-    acts: Option<(Vec<serde_json::Value>, Sender<Vec<Outcome>>)>,
-    /// The command on offer, waiting for Run or Deny.
+    acts: Option<Acts>,
+    /// What is on offer, waiting for the person's yes or no.
     offer: Option<Offer>,
     /// The commands the last answer ran on its way, and how each went, for the conversation.
     ran: Vec<(String, String)>,
 }
 
-/// A command the AI asks to run, on offer: let go of unanswered (the request stopped), the worker hears it.
+/// What the person is asked: a command to run, or an action that needs a yes first (`ai::guard`).
+#[derive(Clone)]
+enum Asked {
+    Run(Offered),
+    First(Question),
+}
+
+/// Something on offer: let go of unanswered (the request stopped), the worker hears it.
 struct Offer {
-    command: Offered,
+    what: Asked,
     answer: Sender<bool>,
+}
+
+/// Actions for the island's thread, and what the person already said yes to (for the first of them only).
+struct Acts {
+    actions: Vec<serde_json::Value>,
+    allowed: Option<Question>,
+    reply: Sender<Vec<Went>>,
 }
 
 /// What the worker is asked to do.
@@ -165,6 +182,8 @@ pub struct Service {
     shortcut: bool,
     /// The window that had the keys before the assistant took them, given them back as it closes.
     pub(super) keys_from: Option<isize>,
+    /// Pinned, it stepped aside for an alert, a question or a page: it comes back once that is done.
+    aside: bool,
     /// The island came to the front for a command that may make Windows ask for an administrator (`act.rs`).
     pub(super) fronted: bool,
     /// The island says Windows' own question waits on the taskbar (`assistant_prompt`).
@@ -211,6 +230,7 @@ impl Service {
             gathered: Arc::default(),
             shortcut: false,
             keys_from: None,
+            aside: false,
             fronted: false,
             prompt_told: false,
             halt: Arc::default(),
@@ -580,10 +600,20 @@ impl App {
         if !self.assistant_usable() {
             return;
         }
-        self.expire_chat();
         self.assistant_gather();
         // The installed apps' names read now, off this thread, so the first answer need not wait for them.
         super::desk::warm();
+        self.island.alerts.clear();
+        self.assistant_show();
+        self.take_keys();
+        self.assistant_sign();
+    }
+
+    /// The assistant on show, its conversation and what was typed and not sent as they were; the keys stay where
+    /// they are.
+    fn assistant_show(&mut self) {
+        self.assistant.aside = false;
+        self.expire_chat();
         let history = self.assistant.chat.items.clone();
         let voice = &mut self.island.voice;
         voice.restart();
@@ -594,13 +624,61 @@ impl App {
         if report.phase.working() {
             voice.set_report(report);
         } else {
+            let draft = std::mem::take(&mut voice.entry);
             voice.start_typing("");
+            voice.entry = draft;
             voice.open_chat();
         }
-        self.island.alerts.clear();
         self.island.go(&self.graphics, State::Voice, &self.settings);
-        self.take_keys();
-        self.assistant_sign();
+    }
+
+    /// Pinned, and no one at it: another window has the keys, and the pointer is elsewhere.
+    pub(super) fn assistant_left(&self) -> bool {
+        self.island.state == State::Voice
+            && self.island.voice.pinned
+            && !self.island.voice.focused
+            && !self.pointer_on_island()
+    }
+
+    /// Closes it for what needs the island now; pinned, it comes back after (`assistant_return`).
+    pub(super) fn assistant_aside(&mut self) {
+        self.assistant_close();
+        self.assistant.aside = self.island.voice.pinned;
+    }
+
+    /// Pinned, it leaves its place without being closed by hand (a full-screen app, a page opened over it).
+    pub(super) fn assistant_covered(&mut self) {
+        if self.island.state == State::Voice && self.island.voice.pinned {
+            self.assistant.aside = true;
+        }
+    }
+
+    /// Alerts that waited while someone was at the pinned assistant show now that they left it.
+    pub(super) fn assistant_yields(&mut self) {
+        if self.assistant_left() && self.island.alerts.any_waiting() {
+            self.assistant_aside();
+            self.agents_resume();
+        }
+    }
+
+    /// The pinned assistant back where it was, once nothing else has the island. It takes no keys.
+    pub(super) fn assistant_return(&mut self) {
+        let asks = self
+            .assistant
+            .shared
+            .lock()
+            .is_ok_and(|shared| shared.offer.is_some());
+        if self.assistant.aside
+            && !asks
+            && self.island.state == State::Closed
+            && !self.island.hidden
+            && self.island.alerts.shown.is_none()
+            && !self.island.alerts.any_waiting()
+            && self.assistant_usable()
+        {
+            self.assistant_show();
+            self.assistant_sign();
+        }
     }
 
     /// The selection and the notifications Settings allows, gathered now for the next request (before anything can
@@ -671,6 +749,7 @@ impl App {
             let _ = KillTimer(Some(self.island.hwnd), CLOSE_TIMER);
             let _ = KillTimer(Some(self.island.hwnd), TYPE_TIMER);
         }
+        self.assistant.aside = false;
         self.give_keys(true);
         self.island
             .go(&self.graphics, State::Closed, &self.settings);
@@ -691,11 +770,12 @@ impl App {
     /// The shortcut, registered with Windows as Settings has it (none while the assistant is off).
     pub(super) fn assistant_shortcut(&mut self) {
         self.assistant_shortcut_away();
+        crate::panel::set_keys_taken(crate::panel::ASSISTANT_KEYS, false);
         if !self.assistant_usable() {
             return;
         }
         if let Some((modifiers, key)) = crate::voice::shortcut(&self.settings.voice_shortcut) {
-            // Taken by another app, it simply isn't there (the ✦ still opens it).
+            // Taken by another app, it isn't there (the ✦ still opens it), and Settings says so.
             self.assistant.shortcut = unsafe {
                 RegisterHotKey(
                     Some(self.island.hwnd),
@@ -705,6 +785,7 @@ impl App {
                 )
             }
             .is_ok();
+            crate::panel::set_keys_taken(crate::panel::ASSISTANT_KEYS, !self.assistant.shortcut);
         }
     }
 
@@ -736,7 +817,7 @@ impl App {
             Ask::Send => self.assistant_send(),
             Ask::Idea(index) => {
                 let (_, words, send) = ideas[index.min(ideas.len() - 1)];
-                self.island.voice.entry = crate::voice::Entry::with(words);
+                self.island.voice.entry = crate::voice::Entry::with(&super::ru::tr(words));
                 self.island.voice.changed();
                 self.take_keys();
                 if send {
@@ -753,7 +834,7 @@ impl App {
                 let report = Report {
                     phase: Phase::Reply,
                     heard: self.island.voice.report.heard.clone(),
-                    reply: "Stopped.".into(),
+                    reply: super::ru::tr("Stopped.").into_owned(),
                     turn: self.assistant.handled,
                     ..Report::default()
                 };
@@ -822,6 +903,19 @@ impl App {
                 self.refit();
             }
             Ask::Close => self.assistant_close(),
+            Ask::Pin => {
+                self.island.voice.pinned = !self.island.voice.pinned;
+                unsafe {
+                    let _ = KillTimer(Some(self.island.hwnd), CLOSE_TIMER);
+                }
+                if !self.island.voice.pinned {
+                    // Let go, a click elsewhere closes it again: Windows tells of one only to a window in front.
+                    if self.front() {
+                        self.island.voice.focused = self.island.voice.typing();
+                    }
+                }
+                self.refit();
+            }
         }
     }
 
@@ -834,8 +928,8 @@ impl App {
     }
 
     fn close_later(&mut self, millis: u32) {
-        // An open conversation stays until put away.
-        if self.island.voice.chat_open {
+        // An open conversation stays until put away, and so does the assistant pinned.
+        if self.island.voice.chat_open || self.island.voice.pinned {
             return;
         }
         unsafe {
@@ -1105,7 +1199,10 @@ impl App {
         }
         if self.island.state != State::Voice {
             // Closed meanwhile (another window taken up, Esc): the answer comes as an alert, as GNOME's does.
-            self.tell_closed(&report, answered);
+            // Pinned and only aside, it comes back with the answer in its conversation.
+            if !(self.assistant.aside && answered) {
+                self.tell_closed(&report, answered);
+            }
             return;
         }
         // Typing a new request: the last one's late news is not shown over the field.
@@ -1169,8 +1266,15 @@ impl App {
                 }
             }
             TYPE_TIMER if self.island.state == State::Voice && self.island.voice.chat_open => {
-                self.island.voice.start_typing("");
-                self.take_keys();
+                // A letter typed first has brought the field back already, with that letter in it.
+                if !self.island.voice.typing() {
+                    self.island.voice.start_typing("");
+                }
+                // Pinned, the answer may come while the person writes in another window: the keys stay there.
+                if !self.island.voice.pinned || unsafe { GetForegroundWindow() } == self.island.hwnd
+                {
+                    self.take_keys();
+                }
                 self.refit();
             }
             PROMPT_TIMER => self.assistant_prompt(),
@@ -1210,6 +1314,16 @@ impl App {
             && let Some(words) = self.island.voice.picked()
         {
             super::field::set_clipboard(self.island.hwnd, &words);
+            return true;
+        }
+        // Ctrl+C with nothing to copy, while it works: Stop, as a click on it.
+        if message == WM_KEYDOWN
+            && control
+            && key == 0x43
+            && self.island.voice.phase().working()
+            && !self.island.voice.entry.has_selection()
+        {
+            self.assistant_ask(Ask::Stop);
             return true;
         }
         if !self.island.voice.typing() {
@@ -1265,14 +1379,18 @@ impl App {
     }
 
     /// The window lost the keys (another window in front): the island takes none again until asked, and the assistant
-    /// closes, as a click outside GNOME's closes it (its grab; controller.js's `_setKeyboard`).
+    /// closes, as a click outside GNOME's closes it (its grab; controller.js's `_setKeyboard`); pinned, it stays.
     pub(super) fn assistant_inactive(&mut self) {
         if self.island.voice.focused || self.assistant.keys_from.is_some() {
             self.give_keys(false);
             self.island.voice.changed();
         }
         if self.island.state == State::Voice {
-            self.assistant_close();
+            if self.island.voice.pinned {
+                self.assistant_yields();
+            } else {
+                self.assistant_close();
+            }
         }
     }
 
@@ -1370,4 +1488,146 @@ fn sign_in(provider: Provider) -> bool {
         .creation_flags(CREATE_NEW_CONSOLE)
         .spawn()
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::layout::State;
+    use crate::voice::{Entry, Item, Phase, Report, Role};
+    use crate::win::alert::Alert;
+    use crate::win::pages::Kind;
+    use crate::win::shelf::tests::{picture, run_for};
+    use crate::win::{App, with_app};
+
+    fn state() -> State {
+        with_app(|app| app.island.state).unwrap()
+    }
+
+    /// The pinned assistant stays through another window, an alert, a page and a full-screen app, with what was
+    /// typed; let go, it closes as before. No keys are taken: the desktop's window in front stays there.
+    #[test]
+    #[ignore = "needs a desktop and an AI installed: ONDAERO_TEST_HOME"]
+    fn the_pinned_assistant_stays() {
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "clipboard_history": false, "devices_page": false,
+                "voice_shortcut": "", "hide_in_fullscreen": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let island = with_app(|app| app.island.hwnd).unwrap();
+        for _ in 0..30 {
+            if with_app(|app| app.assistant_usable()).unwrap() {
+                break;
+            }
+            run_for(100);
+        }
+        assert!(
+            with_app(|app| app.assistant_usable()).unwrap(),
+            "no AI on PATH"
+        );
+        with_app(App::assistant_show);
+        run_for(1100);
+        picture("p0-open", island);
+        with_app(|app| app.island.voice.pinned = true);
+        with_app(App::refit);
+        run_for(600);
+        picture("p1-pinned", island);
+        with_app(|app| {
+            app.island.voice.set_report(Report {
+                phase: Phase::Thinking,
+                heard: "Что у меня сегодня?".into(),
+                ..Report::default()
+            });
+            app.refit();
+        });
+        run_for(600);
+        picture("p2-works", island);
+
+        let said = |role, text: &str| Item {
+            role,
+            text: text.into(),
+            spoken: false,
+            command: String::new(),
+            status: String::new(),
+            at: crate::win::island::now_ms(),
+        };
+        with_app(|app| {
+            let chat = &mut app.assistant.chat;
+            *chat = Default::default();
+            chat.day = super::now_and_today().1;
+            chat.items = vec![
+                said(Role::User, "Что у меня сегодня?"),
+                said(
+                    Role::Assistant,
+                    "Две встречи и три задачи. Первая встреча в 11:00.",
+                ),
+            ];
+            app.island.voice.entry = Entry::with("А завтра");
+            app.assistant_show();
+        });
+        run_for(900);
+        picture("p3-conversation", island);
+        let kept = || {
+            with_app(|app| {
+                (
+                    app.island.voice.entry.text.clone(),
+                    app.island.voice.chat_open,
+                )
+            }) == Some(("А завтра".into(), true))
+        };
+
+        with_app(App::assistant_inactive);
+        assert!(state() == State::Voice && kept(), "another window");
+        // At rest a moment after: it no longer draws.
+        if with_app(|app| app.pointer_on_island()) == Some(false) {
+            run_for(5500);
+            assert_eq!(with_app(|app| app.island.moving()), Some(false));
+        }
+
+        let alert = || Alert {
+            key: "test",
+            title: "Напоминание".into(),
+            millis: 600,
+            ..Alert::default()
+        };
+        with_app(|app| app.post(alert()));
+        assert!(state() == State::Alert, "the alert shows");
+        with_app(App::alert_done);
+        assert!(state() == State::Voice && kept(), "back after the alert");
+        // Someone at it: the alert waits, and shows once they leave.
+        with_app(|app| app.island.voice.focused = true);
+        with_app(|app| app.post(alert()));
+        assert!(state() == State::Voice, "not under the person's hands");
+        with_app(App::assistant_inactive);
+        assert!(state() == State::Alert, "it shows after");
+        with_app(App::alert_done);
+        assert!(state() == State::Voice && kept());
+
+        with_app(|app| app.open_on(Kind::Home));
+        assert!(state() == State::Open);
+        with_app(|app| {
+            app.island.go(&app.graphics, State::Closed, &app.settings);
+            app.follow_ticks();
+        });
+        assert!(state() == State::Voice && kept(), "back after a page");
+
+        with_app(App::assistant_close);
+        with_app(App::follow_ticks);
+        assert!(state() == State::Closed, "closed by hand, it stays closed");
+        with_app(App::assistant_show);
+        assert!(kept(), "opened again with the draft");
+        with_app(|app| app.island.voice.pinned = false);
+        with_app(App::assistant_inactive);
+        assert!(state() == State::Closed, "let go, as before");
+    }
 }

@@ -1392,7 +1392,7 @@ mod tests {
     /// Set for the test's own process, the one that leaves the person's window station.
     const APART: &str = "ONDAERO_TEST_CLIPBOARD_APART";
 
-    /// This process moved to a window station of its own, which has its own clipboard: the person's is neither read
+    /// This process moved to another window station than the person's, with its own clipboard: theirs is neither read
     /// nor written. Gives a window there to own the copies.
     fn own_clipboard() -> HWND {
         const WINSTA_ALL_ACCESS: u32 = 0x37f;
@@ -1425,6 +1425,21 @@ mod tests {
                 None,
             )
             .unwrap()
+        }
+    }
+
+    /// A file only one process holds at a time, at most half a minute waited for.
+    fn turn() -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::env::temp_dir().join("ondaero-test-clipboard.lock");
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let mut open = std::fs::File::options();
+            match open.write(true).create(true).share_mode(0).open(&file) {
+                Ok(held) => return held,
+                Err(why) => assert!(std::time::Instant::now() < until, "{why}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -1463,6 +1478,8 @@ mod tests {
             );
             return;
         }
+        // Windows gives every process of a sign-in the same nameless station: another run of this test waits.
+        let _turn = turn();
         let owner = own_clipboard();
 
         // Words and links go as they are, less the room round them.
@@ -1498,5 +1515,138 @@ mod tests {
         // Nothing to send is said too.
         copy(owner, " \r\n", None);
         assert!(clipboard_for_phone().is_err());
+    }
+
+    /// Against a test hub: its address in `ONDAERO_TEST_CLOUD`, a device's token in `ONDAERO_TEST_TOKEN`. Changes the
+    /// line lost, and ones the hub took with its answer lost, end at the hub once each.
+    #[test]
+    #[ignore = "needs a test hub: ONDAERO_TEST_CLOUD, ONDAERO_TEST_TOKEN"]
+    fn a_real_hub_has_every_change_after_the_line_drops() {
+        use crate::planner::{Board, Clock};
+        let var = |name: &str| std::env::var(name).unwrap();
+        let at = crate::cloud::Endpoint::parse(&var("ONDAERO_TEST_CLOUD")).unwrap();
+        let token = var("ONDAERO_TEST_TOKEN");
+        let dir = std::env::temp_dir().join(format!("ondaero-unsent-hub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let today = crate::calendar::Day::parse("2026-12-28").unwrap();
+        let clock = Clock {
+            at_of: &|_| None,
+            ms_of: &|_| None,
+            today,
+        };
+        let mut n = 0;
+        let run = random();
+        let mut new_id = || {
+            n += 1;
+            format!("{run:032x}-{n}")
+        };
+        // One stay on the hub: what it said, until it is quiet; then the line is dropped.
+        let stay = |go: &mut dyn FnMut(&Value) -> Vec<Value>, hear: bool| {
+            let (sender, outbox) = channel::<String>();
+            let (said, heard) = channel::<Value>();
+            let (mut hub, token, dir) = (at.hub("", "", ""), token.clone(), dir.clone());
+            let line = thread::spawn(move || {
+                let host = hub.hosts[0].clone();
+                let pin = hub.pin();
+                session(&host, &mut hub, &pin, &token, &dir, &outbox, &|message| {
+                    let _ = said.send(message);
+                })
+            });
+            let mut welcomed = false;
+            while let Ok(message) = heard.recv_timeout(Duration::from_millis(1500)) {
+                welcomed |= message["t"] == "welcome";
+                if welcomed && (hear || message["t"] == "welcome") {
+                    for message in go(&message) {
+                        sender.send(message.to_string()).unwrap();
+                    }
+                }
+            }
+            assert!(welcomed);
+            drop(sender);
+            assert!(matches!(line.join().unwrap(), Ended::Dropped));
+        };
+        let take = |board: &mut Board, message: &Value| match message["t"].as_str() {
+            Some("welcome") => board.hub_welcome(message, &clock),
+            Some("task") if message["op"] == "delete" => {
+                board.hub_task_gone(message["id"].as_str().unwrap());
+            }
+            Some("task") => board.hub_task(&message["task"], &clock),
+            Some("list") if message["op"] == "put" => board.hub_list(&message["list"]),
+            Some("comment") => board.hub_comment(&message["comment"]),
+            _ => {}
+        };
+        let titles = |board: &Board| {
+            let mut titles: Vec<_> = board.tasks.iter().map(|t| t.title.clone()).collect();
+            titles.sort();
+            titles
+        };
+
+        let mut board = Board::empty();
+        // Two tasks there, the plain way: each is told, answered, and nothing is kept.
+        let mut first = true;
+        stay(
+            &mut |message| {
+                take(&mut board, message);
+                if std::mem::take(&mut first) {
+                    let list = board.lists[0].id;
+                    board.add("Kept", list, 0, None, false).unwrap();
+                    board.add("To delete", list, 0, None, false).unwrap();
+                }
+                board.changes(now_ms(), &clock, &mut new_id)
+            },
+            true,
+        );
+        assert_eq!(board.unsent(&clock), None);
+        assert_eq!(titles(&board), ["Kept", "To delete"]);
+
+        // Lost on the way: made while the line is thought up, never written to it.
+        let of =
+            |board: &Board, title: &str| board.tasks.iter().find(|t| t.title == title).unwrap().id;
+        let list = board.lists[0].id;
+        let gone = of(&board, "To delete");
+        board.delete_held(&[gone]);
+        board.release(&[gone]);
+        board.add("Lost on the way", list, 0, None, false).unwrap();
+        let kept = of(&board, "Kept");
+        board.task_mut(kept).unwrap().note = "Edited".into();
+        assert!(board.comment(kept, "Said", now_ms(), new_id()).is_some());
+        board.outbox.clear();
+        assert_eq!(board.changes(now_ms(), &clock, &mut new_id).len(), 3);
+        board.hub_gone();
+        // The app closed and started again meanwhile.
+        crate::unsent::save(&dir, board.unsent(&clock).as_ref()).unwrap();
+        let mut board = Board::empty();
+        board.keep_unsent(crate::unsent::load(&dir));
+
+        // Taken by the hub, its answers lost.
+        stay(
+            &mut |message| {
+                take(&mut board, message);
+                let mut out = board.changes(now_ms(), &clock, &mut new_id);
+                out.append(&mut board.outbox);
+                assert_eq!(out.len(), 4, "{out:?}");
+                out
+            },
+            false,
+        );
+        board.hub_gone();
+        assert!(board.unsent(&clock).is_some());
+
+        // There, once each, and with nothing left to send.
+        let mut sent = Vec::new();
+        stay(
+            &mut |message| {
+                take(&mut board, message);
+                sent = board.changes(now_ms(), &clock, &mut new_id);
+                sent.append(&mut board.outbox);
+                sent.clone()
+            },
+            true,
+        );
+        assert_eq!(titles(&board), ["Kept", "Lost on the way"]);
+        let kept = of(&board, "Kept");
+        assert_eq!(board.task(kept).unwrap().note, "Edited");
+        assert_eq!(board.unsent(&clock), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

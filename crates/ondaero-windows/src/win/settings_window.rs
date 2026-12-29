@@ -351,7 +351,9 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         }
         Key::PageShortcut(_) | Key::VoiceShortcut => symbolic("isle-keyboard-symbolic"),
         Key::CheckUpdates => symbolic("isle-globe"),
-        Key::WorldClocks => symbolic("isle-globe"),
+        Key::WorldClocks | Key::City(_) | Key::CityFound(_) => symbolic("isle-globe"),
+        Key::IslandCities => symbolic("isle-timer-symbolic"),
+        Key::CityNone => symbolic("isle-info-symbolic"),
         Key::PrivacyIndicators => symbolic("isle-mic-symbolic"),
         Key::AppUsage | Key::UsageLayout => symbolic("isle-apps"),
         Key::DevicesPage | Key::AlertBluetooth => symbolic("isle-bluetooth-symbolic"),
@@ -382,6 +384,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::AboutAi(_) => symbolic("isle-info-symbolic"),
         Key::Update => symbolic("isle-update-symbolic"),
         Key::BugReport => symbolic("isle-text"),
+        Key::SaveSettings | Key::LoadSettings => symbolic("isle-text"),
         Key::InviteCode => symbolic("isle-link"),
         Key::HubState => symbolic("isle-wifi-symbolic"),
         Key::ConnectHub => symbolic("isle-wifi-symbolic"),
@@ -391,7 +394,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
         Key::Do(act) => symbolic(match act {
             Act::Local | Act::Keep => "isle-laptop-symbolic",
             Act::NewHub | Act::Guide | Act::SelfHost => "isle-home",
-            Act::ApiGuide => "isle-globe",
+            Act::ApiGuide | Act::Terms | Act::Privacy => "isle-globe",
             Act::CreateKey => "isle-plus-symbolic",
             Act::KeyDone => "isle-check-symbolic",
             Act::LoadKeys => "isle-link",
@@ -404,7 +407,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             Act::Deny | Act::DeleteAccount => "isle-trash",
             Act::InvitePerson | Act::CreateInvite => "isle-invite",
             Act::WithEmail | Act::SendEmail | Act::EnterEmailCode => "isle-mail",
-            Act::SaveProfile => "isle-people",
+            Act::SaveProfile | Act::CreateAccount | Act::HaveAccount => "isle-people",
             Act::UseLink
             | Act::SetUp
             | Act::WithDevice
@@ -510,15 +513,31 @@ fn row_height(row: &panel::Row, width: f64, s: f64) -> f64 {
 }
 
 /// A tab row's arrows (up, then down), each a small round button before its switch, the row at `y`.
-fn arrow_rects(right: f64, y: f64, s: f64) -> [[f64; 4]; 2] {
+fn arrow_rects(right: f64, y: f64, room: f64, s: f64) -> [[f64; 4]; 2] {
     let size = 28.0 * s;
     let middle = y + ROW * s / 2.0;
-    let down = right - (ROW_PADDING + 100.0 + 8.0) * s - size;
+    let down = right - (ROW_PADDING + room + 8.0) * s - size;
     let up = down - 4.0 * s - size;
     [
         [up, middle - size / 2.0, size, size],
         [down, middle - size / 2.0, size, size],
     ]
+}
+
+/// The room at a row's right end after its arrows, for the controls that have them.
+fn arrows_room(control: &Control) -> Option<f64> {
+    match control {
+        Control::Ordered => Some(100.0),
+        Control::Listed(_) => Some(BUTTON.0 + 4.0),
+        _ => None,
+    }
+}
+
+/// Nothing typed any more in the field that looks for a city.
+fn forget_city() {
+    panel::note_hub(|note| {
+        note.texts.remove(&Entry::City);
+    });
 }
 
 /// A window colour's tile: its dot, its name under it.
@@ -949,7 +968,9 @@ impl SettingsWindow {
                         &sub_font,
                         icons,
                         (self.recording == Some(row.key)).then(|| {
-                            if matches!(row.control, Control::Field(_)) {
+                            if row.key == Key::Entry(Entry::City) {
+                                "Type a city \u{2022} Enter adds the first one found"
+                            } else if matches!(row.control, Control::Field(_)) {
                                 "Type, or Ctrl+V to paste \u{2022} Enter when done"
                             } else {
                                 self.record_hint.unwrap_or(
@@ -968,9 +989,9 @@ impl SettingsWindow {
                         }
                         *self.answers.borrow_mut() = rects;
                     }
-                    if row.control == Control::Ordered {
+                    if let Some(room) = arrows_room(&row.control) {
                         // Up the list moves the tab left, down moves it right; neither past an end.
-                        let [up, down] = arrow_rects(layout.right, *y, s);
+                        let [up, down] = arrow_rects(layout.right, *y, room, s);
                         for (rect, is_up) in [(up, true), (down, false)] {
                             let step = if is_up { -1 } else { 1 };
                             let can = panel::tab_can_move(settings, row.key, step);
@@ -1358,6 +1379,17 @@ impl SettingsWindow {
                     {
                         Asked::Settings(panel::set(settings, key, Value::On(true)))
                     }
+                    (Control::Listed(_), _) => {
+                        self.focus = None;
+                        Asked::Settings(panel::set(settings, key, Value::On(true)))
+                    }
+                    // The city goes up into the list; the field is empty for another.
+                    (Control::Button(_), _) if matches!(key, Key::CityFound(_)) => {
+                        let next = panel::set(settings, key, Value::On(true));
+                        self.focus = Some(Spot::Row(Key::Entry(Entry::City)));
+                        forget_city();
+                        Asked::Settings(next)
+                    }
                     // One that can't be undone: the row asks first, Cancel the button with the focus.
                     (Control::Button(_), _) if crate::questions::question(key).is_some() => {
                         self.asking = Some(key);
@@ -1383,6 +1415,16 @@ impl SettingsWindow {
         if let Some(key) = self.recording
             && matches!(key, Key::Entry(_))
         {
+            // Enter in the city field adds the first one found, as its own Add would.
+            if key == Key::Entry(Entry::City) && virtual_key == VK_RETURN.0 {
+                let next = panel::set(settings, Key::CityFound(0), Value::On(true));
+                if next != *settings {
+                    self.recording = None;
+                    forget_city();
+                    return Some(Asked::Settings(next));
+                }
+                return Some(Asked::Nothing);
+            }
             return Some(self.type_key(key, virtual_key));
         }
         if let Some(key) = self.recording {
@@ -1466,6 +1508,18 @@ impl SettingsWindow {
                 k if k == VK_LEFT.0 || k == VK_RIGHT.0 => match self.focus {
                     Some(Spot::Row(key)) if self.is_slider(key, settings) => {
                         self.step(key, k == VK_RIGHT.0, settings)
+                    }
+                    // A city moved up (Left) or down (Right) its list, the focus with it.
+                    Some(Spot::Row(key @ Key::City(place))) => {
+                        let step = if k == VK_RIGHT.0 { 1 } else { -1 };
+                        if panel::tab_can_move(settings, key, step) {
+                            self.focus = place
+                                .checked_add_signed(step as isize)
+                                .map(|to| Spot::Row(Key::City(to)));
+                            Asked::Settings(panel::move_tab(settings, key, step))
+                        } else {
+                            Asked::Nothing
+                        }
                     }
                     Some(Spot::Row(key)) => {
                         let picker = layout.groups.iter().flat_map(|(_, _, rows)| rows).find_map(
@@ -1722,7 +1776,7 @@ impl SettingsWindow {
             });
         if mine {
             self.record_hint =
-                Some("Isle uses this one already \u{2022} press another, Esc cancels");
+                Some("Ondaero uses this one already \u{2022} press another, Esc cancels");
             return Asked::Nothing;
         }
         // Another app's: Windows gives a hot key to one app alone (Isle's own are let go while it records).
@@ -1787,13 +1841,19 @@ impl SettingsWindow {
                         }
                     }
                 }
-                if row.control == Control::Ordered {
-                    let [up, down] = arrow_rects(layout.right, *ry, s);
+                if let Some(room) = arrows_room(&row.control) {
+                    let [up, down] = arrow_rects(layout.right, *ry, room, s);
                     for (rect, is_up) in [(up, true), (down, false)] {
                         let [ax, ay, aw, ah] = rect;
                         if x >= ax && x <= ax + aw && y >= ay && y <= ay + ah {
                             return Some(Spot::Arrow(row.key, is_up));
                         }
+                    }
+                    // Beside a small arrow, a press that missed it must not remove the row.
+                    if matches!(row.control, Control::Listed(_))
+                        && x < layout.right - (ROW_PADDING + room) * s
+                    {
+                        return None;
                     }
                 }
                 return Some(Spot::Row(row.key));
@@ -2617,6 +2677,7 @@ fn draw_row(
     let control_room = match row.control {
         Control::Switch => 100.0,
         Control::Ordered => 172.0,
+        Control::Listed(_) => BUTTON.0 + 96.0,
         Control::Choice(names) => {
             let shown = match value {
                 Value::Chosen(i) => names.get(i).copied().unwrap_or(""),
@@ -2751,7 +2812,7 @@ fn draw_row(
             }
             let _ = paint::chevron(context, x + w - 20.0 * s, middle, 4.0 * s, ui.secondary, s);
         }
-        (Control::Button(word), _) => {
+        (Control::Button(word) | Control::Listed(word), _) => {
             let label = Text::new(graphics, word, row_font, 0.0).ok();
             let w = label
                 .as_ref()
@@ -2966,7 +3027,7 @@ fn draw_row(
 /// The About page's lines and links: (words, link), after its Updates group.
 const ABOUT: [(&str, Option<&str>); 4] = [
     (
-        concat!("Isle ", env!("CARGO_PKG_VERSION"), " for Windows"),
+        concat!("Ondaero ", env!("CARGO_PKG_VERSION"), " for Windows"),
         None,
     ),
     (
@@ -3075,4 +3136,145 @@ pub(super) fn accent_for(dark: bool) -> D2D1_COLOR_F {
             )
         })
         .unwrap_or(color(0.298, 0.761, 1.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::shelf::tests::{picture, run_for};
+    use super::super::with_app;
+    use super::*;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SendMessageW, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+
+    /// The world clocks by mouse and keyboard in the whole app, its data in `ONDAERO_TEST_HOME`: two cities found by
+    /// name, one added with its Add and one with Enter, put in another order and taken off; each step once. With
+    /// `ONDAERO_TEST_SHOTS`, pictures of Settings and of the closed island are asked for.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn cities_are_picked_in_the_window() {
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = super::super::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "clock_format": "24h", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            super::super::RoInitialize(super::super::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = super::super::start().unwrap();
+            super::super::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        with_app(|app| {
+            app.open_settings();
+            app.settings_window
+                .as_mut()
+                .unwrap()
+                .show_section(Section::Calendar);
+            app.draw_settings();
+        });
+        run_for(500);
+        let hwnd = with_app(|app| app.settings_window.as_ref().unwrap().hwnd).unwrap();
+        let island = with_app(|app| app.island.hwnd).unwrap();
+        let shot = |name: &str| {
+            run_for(700);
+            picture(name, hwnd);
+        };
+        // A press in the row of `key`: at its right end, or on its arrow up or down.
+        let press = |key: Key, arrow: Option<usize>| {
+            let (x, y) = with_app(|app| {
+                let window = app.settings_window.as_ref().unwrap();
+                let s = window.scale();
+                let layout = window.layout(&app.settings);
+                let (row, y) = layout
+                    .groups
+                    .iter()
+                    .flat_map(|(_, _, rows)| rows)
+                    .find(|(row, _)| row.key == key)
+                    .unwrap();
+                match (arrow, arrows_room(&row.control)) {
+                    (Some(which), Some(room)) => {
+                        let [x, y, w, h] = arrow_rects(layout.right, *y, room, s)[which];
+                        (x + w / 2.0, y + h / 2.0)
+                    }
+                    _ => (layout.right - (ROW_PADDING + 20.0) * s, y + ROW * s / 2.0),
+                }
+            })
+            .unwrap();
+            let at = LPARAM((x as isize & 0xffff) | ((y as isize & 0xffff) << 16));
+            unsafe {
+                SendMessageW(hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
+                SendMessageW(hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(at));
+            }
+            run_for(200);
+        };
+        let letters = |words: &str| {
+            for c in words.chars() {
+                unsafe {
+                    SendMessageW(hwnd, WM_CHAR, Some(WPARAM(c as usize)), Some(LPARAM(0)));
+                }
+            }
+            run_for(200);
+        };
+        let key = |code: u16| {
+            unsafe {
+                SendMessageW(
+                    hwnd,
+                    WM_KEYDOWN,
+                    Some(WPARAM(code as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
+            run_for(200);
+        };
+        let picked = || {
+            with_app(|app| {
+                let names = app.settings.cities.iter().map(|c| c.name.clone());
+                names.collect::<Vec<_>>()
+            })
+            .unwrap()
+        };
+        let field = Key::Entry(Entry::City);
+        shot("c1-empty");
+        press(field, None);
+        letters("киев");
+        shot("c2-found");
+        press(Key::CityFound(0), None);
+        assert_eq!(picked(), ["Kyiv"]);
+        press(field, None);
+        letters("нью й");
+        shot("c3-new-york");
+        key(VK_RETURN.0);
+        assert_eq!(picked(), ["Kyiv", "New York"]);
+        shot("c4-two");
+        run_for(600);
+        picture("c5-island", island);
+        press(Key::City(0), Some(1));
+        assert_eq!(picked()[1], "Kyiv");
+        // The keyboard moves it back.
+        with_app(|app| {
+            app.settings_window.as_mut().unwrap().focus = Some(Spot::Row(Key::City(1)));
+        });
+        key(VK_LEFT.0);
+        assert_eq!(picked()[0], "Kyiv");
+        press(field, None);
+        letters("токио");
+        key(VK_RETURN.0);
+        assert_eq!(picked().len(), 3);
+        run_for(900);
+        picture("c6-island-three", island);
+        press(field, None);
+        letters("абвгд");
+        shot("c7-none");
+        press(Key::City(1), None);
+        assert_eq!(picked(), ["Kyiv", "Tokyo"]);
+        press(Key::IslandCities, None);
+        assert!(!with_app(|app| app.settings.island_cities).unwrap());
+        run_for(900);
+        picture("c8-island-off", island);
+    }
 }

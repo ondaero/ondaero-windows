@@ -7,7 +7,7 @@ use super::apps::{Glass, PAGE_TOP, faded, scroll_by};
 use super::{Action, HOVER};
 use super::{Cx, Rect};
 use crate::battery::Place;
-use crate::devices::{Device, LOW_BATTERY};
+use crate::devices::{Device, Tone, percent_text};
 use crate::look;
 use crate::win::desk::switches::Radio;
 use crate::win::dongles::Radios;
@@ -114,10 +114,23 @@ impl DevicesPage {
             &glass,
         );
         let count = self.devices.len();
+        let below = switches + cx.px(GAP);
         if count == 0 {
+            let words = if self.radios[1] == Some(false) {
+                "Bluetooth is off. Turn it on above to see your devices"
+            } else {
+                "No devices connected"
+            };
+            if let Some(text) = cx.fitted(words, Style::DeviceStatus, area.w) {
+                let _ = text.draw(
+                    cx.context,
+                    area.x + (area.w - text.width) / 2.0,
+                    top + below + (area.bottom() - top - below - text.height) / 2.0,
+                    cx.white(glass.quiet(0.55, 0.7)),
+                );
+            }
             return;
         }
-        let below = switches + cx.px(GAP);
         let view = Rect::new(
             area.x,
             top + below,
@@ -169,7 +182,6 @@ fn draw_card(cx: &Cx, device: &Device, rect: Rect, card: &Card, glass: &Glass) {
     cx.pill(rect, cx.px(CARD_RADIUS), flat);
     let middle = rect.y + rect.h / 2.0;
     let percent = device.battery;
-    let low = percent.is_some_and(|level| level <= LOW_BATTERY);
     let tone = |black: [f64; 3], glass_tone: [f64; 3]| if glass.on { glass_tone } else { black };
     let green = tone(look::GREEN, GREEN_GLASS);
     let red = tone(look::RED, RED_GLASS);
@@ -186,31 +198,49 @@ fn draw_card(cx: &Cx, device: &Device, rect: Rect, card: &Card, glass: &Glass) {
     // The battery at the right end (or "No battery info" in its place); the name gives way.
     let end = rect.right() - cx.px(card.right);
     let quiet = cx.white(glass.quiet(0.55, 0.7));
-    let power_left = match percent {
-        Some(level) => {
-            let left = end - battery::width(cx, Place::Card);
-            battery::draw(cx, Place::Card, f64::from(level), false, left, middle);
-            left
-        }
-        None => match cx.line("No battery info", card.status) {
-            Some(none) => {
-                let _ = none.draw(
+    // A level of a while ago is words, as faint as its age beside the name: a battery drawn is the level now.
+    let words = match (percent, device.age) {
+        (Some(level), Some(_)) => Some(percent_text(f64::from(level))),
+        (Some(_), None) => None,
+        (None, _) => Some("No battery info".to_owned()),
+    };
+    let power_left = match (words, percent) {
+        (Some(words), _) => match cx.line(&words, card.status) {
+            Some(words) => {
+                let _ = words.draw(
                     cx.context,
-                    end - none.width,
-                    middle - none.height / 2.0,
+                    end - words.width,
+                    middle - words.height / 2.0,
                     quiet,
                 );
-                end - none.width
+                end - words.width
             }
             None => end,
         },
+        (None, level) => {
+            let left = end - battery::width(cx, Place::Card);
+            battery::draw(
+                cx,
+                Place::Card,
+                f64::from(level.unwrap_or_default()),
+                device.charging,
+                left,
+                middle,
+            );
+            left
+        }
     };
 
-    // Its name, and "Connected" (or "Low battery" in red) after a dot.
+    // Its name, and how it is ("Connected", "Low battery" in red, "Charge as of 2 h ago") after a dot.
     let texts_x = tile_rect.right() + cx.px(card.spacing);
     let texts_w = (power_left - cx.px(card.spacing) - texts_x).max(0.0);
     let name = cx.fitted(&device.name, card.name, texts_w);
-    let status = cx.line(if low { "Low battery" } else { "Connected" }, card.status);
+    let said = device.status();
+    let status_w = (texts_w - cx.px(DOT + STATUS_SPACING)).max(0.0);
+    let status = cx
+        .line(&said.text, card.status)
+        .filter(|text| text.width <= status_w)
+        .or_else(|| cx.fitted(&said.short, card.status, status_w));
     let (Some(name), Some(status)) = (name, status) else {
         return;
     };
@@ -224,14 +254,22 @@ fn draw_card(cx: &Cx, device: &Device, rect: Rect, card: &Card, glass: &Glass) {
         texts_x + dot / 2.0,
         status_middle,
         dot / 2.0,
-        cx.rgba(if low { red } else { green }, 1.0),
+        match said.tone {
+            Tone::Good => cx.rgba(green, 1.0),
+            Tone::Bad => cx.rgba(red, 1.0),
+            Tone::Neutral => cx.white(0.45),
+        },
     );
     let status_x = texts_x + dot + cx.px(STATUS_SPACING);
     let _ = status.draw(
         cx.context,
         status_x,
         status_middle - status.height / 2.0,
-        if low { cx.rgba(red, 1.0) } else { quiet },
+        if said.tone == Tone::Bad {
+            cx.rgba(red, 1.0)
+        } else {
+            quiet
+        },
     );
 }
 
@@ -298,4 +336,89 @@ fn draw_switches(cx: &Cx, radios: Radios, rect: Rect, glass: &Glass) {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
     Radio(Radio),
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::devices::{Device, Link, Via, device_icon};
+    use crate::win::pages::Kind;
+    use crate::win::shelf::tests::{picture, run_for};
+    use crate::win::with_app;
+
+    /// The page and Home's card as they show made-up devices, for `ONDAERO_TEST_SHOTS`: a level now, an old one, one
+    /// charging, a receiver alone, none known.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn how_the_devices_look() {
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false,
+                "devices_page": false, "alert_bluetooth": false, "alert_bluetooth_battery": false,
+                "home_cards": ["devices", "calendar"]}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let device = |id: &str, name: &str, kind: &str, battery| Device {
+            id: id.into(),
+            name: name.into(),
+            icon: device_icon(kind),
+            battery,
+            ..Default::default()
+        };
+        let mouse = Device {
+            age: Some(120),
+            link: Link::Receiver,
+            via: Via::Receiver,
+            ..device("a", "HATOR Pulsar 3 Wireless", "input-mouse", Some(47))
+        };
+        let keyboard = Device {
+            link: Link::Receiver,
+            ..device("b", "AJAZZ AK980 PRO", "input-keyboard", None)
+        };
+        let laptop = Device {
+            charging: true,
+            via: Via::Network,
+            ..device("c", "Ноутбук", "computer", Some(12))
+        };
+        let buds = Device {
+            via: Via::Bluetooth,
+            ..device("d", "Наушники", "audio-headphones", Some(9))
+        };
+        let speaker = Device {
+            via: Via::Bluetooth,
+            ..device("e", "Колонка на кухне", "audio-speakers", None)
+        };
+        let phone = device("f", "Телефон", "phone", Some(100));
+        let sets = [
+            ("d0", vec![]),
+            ("d1", vec![mouse.clone(), laptop.clone()]),
+            ("d2", vec![keyboard.clone(), buds.clone(), speaker.clone()]),
+            ("d3", vec![mouse, laptop, keyboard, buds, speaker, phone]),
+        ];
+        let island = with_app(|app| app.island.hwnd).unwrap();
+        for (name, devices) in sets {
+            for (page, kind) in [("page", Kind::Devices), ("home", Kind::Home)] {
+                with_app(|app| {
+                    app.island.devices.on = true;
+                    app.island.devices.devices = devices.clone();
+                    app.island.devices.radios = [Some(true), Some(!devices.is_empty())];
+                    app.island.show_page(kind);
+                    app.island
+                        .go(&app.graphics, crate::layout::State::Open, &app.settings);
+                    app.island.changed(&app.graphics, &app.settings);
+                });
+                run_for(1100);
+                picture(&format!("{name}-{page}"), island);
+            }
+        }
+    }
 }

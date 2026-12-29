@@ -1008,6 +1008,8 @@ mod tests {
     #[test]
     fn a_phone_asks_is_allowed_and_sends_a_file() {
         let dir = std::env::temp_dir().join(format!("isle-windows-share-{}", std::process::id()));
+        // Left by a run that failed, under a process id come round again: its file would make this one "a b 2.txt".
+        let _ = std::fs::remove_dir_all(&dir);
         let config = Config {
             lan: Lan {
                 ip: Ipv4Addr::LOCALHOST,

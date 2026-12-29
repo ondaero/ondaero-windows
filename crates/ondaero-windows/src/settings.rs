@@ -276,8 +276,11 @@ pub struct Settings {
     /// as it starts (0: the start's only).
     pub event_alerts: bool,
     pub event_alert_minutes: u32,
-    /// The world clocks (Windows' additional clocks) on the Calendar page.
+    /// The world clocks on the Calendar page: the cities picked here, or with none Windows' additional clocks.
     pub world_clocks: bool,
+    /// The cities picked, in their order; and whether the closed island shows the first of them beside the time.
+    pub cities: Vec<crate::cities::CityClock>,
+    pub island_cities: bool,
     /// The Apps page, timing the application in front (GNOME's `app-usage`); off, nothing is timed.
     pub app_usage: bool,
     /// The Devices page, while a Bluetooth device is connected (`devices-page`).
@@ -427,6 +430,8 @@ impl Default for Settings {
             event_alerts: true,
             event_alert_minutes: 5,
             world_clocks: true,
+            cities: Vec::new(),
+            island_cities: true,
             app_usage: false,
             devices_page: true,
             privacy_indicators: true,
@@ -494,6 +499,18 @@ impl Default for Settings {
     }
 }
 
+/// What marks a file of settings made to be carried, and its version.
+const CARRIED: &str = "ondaero_settings";
+
+/// What is of this computer, or was done on it, and goes to no other.
+const HERE: [&str; 5] = [
+    "island_monitor",
+    "agents_announced",
+    "onboarding_done",
+    "hub_skipped",
+    "focus_dnd_hinted",
+];
+
 impl Settings {
     /// The model picked for `provider` ("claude"…), "" for its own default.
     pub fn model_for(&self, provider: &str) -> &str {
@@ -542,6 +559,7 @@ impl Settings {
         settings.hover_delay_ms = settings.hover_delay_ms.clamp(60, 1000);
         settings.auto_hide_delay_s = settings.auto_hide_delay_s.clamp(1, 60);
         settings.event_alert_minutes = settings.event_alert_minutes.clamp(0, 60);
+        settings.cities.truncate(crate::cities::MOST);
         // 50 to 99 and 50 to 100, the second never before the first (the schema's ranges, prefs.js).
         settings.usage_warn = settings.usage_warn.clamp(50, 99);
         settings.usage_critical = settings.usage_critical.clamp(settings.usage_warn, 100);
@@ -626,6 +644,44 @@ impl Settings {
             );
         }
         (Self::parse(&text), may_save)
+    }
+
+    /// The settings as a file to take to another computer: all but what is this computer's own (`HERE`).
+    pub fn to_carry(&self) -> String {
+        let mut file = serde_json::Map::from_iter([(CARRIED.to_owned(), 1.into())]);
+        let known = Self {
+            newer: serde_json::Map::new(),
+            ..self.clone()
+        };
+        if let Ok(serde_json::Value::Object(values)) = serde_json::to_value(known) {
+            file.extend(
+                values
+                    .into_iter()
+                    .filter(|(key, _)| !HERE.contains(&key.as_str())),
+            );
+        }
+        serde_json::to_string_pretty(&file).unwrap_or_default()
+    }
+
+    /// These settings with those of a carried file in their place, this computer's own kept; none if `text` is not
+    /// such a file. What the file doesn't have, or this Ondaero can't read, is as Ondaero came.
+    pub fn carried(&self, text: &str) -> Option<Self> {
+        use serde_json::Value;
+        let Ok(Value::Object(mut file)) = serde_json::from_str::<Value>(without_bom(text)) else {
+            return None;
+        };
+        file.remove(CARRIED)?;
+        file.retain(|key, _| !HERE.contains(&key.as_str()));
+        let read = Self::parse(&Value::Object(file).to_string());
+        Some(Self {
+            island_monitor: self.island_monitor,
+            agents_announced: self.agents_announced.clone(),
+            onboarding_done: self.onboarding_done,
+            hub_skipped: self.hub_skipped,
+            focus_dnd_hinted: self.focus_dnd_hinted,
+            newer: self.newer.clone(),
+            ..read
+        })
     }
 
     /// To `path`, whole or not at all: written beside it and onto the disk, then moved over it (a crash or a power
@@ -737,6 +793,49 @@ mod tests {
 
     fn names(order: &[&str]) -> Vec<String> {
         order.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn settings_go_to_another_computer_without_what_is_of_this_one() {
+        let mut old = Settings {
+            shape: Shape::Pill,
+            clipboard_ignored_apps: names(&["Notes.exe"]),
+            agents_announced: names(&["claude"]),
+            onboarding_done: true,
+            ..Settings::default()
+        };
+        old.newer.insert("token".into(), "secret".into());
+        let file = old.to_carry();
+        assert!(!file.contains("secret") && !file.contains("agents_announced"));
+
+        let new = Settings {
+            reserve_top: !Settings::default().reserve_top,
+            agents_announced: names(&["codex"]),
+            ..Settings::default()
+        };
+        let got = new.carried(&format!("\u{feff}{file}")).unwrap();
+        assert_eq!(got.shape, Shape::Pill);
+        assert_eq!(got.clipboard_ignored_apps, names(&["Notes.exe"]));
+        assert_eq!(got.reserve_top, old.reserve_top);
+        // Its own stays, and nothing of the file's mark is written on.
+        assert_eq!(got.agents_announced, names(&["codex"]));
+        assert_eq!(got.onboarding_done, new.onboarding_done);
+        assert!(got.newer.is_empty());
+        // The same file again changes nothing.
+        assert_eq!(got.carried(&file), Some(got));
+
+        // A value of a newer Ondaero costs only itself; what is not such a file is refused.
+        let newer = r#"{"ondaero_settings": 1, "shape": "cloud", "reserve_top": true}"#;
+        assert!(new.carried(newer).is_some_and(|s| s.reserve_top));
+        for other in [
+            "",
+            "{",
+            "[]",
+            "{\"shape\": \"pill\"}",
+            &file[..file.len() / 2],
+        ] {
+            assert_eq!(new.carried(other), None);
+        }
     }
 
     #[test]
@@ -907,14 +1006,21 @@ mod tests {
             apps.join(","),
             keys.join(",")
         );
-        let started = std::time::Instant::now();
         let settings = Settings::parse(&text);
-        let took = started.elapsed();
         assert_eq!(settings.clipboard_ignored_apps.len(), 5000);
         assert_eq!(settings.clipboard_ignored_apps[4999], "App4999.exe");
         assert_eq!(settings.newer.len(), 5000);
         assert_eq!(settings.newer.get("newer4999"), Some(&4999.into()));
         assert_eq!(settings.shape, Shape::Pill);
+        // The fastest of three: a computer busy with something else slows one of them, not what is measured.
+        let took = (0..3)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(Settings::parse(&text));
+                started.elapsed()
+            })
+            .min()
+            .unwrap();
         assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
     }
 

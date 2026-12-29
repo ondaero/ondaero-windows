@@ -100,7 +100,7 @@ const INDIGO: [[f64; 3]; 2] = [
 /// saying yes does (in full: nothing else happens), and its button.
 pub const OFFER: (&str, &str, &str) = (
     "Show your notifications here?",
-    "Isle would read Windows\u{2019} own notification list on this PC. Nothing leaves it.",
+    "Ondaero would read Windows\u{2019} own notification list on this PC. Nothing leaves it.",
     "Turn on",
 );
 
@@ -332,8 +332,8 @@ impl NotificationsPage {
                 cx,
                 column,
                 (
-                    "Isle can\u{2019}t read Windows\u{2019} notification list here",
-                    "This Windows keeps it in a way Isle doesn\u{2019}t know yet",
+                    "Ondaero can\u{2019}t read Windows\u{2019} notification list here",
+                    "This Windows keeps it in a way Ondaero doesn\u{2019}t know yet",
                 ),
                 None,
             ),
@@ -342,7 +342,7 @@ impl NotificationsPage {
                 column,
                 (
                     "Windows is busy with its notification list",
-                    "Isle reads it again as soon as it changes",
+                    "Ondaero reads it again as soon as it changes",
                 ),
                 None,
             ),
@@ -350,7 +350,7 @@ impl NotificationsPage {
                 cx,
                 column,
                 (
-                    "Windows didn\u{2019}t let Isle read notifications",
+                    "Windows didn\u{2019}t let Ondaero read notifications",
                     "This version of Windows doesn\u{2019}t share them with apps",
                 ),
                 None,
@@ -360,9 +360,9 @@ impl NotificationsPage {
                 column,
                 (
                     if self.reach == Reach::Denied {
-                        "Isle can\u{2019}t read your notifications"
+                        "Ondaero can\u{2019}t read your notifications"
                     } else {
-                        "Isle can\u{2019}t read your notifications yet"
+                        "Ondaero can\u{2019}t read your notifications yet"
                     },
                     "Allow it in Windows\u{2019} privacy settings",
                 ),

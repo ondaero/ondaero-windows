@@ -27,6 +27,7 @@ use super::App;
 use super::alert::{Alert, Lead};
 use super::decision::{Button, Decision, Glow, Glyph};
 use super::pages::Action;
+use super::tasks_window::{TasksWindow, give_view};
 use crate::agents::{self, Agent};
 use crate::layout::State;
 
@@ -78,6 +79,7 @@ pub struct Agents {
 
 impl Agents {
     pub fn start(hwnd: HWND) -> Self {
+        super::handoff::start(hwnd);
         Self {
             service: Some(Service::start(hwnd)),
             ..Self::default()
@@ -91,9 +93,23 @@ impl Agents {
     }
 }
 
+/// Why `agent`'s alerts couldn't be set up, in a line; the shared library still says the app's old name in one.
+fn refusal(agent: Agent, error: &str) -> String {
+    ondaero_core::agents::refusal(agent.name(), error).replacen("Isle ", "Ondaero ", 1)
+}
+
 impl App {
     /// Its MESSAGE came: what the hooks and the watcher heard.
     pub(super) fn agents_message(&mut self) {
+        // What the hooks left of tasks given to agents; an agent's window closed comes as this message too.
+        super::handoff::with(crate::handoff::Store::hear);
+        if self
+            .tasks_window
+            .as_ref()
+            .is_some_and(TasksWindow::runs_heard)
+        {
+            self.draw_tasks();
+        }
         let news = self
             .agents
             .service
@@ -254,7 +270,7 @@ impl App {
     }
 
     /// The alert for `event`, unless the agent's window is the one in front (`_showAgentEvent`).
-    fn show_agent_event(&mut self, event: &Event) {
+    pub(super) fn show_agent_event(&mut self, event: &Event) {
         let window = agent_window(&event.pids, &event.project);
         if window.is_some() && window == Some(unsafe { GetForegroundWindow() }) {
             return;
@@ -262,14 +278,32 @@ impl App {
         let id = agents::event_key(event);
         let alert = if event.kind == "done" {
             // alerts.js's `agentDone`: the assistant, glad, its first sentence; Open terminal and OK.
-            let words = agents::done_words(event);
+            let mut words = agents::done_words(event);
+            // Given a task from Ondaero: which one, and the way to it.
+            let task = super::handoff::with(|store| {
+                store.of_session(&event.session).map(|run| run.task.clone())
+            })
+            .and_then(|hub| {
+                let (id, title) = give_view::title_of(self.planner_now()?, &hub)?;
+                Some((hub, id, title))
+            });
+            if let Some((_, _, title)) = &task {
+                let finished = super::ru::tr("{who} finished");
+                words.subtitle = format!(
+                    "{} \u{b7} {title}",
+                    finished.replace("{who}", agents::app(&event.provider))
+                );
+            }
             let mut buttons: Vec<Button> = window
                 .map(|w| Button::new("Open terminal", Action::Agents(Ask::Show(w))))
                 .into_iter()
                 .collect();
             buttons.push(Button {
                 primary: true,
-                ..Button::new("OK", Action::Agents(Ask::Ok))
+                ..match task {
+                    Some((hub, id, _)) => Button::new("Open task", Action::DeviceTask(hub, id)),
+                    None => Button::new("OK", Action::Agents(Ask::Ok)),
+                }
             });
             Alert {
                 key: "agent",
@@ -424,6 +458,7 @@ impl App {
 
     /// The AIs here and hooked: hooks as the switches say (`agents::hook_now`), and Settings shows them.
     fn agents_status(&mut self, found: [bool; 2], hooked: [bool; 2]) {
+        super::handoff::set_hooked(hooked);
         let before = self.agents.status.replace((found, hooked));
         for (i, agent) in Agent::ALL.into_iter().enumerate() {
             let on = switch(&self.settings, agent);
@@ -451,9 +486,7 @@ impl App {
         if !on || on != switch(&self.settings, agent) {
             return;
         }
-        let refused = error
-            .as_deref()
-            .map(|error| ondaero_core::agents::refusal(agent.name(), error));
+        let refused = error.as_deref().map(|error| refusal(agent, error));
         let told = self.agents.refused[agent as usize] == refused;
         self.agents.refused[agent as usize] = refused;
         self.draw_settings();
@@ -504,7 +537,7 @@ impl App {
                 id: agent.id().to_owned(),
                 lead: Lead::Icon(agents::agent_icon(agent.id())),
                 title: agents::refused_title(agent.id()),
-                subtitle: ondaero_core::agents::refusal(agent.name(), &error),
+                subtitle: refusal(agent, &error),
                 tone: Some(crate::look::RED),
                 millis: REMINDER_MS,
                 ..Alert::default()
@@ -573,6 +606,29 @@ pub fn task_asks(
         })),
         ..Alert::default()
     }
+}
+
+/// The assistant asks before it deletes, invites or opens an address (`ai::guard`): Deny and Allow.
+pub fn asks_first(
+    id: &str,
+    title: &str,
+    line: &str,
+    glow: [[f64; 3]; 3],
+    deny: Action,
+    allow: Action,
+) -> Alert {
+    let mut alert = task_asks(id, title, line, false, glow, deny, allow);
+    alert.title_lines = 2;
+    alert.subtitle = "Ondaero asks you first".to_owned();
+    if let Some(allow) = alert
+        .decision
+        .as_mut()
+        .and_then(|decision| decision.buttons.last_mut())
+    {
+        allow.label = "Allow".to_owned();
+        allow.done = Some("Allowed");
+    }
+    alert
 }
 
 /// The model picked for the assistant isn't on `provider`'s plan now (alerts.js's `modelSwitched`), posted by the

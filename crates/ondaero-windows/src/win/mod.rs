@@ -12,6 +12,7 @@ mod battery;
 mod behaviour;
 mod bot;
 mod calendar;
+pub(crate) use calendar::{minutes_ahead, zone_places};
 mod call;
 mod capslock;
 mod chimes;
@@ -27,6 +28,7 @@ mod fullscreen;
 mod gcal;
 mod glass;
 mod graphics;
+pub mod handoff;
 mod http;
 mod icons;
 mod identity;
@@ -295,6 +297,8 @@ struct App {
     /// This computer's own tasks as last written to `tasks-local.json` (none: no file), and whether moving them to
     /// the hub was asked for and waits for the hub's lists.
     local_saved: Option<crate::local_tasks::LocalFile>,
+    /// What the file of changes the hub hasn't taken yet holds now.
+    unsent_saved: Option<crate::unsent::Unsent>,
     local_move: bool,
     /// Sent to every window when Explorer starts again, its taskbar new and empty.
     taskbar_created: u32,
@@ -436,7 +440,7 @@ pub fn run() {
 /// with Windows' own words, rather than gone without a trace.
 fn cannot_start(error: &windows::core::Error) {
     let words = format!(
-        "Isle couldn\u{2019}t start.\n\nWindows said: {} (0x{:08X})\n\nRestarting the computer, or updating its graphics driver, usually helps.",
+        "Ondaero couldn\u{2019}t start.\n\nWindows said: {} (0x{:08X})\n\nRestarting the computer, or updating its graphics driver, usually helps.",
         error.message().trim(),
         error.code().0 as u32,
     );
@@ -488,7 +492,7 @@ unsafe fn start() -> windows::core::Result<App> {
     theme::follow_looks();
     if !settings_writable {
         crate::report::trouble(
-            "The settings couldn\u{2019}t be read; they are not saved until Isle starts again",
+            "The settings couldn\u{2019}t be read; they are not saved until Ondaero starts again",
         );
     }
     let hwnd = unsafe { window()? };
@@ -547,7 +551,7 @@ unsafe fn start() -> windows::core::Result<App> {
     let phonecall = phonecall::Service::start(hwnd);
     let sync = sync::Service::start(hwnd, &dir);
     // This computer's own tasks (with no hub, at least an empty list to write in), and what its file holds now.
-    let (planner, local_saved) = {
+    let (planner, local_saved, unsent_saved) = {
         let today = tasks_hub::today();
         let mut board = crate::planner::Board::empty();
         board.take_local(
@@ -556,7 +560,11 @@ unsafe fn start() -> windows::core::Result<App> {
             today,
         );
         let saved = board.local_file(today);
-        (board, saved)
+        let unsent = crate::unsent::load(&dir);
+        if crate::line::Hub::load(&dir).is_some() {
+            board.keep_unsent(unsent.clone());
+        }
+        (board, saved, unsent)
     };
     let apps = apps::Service::start(hwnd, &dir);
     let devices = devices::Service::start(hwnd, &dir);
@@ -613,6 +621,7 @@ unsafe fn start() -> windows::core::Result<App> {
         shell: None,
         planner: Some(planner),
         local_saved,
+        unsent_saved,
         local_move: false,
         shortcuts_paused: false,
         session_locked: false,
@@ -1640,7 +1649,7 @@ impl App {
                             tray::note(
                                 self.tray.menu_owner(),
                                 &format!("Ondaero {version} is out"),
-                                "Update from Isle's icon in the notification area, or in Settings.",
+                                "Update from Ondaero's icon in the notification area, or in Settings.",
                             );
                         } else {
                             self.post(Alert {
@@ -1661,12 +1670,12 @@ impl App {
                         // Why, as Settings says it; Update is offered again there and from the icon.
                         let why = match self.updates.note().updating {
                             crate::updating::Updating::Failed(_, why) => why.words(),
-                            _ => "Try again from Isle\u{2019}s icon in a moment",
+                            _ => "Try again from Ondaero\u{2019}s icon in a moment",
                         };
                         tray::note(
                             self.tray.menu_owner(),
-                            &format!("Isle {version} didn\u{2019}t install"),
-                            &format!("{why}."),
+                            &format!("Ondaero {version} didn\u{2019}t install"),
+                            &format!("{}.", ru::tr(why)),
                         );
                     }
                     _ => {}
@@ -1763,6 +1772,7 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.island.hwnd), LEAVE_TIMER);
                 }
+                self.assistant_yields();
                 // Only the open island closes as the pointer leaves (an alert keeps its own time); not while a field
                 // has the keyboard (typing goes on with the pointer away), nor while the lyrics are pinned.
                 if !self.pointer_on_island()
@@ -2002,6 +2012,7 @@ impl App {
     /// Opens the island on the page it has, its times kept moving while they show.
     fn open_here(&mut self) {
         island::frames::event("opens");
+        self.assistant_covered();
         self.island.alerts.clear();
         unsafe {
             let _ = KillTimer(Some(self.island.hwnd), ALERT_TIMER);
@@ -2031,6 +2042,7 @@ impl App {
         self.follow_system();
         self.follow_wave();
         self.shelf_follow();
+        self.assistant_return();
         unsafe {
             match self.island.ticking() {
                 Some(next) => {
@@ -2185,6 +2197,7 @@ impl App {
             // Done: back into hiding behind a full-screen app, and tucked away after a while off it.
             self.resurface();
             self.pointer_gone();
+            self.assistant_return();
         }
     }
 
@@ -2417,6 +2430,10 @@ impl App {
             self.island
                 .go(&self.graphics, State::Closed, &self.settings);
         }
+        // Nor behind the pinned assistant left open while another window is used: it steps aside, and comes back.
+        if self.assistant_left() && !alert.passing() {
+            self.assistant_aside();
+        }
         if self.island.alert(&self.graphics, alert, &self.settings) {
             unsafe {
                 SetTimer(Some(self.island.hwnd), ALERT_TIMER, millis, None);
@@ -2472,6 +2489,9 @@ impl App {
                 "full screen: hidden {hide}, waiting at the edge {lurk}"
             ));
             let lurked = self.lurking;
+            if hide {
+                self.assistant_covered();
+            }
             self.island.hidden = hide;
             self.lurking = lurk;
             self.island.edge = lurk;
@@ -2512,6 +2532,9 @@ impl App {
             }
             if lurked && !hide {
                 self.sync_tuck();
+            }
+            if !hide {
+                self.assistant_return();
             }
         }
         // An agent's ask goes back to its terminal: the island hid, or the agent's own window came to the front.
@@ -2693,7 +2716,13 @@ impl App {
                     s.tall_notifications_fit,
                     s.split_pills,
                 ),
-                (s.show_date, s.island_clock, s.song_title),
+                (
+                    s.show_date,
+                    s.island_clock,
+                    s.song_title,
+                    // The cities beside the clock.
+                    (s.world_clocks && s.island_cities).then(|| s.cities.clone()),
+                ),
                 (s.reserve_top, s.island_monitor, s.island_edge, s.island_on),
                 // The pages and Home's cards: the window is as wide as Home can grow with them (`home::window`).
                 (s.hidden_pages.clone(), s.home_cards.clone()),
@@ -2787,6 +2816,9 @@ impl App {
     /// Ondaero's window showing Settings: opened where it was last, or brought to the front as it is (maximized
     /// stays so; minimized comes back).
     fn open_settings(&mut self) {
+        // Shortcuts another app had may be free by now, and their rows say how it is.
+        self.page_shortcuts();
+        self.assistant_shortcut();
         self.open_main(Mode::Settings);
     }
 
@@ -2897,7 +2929,10 @@ impl App {
                 board.prefs = tasks_prefs(&self.settings);
                 let spare = board.clone();
                 match TasksWindow::new(hwnd, &self.graphics, board, &root) {
-                    Ok(window) => self.tasks_window = Some(window),
+                    Ok(window) => {
+                        window.arm_holder_timer();
+                        self.tasks_window = Some(window);
+                    }
                     Err(_) => {
                         self.planner = Some(spare);
                         return false;
@@ -2999,6 +3034,8 @@ impl App {
         settings_window::remember(shell.hwnd, &self.main_window_path());
         if let Some(mut window) = self.tasks_window.take() {
             self.planner = Some(window.take_board());
+            // What was still being typed, and deletes past their Undo now.
+            self.tasks_tell();
         }
         self.settings_window = None;
         self.welcome_window = None;
@@ -3072,6 +3109,13 @@ impl App {
                     self.tasks_tell();
                     self.draw_tasks();
                 }
+                return (done, None);
+            }
+            WM_TIMER if wparam.0 == tasks_window::HOLDER_TIMER => {
+                if let Some(window) = &self.tasks_window {
+                    window.arm_holder_timer();
+                }
+                self.draw_tasks();
                 return (done, None);
             }
             WM_TIMER if wparam.0 == tasks_window::TEAM_TIMER => {
@@ -3168,6 +3212,10 @@ impl App {
     /// Isle ending (quit, signing out, its setup): the settings written, and where Settings' window is kept.
     fn finish(&mut self) {
         self.flush();
+        if let Some(window) = &mut self.tasks_window {
+            window.settle();
+            self.tasks_tell();
+        }
         if let Some(shell) = &self.shell {
             settings_window::remember(shell.hwnd, &self.main_window_path());
         }

@@ -253,6 +253,10 @@ pub enum Problem {
     /// The hub sends no more codes for now.
     Busy,
     SignupClosed,
+    /// Signing in with an address that has no account.
+    NoAccount,
+    /// Making an account with an address that has one.
+    AccountExists,
     Disabled,
     DeviceLimit,
     Denied,
@@ -276,6 +280,10 @@ impl Problem {
             Self::TooManyTries => "Too many wrong codes: wait a few minutes",
             Self::Busy => "Ondaero sends no more codes right now. Try again later",
             Self::SignupClosed => "Registration opens soon. For now only existing accounts sign in",
+            Self::NoAccount => {
+                "No Ondaero account has this e-mail. Check the address or create an account"
+            }
+            Self::AccountExists => "This e-mail already has an account. Sign in to it",
             Self::Disabled => "This account is disabled",
             Self::DeviceLimit => {
                 "Your account has as many devices as it may. Remove one in Settings \u{2192} Devices on another"
@@ -346,10 +354,15 @@ pub fn ui_lang() -> &'static str {
     "en"
 }
 
-/// A code mailed to `email` (`/v1/email-code`), in the language of Ondaero's words: the hub answers alike whether or
-/// not the address has an account (but for an address with none while sign-up is closed).
-pub fn ask_code(at: &Endpoint, email: &str) -> Result<(), Problem> {
-    let body = json!({"email": email.trim().to_lowercase(), "lang": ui_lang()});
+/// What the person came for, as the hub is told it: an older hub takes no notice.
+fn intent(creating: bool) -> &'static str {
+    if creating { "signup" } else { "signin" }
+}
+
+/// A code mailed to `email` (`/v1/email-code`), in the language of Ondaero's words, to make an account (`creating`)
+/// or to sign in: the hub says at once if the address has one already, or has none.
+pub fn ask_code(at: &Endpoint, email: &str, creating: bool) -> Result<(), Problem> {
+    let body = json!({"email": email.trim().to_lowercase(), "lang": ui_lang(), "intent": intent(creating)});
     match at.ask(
         "POST",
         "/v1/email-code",
@@ -358,6 +371,8 @@ pub fn ask_code(at: &Endpoint, email: &str) -> Result<(), Problem> {
     )? {
         (200..=299, _) => Ok(()),
         (403, said) if error_code(&said) == "signup_closed" => Err(Problem::SignupClosed),
+        (404, said) if error_code(&said) == "no_account" => Err(Problem::NoAccount),
+        (409, said) if error_code(&said) == "account_exists" => Err(Problem::AccountExists),
         (429, _) => Err(Problem::TooManyCodes),
         (503, _) => Err(Problem::Busy),
         _ => Err(Problem::NotReached),
@@ -490,19 +505,22 @@ impl PcLogin {
 }
 
 /// `/v1/email-signin` with the code's proof, bound to `binding` (`Info::binding`); `device` is what this computer
-/// says of itself, `recover` asks to come in without another device's yes (a day after the first wait).
+/// says of itself, `creating` makes the account, `recover` asks to come in without another device's yes (a day after
+/// the first wait).
 pub fn sign_in(
     at: &Endpoint,
     binding: &str,
     email: &str,
     code: &str,
     device: &Value,
+    creating: bool,
     recover: bool,
 ) -> Result<SignedIn, Problem> {
     let mut body = device.clone();
     let pair = email.is_empty() && code.len() == 12 && !recover;
     if !pair {
         body["email"] = json!(email.trim().to_lowercase());
+        body["intent"] = json!(intent(creating));
     }
     body["proof"] = json!(line::proof(code, binding));
     body["lang"] = json!(ui_lang());
@@ -531,6 +549,8 @@ pub fn sign_in(
             .map(SignedIn::Approved)
             .ok_or(Problem::NotReached),
         403 => Err(refused(&said)),
+        404 if error_code(&said) == "no_account" => Err(Problem::NoAccount),
+        409 if error_code(&said) == "account_exists" => Err(Problem::AccountExists),
         404 => Err(Problem::NotCloud),
         409 => Err(Problem::DeviceLimit),
         429 => Err(Problem::TooManyTries),
@@ -774,7 +794,7 @@ pub fn delete_account(at: &Endpoint, token: &str, code: &str) -> Result<(), Acco
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{TcpListener, TcpStream};
     use std::sync::Mutex;
 
     #[test]
@@ -1008,22 +1028,55 @@ mod tests {
             (429, failure("rate_limited")),
             (503, failure("mail_busy")),
         ]);
-        assert_eq!(ask_code(&fake.at, " Anna@Example.Test "), Ok(()));
+        assert_eq!(ask_code(&fake.at, " Anna@Example.Test ", false), Ok(()));
         assert_eq!(
-            ask_code(&fake.at, "new@example.test"),
+            ask_code(&fake.at, "new@example.test", false),
             Err(Problem::SignupClosed)
         );
         assert_eq!(
-            ask_code(&fake.at, "anna@example.test"),
+            ask_code(&fake.at, "anna@example.test", false),
             Err(Problem::TooManyCodes)
         );
-        assert_eq!(ask_code(&fake.at, "anna@example.test"), Err(Problem::Busy));
+        assert_eq!(
+            ask_code(&fake.at, "anna@example.test", false),
+            Err(Problem::Busy)
+        );
         let asked = fake.asked();
         assert_eq!(asked[0].0, "POST /v1/email-code HTTP/1.1");
         assert_eq!(
             asked[0].1,
-            json!({"email": "anna@example.test", "lang": ui_lang()})
+            json!({"email": "anna@example.test", "lang": ui_lang(), "intent": "signin"})
         );
+    }
+
+    #[test]
+    fn making_an_account_and_signing_in_are_told_apart() {
+        let fake = Fake::start(vec![
+            (404, failure("no_account")),
+            (409, failure("account_exists")),
+            (404, failure("no_account")),
+            (409, failure("account_exists")),
+            (409, failure("device_limit")),
+        ]);
+        let mail = "anna@example.test";
+        assert_eq!(ask_code(&fake.at, mail, false), Err(Problem::NoAccount));
+        assert_eq!(ask_code(&fake.at, mail, true), Err(Problem::AccountExists));
+        let enter = |creating| {
+            sign_in(
+                &fake.at,
+                BINDING,
+                mail,
+                "123456",
+                &device(),
+                creating,
+                false,
+            )
+        };
+        assert_eq!(enter(false), Err(Problem::NoAccount));
+        assert_eq!(enter(true), Err(Problem::AccountExists));
+        assert_eq!(enter(false), Err(Problem::DeviceLimit));
+        let said: Vec<_> = fake.asked().iter().map(|a| a.1["intent"].clone()).collect();
+        assert_eq!(said, ["signin", "signup", "signin", "signup", "signin"]);
     }
 
     #[test]
@@ -1088,6 +1141,7 @@ mod tests {
             "123 456",
             &device(),
             false,
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -1133,6 +1187,7 @@ mod tests {
             "anna@example.test",
             "123456",
             &device(),
+            false,
             true,
         )
         .unwrap() else {
@@ -1204,6 +1259,7 @@ mod tests {
                     "anna@example.test",
                     "123456",
                     &device(),
+                    false,
                     false
                 ),
                 Err(expected)
@@ -1214,11 +1270,15 @@ mod tests {
 
     #[test]
     fn a_hub_that_isn_t_there_is_not_reached() {
+        // The near end of a connection: a port nobody listens on, and held, so that no other test is given it.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let held = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
         let at = Endpoint::parse(&format!("http://127.0.0.1:{port}")).unwrap();
-        assert_eq!(ask_code(&at, "anna@example.test"), Err(Problem::NotReached));
+        assert_eq!(
+            ask_code(&at, "anna@example.test", false),
+            Err(Problem::NotReached)
+        );
     }
 
     fn me(email: &str, pending: bool) -> Value {

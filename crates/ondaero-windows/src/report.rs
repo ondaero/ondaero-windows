@@ -65,22 +65,36 @@ struct Trouble {
     times: u32,
 }
 
-static TROUBLE: std::sync::Mutex<std::collections::VecDeque<Trouble>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
+type Troubles = std::collections::VecDeque<Trouble>;
+
+/// Isle's one list, for all its threads.
+#[cfg(not(test))]
+fn with_troubles<T>(then: impl FnOnce(&mut Troubles) -> T) -> T {
+    static TROUBLE: std::sync::Mutex<Troubles> = std::sync::Mutex::new(Troubles::new());
+    then(
+        &mut TROUBLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+/// Each test's own list: tests run side by side in one process, and would push each other's troubles out of it.
+#[cfg(test)]
+fn with_troubles<T>(then: impl FnOnce(&mut Troubles) -> T) -> T {
+    thread_local! {
+        static TROUBLE: std::cell::RefCell<Troubles> = const { std::cell::RefCell::new(Troubles::new()) };
+    }
+    TROUBLE.with_borrow_mut(then)
+}
 
 /// Notes that something went wrong (a file not written, the graphics device lost, an update not installed), for the
 /// next bug report: kept in memory only, the latest few; the same again counted rather than kept twice.
 pub fn trouble(what: &str) {
-    add(
-        &mut TROUBLE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-        what,
-    );
+    with_troubles(|troubles| add(troubles, what));
 }
 
 /// `what` noted in `troubles` (`trouble`'s list, or a test's own).
-fn add(troubles: &mut std::collections::VecDeque<Trouble>, what: &str) {
+fn add(troubles: &mut Troubles, what: &str) {
     let now = std::time::Instant::now();
     if let Some(last) = troubles.back_mut().filter(|last| last.what == what) {
         last.at = now;
@@ -102,7 +116,7 @@ fn add(troubles: &mut std::collections::VecDeque<Trouble>, what: &str) {
 pub fn part_stopped(part: Option<&str>, line: &str) {
     trouble(&format!(
         "{} stopped: {line}",
-        part.unwrap_or("A part of Isle")
+        part.unwrap_or("A part of Ondaero")
     ));
 }
 
@@ -130,15 +144,11 @@ pub fn unreadable(path: &std::path::Path) {
 
 /// The troubles noted, oldest first: "12 min ago: The settings couldn't be saved (3 times)".
 pub fn troubles() -> Vec<String> {
-    told(
-        &TROUBLE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+    with_troubles(|troubles| told(troubles))
 }
 
 /// `troubles` as `troubles` tells them.
-fn told(troubles: &std::collections::VecDeque<Trouble>) -> Vec<String> {
+fn told(troubles: &Troubles) -> Vec<String> {
     troubles
         .iter()
         .map(|trouble| {
@@ -296,7 +306,7 @@ pub fn text(facts: &Facts, settings: &Settings) -> String {
         (false, false) => format!("Windows {}, build {}", facts.release, facts.build),
     };
     let lines = [
-        format!("Isle {} for Windows ({build})", facts.version),
+        format!("Ondaero {} for Windows ({build})", facts.version),
         windows,
         format!(
             "Displays: {}",
@@ -341,7 +351,7 @@ pub fn text(facts: &Facts, settings: &Settings) -> String {
         ),
         format!("Updates: {}", clean(&facts.update)),
         format!(
-            "Isle now: {:.1} MB of its own, running {}",
+            "Ondaero now: {:.1} MB of its own, running {}",
             facts.memory_mb,
             lasted(facts.running_s)
         ),
@@ -459,7 +469,7 @@ mod tests {
             ..Facts::default()
         };
         let report = text(&facts, &settings);
-        assert!(report.starts_with("Isle 1.8.0 for Windows (not signed)\r\n"));
+        assert!(report.starts_with("Ondaero 1.8.0 for Windows (not signed)\r\n"));
         assert!(report.contains("Windows 25H2, build 26200.7171"));
         assert!(report.contains(
             "Displays: 1920\u{d7}1080 at 150%, 60 Hz (main); 2560\u{d7}1440 at 100%, 144 Hz"
@@ -526,5 +536,24 @@ mod tests {
             told(&list).last().unwrap(),
             "just now: Test: again (2 times)"
         );
+    }
+
+    /// The troubles a test reads are those of its own code: eight noted by others alongside do not push them out.
+    #[test]
+    fn other_tests_troubles_stay_out_of_this_ones() {
+        trouble("Test: this one's");
+        std::thread::spawn(|| {
+            for n in 0..TROUBLES {
+                trouble(&format!("Test: another's {n}"));
+            }
+        })
+        .join()
+        .unwrap();
+        assert!(
+            troubles()
+                .iter()
+                .any(|line| line.contains("Test: this one's"))
+        );
+        assert!(!troubles().iter().any(|line| line.contains("another's")));
     }
 }

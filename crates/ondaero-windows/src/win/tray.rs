@@ -187,7 +187,7 @@ pub fn menu(
             item(menu, 2, "Settings\u{2026}", false);
             item(menu, 4, "Tasks\u{2026}", false);
             if let Some(version) = update {
-                item(menu, 3, &format!("Update to Isle {version}"), false);
+                item(menu, 3, &format!("Update to Ondaero {version}"), false);
             }
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             item(menu, 43, "Show the Dock", settings.island_on);

@@ -443,6 +443,8 @@ fn wrap(cx: &Cx, words: &str, style: Style, width: f64, most: usize) -> (Option<
 /// only the last cut short (after a whole word, with "…").
 fn centred_lines(cx: &Cx, words: &str, style: Style, width: f64, most: usize) -> Vec<Text> {
     let mut lines = Vec::new();
+    // Whole, before it is broken: a part of a line has no translation of its own.
+    let words = crate::win::ru::tr(words);
     let mut rest: Vec<&str> = words.split_whitespace().collect();
     while !rest.is_empty() && lines.len() < most {
         if lines.len() + 1 == most {
@@ -868,9 +870,13 @@ fn devices(cx: &Cx, body: Rect, page: &DevicesPage) {
         let middle = y + row / 2.0;
         let s = cx.px(CAPTION_ICON);
         cx.icon(device.icon, body.x, middle - s / 2.0, s, 0.85);
-        let level = device
-            .battery
-            .map_or_else(|| "\u{2014}".to_owned(), |b| format!("{b}%"));
+        let level = device.battery.map_or_else(
+            || "\u{2014}".to_owned(),
+            |b| match device.short() {
+                Some(short) => format!("{short} \u{b7} {b}%"),
+                None => format!("{b}%"),
+            },
+        );
         let width = cx.line(&level, Style::Small).map_or(0.0, |t| t.width);
         let x = body.x + s + cx.px(6.0);
         words(
@@ -882,10 +888,11 @@ fn devices(cx: &Cx, body: Rect, page: &DevicesPage) {
             body.right() - x - width - cx.px(6.0),
             cx.white(0.95),
         );
-        let low = device.battery.is_some_and(|b| b <= 20);
         if let Some(text) = cx.line(&level, Style::Small) {
-            let ink = if low {
+            let ink = if device.low() {
                 cx.rgba(crate::look::RED, 1.0)
+            } else if device.age.is_some() {
+                quiet(cx)
             } else {
                 cx.white(1.0)
             };

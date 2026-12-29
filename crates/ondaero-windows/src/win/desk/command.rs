@@ -128,7 +128,7 @@ pub fn terminal(command: &str) -> Outcome {
         return Outcome::failed("terminal needs the command to type.");
     };
     if let Some(why) = desk::wrecks(&line) {
-        return Outcome::failed(format!("Isle will not type that for the user: {why}."));
+        return Outcome::failed(format!("Ondaero will not type that for the user: {why}."));
     }
     let shell = system_dir()
         .join("WindowsPowerShell")

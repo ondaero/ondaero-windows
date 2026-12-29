@@ -71,6 +71,8 @@ pub(super) fn press(key: Key) {
         }
         Key::ForgetHub if !panel::hub_note().flow.busy => forget_stale_hub(),
         Key::DeleteAccount => super::account::ask_delete_code(),
+        Key::SaveSettings => save_settings(owner),
+        Key::LoadSettings => load_settings(owner),
         Key::BugReport => {
             // Copied already: the button leads to where it is pasted.
             if panel::notes().report_copied {
@@ -90,6 +92,50 @@ pub(super) fn press(key: Key) {
         }
         _ => {}
     }
+}
+
+/// The settings to a file the person names, and the row saying what came of it.
+fn save_settings(owner: Option<HWND>) {
+    let Some((owner, text)) = with_app(|app| Some((owner?, app.settings.to_carry()))).flatten()
+    else {
+        return;
+    };
+    let kind = super::ru::tr("Ondaero settings");
+    let Some(path) = nested(|| {
+        super::tasks_window::name_a_file(owner, (kind.as_ref(), "*.json"), "Ondaero settings.json")
+    }) else {
+        return;
+    };
+    let saved = std::fs::write(path, text).is_ok();
+    panel::note(|notes| notes.settings_saved = Some(saved));
+    with_app(|app| app.draw_settings());
+}
+
+/// The settings from a file the person picks, once asked whether to; another file changes nothing.
+fn load_settings(owner: Option<HWND>) {
+    /// A file of settings is a few kilobytes; more is another file, not read.
+    const MOST: u64 = 1 << 20;
+    let Some(owner) = owner else {
+        return;
+    };
+    let kind = super::ru::tr("Ondaero settings");
+    let Some(path) =
+        nested(|| super::tasks_window::pick_kind_of_file(owner, Some((kind.as_ref(), "*.json"))))
+    else {
+        return;
+    };
+    let text = std::fs::metadata(&path)
+        .is_ok_and(|file| file.len() <= MOST)
+        .then(|| std::fs::read_to_string(&path).ok())
+        .flatten();
+    with_app(|app| {
+        let next = text.and_then(|text| app.settings.carried(&text));
+        panel::note(|notes| notes.settings_loaded = Some(next.is_some()));
+        if let Some(next) = next {
+            app.adopt(next);
+        }
+        app.draw_settings();
+    });
 }
 
 /// A new code for a device to join with, and its QR code, shown on the page.

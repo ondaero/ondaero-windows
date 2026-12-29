@@ -42,16 +42,19 @@ impl App {
                 .get(*name)
                 .and_then(|text| crate::voice::shortcut(text))
             else {
+                crate::panel::set_keys_taken(name, false);
                 continue;
             };
-            unsafe {
-                let _ = RegisterHotKey(
+            let ours = unsafe {
+                RegisterHotKey(
                     Some(self.island.hwnd),
                     id,
                     HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT,
                     key,
-                );
+                )
             }
+            .is_ok();
+            crate::panel::set_keys_taken(name, !ours);
         }
     }
 

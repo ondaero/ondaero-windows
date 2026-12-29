@@ -30,8 +30,8 @@ use super::pages::Kind;
 use super::pages::devices::Ask;
 use super::privacy::Privacy;
 use crate::devices::{
-    Battery, Bluetooth, Device, Event, Power, Told, Tone, appearance_icon, class_icon, device_icon,
-    device_told, power_told,
+    Battery, Bluetooth, Device, Event, Power, Told, Tone, Via, appearance_icon, class_icon,
+    device_icon, device_told, power_told, tell_apart,
 };
 use crate::look;
 
@@ -87,8 +87,8 @@ struct Endpoint {
 #[derive(Default)]
 struct Seen {
     endpoints: HashMap<String, Endpoint>,
-    /// Each connected device's battery, by container.
-    batteries: HashMap<String, u8>,
+    /// Each connected device's batteries, by container and by the part that says it (each earbud can be one).
+    batteries: HashMap<String, HashMap<String, u8>>,
     /// A list of each connected device's parts, reading its battery, by container.
     parts: HashMap<String, DeviceWatcher>,
     /// Each list of paired devices has given what it knew at the start (or could not be made).
@@ -220,13 +220,16 @@ impl Service {
                 battery: endpoint
                     .container
                     .as_ref()
-                    .and_then(|container| seen.batteries.get(container).copied()),
+                    .and_then(|container| lowest(seen.batteries.get(container)?)),
                 id: key,
                 name: endpoint.name.clone(),
                 icon: endpoint.icon,
+                via: Via::Bluetooth,
+                ..Default::default()
             });
         }
         devices.extend(self.dongles.devices());
+        tell_apart(&mut devices);
         (devices, seen.complete.iter().all(|done| *done))
     }
 }
@@ -458,12 +461,14 @@ fn parts_watcher(container: &str, window: isize, seen: Arc<Mutex<Seen>>) -> Opti
                     .as_ref()
                     .and_then(|info| info.Properties().ok())
                     .and_then(|properties| battery(&properties));
-                set_battery(&added, &key, level, window);
+                let part = info.as_ref().and_then(|info| info.Id().ok());
+                set_battery(&added, &key, part, level, window);
                 Ok(())
             },
         ))
         .ok()?;
     let key = container.to_owned();
+    let updated = seen.clone();
     watcher
         .Updated(&TypedEventHandler::new(
             move |_, update: windows::core::Ref<DeviceInformationUpdate>| {
@@ -471,7 +476,26 @@ fn parts_watcher(container: &str, window: isize, seen: Arc<Mutex<Seen>>) -> Opti
                     .as_ref()
                     .and_then(|update| update.Properties().ok())
                     .and_then(|properties| battery(&properties));
-                set_battery(&seen, &key, level, window);
+                let part = update.as_ref().and_then(|update| update.Id().ok());
+                set_battery(&updated, &key, part, level, window);
+                Ok(())
+            },
+        ))
+        .ok()?;
+    let key = container.to_owned();
+    watcher
+        .Removed(&TypedEventHandler::new(
+            move |_, update: windows::core::Ref<DeviceInformationUpdate>| {
+                if let Some(part) = update.as_ref().and_then(|update| update.Id().ok())
+                    && let Ok(mut seen) = seen.lock()
+                    && let Some(levels) = seen.batteries.get_mut(&key)
+                    // The last one stays: a device that is still here keeps the level it told.
+                    && levels.len() > 1
+                    && levels.remove(&part.to_string_lossy()).is_some()
+                {
+                    drop(seen);
+                    tell(window);
+                }
                 Ok(())
             },
         ))
@@ -489,15 +513,31 @@ fn battery(properties: &windows_collections::IMapView<HSTRING, IInspectable>) ->
     number(&value).map(|level| level.min(100) as u8)
 }
 
+/// A device's level from its parts': the lowest, the one that runs out first. No other is made up from them.
+fn lowest(levels: &HashMap<String, u8>) -> Option<u8> {
+    levels.values().copied().min()
+}
+
 /// A part said its battery (a part without one says nothing): kept, and told if it changed.
-fn set_battery(seen: &Mutex<Seen>, container: &str, level: Option<u8>, window: isize) {
-    let Some(level) = level else {
+fn set_battery(
+    seen: &Mutex<Seen>,
+    container: &str,
+    part: Option<HSTRING>,
+    level: Option<u8>,
+    window: isize,
+) {
+    let (Some(part), Some(level)) = (part, level) else {
         return;
     };
     let changed = seen.lock().is_ok_and(|mut seen| {
         // Only while the device is still connected (its list may still speak as it stops).
         seen.parts.contains_key(container)
-            && seen.batteries.insert(container.to_owned(), level) != Some(level)
+            && seen
+                .batteries
+                .entry(container.to_owned())
+                .or_default()
+                .insert(part.to_string_lossy(), level)
+                != Some(level)
     });
     if changed {
         tell(window);
@@ -690,7 +730,10 @@ impl App {
         let events = self.devices.bluetooth.update(now, &connected, complete);
         for event in &events {
             let wanted = match event {
-                Event::Connected(_) | Event::Disconnected(_) => self.settings.alert_bluetooth,
+                // Do Not Disturb holds these back; a low battery comes through it, as on GNOME.
+                Event::Connected(_) | Event::Disconnected(_) => {
+                    self.settings.alert_bluetooth && !self.quiet()
+                }
                 Event::Low(_) => self.settings.alert_bluetooth_battery,
             };
             if wanted {

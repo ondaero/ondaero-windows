@@ -34,6 +34,14 @@ use super::super::island::now_ms;
 use crate::ai::context::{self, Battery, Facts, Playing};
 use crate::ai::files::Places;
 
+/// The time now for what the AI is told of the tasks, and which day here a moment is on.
+pub(super) fn tasks_clock() -> crate::ai::tasks::Clock {
+    crate::ai::tasks::Clock {
+        now_ms: now_ms(),
+        day_of: |ms| super::super::calendar::wall_at_ms(ms).map(crate::calendar::Day::of),
+    }
+}
+
 /// The drive kinds files are kept on: removable (a stick) and fixed (a disk).
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
@@ -416,7 +424,7 @@ impl App {
         let tasks = self
             .planner_now()
             .filter(|board| crate::ai::tasks::ready(board))
-            .map(crate::ai::tasks::describe);
+            .map(|board| crate::ai::tasks::describe(board, tasks_clock()));
         let (todo, timed) = self.reminders.lists();
         let page = &self.island.calendar;
         let agenda = context::agenda(

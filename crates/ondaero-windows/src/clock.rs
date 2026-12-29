@@ -115,6 +115,24 @@ pub fn steady(time: &str) -> String {
         .collect()
 }
 
+/// "Thu" (0 for Sunday).
+pub fn weekday(day: u32) -> &'static str {
+    DAYS[day as usize % 7]
+}
+
+/// The hour, minute and weekday where clocks are `ahead` minutes ahead of `at`'s, and whether that is another day.
+pub fn elsewhere(at: Moment, ahead: i64) -> (Moment, bool) {
+    let minutes = i64::from(at.hour * 60 + at.minute) + ahead;
+    let (days, left) = (minutes.div_euclid(1440), minutes.rem_euclid(1440));
+    let there = Moment {
+        hour: (left / 60) as u32,
+        minute: (left % 60) as u32,
+        weekday: (i64::from(at.weekday) + days).rem_euclid(7) as u32,
+        ..at
+    };
+    (there, days != 0)
+}
+
 /// "Thu 26", before the time on the closed island, and in the open island's header where "Thu 26 Nov" has no room.
 pub fn short_day(at: Moment) -> String {
     format!("{} {}", DAYS[at.weekday as usize % 7], at.day)
@@ -142,6 +160,27 @@ mod tests {
         day: 26,
         month: 11,
     };
+
+    #[test]
+    fn a_city_may_be_on_another_day() {
+        // Sunday 23:50 here.
+        let here = Moment {
+            hour: 23,
+            minute: 50,
+            second: 0,
+            weekday: 0,
+            day: 3,
+            month: 1,
+        };
+        let at = |ahead| {
+            let (there, other) = elsewhere(here, ahead);
+            (there.hour, there.minute, weekday(there.weekday), other)
+        };
+        assert_eq!(at(0), (23, 50, "Sun", false));
+        assert_eq!(at(-420), (16, 50, "Sun", false));
+        assert_eq!(at(330), (5, 20, "Mon", true));
+        assert_eq!(at(-1440), (23, 50, "Sat", true));
+    }
 
     #[test]
     fn as_gnome_writes_it() {

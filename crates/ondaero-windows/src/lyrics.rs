@@ -677,7 +677,7 @@ pub fn said(status: Status) -> Option<Said> {
         Status::Off => said(
             "isle-lyrics",
             "Lyrics are off",
-            "Turn them on in Isle\u{2019}s settings",
+            "Turn them on in Ondaero\u{2019}s settings",
         ),
         Status::Error => said(
             "isle-lyrics",

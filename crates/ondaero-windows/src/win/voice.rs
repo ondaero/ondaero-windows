@@ -30,6 +30,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 use super::graphics::Graphics;
 use super::pages::{Action, Cx, Rect};
 use super::paint::{self, Format};
+use super::ru::tr;
 use crate::bot::{self, Bot, Form, Icon};
 use crate::settings::Settings;
 use crate::shape::Outline;
@@ -62,6 +63,8 @@ pub enum Ask {
     Undo,
     /// The × on the face over an answer: put it away.
     Close,
+    /// Kept open with other windows in use, or not any more.
+    Pin,
     /// A click in the field: the keys come to it.
     Field,
     /// A command on offer (its alert's buttons): run it, or not.
@@ -71,6 +74,11 @@ pub enum Ask {
 
 /// Without the pointer moving for this long (s), the eyes wander on their own (POINTER_REST_S).
 const POINTER_REST_S: f64 = 2.5;
+/// Pinned and left alone, it moves this long after its last change.
+const REST_AFTER: Duration = Duration::from_secs(4);
+/// Pin's icon, and what is left of it, between it and the word, and after.
+const PIN_ICON: f64 = 12.0;
+const PIN_AROUND: f64 = 8.0 + 4.0 + 10.0;
 /// The `.isle-pill-small` buttons (Sign in): 12 px, 5 px above and below, 14 at the sides; Undo's 3 and 10.
 const PILL_PADDING: (f64, f64) = (5.0, 14.0);
 const UNDO_PADDING: (f64, f64) = (3.0, 10.0);
@@ -243,6 +251,10 @@ pub struct VoiceView {
     /// The shortcut as set, for hints that name it (`withShortcut`).
     pub shortcut: String,
     pub undo: bool,
+    /// Kept open while other windows are used (its Pin).
+    pub pinned: bool,
+    /// When anything it shows last changed: pinned with no one at it, it comes to rest a moment after.
+    stirred: Instant,
     steps: Vec<String>,
     last_phase: Phase,
     /// This turn's answer streams (`voice::streams`): set as a long answer from its first character to its end.
@@ -307,6 +319,8 @@ impl VoiceView {
             chat_open: false,
             shortcut: settings.voice_shortcut.clone(),
             undo: false,
+            pinned: false,
+            stirred: Instant::now(),
             steps: Vec::new(),
             last_phase: Phase::Listening,
             streamed: false,
@@ -497,6 +511,13 @@ impl VoiceView {
     /// Something it shows changed: laid out again before the next frame.
     pub fn changed(&mut self) {
         self.version += 1;
+        self.stirred = Instant::now();
+    }
+
+    /// Pinned with no one at it (another window has the keys) and nothing at work: its face and light rest, so it
+    /// costs nothing to leave open all day.
+    pub fn rests(&self) -> bool {
+        self.pinned && !self.focused && !self.phase.working() && self.stirred.elapsed() > REST_AFTER
     }
 
     pub fn phase(&self) -> Phase {
@@ -865,6 +886,12 @@ impl VoiceView {
     /// The row's main line as the phase has it, its style, and whether it is Markdown.
     fn main_line(&self) -> (String, Spec, bool, bool) {
         let (_, main, dim, markdown) = crate::voice::lines(&self.report, None, "");
+        // What it does, or what went wrong, in the app's language; an answer is the AI's own words.
+        let main = if dim || self.phase == Phase::Error {
+            tr(&main).into_owned()
+        } else {
+            main
+        };
         let spec = if crate::voice::long_style(&self.report, &main, dim, self.streamed) {
             TEXT_LONG
         } else {
@@ -892,7 +919,8 @@ impl VoiceView {
                 0.0
             } else {
                 ACTION_SIZE + ROW_SPACING
-            });
+            }
+            - self.pin_room(graphics, scale));
         let mut y = 0.0;
         let add = |laid: &mut Laid, part: Part, height: f64, y: &mut f64| {
             laid.parts.push((part, *y));
@@ -964,7 +992,7 @@ impl VoiceView {
                 .take(MAX_DONE_STEPS)
                 .rev()
                 .map(|s| {
-                    crate::voice::plain(s)
+                    crate::voice::plain(&tr(s))
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" ")
@@ -986,7 +1014,8 @@ impl VoiceView {
             let now = epoch_s();
             if now - self.step_at > STILL_WORKING_S {
                 let text = format!(
-                    "Still working \u{b7} {}",
+                    "{} \u{b7} {}",
+                    tr("Still working"),
                     crate::voice::elapsed(now - self.working_at)
                 );
                 if let Some(p) = self.para(graphics, scale, SMALL, &text, width, true, None) {
@@ -999,6 +1028,7 @@ impl VoiceView {
         }
         if self.phase == Phase::Error && !self.report.hint.is_empty() {
             let hint = self.with_shortcut(&self.report.hint);
+            let hint = tr(&hint);
             if let Some(p) = self.para(graphics, scale, SMALL, &hint, width, false, None) {
                 let h = p.h + px(4.0);
                 laid.paras.push(p);
@@ -1167,8 +1197,13 @@ impl VoiceView {
         let face = Rect::new(left + px(ROW_SIDE), lead_y, px(FACE_SIZE), px(FACE_SIZE));
         super::bot::draw(cx, face, &self.bot);
         cx.target(face, Action::Assistant(Ask::Face));
-        // Over an answer, under the pointer, a × on the face's corner puts it away.
-        if self.pointer_on && matches!(self.phase, Phase::Reply | Phase::Error) && !self.chat_open {
+        // Over an answer, under the pointer, a × on the face's corner puts it away; pinned, always: a click
+        // elsewhere no longer does.
+        if self.pinned
+            || (self.pointer_on
+                && matches!(self.phase, Phase::Reply | Phase::Error)
+                && !self.chat_open)
+        {
             let size = px(CLOSE_ICON + 2.0 * 5.0);
             let close = Rect::new(
                 face.x - px(CLOSE_OUT) + px(4.0),
@@ -1237,6 +1272,34 @@ impl VoiceView {
             cx.icon(icon, mx - s / 2.0, my - s / 2.0, s, opacity);
             cx.target(button, Action::Assistant(ask));
         }
+        if self.pin_room(cx.graphics, scale) > 0.0 {
+            let end = right
+                - px(ROW_SIDE)
+                - if self.typing() {
+                    0.0
+                } else {
+                    px(ACTION_SIZE + ROW_SPACING)
+                };
+            // Beside the field while there is one (the ideas are under it), else in the row's middle.
+            let field = px(SEND_ICON + 2.0 * SEND_PADDING + 2.0 * ENTRY_PADDING.0 + 2.0);
+            let field_at = laid
+                .parts
+                .iter()
+                .find(|(part, _)| matches!(part, Part::Entry))
+                .map(|&(_, at)| at);
+            let middle = match field_at {
+                Some(at) => {
+                    let top = if centred {
+                        (inner - laid.natural).max(0.0) / 2.0
+                    } else {
+                        0.0
+                    };
+                    row_y + px(ROW_TOP) + top + at + field / 2.0
+                }
+                None => lead_y + px(FACE_SIZE) / 2.0,
+            };
+            self.draw_pin(cx, end, middle);
+        }
         let x = face.right() + px(ROW_SPACING);
         let column_top = row_y
             + px(ROW_TOP)
@@ -1250,7 +1313,8 @@ impl VoiceView {
                 ACTION_SIZE + ROW_SPACING
             } else {
                 0.0
-            });
+            }
+            - self.pin_room(cx.graphics, scale));
         let (_, _, dim, _) = self.main_line();
         // Cut to the row: a long answer reads on in the conversation.
         let clip = Rect::new(
@@ -1277,7 +1341,7 @@ impl VoiceView {
                     cx.graphics,
                     cx.scale,
                     SMALL,
-                    "Started a new chat",
+                    &tr("Started a new chat"),
                     width,
                     true,
                     None,
@@ -1292,9 +1356,15 @@ impl VoiceView {
                     y + (h - text.h) / 2.0,
                     quiet(0.6, 0.73),
                 );
-                if let Some(word) =
-                    self.para(cx.graphics, cx.scale, SMALL_BOLD, "Undo", width, true, None)
-                {
+                if let Some(word) = self.para(
+                    cx.graphics,
+                    cx.scale,
+                    SMALL_BOLD,
+                    &tr("Undo"),
+                    width,
+                    true,
+                    None,
+                ) {
                     let button = Rect::new(
                         x + text.w + px(8.0),
                         y,
@@ -1345,9 +1415,15 @@ impl VoiceView {
             Part::Ideas => {
                 let mut cx_x = x;
                 for (index, (label, _, _)) in IDEAS.iter().enumerate() {
-                    let Some(word) =
-                        self.para(cx.graphics, cx.scale, SMALL_BOLD, label, width, true, None)
-                    else {
+                    let Some(word) = self.para(
+                        cx.graphics,
+                        cx.scale,
+                        SMALL_BOLD,
+                        &tr(label),
+                        width,
+                        true,
+                        None,
+                    ) else {
                         continue;
                     };
                     let chip = Rect::new(
@@ -1444,9 +1520,15 @@ impl VoiceView {
             }
             Part::SignIn => {
                 let (word, ask) = ("Sign in", Ask::SignIn);
-                if let Some(p) =
-                    self.para(cx.graphics, cx.scale, SMALL_BOLD, word, width, true, None)
-                {
+                if let Some(p) = self.para(
+                    cx.graphics,
+                    cx.scale,
+                    SMALL_BOLD,
+                    &tr(word),
+                    width,
+                    true,
+                    None,
+                ) {
                     let button = Rect::new(
                         x,
                         y + px(10.0),
@@ -1457,6 +1539,68 @@ impl VoiceView {
                 }
             }
         }
+    }
+
+    /// The room the row leaves its Pin: none in the conversation (its header has it) nor while it only listens.
+    fn pin_room(&self, graphics: &Graphics, scale: f64) -> f64 {
+        let short = self.phase == Phase::Listening && !self.undo;
+        if self.chat_open || short {
+            return 0.0;
+        }
+        let word = tr(if self.pinned { "Unpin" } else { "Pin" });
+        let word = self.para(
+            graphics,
+            scale,
+            SMALL_BOLD,
+            &word,
+            200.0 * scale,
+            true,
+            None,
+        );
+        PIN_AROUND + PIN_ICON + word.map_or(0.0, |w| w.w / scale) + ROW_SPACING
+    }
+
+    /// Pin, or Unpin: a pill that ends at `end`, its middle at `middle`, with what a click does in words. Where it
+    /// starts.
+    fn draw_pin(&self, cx: &Cx, end: f64, middle: f64) -> f64 {
+        let px = |v: f64| v * cx.scale;
+        let (icon, word) = if self.pinned {
+            ("isle-pin-fill", "Unpin")
+        } else {
+            ("isle-pin", "Pin")
+        };
+        let Some(word) = self.para(
+            cx.graphics,
+            cx.scale,
+            SMALL_BOLD,
+            &tr(word),
+            px(200.0),
+            true,
+            None,
+        ) else {
+            return end;
+        };
+        let s = px(PIN_ICON);
+        let width = px(8.0) + s + px(4.0) + word.w + px(10.0);
+        let height = px(CHAT_BUTTON);
+        let button = Rect::new(end - width, middle - height / 2.0, width, height);
+        let lit = cx.hover(button, super::pages::HOVER);
+        let on = if self.pinned { 0.08 } else { 0.0 };
+        cx.pill(
+            button,
+            height / 2.0,
+            cx.white(if cx.glass { 0.14 } else { 0.08 } + on + 0.06 * lit),
+        );
+        cx.icon(icon, button.x + px(8.0), middle - s / 2.0, s, 0.9);
+        draw_para(
+            cx.context,
+            &word,
+            button.x + px(12.0) + s,
+            middle - word.h / 2.0,
+            cx.white(0.9),
+        );
+        cx.target(button, Action::Assistant(Ask::Pin));
+        button.x
     }
 
     /// A `.isle-pill-small` button with `word` in it.
@@ -1568,14 +1712,15 @@ impl VoiceView {
         }
         let room = button.x - px(4.0) - (field.x + px(ENTRY_PADDING.1));
         let text_x = field.x + px(ENTRY_PADDING.1);
+        let hint = tr("Ask anything\u{2026}");
         let Some(text) = self.para(
             cx.graphics,
             cx.scale,
             ENTRY,
-            if words || !self.entry.text.is_empty() {
-                &self.entry.text
+            if self.entry.text.is_empty() {
+                &hint
             } else {
-                "Ask anything\u{2026}"
+                &self.entry.text
             },
             1e5,
             true,
@@ -1670,7 +1815,7 @@ impl VoiceView {
             cx.graphics,
             cx.scale,
             SMALL_BOLD,
-            "Conversation",
+            &tr("Conversation"),
             width,
             true,
             None,
@@ -1717,6 +1862,11 @@ impl VoiceView {
             );
             cx.target(rect, Action::Assistant(ask));
         }
+        self.draw_pin(
+            cx,
+            x + width - 2.0 * (button + px(6.0)),
+            header_y + button / 2.0,
+        );
         let list_top = header_y + button + px(8.0);
         let viewport = Rect::new(
             area.x,
