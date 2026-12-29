@@ -1546,6 +1546,26 @@ impl Board {
             .is_some_and(|l| WRITERS.contains(&self.role(&l.space)))
     }
 
+    /// The task to its board's column of one of these names (in small letters), if it has one and may be moved.
+    pub fn move_to_stage(&mut self, id: u32, names: &[&str]) -> bool {
+        let Some(task) = self.task(id).filter(|t| !t.done && self.writable(t.list)) else {
+            return false;
+        };
+        let column = self.list(task.list).and_then(|list| {
+            list.columns.iter().position(|column| {
+                let name = column.name.to_lowercase().replace(['_', '-'], " ");
+                names.contains(&name.trim())
+            })
+        });
+        match (column, self.task_mut(id)) {
+            (Some(column), Some(task)) => {
+                task.column = column;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn task_writable(&self, id: u32) -> bool {
         self.task(id).is_some_and(|t| self.writable(t.list))
     }

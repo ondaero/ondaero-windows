@@ -45,6 +45,8 @@ mod fetch;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod focus;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod handoff;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod header;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod home;

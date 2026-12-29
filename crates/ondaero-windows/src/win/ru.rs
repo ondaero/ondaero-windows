@@ -714,6 +714,83 @@ const LINES: &[(&str, &str)] = &[
         "В этом пространстве вы только смотрите: изменения не сохранятся.",
     ),
     ("Add file", "Добавить файл"),
+    (
+        "Give to Claude Code or Codex",
+        "Поручить Claude Code или Codex",
+    ),
+    ("Give this task to an agent", "Поручить задачу агенту"),
+    ("{who} is working on it", "{who} работает над задачей"),
+    (
+        "It asks in its window when it needs you",
+        "Если понадобитесь вы, он спросит в своём окне",
+    ),
+    ("{who} finished", "{who}: работа закончена"),
+    (
+        "{who} was closed before it finished",
+        "Окно {who} закрыли до конца работы",
+    ),
+    (
+        "To add something, write to it in its window, which is still open",
+        "Если нужно что-то ещё, напишите ему в его окне: оно открыто",
+    ),
+    (
+        "What it changed in the folder is still there",
+        "То, что он успел изменить в папке, осталось",
+    ),
+    ("Add to comments", "Добавить в комментарии"),
+    ("Give again", "Поручить снова"),
+    (
+        "Its words are in the comments. Check the work before you mark it done",
+        "Итог в комментариях. Проверьте работу, прежде чем отметить задачу выполненной",
+    ),
+    ("Not on this computer", "Нет на этом компьютере"),
+    ("Will ask you to sign in", "Попросит войти"),
+    ("On this computer", "Есть на этом компьютере"),
+    ("Folder:", "Папка:"),
+    ("Choose the project's folder", "Выберите папку проекта"),
+    (
+        "Choose the project's folder first",
+        "Сначала выберите папку проекта",
+    ),
+    (
+        "It may change files in this folder. Its window opens, and it asks you there and on the island",
+        "Он сможет менять файлы в этой папке. Откроется его окно; вопросы придут туда и на островок",
+    ),
+    (
+        "It may change files in this folder. Turn on its alerts in Settings, or Ondaero will not hear when it is done",
+        "Он сможет менять файлы в этой папке. Включите его уведомления в Настройках, иначе Ondaero не узнает, что он закончил",
+    ),
+    ("It will be told:", "Он получит:"),
+    (
+        "It is not on this computer. Install it or choose the other one",
+        "Его нет на этом компьютере. Установите его или выберите другого",
+    ),
+    ("It is not on this computer", "Его нет на этом компьютере"),
+    ("It is being worked on already", "Над задачей уже работают"),
+    (
+        "Another agent is at work in this folder. Wait for it or choose another",
+        "В этой папке уже работает другой агент. Дождитесь его или выберите другую",
+    ),
+    ("Its window is open already", "Его окно уже открыто"),
+    ("It could not be started", "Не удалось запустить"),
+    (
+        "This folder is not there any more. Choose another",
+        "Этой папки больше нет. Выберите другую",
+    ),
+    (
+        "Choose the project's own folder, not the whole disk",
+        "Выберите папку самого проекта, а не весь диск",
+    ),
+    (
+        "Do this task in this folder.",
+        "Выполни эту задачу в этой папке.",
+    ),
+    ("Steps:", "Шаги:"),
+    (
+        "Ask before you publish, send or delete anything, or change anything outside this folder. End with a short summary: what changed, what you checked and how, what is left. A person will check it.",
+        "Спроси, прежде чем что-то публиковать, отправлять, удалять или менять вне этой папки. В конце коротко напиши: что изменилось, что и как ты проверил, что осталось. Работу проверит человек.",
+    ),
+    ("Open task", "Открыть задачу"),
     ("Comments", "Комментарии"),
     ("Write a comment", "Написать комментарий"),
     ("AI", "ИИ"),

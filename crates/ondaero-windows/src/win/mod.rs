@@ -28,6 +28,7 @@ mod fullscreen;
 mod gcal;
 mod glass;
 mod graphics;
+pub mod handoff;
 mod http;
 mod icons;
 mod identity;

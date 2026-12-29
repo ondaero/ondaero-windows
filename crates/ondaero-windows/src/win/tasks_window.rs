@@ -215,6 +215,8 @@ enum Hit {
     SubAdd,
     TagAdd,
     TagRemove(usize),
+    /// A task given to Claude Code or Codex.
+    Given(give_view::Press),
     Delete,
     Pop(usize),
     PickDay(i32),
@@ -364,6 +366,8 @@ enum Dialog {
     DeleteColumn(u32, usize),
     /// A board with no columns yet: its first column's name asked for.
     NewColumn(u32),
+    /// A task for Claude Code or Codex: which, in what folder, and what it is told.
+    Give(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -392,6 +396,9 @@ mod hosted_chat;
 #[path = "files_view.rs"]
 mod files_view;
 
+#[path = "give_view.rs"]
+pub(super) mod give_view;
+
 struct ColumnDrag {
     list: u32,
     from: usize,
@@ -407,6 +414,7 @@ pub struct TasksWindow {
     hub_chat_scroll: f64,
     hub_chat_limit: Cell<f64>,
     files: files_view::State,
+    give: give_view::State,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
     pub wants_settings: bool,
@@ -534,6 +542,28 @@ fn size_words(size: u64) -> String {
 }
 
 /// A file picked in Windows' own Open dialog, if one was.
+/// A folder, in Windows' own dialog.
+fn pick_folder(owner: HWND) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
+    };
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let options = dialog.GetOptions().ok()?;
+        dialog
+            .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
+            .ok()?;
+        dialog.Show(Some(owner)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        CoTaskMemFree(Some(name.0 as *const _));
+        path.map(std::path::PathBuf::from)
+    }
+}
+
 fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
     pick_kind_of_file(owner, None)
 }
@@ -857,6 +887,7 @@ impl TasksWindow {
             error: None,
             toast: None,
             undos: planner::Undos::default(),
+            give: give_view::State::default(),
 
             comment_drafts: Default::default(),
             step_id: String::new(),
@@ -4429,6 +4460,7 @@ impl TasksWindow {
         } else {
             y += 12. * s;
         }
+        y = self.draw_given(p, id, x, y, inner);
         // Files: each opens on a click; those who may change the task put and take them.
         section(
             x,
@@ -5687,6 +5719,21 @@ impl TasksWindow {
                 tr("A view gathers tasks from every list. Pick how it is organized."),
                 "Create",
             ),
+            Dialog::Give(id) => (
+                tr("Give this task to an agent"),
+                self.board
+                    .task(id)
+                    .map(|t| {
+                        let line = t.title.lines().next().unwrap_or_default().trim();
+                        let mut short: String = line.chars().take(90).collect();
+                        if short.len() < line.len() {
+                            short.push('\u{2026}');
+                        }
+                        short
+                    })
+                    .unwrap_or_default(),
+                "Start",
+            ),
             Dialog::NewTask(due) => (
                 tr("New task"),
                 format!(
@@ -5704,9 +5751,11 @@ impl TasksWindow {
             Dialog::CreateView => 330.0,
             Dialog::NewTask(_) => 230.0,
             Dialog::NewColumn(_) => 270.0,
+            Dialog::Give(_) => 520.0,
             _ => 190.0,
         } * s;
-        let r = self.modal(p, 440.0 * s, height, false);
+        let wide = matches!(dialog, Dialog::Give(_));
+        let r = self.modal(p, if wide { 540.0 } else { 440.0 } * s, height, false);
         let x = r[0] + 22.0 * s;
         let inner = r[2] - 44.0 * s;
         let mut y = r[1] + 20.0 * s;
@@ -5777,6 +5826,9 @@ impl TasksWindow {
                     ui.secondary,
                     inner,
                 );
+            }
+            Dialog::Give(id) => {
+                self.draw_give(p, id, x, y, inner, r[1] + r[3] - 52.0 * s);
             }
             Dialog::DeleteSpace => {
                 let r = [x, y, inner, 36. * s];
@@ -6517,6 +6569,9 @@ impl TasksWindow {
         }
         if self.over == Some(Over::Files) {
             return self.files_wheel(step);
+        }
+        if self.over == Some(Over::Dialog) && matches!(self.dialog, Some(Dialog::Give(_))) {
+            return self.give_wheel(step);
         }
         if self.over.is_some() {
             return false;
@@ -7430,6 +7485,7 @@ impl TasksWindow {
                     self.error = Some((Edit::Dialog, "Type a name first"));
                 }
             }
+            Dialog::Give(id) => self.give_yes(id),
             Dialog::NewTask(due) => match self.board.add(
                 &self.text,
                 self.board.first_list().unwrap_or(0),
@@ -8559,6 +8615,7 @@ impl TasksWindow {
             Hit::DialogYes => self.dialog_yes(),
             Hit::DialogPick(i) => self.dialog_pick = i,
             Hit::DialogField => self.edit = Some(Edit::Dialog),
+            Hit::Given(press) => self.given(press),
             Hit::SearchField => self.edit = Some(Edit::Search),
             Hit::Found(id) => self.found(id),
             Hit::FeedItem(i) => {

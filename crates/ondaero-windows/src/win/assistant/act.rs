@@ -386,7 +386,7 @@ impl App {
                 );
                 // A task or a list to show: Ondaero's window opens on it.
                 if outcome.is_ok()
-                    && matches!(kind, "open_task" | "open_list")
+                    && matches!(kind, "open_task" | "open_list" | "give_task")
                     && let Some(shown) = self
                         .planner_now()
                         .and_then(|board| crate::ai::tasks::shown(board, action).ok())
@@ -396,6 +396,10 @@ impl App {
                         match shown {
                             crate::ai::tasks::Shown::Task(id) => window.show_task_id(id),
                             crate::ai::tasks::Shown::List(id) => window.show_list(id),
+                            crate::ai::tasks::Shown::Give(id, agent) => {
+                                window.show_task_id(id);
+                                window.open_give(id, agent);
+                            }
                         }
                     }
                 }

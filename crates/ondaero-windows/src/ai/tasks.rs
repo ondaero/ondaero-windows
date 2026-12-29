@@ -9,11 +9,12 @@ use crate::planner::{At, Board, Due, Kind, Remind, Repeat, Subtask, Task};
 
 /// The actions on tasks the assistant may list. `add_task`, `done_task` and `remove_task` are the island's to-do
 /// list's while the planner has no list to write to.
-pub const KINDS: [&str; 20] = [
+pub const KINDS: [&str; 21] = [
     "team_overview",
     "find_tasks",
     "show_task",
     "open_task",
+    "give_task",
     "open_list",
     "add_task",
     "duplicate_task",
@@ -623,6 +624,8 @@ fn task_seen(board: &Board, action: &Value) -> Result<u32, String> {
 pub enum Shown {
     Task(u32),
     List(u32),
+    /// The dialog that gives it to an agent, the one named or none.
+    Give(u32, Option<crate::agents::Agent>),
 }
 
 /// The task or list an `open_task` or `open_list` names.
@@ -633,6 +636,16 @@ pub fn shown(board: &Board, action: &Value) -> Result<Shown, String> {
             .or(action.get("id"))
             .unwrap_or(&Value::Null);
         list_of(board, value).map(Shown::List)
+    } else if action["type"] == "give_task" {
+        use crate::agents::Agent;
+        let named = text_of(action, "name").to_lowercase();
+        let agent = Agent::ALL.into_iter().find(|a| named.contains(a.id()));
+        if agent.is_none() && !named.trim().is_empty() {
+            return Err(
+                "name must be Claude Code or Codex: Ondaero gives tasks to no other".into(),
+            );
+        }
+        task_seen(board, action).map(|id| Shown::Give(id, agent))
     } else {
         task_seen(board, action).map(Shown::Task)
     }
@@ -980,6 +993,16 @@ fn act_one(
         }
         // The island opens the window (`shown`); here only whether there is such a task or list.
         "open_task" | "open_list" => shown(board, action).map(|_| "opened in Tasks".to_owned()),
+        // The same: the window asks for the folder, and the person starts it there.
+        "give_task" => match shown(board, action)? {
+            Shown::Give(id, _) if board.task(id).is_some_and(|t| t.done) => {
+                Err("the task is done already".into())
+            }
+            Shown::Give(id, _) if !board.task_writable(id) => {
+                Err("the person can only view this task".into())
+            }
+            _ => Ok("asked in Tasks: nothing started yet, the person picks the folder and presses Start".into()),
+        },
         "duplicate_task" => {
             let from = task_seen(board, action)?;
             let task = board.task(from).ok_or("no such task")?.clone();
@@ -2340,5 +2363,19 @@ mod tests {
             shown(&board, &json!({"type": "open_task", "id": "T3"})),
             Ok(Shown::Task(3))
         );
+        let give = |name: &str| json!({"type": "give_task", "id": "T3", "name": name});
+        assert_eq!(
+            shown(&board, &give("Claude Code")),
+            Ok(Shown::Give(3, Some(crate::agents::Agent::Claude)))
+        );
+        assert_eq!(shown(&board, &give("")), Ok(Shown::Give(3, None)));
+        assert!(shown(&board, &give("Gemini")).is_err());
+        let before = board.tasks.len();
+        assert!(
+            act_on(&mut board, give("codex"))
+                .unwrap()
+                .contains("nothing started")
+        );
+        assert_eq!(board.tasks.len(), before);
     }
 }

@@ -351,11 +351,12 @@ pub fn signed_in(provider: Provider, home: &Path, var: impl Fn(&str) -> Option<S
 
 /// The action kinds the island itself runs, on its own thread (its pages, its lists, the sound, the user's files
 /// opened): each tells whether it worked.
-pub const ACTIONS: [&str; 35] = [
+pub const ACTIONS: [&str; 36] = [
     "team_overview",
     "find_tasks",
     "show_task",
     "open_task",
+    "give_task",
     "open_list",
     "duplicate_task",
     "subtask",
@@ -660,7 +661,8 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
          - subtask {{id, subtask: its number or title, done, title (renames it), remove: true}}; duplicate_task \
          {{id, list, title}} copies one (its subtasks open again); clear_done {{list}} deletes a list's done tasks, \
          only when clearly asked\n\
-         - open_task {{id}} and open_list {{list}}: show it in Ondaero's Tasks window, when the user wants to see it\n\
+         - open_task {{id}} and open_list {{list}}: show it in the Tasks window, when asked to\n\
+         - give_task {{id, name: Claude Code | Codex}}: opens the dialog to start that agent on it\n\
          - add_list {{name, space, columns: [names]}}: a list in the user's own space, or a board in a shared \
          one (with its columns); update_list {{list, name, columns}}: columns given are the board's whole set, \
          in order (cards keep a column of the same name); remove_list {{list}} deletes it with all its tasks: only \
