@@ -646,15 +646,17 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
          move_task {{id, list, column}} moves one; reopen_task {{id}}; comment_task {{id, text}}. update_task, \
          move_task, done_task, reopen_task and remove_task take ids: [...] for several tasks at once\n\
          - find_tasks {{query, list, space, person (a name, me, or nobody), tag, due: today | tomorrow | overdue | \
-         week | none | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD, done: false (the default) | true | any, important, \
+         week | none | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD, done: false (the default) | true | any, done_on \
+         (days as in due), priority: P0 to P3, blocked, important, \
          my_day}}: all optional; it tells you the tasks found, done ones too, so send it with done false and answer \
-         from what it found (\"what does Bob have this week\", \"what did I finish yesterday\"). show_task {{id}} \
+         from what it found (\"what was finished yesterday\": done_on). It is known when a task was done, not who did \
+         it, and an AI agent on a task is no proof of work: say so. show_task {{id}} \
          tells you all of one: the whole note, each subtask by number, comments, files; when it says the comments are on their way, send it again with done \
          false\n\
          - team_overview {{space, days}}: how a shared space is doing: for each person how many tasks are open, \
          overdue, due in 7 days and done in the last days (7 unless given), and the tasks overdue, nobody's and \
          done lately. Send it with done false for \"how is the team doing\", \"who is behind\", \"who is free\"; then \
-         find_tasks or show_task for more. It does not know who ticked a task off, only who it is assigned to\n\
+         find_tasks or show_task for more\n\
          - subtask {{id, subtask: its number or title, done, title (renames it), remove: true}}; duplicate_task \
          {{id, list, title}} copies one (its subtasks open again); clear_done {{list}} deletes a list's done tasks, \
          only when clearly asked\n\

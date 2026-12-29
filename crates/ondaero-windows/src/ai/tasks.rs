@@ -65,6 +65,8 @@ pub(super) fn answer_schema() -> String {
         "remind",
         "repeat",
         "query",
+        "done_on",
+        "priority",
         "person",
         "tag",
         "name",
@@ -85,7 +87,7 @@ pub(super) fn answer_schema() -> String {
     ] {
         fields[key] = json!({"type":"array","items":{"type":"string"}});
     }
-    for key in ["important", "my_day", "remove"] {
+    for key in ["important", "my_day", "blocked", "remove"] {
         fields[key] = json!({"type":"boolean"});
     }
     *item = json!({"anyOf":[desktop,{"type":"object","required":["type"],"properties":fields}]});
@@ -116,6 +118,13 @@ const MAX_SUBTASKS: usize = 50;
 /// The longest note the assistant writes on a task (the hub's).
 const MAX_NOTE: usize = 60_000;
 
+/// The time now, and the day a moment falls on where the person is.
+#[derive(Clone, Copy)]
+pub struct Clock {
+    pub now_ms: i64,
+    pub day_of: fn(i64) -> Option<Day>,
+}
+
 /// Whether the planner has a list this person may write to: then tasks are its, not the island's to-do list's.
 pub fn ready(board: &Board) -> bool {
     board.lists.iter().any(|list| board.writable(list.id))
@@ -123,7 +132,7 @@ pub fn ready(board: &Board) -> bool {
 
 /// What the AI is told of the planner: each space with its lists (a board's columns), its people, and the open
 /// tasks with where they are, when they are due and who has them.
-pub fn describe(board: &Board) -> String {
+pub fn describe(board: &Board, clock: Clock) -> String {
     let mut text = String::from(
         "Ondaero's tasks (lists are [L<n>], tasks [T<n>]; the Tasks window shows the same):\n",
     );
@@ -199,7 +208,7 @@ pub fn describe(board: &Board) -> String {
         text.push_str("Open tasks:\n");
     }
     for task in open.iter().take(MAX_TASKS) {
-        text.push_str(&task_line(board, task));
+        text.push_str(&task_line(board, task, clock));
         text.push('\n');
     }
     if open.len() > MAX_TASKS {
@@ -219,7 +228,7 @@ pub fn describe(board: &Board) -> String {
 }
 
 /// A task on one line, as the AI is told it: where it is, when it is due, who has it and the rest.
-fn task_line(board: &Board, task: &crate::planner::Task) -> String {
+fn task_line(board: &Board, task: &crate::planner::Task, clock: Clock) -> String {
     let mut line = format!("- [T{}] {}", task.id, title(&task.title));
     if let Some(list) = board.list(task.list) {
         line.push_str(&format!(" — [L{}] {}", list.id, title(&list.name)));
@@ -256,6 +265,16 @@ fn task_line(board: &Board, task: &crate::planner::Task) -> String {
     if task.pinned {
         line.push_str("; important");
     }
+    let (priority, blocked) = board.marks(task);
+    if let Some(priority) = priority {
+        line.push_str(&format!("; priority P{priority}"));
+    }
+    if blocked {
+        line.push_str("; blocked");
+    }
+    if let Some(agent) = board.holder(task, clock.now_ms) {
+        line.push_str(&format!("; AI agent on it: {}", title(&agent.name)));
+    }
     if task.my_day {
         line.push_str("; in My day");
     }
@@ -275,6 +294,9 @@ fn task_line(board: &Board, task: &crate::planner::Task) -> String {
     }
     if task.done {
         line.push_str("; done");
+        if let Some(day) = task.done_at_ms.and_then(clock.day_of) {
+            line.push_str(&format!(" {}", day.key()));
+        }
     }
     line
 }
@@ -556,7 +578,7 @@ pub fn act(
     board: &mut Board,
     action: &Value,
     today: Day,
-    now_ms: i64,
+    clock: Clock,
     new_id: &mut dyn FnMut() -> String,
 ) -> Result<String, String> {
     let kind = action["type"].as_str().unwrap_or_default();
@@ -569,7 +591,7 @@ pub fn act(
                 fields.remove("ids");
                 fields.insert("id".into(), id.clone());
             }
-            match act_one(board, &one, today, now_ms, new_id) {
+            match act_one(board, &one, today, clock, new_id) {
                 Ok(done) => said.push(done),
                 Err(why) => failed.push(format!("{id}: {why}")),
             }
@@ -585,7 +607,7 @@ pub fn act(
             )),
         };
     }
-    act_one(board, action, today, now_ms, new_id)
+    act_one(board, action, today, clock, new_id)
 }
 
 /// A task by its `id` (or `task`) that may only be read.
@@ -649,8 +671,8 @@ fn when_of(text: &str, today: Day) -> Result<When, String> {
 }
 
 /// The tasks `find_tasks` asks for: by words (in the title, note, tags and subtasks), list, space, person, tag,
-/// due date, done or not, importance and My day.
-fn find(board: &Board, action: &Value, today: Day) -> Result<String, String> {
+/// due date, done or not and on which day, importance, priority, blocked or not, and My day.
+fn find(board: &Board, action: &Value, today: Day, clock: Clock) -> Result<String, String> {
     let words = text_of(action, "query").to_lowercase();
     let list = match action.get("list").filter(|v| !v.is_null()) {
         Some(value) => Some(list_of(board, value)?),
@@ -697,6 +719,23 @@ fn find(board: &Board, action: &Value, today: Day) -> Result<String, String> {
         _ => Some(false),
     };
     let when = when_of(action["due"].as_str().unwrap_or_default(), today)?;
+    let done_on = text_of(action, "done_on");
+    let done_on = match when_of(&done_on, today)? {
+        When::Any => None,
+        When::Between(from, to) => Some((from, to)),
+        _ => return Err("done_on is a day, or YYYY-MM-DD..YYYY-MM-DD".into()),
+    };
+    // Asked for by the day they were done: done ones, whatever else is said.
+    let done = if done_on.is_some() { Some(true) } else { done };
+    let priority = match text_of(action, "priority").to_uppercase().as_str() {
+        "" => None,
+        "P0" => Some(0),
+        "P1" => Some(1),
+        "P2" => Some(2),
+        "P3" => Some(3),
+        _ => return Err("priority is P0, P1, P2 or P3".into()),
+    };
+    let blocked = action["blocked"].as_bool();
     let important = action["important"].as_bool();
     let my_day = action["my_day"].as_bool();
     let mut found: Vec<&Task> = board
@@ -717,6 +756,15 @@ fn find(board: &Board, action: &Value, today: Day) -> Result<String, String> {
         .filter(|t| tag.is_empty() || t.tags.iter().any(|x| x.to_lowercase() == tag))
         .filter(|t| important.is_none_or(|i| t.pinned == i))
         .filter(|t| my_day.is_none_or(|m| t.my_day == m))
+        .filter(|t| priority.is_none_or(|p| board.marks(t).0 == Some(p)))
+        .filter(|t| blocked.is_none_or(|b| board.marks(t).1 == b))
+        .filter(|t| {
+            done_on.is_none_or(|(from, to)| {
+                t.done_at_ms
+                    .and_then(clock.day_of)
+                    .is_some_and(|day| day >= from && day <= to)
+            })
+        })
         .filter(|t| match when {
             When::Any => true,
             When::Never => t.due.is_none(),
@@ -739,7 +787,7 @@ fn find(board: &Board, action: &Value, today: Day) -> Result<String, String> {
     found.sort_by_key(|t| (t.due.is_none(), t.due, t.id));
     let mut text = format!("{} found:\n", found.len());
     for task in found.iter().take(MAX_FOUND) {
-        text.push_str(&task_line(board, task));
+        text.push_str(&task_line(board, task, clock));
         text.push('\n');
     }
     if found.len() > MAX_FOUND {
@@ -753,7 +801,7 @@ fn find(board: &Board, action: &Value, today: Day) -> Result<String, String> {
 
 /// How a shared space is doing, as `team_overview` tells it: what each person has, and the tasks that are overdue,
 /// nobody's or done lately. Only of what this person sees there.
-fn team(board: &Board, action: &Value, today: Day, now_ms: i64) -> Result<String, String> {
+fn team(board: &Board, action: &Value, today: Day, clock: Clock) -> Result<String, String> {
     let space = match action.get("space").filter(|v| !v.is_null()) {
         Some(value) => space_of(board, value)?,
         None => {
@@ -778,7 +826,7 @@ fn team(board: &Board, action: &Value, today: Day, now_ms: i64) -> Result<String
             .filter(|days| (1..=MAX_TEAM_DAYS).contains(days))
             .ok_or_else(|| format!("days is a number from 1 to {MAX_TEAM_DAYS}"))?,
     };
-    let since = now_ms.saturating_sub(days * 86_400_000);
+    let since = clock.now_ms.saturating_sub(days * 86_400_000);
     let soon = today.add(6);
     let mut tasks: Vec<&Task> = board
         .tasks
@@ -828,7 +876,7 @@ fn team(board: &Board, action: &Value, today: Day, now_ms: i64) -> Result<String
         }
         text.push_str(&format!("{name} ({}):\n", found.len()));
         for task in found.iter().take(MAX_TEAM) {
-            text.push_str(&task_line(board, task));
+            text.push_str(&task_line(board, task, clock));
             text.push('\n');
         }
         if found.len() > MAX_TEAM {
@@ -843,11 +891,11 @@ fn team(board: &Board, action: &Value, today: Day, now_ms: i64) -> Result<String
 }
 
 /// All of one task, as `show_task` tells it: its line, the whole note, each subtask, the comments and files.
-fn show(board: &Board, id: u32) -> String {
+fn show(board: &Board, id: u32, clock: Clock) -> String {
     let Some(task) = board.task(id) else {
         return "no such task".into();
     };
-    let mut text = task_line(board, task);
+    let mut text = task_line(board, task, clock);
     text.push('\n');
     if !board.task_writable(id) {
         text.push_str("You may only read it.\n");
@@ -915,16 +963,16 @@ fn act_one(
     board: &mut Board,
     action: &Value,
     today: Day,
-    now_ms: i64,
+    clock: Clock,
     new_id: &mut dyn FnMut() -> String,
 ) -> Result<String, String> {
     match action["type"].as_str().unwrap_or_default() {
-        "find_tasks" => find(board, action, today),
-        "team_overview" => team(board, action, today, now_ms),
+        "find_tasks" => find(board, action, today, clock),
+        "team_overview" => team(board, action, today, clock),
         "show_task" => {
             let id = task_seen(board, action)?;
             let awaited = board.ask_comments(id);
-            let mut text = show(board, id);
+            let mut text = show(board, id, clock);
             if awaited {
                 text.push_str("Its comments are on their way from the hub: show_task it again to read them.\n");
             }
@@ -1110,7 +1158,7 @@ fn act_one(
                 return Err("a comment needs text".into());
             }
             let message = board
-                .comment(id, &words, now_ms, new_id())
+                .comment(id, &words, clock.now_ms, new_id())
                 .ok_or("comments need the hub, connected now")?;
             board.outbox.push(message);
             Ok(format!("commented on [T{id}]"))
@@ -1160,7 +1208,7 @@ fn act_one(
         "remove_list" => {
             let id = list_of(board, &action["list"])?;
             let gone = board
-                .delete_list(id, now_ms)
+                .delete_list(id, clock.now_ms)
                 .ok_or("that list cannot be deleted (the default list, or you may not)")?;
             Ok(format!("[L{id}] deleted with its {gone} tasks"))
         }
@@ -1601,8 +1649,16 @@ mod tests {
         board
     }
 
+    /// A clock whose days change at midnight in UTC.
+    fn clock(now_ms: i64) -> Clock {
+        Clock {
+            now_ms,
+            day_of: |ms| Some(Day::from_number(ms.div_euclid(86_400_000))),
+        }
+    }
+
     fn act_on(board: &mut Board, action: Value) -> Result<String, String> {
-        act(board, &action, TODAY, 1_000, &mut ids())
+        act(board, &action, TODAY, clock(1_000), &mut ids())
     }
 
     #[test]
@@ -1772,7 +1828,7 @@ mod tests {
             .is_err()
         );
         assert!(
-            describe(&board)
+            describe(&board, clock(1_000))
                 .contains("[L102] Dev (board, columns: To do | Doing | Done, read only)")
         );
     }
@@ -1913,7 +1969,7 @@ mod tests {
         )
         .unwrap();
         act_on(&mut board, json!({"type": "done_task", "id": 2})).unwrap();
-        let text = describe(&board);
+        let text = describe(&board, clock(1_000));
         assert!(
             text.contains("Space \"Personal\" (your own; you are owner):\n- [L101] Tasks (list)\n"),
             "{text}"
@@ -1999,6 +2055,64 @@ mod tests {
     }
 
     #[test]
+    fn what_was_done_on_a_day_and_what_matters_or_is_stuck_is_found() {
+        let mut board = board();
+        for title in ["Yesterday's", "Older", "Urgent", "Stuck"] {
+            act_on(
+                &mut board,
+                json!({"type": "add_task", "title": title, "list": "L102", "assignees": ["Bob"], "due": "today"}),
+            )
+            .unwrap();
+        }
+        act_on(
+            &mut board,
+            json!({"type": "done_task", "ids": ["T1", "T2"]}),
+        )
+        .unwrap();
+        let noon = |ahead: i64| (TODAY.add(ahead).number() * 24 + 12) * 3_600_000;
+        board.task_mut(1).unwrap().done_at_ms = Some(noon(-1));
+        board.task_mut(2).unwrap().done_at_ms = Some(noon(-3));
+        for (id, hub, mark) in [
+            (
+                3,
+                "h3",
+                json!({"task_id": "h3", "priority": "P0", "agent": {"name": "Claude"}, "until_ms": null}),
+            ),
+            (4, "h4", json!({"task_id": "h4", "blocked": true})),
+        ] {
+            board.task_mut(id).unwrap().hub = hub.into();
+            board.hub_holder(&mark);
+        }
+        let found = |q: Value| act_on(&mut board.clone(), q);
+        // The day it was done, not the day it was due.
+        let done = found(json!({"type": "find_tasks", "done_on": "yesterday"})).unwrap();
+        assert!(
+            done.starts_with("1 found") && done.contains("[T1]"),
+            "{done}"
+        );
+        assert!(
+            done.contains(&format!("; done {}", TODAY.add(-1).key())),
+            "{done}"
+        );
+        let range = format!("{}..{}", TODAY.add(-3).key(), TODAY.key());
+        let done = found(json!({"type": "find_tasks", "done_on": range, "person": "Bob"})).unwrap();
+        assert!(done.starts_with("2 found"), "{done}");
+        assert!(found(json!({"type": "find_tasks", "done_on": "overdue"})).is_err());
+        let urgent = found(json!({"type": "find_tasks", "priority": "p0"})).unwrap();
+        assert!(
+            urgent.starts_with("1 found") && urgent.contains("priority P0"),
+            "{urgent}"
+        );
+        assert!(urgent.contains("AI agent on it: Claude"), "{urgent}");
+        assert!(found(json!({"type": "find_tasks", "priority": "high"})).is_err());
+        let stuck = found(json!({"type": "find_tasks", "blocked": true})).unwrap();
+        assert!(
+            stuck.starts_with("1 found") && stuck.contains("; blocked"),
+            "{stuck}"
+        );
+    }
+
+    #[test]
     fn the_team_is_told_person_by_person() {
         let mut board = board();
         for action in [
@@ -2018,7 +2132,7 @@ mod tests {
         let now = 100 * 86_400_000;
         board.task_mut(3).unwrap().done_at_ms = Some(now - 86_400_000);
         board.task_mut(4).unwrap().done_at_ms = Some(now - 20 * 86_400_000);
-        let told = |action: Value| team(&board, &action, TODAY, now);
+        let told = |action: Value| team(&board, &action, TODAY, clock(now));
         // The one shared space needs no name.
         let text = told(json!({})).unwrap();
         assert!(

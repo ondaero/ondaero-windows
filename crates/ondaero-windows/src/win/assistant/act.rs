@@ -377,8 +377,13 @@ impl App {
             {
                 let today = super::super::tasks_hub::today();
                 let mut new_id = super::super::tasks_hub::new_id;
-                let outcome =
-                    crate::ai::tasks::act(self.planner_mut(), action, today, now_ms(), &mut new_id);
+                let outcome = crate::ai::tasks::act(
+                    self.planner_mut(),
+                    action,
+                    today,
+                    super::context::tasks_clock(),
+                    &mut new_id,
+                );
                 // A task or a list to show: Ondaero's window opens on it.
                 if outcome.is_ok()
                     && matches!(kind, "open_task" | "open_list")
