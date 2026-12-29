@@ -330,47 +330,6 @@ impl Bluetooth {
     }
 }
 
-/// Alerts kept back while it is quiet (Do Not Disturb): what came and went meanwhile is no news after it, but a
-/// device still low is.
-#[derive(Debug, Default)]
-pub struct Quiet {
-    low: Vec<String>,
-}
-
-impl Quiet {
-    /// Of `events`, what to tell of now; with it, once it is no longer `quiet`, the devices of `shown` that went low
-    /// meanwhile and still are, each once.
-    pub fn pass(&mut self, quiet: bool, events: Vec<Event>, shown: &[Device]) -> Vec<Event> {
-        if quiet {
-            for event in events {
-                if let Event::Low(device) = event
-                    && !self.low.contains(&device.id)
-                {
-                    self.low.push(device.id);
-                }
-            }
-            return Vec::new();
-        }
-        let mut told = events;
-        for id in std::mem::take(&mut self.low) {
-            let said = told
-                .iter()
-                .any(|event| matches!(event, Event::Low(device) if device.id == id));
-            if !said
-                && let Some(device) = shown.iter().find(|device| device.id == id && device.low())
-            {
-                told.push(Event::Low(device.clone()));
-            }
-        }
-        told
-    }
-
-    /// Whether something waits for the quiet to end.
-    pub fn waits(&self) -> bool {
-        !self.low.is_empty()
-    }
-}
-
 /// The computer's battery as Windows reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Battery {
@@ -643,51 +602,6 @@ mod tests {
         assert_eq!(
             bluetooth.update(3, &[device("a", Some(10))], true),
             [Event::Low(device("a", Some(10)))]
-        );
-    }
-
-    #[test]
-    fn what_goes_low_in_the_quiet_is_told_once_after_it() {
-        let mut quiet = Quiet::default();
-        let low = device("a", Some(9));
-        let events = || vec![Event::Low(low.clone()), Event::Connected(low.clone())];
-        assert!(
-            quiet
-                .pass(true, events(), std::slice::from_ref(&low))
-                .is_empty()
-        );
-        assert!(
-            quiet
-                .pass(true, events(), std::slice::from_ref(&low))
-                .is_empty()
-        );
-        assert!(quiet.waits());
-        assert_eq!(
-            quiet.pass(false, Vec::new(), std::slice::from_ref(&low)),
-            [Event::Low(low.clone())]
-        );
-        assert!(!quiet.waits());
-        assert!(
-            quiet
-                .pass(false, Vec::new(), std::slice::from_ref(&low))
-                .is_empty()
-        );
-        // Charged meanwhile, or gone: nothing to say.
-        quiet.pass(true, events(), &[]);
-        assert!(
-            quiet
-                .pass(false, Vec::new(), &[device("a", Some(80))])
-                .is_empty()
-        );
-        quiet.pass(true, events(), &[]);
-        assert!(quiet.pass(false, Vec::new(), &[]).is_empty());
-        // Lower still as it ends: said once.
-        quiet.pass(true, events(), &[]);
-        assert_eq!(
-            quiet
-                .pass(false, vec![Event::Low(low.clone())], &[low])
-                .len(),
-            1
         );
     }
 
