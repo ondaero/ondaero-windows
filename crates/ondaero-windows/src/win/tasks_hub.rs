@@ -341,6 +341,19 @@ impl App {
         }
     }
 
+    /// Changes the hub hasn't taken yet written to their file if they changed (removed once it has them all).
+    fn unsent_save(&mut self, clock: &Clock) {
+        let unsent = self.planner_mut().unsent(clock);
+        if unsent == self.unsent_saved {
+            return;
+        }
+        if let Some(dir) = super::sync::dir()
+            && crate::unsent::save(&dir, unsent.as_ref()).is_ok()
+        {
+            self.unsent_saved = unsent;
+        }
+    }
+
     /// What the planner has for the hub, sent; what it asks of files, done on threads.
     pub(super) fn tasks_tell(&mut self) {
         let clock = Clock {
@@ -348,10 +361,14 @@ impl App {
             ms_of: &ms_of,
             today: today(),
         };
+        // By the hub's clock: it keeps the newer of two changes, and says when it took one.
+        let now = now_ms() + self.sync.offset_ms;
         let board = self.planner_mut();
-        let mut messages = board.changes(now_ms(), &clock, &mut new_id);
+        let mut messages = board.changes(now, &clock, &mut new_id);
         messages.append(&mut board.outbox);
         let asks = std::mem::take(&mut board.asks);
+        // On disk before it goes, and before tasks moved to the hub leave this computer's own file.
+        self.unsent_save(&clock);
         for message in &messages {
             send(message);
         }

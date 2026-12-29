@@ -297,6 +297,8 @@ struct App {
     /// This computer's own tasks as last written to `tasks-local.json` (none: no file), and whether moving them to
     /// the hub was asked for and waits for the hub's lists.
     local_saved: Option<crate::local_tasks::LocalFile>,
+    /// What the file of changes the hub hasn't taken yet holds now.
+    unsent_saved: Option<crate::unsent::Unsent>,
     local_move: bool,
     /// Sent to every window when Explorer starts again, its taskbar new and empty.
     taskbar_created: u32,
@@ -549,7 +551,7 @@ unsafe fn start() -> windows::core::Result<App> {
     let phonecall = phonecall::Service::start(hwnd);
     let sync = sync::Service::start(hwnd, &dir);
     // This computer's own tasks (with no hub, at least an empty list to write in), and what its file holds now.
-    let (planner, local_saved) = {
+    let (planner, local_saved, unsent_saved) = {
         let today = tasks_hub::today();
         let mut board = crate::planner::Board::empty();
         board.take_local(
@@ -558,7 +560,11 @@ unsafe fn start() -> windows::core::Result<App> {
             today,
         );
         let saved = board.local_file(today);
-        (board, saved)
+        let unsent = crate::unsent::load(&dir);
+        if crate::line::Hub::load(&dir).is_some() {
+            board.keep_unsent(unsent.clone());
+        }
+        (board, saved, unsent)
     };
     let apps = apps::Service::start(hwnd, &dir);
     let devices = devices::Service::start(hwnd, &dir);
@@ -615,6 +621,7 @@ unsafe fn start() -> windows::core::Result<App> {
         shell: None,
         planner: Some(planner),
         local_saved,
+        unsent_saved,
         local_move: false,
         shortcuts_paused: false,
         session_locked: false,
@@ -3027,6 +3034,8 @@ impl App {
         settings_window::remember(shell.hwnd, &self.main_window_path());
         if let Some(mut window) = self.tasks_window.take() {
             self.planner = Some(window.take_board());
+            // What was still being typed, and deletes past their Undo now.
+            self.tasks_tell();
         }
         self.settings_window = None;
         self.welcome_window = None;
@@ -3203,6 +3212,10 @@ impl App {
     /// Isle ending (quit, signing out, its setup): the settings written, and where Settings' window is kept.
     fn finish(&mut self) {
         self.flush();
+        if let Some(window) = &mut self.tasks_window {
+            window.settle();
+            self.tasks_tell();
+        }
         if let Some(shell) = &self.shell {
             settings_window::remember(shell.hwnd, &self.main_window_path());
         }

@@ -78,21 +78,31 @@ pub fn load(dir: &Path) -> Option<LocalFile> {
 /// `file` written whole or not at all: to a file beside it first, then put in its place. `None` removes it (the tasks
 /// moved to a hub).
 pub fn save(dir: &Path, file: Option<&LocalFile>) -> std::io::Result<()> {
-    let target = path(dir);
-    let Some(file) = file else {
+    let bytes = file
+        .map(|file| {
+            let mut saved = file.clone();
+            saved.version = 1;
+            serde_json::to_vec_pretty(&saved)
+        })
+        .transpose()
+        .map_err(std::io::Error::other)?;
+    write(dir, FILE, bytes.as_deref())
+}
+
+/// The file `name` in `dir` written whole or not at all; `None` removes it.
+pub fn write(dir: &Path, name: &str, bytes: Option<&[u8]>) -> std::io::Result<()> {
+    let target = dir.join(name);
+    let Some(bytes) = bytes else {
         return match std::fs::remove_file(&target) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         };
     };
-    let mut saved = file.clone();
-    saved.version = 1;
-    let bytes = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
-    let temporary = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
+    let temporary = dir.join(format!("{name}.{}.tmp", std::process::id()));
     let written = (|| {
         use std::io::Write;
         let mut out = std::fs::File::create(&temporary)?;
-        out.write_all(&bytes)?;
+        out.write_all(bytes)?;
         out.sync_all()
     })();
     if let Err(error) = written.and_then(|()| std::fs::rename(&temporary, &target)) {

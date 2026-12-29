@@ -114,6 +114,8 @@ mod transfers;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod typing;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod unsent;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod updating;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod usage;
