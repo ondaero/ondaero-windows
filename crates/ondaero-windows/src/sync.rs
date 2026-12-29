@@ -196,19 +196,64 @@ fn known_of(task: &SharedTask) -> KnownTask {
     }
 }
 
+/// A tick this old is no longer waited with for the line: the list lets go of it, told or not.
+const TICK_KEPT_MS: i64 = 30 * 24 * 3_600_000;
+
+fn done_before(done: bool, done_at_ms: Option<i64>, day_start: i64) -> bool {
+    done && done_at_ms.is_none_or(|at| at < day_start)
+}
+
+/// The tasks ticked off before `day_start` leave this computer's list, and only it: they are forgotten in `known`
+/// too, so `task_changes` does not take them for deleted and delete them for everyone. One whose tick the server
+/// has not heard of yet stays until it has. Whether the list changed.
+pub fn drop_done_before(list: &mut TodoList, known: &mut Known, day_start: i64) -> bool {
+    let old: Vec<u64> = list
+        .items()
+        .iter()
+        .filter(|item| done_before(item.done, item.done_at_ms, day_start))
+        .filter(|item| {
+            let told = list
+                .shared_id(item.id)
+                .and_then(|id| known.get(id))
+                .is_none_or(|was| was.done && was.title == item.title);
+            told || done_before(true, item.done_at_ms, day_start - TICK_KEPT_MS)
+        })
+        .map(|item| item.id)
+        .collect();
+    for id in &old {
+        if let Some(shared) = list.shared_id(*id) {
+            known.remove(shared);
+        }
+        list.remove(*id);
+    }
+    // Those an older version dropped while the line was down: still known, and not to be deleted either.
+    known.retain(|id, was| {
+        let at = was.raw.get("done_at_ms").and_then(Value::as_i64);
+        list.local_id(id).is_some() || !done_before(was.done, at, day_start)
+    });
+    !old.is_empty()
+}
+
 /// The server's tasks taken into `list`; with `whole` (all of them, as one connects) those shared before and gone
 /// there deleted here too. Whether the list changed. `known` is what the server now has.
 ///
 /// With `whole`, a task the server has not changed since this computer last heard of it does not overwrite a
 /// change made here meanwhile (ticked, renamed or deleted while away): that change is still to be told.
+///
+/// One done before `day_start` and not in the list is left out of it (see `drop_done_before`).
 pub fn take_tasks(
     list: &mut TodoList,
     tasks: &[SharedTask],
     whole: bool,
     known: &mut Known,
+    day_start: i64,
 ) -> bool {
     let before = format!("{:?}", list.items());
     for task in tasks {
+        if done_before(task.done, task.done_at_ms, day_start) && list.local_id(&task.id).is_none() {
+            known.remove(&task.id);
+            continue;
+        }
         if whole
             && let Some(was) = known.get(&task.id)
             && task.updated_ms <= was.updated_ms
@@ -444,7 +489,7 @@ mod tests {
         assert!(task_changes(&mut list, &mut known, 11, || unreachable!()).is_empty());
         // Another device's task comes, and Milk is deleted there while away.
         let theirs = shared("x", "Bread", false, 5);
-        assert!(take_tasks(&mut list, &[theirs], true, &mut known));
+        assert!(take_tasks(&mut list, &[theirs], true, &mut known, 0));
         assert_eq!(list.items().len(), 1);
         assert!(task_changes(&mut list, &mut known, 12, || unreachable!()).is_empty());
         // Ticked off here: put; deleted here: deleted.
@@ -470,7 +515,7 @@ mod tests {
     fn welcomed(tasks: &[SharedTask]) -> (TodoList, Known) {
         let mut list = TodoList::default();
         let mut known = Known::new();
-        take_tasks(&mut list, tasks, true, &mut known);
+        take_tasks(&mut list, tasks, true, &mut known, 0);
         (list, known)
     }
 
@@ -500,6 +545,7 @@ mod tests {
             &[shared("x", "Report", false, 5)],
             true,
             &mut known,
+            0,
         );
         assert!(list.items()[0].done);
         let out = task_changes(&mut list, &mut known, 60, || unreachable!());
@@ -516,11 +562,70 @@ mod tests {
             &[shared("x", "Report", false, 5)],
             true,
             &mut known,
+            0,
         );
         assert!(list.items().is_empty());
         let out = task_changes(&mut list, &mut known, 60, || unreachable!());
         assert_eq!(out[0]["op"], "delete");
         assert_eq!(out[0]["id"], "x");
+    }
+
+    const DAY: i64 = 24 * 3_600_000;
+
+    fn done_at(id: &str, at: i64) -> SharedTask {
+        task_of(&json!({"id": id, "title": id, "done": true, "done_at_ms": at, "created_ms": 1, "updated_ms": at}))
+            .unwrap()
+    }
+
+    #[test]
+    fn yesterdays_done_tasks_leave_this_list_and_nobody_elses() {
+        let there = [done_at("old", DAY - 5), done_at("new", DAY + 5)];
+        let (mut list, mut known) = welcomed(&there);
+        assert!(drop_done_before(&mut list, &mut known, DAY));
+        assert_eq!(list.items().len(), 1);
+        assert_eq!(list.items()[0].title, "new");
+        // Nothing is deleted for the others, and the server's copy does not bring it back here.
+        assert!(task_changes(&mut list, &mut known, DAY + 6, || unreachable!()).is_empty());
+        take_tasks(&mut list, &there, true, &mut known, DAY);
+        take_tasks(&mut list, &there[..1], false, &mut known, DAY);
+        assert_eq!(list.items().len(), 1);
+        assert!(task_changes(&mut list, &mut known, DAY + 7, || unreachable!()).is_empty());
+        // Deleted by hand it is still deleted, done or not.
+        list.remove(list.items()[0].id);
+        let out = task_changes(&mut list, &mut known, DAY + 8, || unreachable!());
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            (&out[0]["op"], &out[0]["id"]),
+            (&json!("delete"), &json!("new"))
+        );
+    }
+
+    #[test]
+    fn a_tick_not_told_yet_waits_for_the_line() {
+        let there = shared("x", "Report", false, 5);
+        let (mut list, mut known) = welcomed(std::slice::from_ref(&there));
+        list.set_done(list.items()[0].id, true, DAY - 5);
+        assert!(!drop_done_before(&mut list, &mut known, DAY));
+        take_tasks(&mut list, &[there], true, &mut known, DAY);
+        let out = task_changes(&mut list, &mut known, DAY + 1, || unreachable!());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["task"]["done_at_ms"], DAY - 5);
+        assert!(drop_done_before(&mut list, &mut known, DAY));
+        assert!(task_changes(&mut list, &mut known, DAY + 2, || unreachable!()).is_empty());
+        // Never told (the computer left the hub): not kept for ever.
+        let (mut list, mut known) = welcomed(&[shared("x", "Report", false, 5)]);
+        list.set_done(list.items()[0].id, true, DAY);
+        assert!(drop_done_before(&mut list, &mut known, 40 * DAY));
+    }
+
+    #[test]
+    fn what_an_older_version_dropped_is_not_deleted_after_the_update() {
+        let (_, mut known) = welcomed(&[done_at("old", DAY - 5), shared("open", "Open", false, 5)]);
+        let mut list = TodoList::default();
+        drop_done_before(&mut list, &mut known, DAY);
+        let out = task_changes(&mut list, &mut known, DAY + 1, || unreachable!());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["id"], "open");
     }
 
     #[test]
@@ -533,6 +638,7 @@ mod tests {
             &[shared("x", "Report (phone)", false, 9)],
             true,
             &mut known,
+            0,
         );
         assert_eq!(list.items()[0].title, "Report (phone)");
         assert!(task_changes(&mut list, &mut known, 60, || unreachable!()).is_empty());

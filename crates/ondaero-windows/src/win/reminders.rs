@@ -126,11 +126,12 @@ impl Service {
     pub fn start(hwnd: HWND, dir: &Path) -> Self {
         let today = start_of_day(now_ms());
         let mut todo = Kept::<TodoList>::load(dir.join("todo.json"));
-        if todo.value.drop_done_before(today) {
+        let timed = Kept::load(dir.join("reminders.json"));
+        let mut shared = Kept::load(dir.join("todo-shared.json"));
+        if crate::sync::drop_done_before(&mut todo.value, &mut shared.value, today) {
             let _ = todo.save();
         }
-        let timed = Kept::load(dir.join("reminders.json"));
-        let shared = Kept::load(dir.join("todo-shared.json"));
+        let _ = shared.save();
         // Shown once the island is up: the list on its page, and any reminder due while Isle was off.
         unsafe {
             let _ = PostMessageW(Some(hwnd), MESSAGE, WPARAM(0), LPARAM(0));
@@ -411,7 +412,13 @@ impl App {
         let today = start_of_day(now);
         if today != self.reminders.today {
             self.reminders.today = today;
-            if self.reminders.todo.value.drop_done_before(today) {
+            let dropped = crate::sync::drop_done_before(
+                &mut self.reminders.todo.value,
+                &mut self.reminders.shared.value,
+                today,
+            );
+            let _ = self.reminders.shared.save();
+            if dropped {
                 self.reminders_saved();
             }
         }
@@ -667,7 +674,7 @@ fn locked() -> bool {
 
 /// The first millisecond of the day `at` (epoch ms) falls on, by Windows' time zone and its summer time rules (as
 /// isled's `start_of_today`); the day in UTC should Windows not say.
-fn start_of_day(at: i64) -> i64 {
+pub(super) fn start_of_day(at: i64) -> i64 {
     let fallback = at - at.rem_euclid(86_400_000);
     let ticks = (at.max(0) as u64) * 10_000 + EPOCH_TICKS;
     let file = FILETIME {
