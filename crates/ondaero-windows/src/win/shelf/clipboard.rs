@@ -295,6 +295,19 @@ fn private() -> bool {
     })
 }
 
+/// The files on the clipboard for `hwnd` to paste, if it holds files.
+pub fn copied_files(hwnd: HWND) -> Option<Vec<String>> {
+    if !available(u32::from(CF_HDROP.0)) {
+        return None;
+    }
+    unsafe {
+        OpenClipboard(Some(hwnd)).ok()?;
+        let paths = files();
+        let _ = CloseClipboard();
+        paths.filter(|paths| !paths.is_empty())
+    }
+}
+
 /// The files on the clipboard, by path.
 fn files() -> Option<Vec<String>> {
     if !available(u32::from(CF_HDROP.0)) {

@@ -147,7 +147,7 @@ const WORDS: f64 = 42.0;
 pub const TOP: f64 = 12.0;
 pub const FIRST: f64 = 56.0;
 /// A section label: the room above it and its own height.
-pub const LABEL_ABOVE: f64 = 10.0;
+pub const LABEL_ABOVE: f64 = 14.0;
 pub const LABEL: f64 = 28.0;
 
 /// The foot, where the window's other half is: a separator and one item.
@@ -310,8 +310,10 @@ pub struct State {
 pub struct Item<'a> {
     pub icon: &'static str,
     pub words: &'a str,
-    /// A count at its right (open tasks); none or 0 shows nothing.
+    /// A count after its words (open tasks); none or 0 shows nothing.
     pub count: Option<usize>,
+    /// Its end is kept free for its menu's ⋯.
+    pub menu: bool,
     /// How deep it sits (a board within a board).
     pub depth: u8,
 }
@@ -357,6 +359,42 @@ impl Ink<'_> {
     }
 
     /// Words ending at `right`, in the middle of `r`'s height.
+    /// The room a count's pill takes after the words; none for 0.
+    pub fn count_room(&self, count: usize) -> f64 {
+        if count == 0 {
+            return 0.0;
+        }
+        let s = self.s;
+        Text::new(self.g, &count.to_string(), &self.f.small, 0.0)
+            .map_or(0.0, |t| (t.width + 12.0 * s).max(20.0 * s) + 8.0 * s)
+    }
+
+    /// The count in its pill, after words that end at `x`.
+    pub fn count(&self, count: usize, x: f64, r: [f64; 4], chosen: bool) {
+        let (s, ui) = (self.s, &self.ui);
+        let room = self.count_room(count);
+        if room == 0.0 {
+            return;
+        }
+        let at = [
+            x + 8.0 * s,
+            r[1] + (r[3] - 20.0 * s) / 2.0,
+            room - 8.0 * s,
+            20.0 * s,
+        ];
+        // A grey that shows on the menu, light or dark, and on an item under the pointer.
+        let quiet = paint::color(0.5, 0.5, 0.5, 0.2);
+        self.fill(at, 10.0 * s, if chosen { ui.accent } else { quiet });
+        if let Ok(t) = Text::new(self.g, &count.to_string(), &self.f.small, 0.0) {
+            let _ = t.draw(
+                self.c,
+                at[0] + (at[2] - t.width) / 2.0,
+                at[1] + (at[3] - t.height) / 2.0,
+                if chosen { ui.on_accent } else { ui.secondary },
+            );
+        }
+    }
+
     pub fn words_right(
         &self,
         words: &str,
@@ -465,7 +503,6 @@ impl Ink<'_> {
     /// A "more" button (⋯) that opens what something's menu offers.
     pub fn more(&self, r: [f64; 4], state: State) {
         let s = self.s;
-        self.fill(r, RADIUS * s, self.ui.control);
         self.lit(
             r,
             RADIUS * s,
@@ -548,19 +585,14 @@ impl Ink<'_> {
             self.icon(item.icon, gx, r[1] + (r[3] - size) / 2.0, size, glyph);
         }
         if !mini {
-            let count = item.count.filter(|n| *n > 0);
-            let right = if item.count.is_some() { 36.0 } else { 10.0 } * s;
+            // The count in a pill right after the words: the row's end stays free for its menu.
+            let count = item.count.unwrap_or(0);
+            let pill = self.count_room(count);
+            let right = if item.menu { 38.0 } else { 10.0 } * s;
             let x = r[0] + WORDS * s + indent;
-            self.words(item.words, &self.f.body, x, r, ink, r[0] + r[2] - right - x);
-            if let Some(n) = count {
-                self.words_right(
-                    &n.to_string(),
-                    &self.f.small,
-                    r[0] + r[2] - 10.0 * s,
-                    r,
-                    ui.secondary,
-                );
-            }
+            let room = r[0] + r[2] - right - x - pill;
+            let used = self.words(item.words, &self.f.body, x, r, ink, room);
+            self.count(count, x + used, r, state.selected && !contrast);
         }
         self.ring_if(r, RADIUS * s, state);
     }

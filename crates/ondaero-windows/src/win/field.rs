@@ -525,6 +525,37 @@ fn hanging_point_of(text: &Text, words: &str, at: usize) -> (f64, f64) {
     .unwrap_or((0.0, 0.0))
 }
 
+/// Where in `words` (laid out as `text`) the point (`x`, `y`) from its top left is.
+pub(super) fn byte_under(text: &Text, words: &str, x: f64, y: f64) -> Option<usize> {
+    let mut trailing = windows::core::BOOL::default();
+    let mut inside = windows::core::BOOL::default();
+    let mut hit = DWRITE_HIT_TEST_METRICS::default();
+    unsafe {
+        text.layout
+            .HitTestPoint(x as f32, y as f32, &mut trailing, &mut inside, &mut hit)
+            .ok()?;
+    }
+    // Past a line's end is before its line break, not after it.
+    let unit = hit.textPosition
+        + if trailing.as_bool()
+            && !words[edit::byte_at(words, hit.textPosition)..].starts_with('\n')
+        {
+            hit.length
+        } else {
+            0
+        };
+    Some(edit::snap(words, edit::byte_at(words, unit)))
+}
+
+/// Whether `vk` with what is held down now pastes.
+pub(super) fn pasting(hwnd: HWND, vk: u16) -> bool {
+    let _ = hwnd;
+    let (control, shift) = (key_down(VK_CONTROL), key_down(VK_SHIFT));
+    !key_down(VK_MENU)
+        && ((control && !shift && vk == 0x56)
+            || (shift && !control && VIRTUAL_KEY(vk) == VK_INSERT))
+}
+
 /// The boxes `range` of `words` takes in `text` (one, but for words running right to left among others).
 pub(super) fn parts(
     text: &Text,

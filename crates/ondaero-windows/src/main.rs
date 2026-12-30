@@ -68,6 +68,7 @@ mod motion;
 mod notifications;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod onboarding;
+mod order;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod osd;
 mod own_menu;

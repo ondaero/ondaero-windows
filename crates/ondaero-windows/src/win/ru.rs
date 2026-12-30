@@ -89,6 +89,20 @@ pub fn tr(text: &str) -> Cow<'_, str> {
     if let Some(time) = span(text) {
         return Cow::Owned(time);
     }
+    // The time in the apps: "2h 5m today".
+    for (end, russian) in [
+        (" today", "сегодня"),
+        (" in 7 days", "за 7 дней"),
+        (" in 30 days", "за 30 дней"),
+    ] {
+        if let Some(time) = text.strip_suffix(end).and_then(span) {
+            return Cow::Owned(format!("{time} {russian}"));
+        }
+    }
+    // A size or a speed: "3.4 MB of 12 MB \u{b7} 2.1 MB/s".
+    if let Some(size) = size(text) {
+        return Cow::Owned(size);
+    }
     // A date or a time: every word a day's or month's name, or digits and marks.
     let parts: Vec<&str> = text.split(' ').collect();
     let mut any = false;
@@ -122,6 +136,36 @@ pub fn tr(text: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(text)
     }
+}
+
+/// A file's size, how much of it has come and how fast, in Russian; none if `text` isn't one.
+fn size(text: &str) -> Option<String> {
+    let mut any = false;
+    let parts: Option<Vec<&str>> = text
+        .split(' ')
+        .map(|part| {
+            let unit = match part {
+                "B" => "Б",
+                "KB" => "КБ",
+                "MB" => "МБ",
+                "GB" => "ГБ",
+                "TB" => "ТБ",
+                "B/s" => "Б/с",
+                "KB/s" => "КБ/с",
+                "MB/s" => "МБ/с",
+                "GB/s" => "ГБ/с",
+                "of" => return Some("из"),
+                "\u{b7}" => return Some(part),
+                _ => {
+                    let number = part.strip_suffix('%').unwrap_or(part);
+                    return number.parse::<f64>().is_ok().then_some(part);
+                }
+            };
+            any = true;
+            Some(unit)
+        })
+        .collect();
+    parts.filter(|_| any).map(|parts| parts.join(" "))
 }
 
 /// A length of time ("6d 3h", "20m") in Russian; none if `text` isn't one.
@@ -197,6 +241,14 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
+    ("+{} more", "Ещё {}"),
+    ("{} is no longer connected", "{}: больше не подключено"),
+    ("\u{2713} {} disconnected", "\u{2713} {}: отключено"),
+    (
+        "{} \u{b7} {} \u{b7} away",
+        "{} \u{b7} {} \u{b7} сейчас не рядом",
+    ),
+    ("{} is connected", "{}: подключено"),
     (
         "Sign in to {} to choose from your plan\u{2019}s models",
         "Войдите в {}, чтобы выбрать модель из вашего тарифа",
@@ -1044,6 +1096,42 @@ const LINES: &[(&str, &str)] = &[
     ("Subtasks", "Подзадачи"),
     ("Subtask", "Подзадача"),
     ("Add subtask", "Добавить подзадачу"),
+    ("Own order", "Свой порядок"),
+    ("now", "сейчас"),
+    ("7 days", "7 дней"),
+    ("Session", "Сессия"),
+    ("Opus week", "Opus за неделю"),
+    ("HH:MM", "ЧЧ:ММ"),
+    ("What Claude answers with", "Чем отвечает Claude"),
+    (
+        "What ChatGPT answers with, quickly",
+        "Чем отвечает ChatGPT: быстрая модель",
+    ),
+    ("What Antigravity answers with", "Чем отвечает Antigravity"),
+    ("Codex\u{2019}s default", "Как в Codex"),
+    ("Antigravity\u{2019}s default", "Как в Antigravity"),
+    ("More tasks:", "Ещё задач:"),
+    ("Only you see these lists", "Эти списки видите только вы"),
+    (
+        "Your own order: drag the tasks to where you want them",
+        "Свой порядок: перетащите задачи туда, где они нужны",
+    ),
+    ("Sorted by date again", "Снова по сроку"),
+    (
+        "Tasks are sorted by date here. To arrange them yourself, press \u{201C}Own order\u{201D} above",
+        "Здесь порядок по сроку. Чтобы расставить самому, нажмите «Свой порядок» сверху",
+    ),
+    ("Saved as you type", "Сохраняется само"),
+    ("Subtasks added:", "Добавлено подзадач:"),
+    (
+        "Drop the files to add them to the task",
+        "Отпустите, чтобы добавить к задаче",
+    ),
+    (
+        "A folder can\u{2019}t be added. Add the files in it",
+        "Папку добавить нельзя. Добавьте файлы из неё",
+    ),
+    ("Sending files:", "Отправляются файлы:"),
     (
         "Not connected to the hub yet. Your tasks show here once this computer reaches it.",
         "Нет связи с хабом. Задачи появятся, когда компьютер до него достучится.",
@@ -2351,7 +2439,7 @@ const LINES: &[(&str, &str)] = &[
     ("AI to answer", "ИИ для ответов"),
     ("No limits reported yet", "Лимиты ещё не получены"),
     ("Show AI usage", "Показывать лимиты ИИ"),
-    ("Several plans", "Несколько планов"),
+    ("Several plans", "Несколько тарифов"),
     ("One at a time", "По одному"),
     ("Warn at", "Предупреждать при"),
     ("Warn again at", "Повторно предупреждать при"),
@@ -2450,7 +2538,7 @@ const LINES: &[(&str, &str)] = &[
     ("Show AM/PM", "Показывать AM/PM"),
     ("Whether the clock shows seconds", "Показывать ли секунды"),
     ("Time format", "Формат времени"),
-    ("As system", "Как в системе"),
+    ("As system", "Как в Windows"),
     ("Beside a 12-hour clock", "Рядом с 12-часовыми часами"),
     (
         "Hide Ondaero from screen captures",
@@ -2681,9 +2769,9 @@ const LINES: &[(&str, &str)] = &[
         "Read with agy when the Usage page opens, at most every 30 minutes",
         "Читается через agy при открытии страницы «Лимиты», не чаще раза в 30 минут",
     ),
-    ("Automatic (Claude Code)", "Автоматически (Claude Code)"),
-    ("Automatic (Codex)", "Автоматически (Codex)"),
-    ("Automatic (Antigravity)", "Автоматически (Antigravity)"),
+    ("Automatic (Claude Code)", "Авто: Claude Code"),
+    ("Automatic (Codex)", "Авто: Codex"),
+    ("Automatic (Antigravity)", "Авто: Antigravity"),
     ("2 hours without a word", "2 часа без сообщений"),
     ("30 minutes without a word", "30 минут без сообщений"),
     ("Circle", "Круг"),
@@ -3696,6 +3784,20 @@ mod tests {
                 "\"{english}\" is not English"
             );
         }
+    }
+
+    #[test]
+    fn sizes_and_times_are_said_in_russian() {
+        assert_eq!(
+            size("3.4 MB of 12 MB \u{b7} 2.1 MB/s").as_deref(),
+            Some("3.4 МБ из 12 МБ \u{b7} 2.1 МБ/с")
+        );
+        assert_eq!(
+            size("41% \u{b7} 2.0 MB/s").as_deref(),
+            Some("41% \u{b7} 2.0 МБ/с")
+        );
+        // Not a size: someone's own words, and bare numbers.
+        assert!(size("12 MB photo").is_none() && size("5 of 10").is_none());
     }
 
     #[test]

@@ -204,6 +204,10 @@ pub struct Task {
     pub assignees: Vec<String>,
     pub attachments: Vec<Attachment>,
     pub done_at_ms: Option<i64>,
+    /// Its place in its list's order made by hand; none until someone moves it.
+    pub rank: Option<String>,
+    /// When it was made, by the hub (0: not told yet).
+    pub created_ms: i64,
 }
 
 impl Task {
@@ -245,6 +249,8 @@ impl Task {
             assignees: Vec::new(),
             attachments: Vec::new(),
             done_at_ms: None,
+            rank: None,
+            created_ms: 0,
         }
     }
 }
@@ -272,6 +278,8 @@ pub struct List {
     pub space: String,
     /// The hub's default list (the `Tasks` of a person's own Personal space): never deleted.
     pub default: bool,
+    /// Its place in its space, by the hub (none: not told).
+    pub position: Option<i64>,
 }
 
 /// A board's column: its id on the hub (empty: new here, not yet told) and its name.
@@ -443,6 +451,10 @@ pub struct Board {
     pub menu: Option<OwnMenu>,
     /// What they changed in it that the hub was not told yet.
     menu_changes: Vec<Part>,
+    /// The views this person sees in the order made by hand: lists by the hub's id, and `MY_DAY`.
+    by_hand: HashSet<String>,
+    /// Their own places in My day, by the task's hub id.
+    day_ranks: HashMap<String, String>,
     private_plans: HashMap<String, Day>,
     private_plan_query: Option<String>,
     private_plan_pending: HashMap<String, String>,
@@ -555,6 +567,8 @@ pub struct TeamCapabilities {
     /// The hub keeps boards' columns (a list's `columns`, a task's `column_id`).
     pub board_columns: bool,
     pub board_invites: bool,
+    /// The hub keeps the order made by hand (order.rs).
+    pub task_order: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -575,6 +589,7 @@ impl TeamCapabilities {
             space_manage: on("space_manage"),
             board_columns: on("board_columns"),
             board_invites: on("board_invites"),
+            task_order: on("task_order"),
             account: on("account"),
         })
     }
@@ -590,6 +605,9 @@ pub const PERSONAL: u32 = 1;
 pub const WORK: u32 = 2;
 #[cfg(test)]
 pub const SHOPPING: u32 = 3;
+
+/// My day among the views put in order by hand, as the hub names it.
+const MY_DAY: &str = "my_day";
 
 impl Board {
     /// Everyone one shares a space or a board with: id and name, each once, by name.
@@ -668,6 +686,7 @@ impl Board {
             hub: format!("l{id}"),
             space: "mine".to_owned(),
             default: false,
+            position: None,
         };
         let board = |id, name: &str, icon, depth, columns: &[&str]| List {
             id,
@@ -679,6 +698,7 @@ impl Board {
             hub: format!("l{id}"),
             space: "team".to_owned(),
             default: false,
+            position: None,
         };
         let flow = ["To do", "In progress", "Done"];
         let lists = vec![
@@ -904,7 +924,169 @@ impl Board {
             _ => 0,
         };
         tasks.sort_by_key(|t| (t.done, !t.pinned, weight(t), t.due.is_none(), t.due, t.id));
+        if self.by_hand(view) {
+            tasks.sort_by_cached_key(|t| (t.done, self.place_key(t, view), t.hub.clone()));
+        }
         tasks
+    }
+
+    // The order made by hand (order.rs)
+
+    /// The hub's name for a view that can be put in order by hand; none for one that can't.
+    fn order_view(&self, view: View) -> Option<String> {
+        if !self.last_team.is_some_and(|team| team.task_order) {
+            return None;
+        }
+        match view {
+            View::MyDay => Some(MY_DAY.to_owned()),
+            View::List(id) => self
+                .list(id)
+                .filter(|l| l.space != LOCAL_SPACE && !l.hub.is_empty())
+                .map(|l| l.hub.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn may_order(&self, view: View) -> bool {
+        self.online && self.order_view(view).is_some()
+    }
+
+    /// Whether this person sees `view` in the order made by hand.
+    pub fn by_hand(&self, view: View) -> bool {
+        self.order_view(view)
+            .is_some_and(|view| self.by_hand.contains(&view))
+    }
+
+    pub fn set_by_hand(&mut self, view: View, on: bool, request: String) {
+        if !self.online {
+            return;
+        }
+        if let Some(view) = self.order_view(view) {
+            self.outbox
+                .push(json!({"t": "team", "op": "sort_set", "request_id": request,
+                "view": view, "sort": if on { "manual" } else { "auto" }}));
+            if on {
+                self.by_hand.insert(view);
+            } else {
+                self.by_hand.remove(&view);
+            }
+        }
+    }
+
+    fn place_key(&self, task: &Task, view: View) -> String {
+        let own = match view {
+            View::MyDay => self.day_ranks.get(&task.hub),
+            _ => task.rank.as_ref(),
+        };
+        own.cloned().unwrap_or_else(|| {
+            // One the hub has not dated yet was made just now: after the rest.
+            let made = if task.created_ms > 0 {
+                task.created_ms
+            } else {
+                9_999_999_999_999
+            };
+            crate::order::born_at(made, &task.hub)
+        })
+    }
+
+    /// Puts a task right after `prev`, else right before `next`, in `view`'s order; whether it moved.
+    pub fn put_between(
+        &mut self,
+        id: u32,
+        view: View,
+        (prev, next): (Option<u32>, Option<u32>),
+        now_ms: i64,
+        request: String,
+    ) -> bool {
+        if !self.may_order(view) {
+            return false;
+        }
+        let Some(hub) = self
+            .task(id)
+            .map(|t| t.hub.clone())
+            .filter(|h| !h.is_empty())
+        else {
+            return false;
+        };
+        let mut all: Vec<(u32, String, &str)> = self
+            .tasks
+            .iter()
+            .filter(|t| t.id != id && (view == View::MyDay || view == View::List(t.list)))
+            .map(|t| (t.id, self.place_key(t, view), t.hub.as_str()))
+            .collect();
+        all.sort_by(|a, b| (&a.1, a.2).cmp(&(&b.1, b.2)));
+        let all: Vec<(u32, String)> = all.into_iter().map(|(id, key, _)| (id, key)).collect();
+        let last = crate::order::born_at(now_ms, &hub);
+        let salt = hub.bytes().fold(now_ms as usize, |sum, b| {
+            sum.wrapping_mul(31).wrapping_add(usize::from(b))
+        });
+        let Some(rank) = crate::order::place_for(&all, prev, next, last, salt) else {
+            return false;
+        };
+        if view == View::MyDay {
+            self.outbox.push(json!({"t": "team", "op": "day_rank_set",
+                "request_id": request, "task_id": hub, "rank": rank}));
+            self.day_ranks.insert(hub, rank);
+        } else if let Some(task) = self.task_mut(id) {
+            task.rank = Some(rank);
+        }
+        true
+    }
+
+    /// This person changed their own order on another device.
+    pub fn order_changed(&mut self, message: &Value) {
+        let view = text(message, "view");
+        if !view.is_empty() {
+            if message["sort"] == "manual" {
+                self.by_hand.insert(view);
+            } else {
+                self.by_hand.remove(&view);
+            }
+            return;
+        }
+        let task = text(message, "task_id");
+        match message["rank"].as_str() {
+            Some(rank) => self.day_ranks.insert(task, rank.to_owned()),
+            None => self.day_ranks.remove(&task),
+        };
+    }
+
+    /// A step dragged to another place among its task's; whether it moved.
+    pub fn move_step(&mut self, id: u32, from: usize, to: usize) -> bool {
+        if !self.task_writable(id) {
+            return false;
+        }
+        let Some(task) = self.task_mut(id) else {
+            return false;
+        };
+        if from == to || from >= task.subtasks.len() || to >= task.subtasks.len() {
+            return false;
+        }
+        let step = task.subtasks.remove(from);
+        task.subtasks.insert(to, step);
+        true
+    }
+
+    /// The lines of a pasted text as steps (their bullets and ticks left out); how many there was room for.
+    pub fn add_steps(&mut self, id: u32, words: &str) -> usize {
+        if !self.task_writable(id) {
+            return 0;
+        }
+        let Some(task) = self.task_mut(id) else {
+            return 0;
+        };
+        let room = 100usize.saturating_sub(task.subtasks.len());
+        let steps: Vec<Subtask> = step_lines(words)
+            .take(room)
+            .map(|title| Subtask {
+                id: String::new(),
+                title,
+                done: false,
+            })
+            .collect();
+        let count = steps.len();
+        task.subtasks.extend(steps);
+        count
     }
 
     /// The done tasks "Clear completed" takes from `view` (shown or not): only those this person may change.
@@ -1094,6 +1276,54 @@ impl Board {
         self.add_list_in(name, space.to_string(), Kind::Board)
     }
 
+    /// A space's lists by their places; one not placed yet stays after them.
+    fn arrange_lists(&mut self, space: &str) {
+        let at: Vec<usize> = (0..self.lists.len())
+            .filter(|i| self.lists[*i].space == space)
+            .collect();
+        let mut lists: Vec<List> = at.iter().map(|i| self.lists[*i].clone()).collect();
+        lists.sort_by_key(|l| l.position.unwrap_or(i64::MAX));
+        for (i, list) in at.into_iter().zip(lists) {
+            self.lists[i] = list;
+        }
+    }
+
+    /// Whether a list can be dragged among those of its space: the order is one for everyone in it.
+    pub fn list_movable(&self, id: u32) -> bool {
+        self.list(id).is_some_and(|list| {
+            self.writable(id)
+                && (list.space == LOCAL_SPACE || (self.online && !list.hub.is_empty()))
+                && self.lists.iter().filter(|l| l.space == list.space).count() > 1
+        })
+    }
+
+    /// A list dragged to `to` among the others of its space; whether it moved.
+    pub fn place_list(&mut self, id: u32, to: usize) -> bool {
+        if !self.list_movable(id) {
+            return false;
+        }
+        let Some(space) = self.list(id).map(|l| l.space.clone()) else {
+            return false;
+        };
+        let at: Vec<usize> = (0..self.lists.len())
+            .filter(|i| self.lists[*i].space == space)
+            .collect();
+        let mut lists: Vec<List> = at.iter().map(|i| self.lists[*i].clone()).collect();
+        let Some(from) = lists.iter().position(|l| l.id == id) else {
+            return false;
+        };
+        let list = lists.remove(from);
+        let to = to.min(lists.len());
+        lists.insert(to, list);
+        for (n, (i, mut list)) in at.into_iter().zip(lists).enumerate() {
+            if space != LOCAL_SPACE {
+                list.position = Some(n as i64);
+            }
+            self.lists[i] = list;
+        }
+        from != to
+    }
+
     fn add_list_in(&mut self, name: &str, space: String, kind: Kind) -> Option<u32> {
         let name = name.trim();
         if name.is_empty() {
@@ -1119,6 +1349,7 @@ impl Board {
                 hub: String::new(),
                 space,
                 default: false,
+                position: None,
             },
         );
         Some(id)
@@ -1298,6 +1529,10 @@ impl Board {
             Some(task) => {
                 task.list = list;
                 task.column = 0;
+                // Its place was among the other list's.
+                if task.rank.is_some() {
+                    task.rank = Some(crate::order::born_at(task.created_ms, &task.hub));
+                }
                 true
             }
             None => false,
@@ -1598,6 +1833,8 @@ impl Board {
             pending_layouts: HashMap::new(),
             menu: None,
             menu_changes: Vec::new(),
+            by_hand: HashSet::new(),
+            day_ranks: HashMap::new(),
             private_plans: HashMap::new(),
             private_plan_query: None,
             private_plan_pending: HashMap::new(),
@@ -1756,6 +1993,39 @@ impl Board {
         }
     }
 
+    /// A shared space dragged to `to` among the others. Among the pinned ones it is pinned, among the others not
+    /// any more; between the two it stays what it was.
+    pub fn place_space(&mut self, id: &str, to: usize) {
+        let ids: Vec<String> = self.shared_spaces().iter().map(|s| s.id.clone()).collect();
+        let was = self.space_pinned(id);
+        let (mut top, mut rest): (Vec<String>, Vec<String>) = ids
+            .into_iter()
+            .filter(|one| one != id)
+            .partition(|one| self.space_pinned(one));
+        if to < top.len() || (to == top.len() && was) {
+            top.insert(to.min(top.len()), id.to_owned());
+        } else {
+            let at = (to - top.len()).min(rest.len());
+            rest.insert(at, id.to_owned());
+            self.change_menu(Part::Spaces(rest));
+            if !was {
+                return;
+            }
+        }
+        self.change_menu(Part::PinnedSpaces(top));
+    }
+
+    /// A pinned list dragged to `to` among the other pinned ones.
+    pub fn place_pinned_list(&mut self, id: u32, to: usize) {
+        let Some(hub) = self.list(id).map(|l| l.hub.clone()) else {
+            return;
+        };
+        let mut ids: Vec<String> = self.pinned_lists().iter().map(|l| l.hub.clone()).collect();
+        ids.retain(|one| *one != hub);
+        ids.insert(to.min(ids.len()), hub);
+        self.change_menu(Part::PinnedLists(ids));
+    }
+
     pub fn move_space(&mut self, id: &str, up: bool) {
         let ids = crate::own_menu::moved(&self.space_group(id), id, up);
         self.change_menu(if self.space_pinned(id) {
@@ -1899,6 +2169,18 @@ impl Board {
             text(&message["me"], "person_id"),
             text(&message["me"], "name"),
         );
+        self.by_hand.clear();
+        for (view, sort) in message["order"]["sorts"].as_object().into_iter().flatten() {
+            if sort == "manual" {
+                self.by_hand.insert(view.clone());
+            }
+        }
+        self.day_ranks = message["order"]["day_ranks"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, rank)| Some((id.clone(), rank.as_str()?.to_owned())))
+            .collect();
         self.spaces = message["spaces"]
             .as_array()
             .into_iter()
@@ -2276,6 +2558,7 @@ impl Board {
                     hub: hub.clone(),
                     space: space.clone(),
                     default: false,
+                    position: None,
                 };
                 // In its space's place, by the hub's order.
                 let at = self
@@ -2298,7 +2581,10 @@ impl Board {
             list.name = text(value, "name");
             list.space = space;
             list.default = value["default"].as_bool() == Some(true);
+            list.position = value["position"].as_i64().or(list.position);
         }
+        let space = text(value, "space_id");
+        self.arrange_lists(&space);
         let columns = self.board_columns();
         if columns && let Some(said) = columns_of(value) {
             self.set_columns(id, said);
@@ -2443,6 +2729,13 @@ impl Board {
         task.note = text(value, "note");
         task.done = value["done"].as_bool() == Some(true);
         task.done_at_ms = value["done_at_ms"].as_i64();
+        // Kept as they are by what does not say them (an older hub, a change kept from the last run).
+        if let Some(rank) = value.get("rank") {
+            task.rank = rank.as_str().map(str::to_owned);
+        }
+        if let Some(made) = value["created_ms"].as_i64() {
+            task.created_ms = made;
+        }
         task.due = Day::parse(&text(value, "due_date")).map(|day| Due {
             day,
             minute: minute_of(&text(value, "due_time")),
@@ -3281,6 +3574,7 @@ impl Board {
                     hub: String::new(),
                     space: LOCAL_SPACE.into(),
                     default: place == 0,
+                    position: None,
                 },
             );
             if let Some(board) = saved.board_view {
@@ -3477,6 +3771,9 @@ fn list_wire(list: &List, columns: bool) -> Value {
             .map(|c| json!({"id": c.hub, "name": c.name}))
             .collect();
     }
+    if let Some(position) = list.position {
+        wire["position"] = json!(position);
+    }
     wire
 }
 
@@ -3503,7 +3800,53 @@ fn task_wire(task: &Task, list: &str, column: Option<Value>, clock: &Clock) -> V
     if let Some(column) = column {
         wire["column_id"] = column;
     }
+    // Only a hub that keeps the order gave it one, or lets one be given.
+    if let Some(rank) = &task.rank {
+        wire["rank"] = json!(rank);
+    }
     wire
+}
+
+/// The titles in a list pasted from elsewhere: a line each, without its bullet, number or tick.
+pub fn step_lines(words: &str) -> impl Iterator<Item = String> + '_ {
+    words.lines().filter_map(|line| {
+        let mut line = line.trim();
+        for mark in ["- ", "* ", "\u{2022}", "\u{2013} ", "\u{2014} "] {
+            line = line.strip_prefix(mark).unwrap_or(line).trim_start();
+        }
+        for tick in ["[ ]", "[x]", "[X]"] {
+            line = line.strip_prefix(tick).unwrap_or(line).trim_start();
+        }
+        if let Some((number, rest)) = line.split_once(['.', ')'])
+            && (1..=2).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && rest.starts_with(' ')
+        {
+            line = rest.trim_start();
+        }
+        (!line.is_empty()).then(|| line.chars().take(500).collect())
+    })
+}
+
+/// The web addresses in `words`, by where they are.
+pub fn links_in(words: &str) -> Vec<std::ops::Range<usize>> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = words[from..].find("http").map(|at| from + at) {
+        let rest = &words[at..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\u{ab}' | '\u{bb}'))
+            .unwrap_or(rest.len());
+        let link = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+        let host = link
+            .strip_prefix("https://")
+            .or_else(|| link.strip_prefix("http://"));
+        if host.is_some_and(|host| !host.is_empty()) {
+            found.push(at..at + link.len());
+        }
+        from = at + end.max(4);
+    }
+    found
 }
 
 /// Whether `filter` lets `task` through, today being `today`.
@@ -4677,6 +5020,142 @@ mod tests {
         task.done = false;
         b.hub_holder(&json!({"task_id": "t1", "agent": null, "until_ms": null}));
         assert_eq!(b.holder(&task, 9000), None);
+    }
+
+    #[test]
+    fn an_order_made_by_hand_goes_to_the_hub_and_survives_its_answer() {
+        let mut welcome = welcome();
+        welcome["team_capabilities"] =
+            json!({"team": true, "task_order": true, "navigation": true, "board_columns": true});
+        welcome["order"] = json!({"sorts": {"l1": "manual"}, "day_ranks": {}});
+        welcome["tasks"] = (1..=3)
+            .map(|n| {
+                json!({"id": format!("o{n}"), "list_id": "l1", "title": format!("T{n}"),
+                "created_ms": n, "updated_ms": n, "rank": null, "due_date": null})
+            })
+            .collect();
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome, &clock());
+        let list = board.list_by_hub("l1").unwrap();
+        let view = View::List(list);
+        let seen = |b: &Board| -> Vec<String> {
+            b.tasks_in(view, today())
+                .iter()
+                .map(|t| t.title.clone())
+                .collect()
+        };
+        assert!(board.by_hand(view) && board.may_order(view));
+        assert_eq!(seen(&board), ["T1", "T2", "T3"]);
+        assert!(board.changes(100, &clock(), &mut fresh_ids()).is_empty());
+        let id = |b: &Board, n: usize| b.task_by_hub(&format!("o{n}")).unwrap();
+        let (a, b, c) = (id(&board, 1), id(&board, 2), id(&board, 3));
+        assert!(board.put_between(c, view, (Some(a), Some(b)), 100, "r".into()));
+        assert_eq!(seen(&board), ["T1", "T3", "T2"]);
+        // Only the moved one is told, once.
+        let out = board.changes(101, &clock(), &mut fresh_ids());
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["task"]["id"], "o3");
+        let mut said = out[0]["task"].clone();
+        said["created_ms"] = json!(3);
+        board.hub_task(&said, &clock());
+        assert_eq!(seen(&board), ["T1", "T3", "T2"]);
+        assert!(board.changes(102, &clock(), &mut fresh_ids()).is_empty());
+        // What does not say a place leaves it.
+        said.as_object_mut().unwrap().remove("rank");
+        said["updated_ms"] = json!(103);
+        board.hub_task(&said, &clock());
+        assert_eq!(seen(&board), ["T1", "T3", "T2"]);
+        // Sorted by itself again, here and as another device says.
+        board.set_by_hand(view, false, "s".into());
+        assert_eq!(board.outbox.pop().unwrap()["sort"], "auto");
+        assert!(!board.by_hand(view));
+        board.order_changed(&json!({"view": "l1", "sort": "manual"}));
+        assert!(board.by_hand(view));
+        // My day's order is the person's own: the task is not written.
+        assert!(board.put_between(a, View::MyDay, (Some(b), None), 104, "d".into()));
+        assert_eq!(board.outbox.pop().unwrap()["op"], "day_rank_set");
+        assert!(board.changes(105, &clock(), &mut fresh_ids()).is_empty());
+        // An older hub: no order, no change.
+        board.last_team = None;
+        assert!(
+            !board.by_hand(view) && !board.put_between(a, view, (Some(b), None), 1, "x".into())
+        );
+    }
+
+    #[test]
+    fn pasted_lines_become_steps_and_addresses_are_found() {
+        let lines: Vec<String> =
+            step_lines("- Milk\n\n\u{2022} Bread\r\n[ ] Eggs\n2. Salt\n3.5 kg flour\n  ").collect();
+        assert_eq!(lines, ["Milk", "Bread", "Eggs", "Salt", "3.5 kg flour"]);
+        let words = "Смотри https://a.example/x?y=1, и (http://b.example). httpd https://";
+        let links: Vec<&str> = links_in(words).into_iter().map(|r| &words[r]).collect();
+        assert_eq!(links, ["https://a.example/x?y=1", "http://b.example"]);
+    }
+
+    #[test]
+    fn a_dragged_space_and_step_land_where_they_are_dropped() {
+        let mut welcome = welcome();
+        welcome["team_capabilities"] = json!({"navigation": true});
+        welcome["spaces"] = ["h", "a", "b", "c"]
+            .iter()
+            .map(|id| json!({"id": id, "name": id, "role": "owner"}))
+            .collect();
+        welcome["lists"] = json!([{"id": "l1", "space_id": "h", "name": "T", "default": true}]);
+        welcome["tasks"] = json!([{"id": "t", "list_id": "l1", "title": "T", "subtasks": [
+            {"id": "1", "title": "1"}, {"id": "2", "title": "2"}, {"id": "3", "title": "3"}]}]);
+        welcome["navigation"] = json!({"spaces": [], "pinned_spaces": ["c"], "pinned_lists": []});
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome, &clock());
+        let names =
+            |b: &Board| -> String { b.shared_spaces().iter().map(|s| s.id.as_str()).collect() };
+        assert_eq!(names(&board), "cab");
+        board.place_space("a", 2);
+        assert_eq!(
+            (names(&board).as_str(), board.space_pinned("a")),
+            ("cba", false)
+        );
+        board.place_space("a", 0);
+        assert_eq!(
+            (names(&board).as_str(), board.space_pinned("a")),
+            ("acb", true)
+        );
+        board.place_space("a", 2);
+        assert_eq!(
+            (names(&board).as_str(), board.space_pinned("a")),
+            ("cba", false)
+        );
+        let id = board.task_by_hub("t").unwrap();
+        assert!(board.move_step(id, 0, 2) && !board.move_step(id, 1, 1));
+        let steps: Vec<&str> = board
+            .task(id)
+            .unwrap()
+            .subtasks
+            .iter()
+            .map(|s| s.title.as_str())
+            .collect();
+        assert_eq!(steps, ["2", "3", "1"]);
+        board.hub_list(&json!({"id": "l3", "space_id": "a", "name": "C", "position": 2}));
+        board.hub_list(&json!({"id": "l2", "space_id": "a", "name": "B", "position": 1}));
+        let of = |b: &Board| -> Vec<String> {
+            b.lists
+                .iter()
+                .filter(|l| l.space == "a")
+                .map(|l| l.hub.clone())
+                .collect()
+        };
+        assert_eq!(of(&board), ["l2", "l3"]);
+        let moved = board.list_by_hub("l3").unwrap();
+        assert!(board.place_list(moved, 0) && of(&board) == ["l3", "l2"]);
+        let out = board.changes(9, &clock(), &mut fresh_ids());
+        let sent: Vec<_> = out
+            .iter()
+            .filter(|m| m["t"] == "list")
+            .map(|m| m["list"]["position"].clone())
+            .collect();
+        // The other one is where it was.
+        assert_eq!(sent, [0]);
+        assert_eq!(board.add_steps(id, "- 4\n- 5"), 2);
+        assert_eq!(board.task(id).unwrap().subtasks.len(), 5);
     }
 
     #[test]
