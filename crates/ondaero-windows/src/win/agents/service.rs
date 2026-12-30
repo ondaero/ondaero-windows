@@ -275,6 +275,11 @@ impl Places {
     }
 
     fn home(&self, agent: Agent) -> PathBuf {
+        // A test that runs the whole app writes no hooks into the person's own Claude Code and Codex.
+        #[cfg(test)]
+        if let Some(home) = std::env::var_os("ONDAERO_TEST_HOME") {
+            return agent.home(|_| None, std::path::Path::new(&home));
+        }
         agent.home(|name| std::env::var(name).ok(), &self.profile)
     }
 

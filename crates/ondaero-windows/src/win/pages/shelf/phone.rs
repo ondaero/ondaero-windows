@@ -146,7 +146,7 @@ impl PhoneView {
                 if !still && !saying {
                     self.leaving.push(Leaving {
                         id: phone.id.clone(),
-                        words: format!("{} left", phone.device),
+                        words: format!("{} is no longer connected", phone.device),
                         since: now,
                     });
                 }
@@ -335,17 +335,21 @@ impl PhoneView {
                         cx.white(1.0),
                     );
                 }
-                let height =
-                    match self
-                        .words
-                        .wrapped(cx, words, 12.0, 400, false, view.right() - text_x, 2)
-                    {
-                        Some(text) => {
-                            let _ = text.draw(cx.context, text_x, y, ink);
-                            text.height.max(disc)
-                        }
-                        None => disc,
-                    };
+                let height = match self.words.wrapped(
+                    cx,
+                    &crate::win::ru::tr(words),
+                    12.0,
+                    400,
+                    false,
+                    view.right() - text_x,
+                    2,
+                ) {
+                    Some(text) => {
+                        let _ = text.draw(cx.context, text_x, y, ink);
+                        text.height.max(disc)
+                    }
+                    None => disc,
+                };
                 y += height + cx.px(STEPS_SPACING);
             }
             y += block - cx.px(STEPS_SPACING);
@@ -383,10 +387,15 @@ impl PhoneView {
             };
             let dim = faded(cx, opacity);
             let x = view.x + cx.px(DOT + ROW_SPACING);
-            if let Some(text) =
-                self.words
-                    .wrapped(&dim, &leaving.words, 12.0, 400, false, view.right() - x, 2)
-            {
+            if let Some(text) = self.words.wrapped(
+                &dim,
+                &crate::win::ru::tr(&leaving.words),
+                12.0,
+                400,
+                false,
+                view.right() - x,
+                2,
+            ) {
                 if opacity > 0.0 {
                     let _ = text.draw(
                         dim.context,
@@ -415,10 +424,15 @@ impl PhoneView {
                 cx.alpha,
                 ORANGE[glass],
             );
-            if let Some(text) = self
-                .words
-                .wrapped(cx, words, 12.0, 400, false, view.right() - x, 2)
-            {
+            if let Some(text) = self.words.wrapped(
+                cx,
+                &crate::win::ru::tr(words),
+                12.0,
+                400,
+                false,
+                view.right() - x,
+                2,
+            ) {
                 let _ = text.draw(cx.context, x, y, ink);
             }
         }
@@ -501,9 +515,15 @@ impl PhoneView {
             format!("{} \u{b7} {} \u{b7} away", phone.device, phone.address)
         };
         let weight = if phone.here { 600 } else { 400 };
-        let text = self
-            .words
-            .wrapped(cx, &words, 12.0, weight, false, width, 2);
+        let text = self.words.wrapped(
+            cx,
+            &crate::win::ru::tr(&words),
+            12.0,
+            weight,
+            false,
+            width,
+            2,
+        );
         let row = text.as_ref().map_or(0.0, |t| t.height).max(size);
         let middle = y + row / 2.0;
         let dot = cx.px(DOT);
@@ -571,7 +591,7 @@ impl PhoneView {
         let spacing = cx.px(ROW_SPACING);
         let text = self.words.wrapped(
             cx,
-            words,
+            &crate::win::ru::tr(words),
             12.0,
             400,
             false,

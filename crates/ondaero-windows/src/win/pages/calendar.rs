@@ -1468,7 +1468,8 @@ impl CalendarPage {
         );
         if !self.time_all_day {
             self.time_start.set_placeholder("HH:MM");
-            self.time_end.set_placeholder("Optional");
+            // It may stay empty; the word for that has no room here.
+            self.time_end.set_placeholder("HH:MM");
             label(&start, layout.fields[0]);
             label(&end, layout.fields[2]);
             for (field, which, at) in [

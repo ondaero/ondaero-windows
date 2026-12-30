@@ -467,6 +467,7 @@ fn row_icon(key: Key) -> (&'static str, bool) {
             "usage" => "isle-gauge",
             "home" => "isle-home",
             "music" => "isle-music",
+            "mixer" => "isle-output",
             "notifications" => "isle-bell",
             "focus" => "isle-timer",
             "reminders" => "isle-tasks",
@@ -891,6 +892,7 @@ impl SettingsWindow {
                         icon: section_icon(section),
                         words: section.name(),
                         count: None,
+                        menu: false,
                         depth: 0,
                     },
                     mini,
@@ -905,6 +907,7 @@ impl SettingsWindow {
                     icon: "isle-tasks",
                     words: "Tasks",
                     count: None,
+                    menu: false,
                     depth: 0,
                 },
                 mini,
@@ -3148,6 +3151,59 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{
         SendMessageW, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     };
+
+    // Every page of Settings from its top to its foot, dark and narrow: pictures to be looked at.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn every_page_is_pictured() {
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = super::super::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            super::super::RoInitialize(super::super::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = super::super::start().unwrap();
+            super::super::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        with_app(super::super::App::open_settings);
+        let hwnd = with_app(|app| app.settings_window.as_ref().unwrap().hwnd).unwrap();
+        for (kind, wide, high) in [("wide", 1366, 820), ("narrow", 700, 700)] {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SWP_NOACTIVATE, SWP_NOMOVE, SetWindowPos,
+                };
+                SetWindowPos(hwnd, None, 0, 0, wide, high, SWP_NOMOVE | SWP_NOACTIVATE).unwrap();
+            }
+            run_for(300);
+            for (i, section) in SECTIONS.iter().copied().enumerate() {
+                for part in 0..4 {
+                    let more = with_app(|app| {
+                        let window = app.settings_window.as_mut().unwrap();
+                        if part == 0 {
+                            window.show_section(section);
+                        }
+                        let most = window.most_scroll(&window.layout(&app.settings));
+                        let page = f64::from(window.size.1) * 0.8;
+                        window.scroll = (page * f64::from(part)).min(most);
+                        app.draw_settings();
+                        page * f64::from(part) < most
+                    })
+                    .unwrap();
+                    run_for(250);
+                    picture(&format!("s-{kind}-{i}-{part}"), hwnd);
+                    if !more {
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     /// The world clocks by mouse and keyboard in the whole app, its data in `ONDAERO_TEST_HOME`: two cities found by
     /// name, one added with its Add and one with Enter, put in another order and taken off; each step once. With

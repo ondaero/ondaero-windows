@@ -1791,6 +1791,7 @@ fn list(id: u32, name: &str, space: &str, kind: Kind, columns: &[&str]) -> List 
         hub: format!("l{id}"),
         space: space.into(),
         default: id == 101,
+        position: None,
     }
 }
 

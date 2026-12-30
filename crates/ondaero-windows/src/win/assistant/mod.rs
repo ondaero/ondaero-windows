@@ -1515,7 +1515,8 @@ mod tests {
         std::fs::write(
             dir.join("settings.json"),
             r#"{"language": "russian", "check_updates": false, "clipboard_history": false, "devices_page": false,
-                "voice_shortcut": "", "hide_in_fullscreen": false}"#,
+                "voice_shortcut": "", "hide_in_fullscreen": false, "agent_alerts_claude": false,
+                "agent_alerts_codex": false}"#,
         )
         .unwrap();
         unsafe {

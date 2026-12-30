@@ -112,6 +112,10 @@ static WINDOW_ICONS: &[(&str, &str)] = &[
         symbol!("M3 6h1 M3 12h1 M3 18h1 M8 6h13 M8 12h13 M8 18h13"),
     ),
     (
+        "isle-order",
+        symbol!("M8 20V4 M4 8l4-4 4 4 M16 4v16 M12 16l4 4 4-4"),
+    ),
+    (
         "isle-devices",
         symbol!("M11 16H3V4h15v3 M1 20h10 M15 10h7v11h-7Z M18 18h1"),
     ),

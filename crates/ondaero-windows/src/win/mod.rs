@@ -2887,6 +2887,12 @@ impl App {
         })();
         match made {
             Ok(shell) => {
+                // Files dropped on it go onto a task. It works without, if Windows refuses.
+                let target: windows::Win32::System::Ole::IDropTarget =
+                    tasks_window::drag_view::Target::new(hwnd).into();
+                unsafe {
+                    let _ = windows::Win32::System::Ole::RegisterDragDrop(hwnd, &target);
+                }
                 self.shell = Some(shell);
                 Some(hwnd)
             }
@@ -3088,6 +3094,11 @@ impl App {
                 return (done, None);
             }
             WM_DESTROY => {
+                if let Some(shell) = &self.shell {
+                    unsafe {
+                        let _ = windows::Win32::System::Ole::RevokeDragDrop(shell.hwnd);
+                    }
+                }
                 if let Some(mut window) = self.tasks_window.take() {
                     self.planner = Some(window.take_board());
                 }
@@ -3110,6 +3121,13 @@ impl App {
                 {
                     self.tasks_tell();
                     self.draw_tasks();
+                }
+                return (done, None);
+            }
+            WM_TIMER if wparam.0 == tasks_window::NOTE_TIMER => {
+                if let Some(window) = &mut self.tasks_window {
+                    window.keep_note();
+                    self.tasks_tell();
                 }
                 return (done, None);
             }
@@ -3638,6 +3656,31 @@ impl App {
         }
         self.tasks_tell();
         self.draw_tasks();
+    }
+
+    /// Files held over the window at a point of it (`None`: gone from it); whether a task there takes them.
+    fn tasks_files_over(&mut self, at: Option<(f64, f64)>) -> bool {
+        let shown = self.shell.as_ref().is_some_and(|s| s.mode == Mode::Tasks);
+        let Some(window) = self.tasks_window.as_mut() else {
+            return false;
+        };
+        let changed = window.files_over(at.filter(|_| shown));
+        let takes = window.files_taken();
+        if changed {
+            self.draw_tasks();
+        }
+        takes
+    }
+
+    fn tasks_files_drop(&mut self, paths: Vec<String>, at: (f64, f64)) -> bool {
+        self.tasks_files_over(Some(at));
+        let taken = self
+            .tasks_window
+            .as_mut()
+            .is_some_and(|window| window.files_drop(paths));
+        self.tasks_tell();
+        self.draw_tasks();
+        taken
     }
 
     fn draw_tasks(&mut self) {

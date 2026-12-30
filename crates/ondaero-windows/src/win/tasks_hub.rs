@@ -127,6 +127,7 @@ impl App {
             "team_navigation_changed" => board.menu_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
+            "team_order_changed" => board.order_changed(message),
             "team_invites_changed" | "assistant_chat_result" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),
             "list" if op == "delete" => board.hub_list_gone(&text("id")),
