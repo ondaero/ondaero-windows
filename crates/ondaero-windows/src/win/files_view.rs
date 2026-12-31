@@ -272,7 +272,7 @@ impl TasksWindow {
                 x,
                 y,
                 w,
-                ui.secondary,
+                ui.muted,
             ) + 10. * s;
         }
         if let Some(trouble) = book.trouble {
@@ -286,7 +286,7 @@ impl TasksWindow {
                 x,
                 y,
                 w,
-                ui.secondary,
+                ui.muted,
             ) + 12. * s;
         }
         let body = [x - 4. * s, y, w + 8. * s, r[1] + r[3] - 14. * s - y];
@@ -316,7 +316,7 @@ impl TasksWindow {
                         &p.f.body,
                         x,
                         y + 6. * s,
-                        ui.secondary,
+                        ui.muted,
                         w,
                     );
                 }
@@ -335,7 +335,7 @@ impl TasksWindow {
                         &p.f.small,
                         x + 6. * s,
                         y + 28. * s,
-                        ui.secondary,
+                        ui.muted,
                         w - 12. * s,
                     );
                     y += 56. * s;
@@ -359,7 +359,7 @@ impl TasksWindow {
                 x,
                 *y,
                 w,
-                p.ui.secondary,
+                p.ui.muted,
             );
         }
         for (id, name) in &people {
@@ -424,7 +424,7 @@ impl TasksWindow {
             about.push_str(" \u{b7} ");
             about.push_str(&item.place);
         }
-        p.text(&about, &p.f.small, inner, y + 30. * s, ui.secondary, room);
+        p.text(&about, &p.f.small, inner, y + 30. * s, ui.muted, room);
         let mut below = y + 48. * s;
         let words = if busy {
             Some(if item.incoming {
@@ -436,7 +436,7 @@ impl TasksWindow {
             book.words(item)
         };
         if let Some(words) = words {
-            p.text(words, &p.f.small, inner, below, ui.secondary, w - 36. * s);
+            p.text(words, &p.f.small, inner, below, ui.muted, w - 36. * s);
             below += 18. * s;
         }
         if let Some(words) = words_here {
@@ -509,7 +509,7 @@ impl TasksWindow {
                 x,
                 y,
                 w,
-                p.ui.secondary,
+                p.ui.muted,
             );
             return;
         };

@@ -202,14 +202,9 @@ impl TasksWindow {
         }
         let by = step(self.block_top.get() + 60.0 * s, h);
         let mut changed = turn(&mut self.scroll, by, self.most_scroll.get());
-        let (left, right) = self.middle();
-        let edge = 40.0 * s;
-        if self.strip.get().limit > 0.0 && x >= left && x <= right {
-            if x < left + edge {
-                changed |= self.pan_to(self.pan.get() - 12.0 * s);
-            } else if x > right - edge {
-                changed |= self.pan_to(self.pan.get() + 12.0 * s);
-            }
+        let toward = self.pan_toward(x);
+        if self.strip.get().limit > 0.0 && toward != 0.0 {
+            changed |= self.pan_to(self.pan.get() + toward * 12.0 * s);
         }
         changed
     }
@@ -706,6 +701,7 @@ impl TasksWindow {
         let left = (x + 12.0 * s).min(f64::from(self.size.0) - wide - 8.0 * s);
         let r = [left, y + 8.0 * s, wide, 44.0 * s];
         p.ink().raised(r, 14.0);
+        p.stroke_width(r, 14.0 * s, ui.accent, 1.5 * s);
         let most = r[2] - 32.0 * s;
         p.text_mid(title, &p.f.task, r[0] + 16.0 * s, r, ui.text, most);
     }

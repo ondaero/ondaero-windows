@@ -1006,9 +1006,13 @@ impl TasksWindow {
         match task.due {
             Some(due) if dated && due.day != p.now.day => (
                 planner::short_date(due.day, p.lang),
-                due.minute.is_none() && due.day.year == p.now.day.year,
+                // The day and month alone are plain for a day not far off.
+                due.minute.is_none() && (due.day.number() - p.now.day.number()).abs() < 300,
             ),
-            Some(due) if due.day == p.now.day || (!dated && self.view == View::Next7) => {
+            Some(due)
+                if due.day == p.now.day
+                    || (!dated && self.view == View::Next7 && due.day > p.now.day) =>
+            {
                 match due.minute {
                     Some(minute) => (time(minute), true),
                     None => ("\u{2014}".to_owned(), true),
@@ -1400,7 +1404,7 @@ impl TasksWindow {
             p.ink().block(col);
             if dropping {
                 let radius = blocks::BLOCK_RADIUS * s;
-                p.fill(col, radius, ui.nav_on);
+                p.chosen(col, radius);
                 p.stroke_width(col, radius, ui.accent, 2.0 * s);
             }
             if let Some(d) = moving
@@ -1543,7 +1547,7 @@ impl TasksWindow {
             let _ = title.draw(p.c, x, r[1] + 12.0 * s, ink);
         }
         let details = r[1] + card.at.details;
-        p.bits(&card.bits, x, details, room, 3, true);
+        let (_, last) = p.bits(&card.bits, x, details, room, 3, true);
         if !task.assignees.is_empty() {
             let mut right = x + room;
             let y = details + (card.lines.max(1) - 1) as f64 * 20.0 * s - s;
@@ -1553,11 +1557,17 @@ impl TasksWindow {
                 p.avatar(&self.board.person_name(person), at);
             }
         }
-        self.card_actions(p, task, r);
+        // Where the words of its last line end.
+        let words = match &card.title {
+            Some(title) if card.bits.is_empty() => x + title.width,
+            _ => x + last,
+        };
+        self.card_actions(p, task, r, words);
     }
 
     /// What is done with a card without opening it, on its lower right corner under the pointer; Tab reaches it.
-    fn card_actions(&self, p: &Painter, task: &planner::Task, r: [f64; 4]) {
+    /// Where they would lie on the card's `words`, its menu comes alone, and the rest once the pointer is on that.
+    fn card_actions(&self, p: &Painter, task: &planner::Task, r: [f64; 4], words: f64) {
         let s = p.s;
         let id = task.id;
         let writable = self.board.task_writable(id);
@@ -1574,8 +1584,8 @@ impl TasksWindow {
         }
         actions.push((Hit::RowMenu(id), "isle-more", false));
         let near = |hit| p.lit(hit) || p.focus == Some(hit);
-        let lit = (p.lit(Hit::Row(id)) || p.lit(Hit::Check(id)))
-            || actions.iter().any(|(hit, ..)| near(*hit));
+        let busy = actions.iter().any(|(hit, ..)| near(*hit));
+        let lit = busy || p.lit(Hit::Row(id)) || p.lit(Hit::Check(id));
         let d = 30.0 * s;
         let wide = actions.len() as f64 * d + 6.0 * s;
         let bar = [
@@ -1585,18 +1595,22 @@ impl TasksWindow {
             d + 4.0 * s,
         ];
         let lit = lit && self.dragging.is_none();
+        let alone = lit && !busy && words + 6.0 * s > bar[0];
+        let first = if alone { actions.len() - 1 } else { 0 };
         if lit {
+            let skip = first as f64 * d;
+            let bar = [bar[0] + skip, bar[1], bar[2] - skip, bar[3]];
             p.fill(bar, bar[3] / 2.0, p.ui.raised);
             p.stroke(bar, bar[3] / 2.0, p.ui.line);
         }
         for (i, (hit, icon, on)) in actions.into_iter().enumerate() {
             let b = [
                 bar[0] + 3.0 * s + i as f64 * d,
-                bar[1] + 2.0 * s + s,
-                d - 2.0 * s + 2.0 * s,
+                bar[1] + 3.0 * s,
+                d,
                 d - 2.0 * s,
             ];
-            if !lit {
+            if !lit || i < first {
                 p.hit_hidden(b, hit);
                 continue;
             }
@@ -1804,10 +1818,10 @@ impl TasksWindow {
         let bar = if task.done { ui.muted } else { ui.accent };
         // Solid under the tint: the hours' lines do not run through the words.
         p.fill(r, radius, ui.surface);
-        let quiet = D2D1_COLOR_F { a: 0.14, ..bar };
-        p.fill(r, radius, quiet);
         if high_contrast() {
             p.stroke(r, radius, ui.line);
+        } else {
+            p.fill(r, radius, D2D1_COLOR_F { a: 0.14, ..bar });
         }
         if self.side == Side::Task(task.id) {
             p.stroke_width(r, radius, ui.accent, 2.0 * s);
@@ -1854,7 +1868,7 @@ impl TasksWindow {
         let (s, ui) = (p.s, p.ui);
         let x = r[0] + SIDE * s;
         let room = r[2] - 2.0 * SIDE * s;
-        let hours = if p.twelve { 76.0 } else { 72.0 } * s;
+        let hours = 76.0 * s;
         let clip = [
             r[0],
             r[1] + 10.0 * s,
@@ -1924,6 +1938,9 @@ impl TasksWindow {
     /// What could go into My day, in a block beside it.
     pub(super) fn draw_suggestions(&self, p: &Painter) {
         let s = p.s;
+        // Over the page it is a lighter ground.
+        let raised = self.panel_over().then(|| p.on_raised());
+        let p = raised.as_ref().unwrap_or(p);
         let ui = p.ui;
         let r = self.side_rect();
         let h = f64::from(self.size.1);
@@ -2054,10 +2071,7 @@ impl Painter<'_> {
     pub(super) fn row_box(&self, r: [f64; 4], open: bool, hit: Hit) {
         let s = self.s;
         if open {
-            self.fill(r, 0.0, self.ui.nav_on);
-            if high_contrast() {
-                self.stroke_width(r, 0.0, self.ui.accent, 2.0 * s);
-            }
+            self.chosen(r, 0.0);
         } else {
             self.ink().tint(r, 0.0, self.state(hit));
         }
