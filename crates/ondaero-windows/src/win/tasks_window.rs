@@ -45,6 +45,8 @@ use crate::planner::{
 pub const SIZE: (f64, f64) = (1180.0, 760.0);
 pub const LEAST: (f64, f64) = (520.0, 460.0);
 
+/// The island's strip at the window's top, over the page and the rail.
+const BAR: f64 = 62.0;
 const PANEL: f64 = 380.0;
 /// The middle never narrower than this beside the open task (else the task comes over it); the menu's measures
 /// are the navigation's (`nav.rs`), which Settings shares.
@@ -7059,6 +7061,11 @@ impl TasksWindow {
             .find(|(r, _)| inside(*r, x, y))
             .map(|(_, h)| *h)
             .filter(|h| *h != Hit::Scrim.not_scrim())
+    }
+
+    /// Whether (`x`, `y`) is the frame's: at the window's top, with nothing to press there.
+    pub(super) fn free_at(&self, x: f64, y: f64) -> bool {
+        y < BAR * self.scale() && self.over.is_none() && self.hit_at(x, y).is_none()
     }
 
     fn column_at(&self, x: f64, y: f64) -> Option<usize> {
