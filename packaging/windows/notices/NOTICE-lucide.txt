@@ -1,5 +1,6 @@
 The calendar icons in ondaero.exe (and the filled one drawn after them)
-take their shape from Lucide's "calendar-days", https://lucide.dev, under this licence:
+take their shape from Lucide's "calendar-days", and its more, expand and shrink icons
+from "ellipsis", "maximize-2" and "minimize-2", https://lucide.dev, under this licence:
 
 ISC License
 
