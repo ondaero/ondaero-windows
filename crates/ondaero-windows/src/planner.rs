@@ -4253,6 +4253,20 @@ pub fn long_date(day: Day, lang: Lang) -> String {
     }
 }
 
+/// "Dec 30" / "30 дек": where there is little room.
+pub fn short_date(day: Day, lang: Lang) -> String {
+    let m = day.month as usize - 1;
+    match lang {
+        Lang::En => format!("{} {}", MONTHS_EN[m], day.day),
+        // "мая" is as short as it gets; the others' first three letters are how they are cut in Russian.
+        Lang::Ru => format!(
+            "{} {}",
+            day.day,
+            MONTHS_RU[m].chars().take(3).collect::<String>()
+        ),
+    }
+}
+
 /// "December 2026" / "Декабрь 2026".
 pub fn month_title(day: Day, lang: Lang) -> String {
     let m = day.month as usize - 1;

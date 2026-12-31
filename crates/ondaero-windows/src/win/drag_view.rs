@@ -15,9 +15,7 @@ use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 use windows::core::{Ref, Result, implement};
 
-use super::{
-    COLUMN_TIMER, HEAD, Hit, PAD, Painter, RADIUS, Side, TasksWindow, inside, nav, paint, tr,
-};
+use super::{BAR, COLUMN_TIMER, Hit, Painter, RADIUS, Side, TasksWindow, inside, tr};
 use crate::calendar::Day;
 use crate::planner::{self, Ask, Due, View};
 use crate::win::shelf::os::{Carried, carried};
@@ -92,6 +90,11 @@ impl TasksWindow {
         if let Some(r) = p.in_clip(r) {
             self.zones.borrow_mut().push((r, zone));
         }
+    }
+
+    /// Where the rail ends, the drawer's in a narrow window while it is open.
+    fn menu_reach(&self) -> f64 {
+        self.rail_width(self.menu_over && self.narrow())
     }
 
     pub(super) fn held_task(&self) -> Option<u32> {
@@ -181,7 +184,7 @@ impl TasksWindow {
             *now = (before + by).clamp(0.0, most.max(0.0));
             before != *now
         };
-        let in_menu = x < self.menu_width() && !self.full_task();
+        let in_menu = x < self.menu_reach() && !self.full_task();
         if matches!(held, Held::Step(..)) {
             let r = self.panel_rect.get();
             return turn(
@@ -191,16 +194,16 @@ impl TasksWindow {
             );
         }
         if in_menu {
-            let by = step(nav::FIRST * s, h - nav::FOOT * s);
+            let by = step(BAR * s, h);
             return turn(&mut self.menu_scroll, by, self.most_menu.get());
         }
         if self.held_task().is_none() {
             return false;
         }
-        let by = step(HEAD * s + 60.0 * s, h);
+        let by = step(self.block_top.get() + 60.0 * s, h);
         let mut changed = turn(&mut self.scroll, by, self.most_scroll.get());
         let (left, right) = self.middle();
-        let edge = (PAD + 24.0) * s;
+        let edge = 40.0 * s;
         if self.strip.get().limit > 0.0 && x >= left && x <= right {
             if x < left + edge {
                 changed |= self.pan_to(self.pan.get() - 12.0 * s);
@@ -238,9 +241,16 @@ impl TasksWindow {
         let prev = at.checked_sub(1).and_then(|i| rows.get(i));
         let next = rows.get(at);
         let s = self.scale();
+        // Rows touch: the line is on the edge between two, clear of their block's sides.
+        let side = 16.0 * s;
         let line = match (prev, next) {
-            (_, Some((r, _))) => Some([r[0], r[1] - 5.0 * s, r[2], 3.0 * s]),
-            (Some((r, _)), None) => Some([r[0], r[1] + r[3] + 2.0 * s, r[2], 3.0 * s]),
+            (_, Some((r, _))) => Some([r[0] + side, r[1] - 1.5 * s, r[2] - 2.0 * side, 3.0 * s]),
+            (Some((r, _)), None) => Some([
+                r[0] + side,
+                r[1] + r[3] - 1.5 * s,
+                r[2] - 2.0 * side,
+                3.0 * s,
+            ]),
             _ => None,
         };
         Some(((prev.map(|p| p.1), next.map(|n| n.1)), line))
@@ -285,7 +295,7 @@ impl TasksWindow {
             }
             _ => {}
         }
-        if x < self.menu_width() {
+        if x < self.menu_reach() {
             return None;
         }
         let (r, zone) = self
@@ -337,7 +347,11 @@ impl TasksWindow {
                 let same = task
                     .due
                     .is_some_and(|d| d.day == day || (kept && day == today && d.day < today));
-                if same {
+                // In My day, what has no date or another one is among today's already.
+                let picked = self.view == View::MyDay
+                    && day == today
+                    && task.due.is_none_or(|d| d.day >= today);
+                if same || picked {
                     sorted()
                 } else {
                     area(Landing::Due(on(day)), r)
@@ -377,7 +391,8 @@ impl TasksWindow {
         let (x, y) = self.pointer;
         // Its place among the others, itself left out.
         let without = |at: usize, own: usize| if at > own { at - 1 } else { at };
-        let menu = [10.0 * s, 0.0, self.menu_width() - 20.0 * s, 3.0 * s];
+        let reach = self.menu_reach();
+        let menu = [30.0 * s, 0.0, reach - 40.0 * s, 3.0 * s];
         let lined = |landing, at: f64, r: [f64; 4]| {
             Some(Mark {
                 landing,
@@ -406,7 +421,7 @@ impl TasksWindow {
                     .flatten()
             }
             Held::Space(id) => {
-                if x > self.menu_width() {
+                if x > reach {
                     return None;
                 }
                 let spaces = self.board.shared_spaces();
@@ -419,7 +434,7 @@ impl TasksWindow {
                         Hit::Nav(View::List(_)) | Hit::NewTeamList(_) | Hit::EmptyList(_) => {}
                         _ => continue,
                     }
-                    if r[1] + r[3] < f64::from(self.size.1) - nav::FOOT * s {
+                    if r[1] + r[3] < f64::from(self.size.1) {
                         foot = foot.max(r[1] + r[3]);
                     }
                 }
@@ -433,7 +448,7 @@ impl TasksWindow {
                     .flatten()
             }
             Held::List(id) | Held::Pinned(id) => {
-                if x > self.menu_width() {
+                if x > reach {
                     return None;
                 }
                 let pinned = matches!(self.dragging, Some(Held::Pinned(_)));
@@ -687,20 +702,12 @@ impl TasksWindow {
         let (s, ui) = (p.s, p.ui);
         let (x, y) = self.pointer;
         // Beside the pointer, so that the line it points at stays in sight.
-        let wide = (p.measure(title, &p.f.body) + 26.0 * s).clamp(120.0 * s, 360.0 * s);
+        let wide = (p.measure(title, &p.f.task) + 32.0 * s).clamp(120.0 * s, 360.0 * s);
         let left = (x + 12.0 * s).min(f64::from(self.size.0) - wide - 8.0 * s);
-        let r = [left, y + 8.0 * s, wide, 36.0 * s];
-        p.fill(r, RADIUS * s, ui.card);
-        p.fill(r, RADIUS * s, paint::color(0.5, 0.5, 0.5, 0.15));
-        p.stroke(r, RADIUS * s, ui.accent);
-        p.text_mid(
-            title,
-            &p.f.body,
-            r[0] + 12.0 * s,
-            r,
-            ui.text,
-            r[2] - 24.0 * s,
-        );
+        let r = [left, y + 8.0 * s, wide, 44.0 * s];
+        p.ink().raised(r, 14.0);
+        let most = r[2] - 32.0 * s;
+        p.text_mid(title, &p.f.task, r[0] + 16.0 * s, r, ui.text, most);
     }
 
     // Files

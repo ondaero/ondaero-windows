@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use super::{Dialog, Edit, Errors, Hit, Over, Painter, RADIUS, Side, TasksWindow, pick_folder, tr};
+use super::{Dialog, Edit, Hit, Over, Painter, RADIUS, Side, TasksWindow, pick_folder, tr};
 use crate::agents::{Agent, agent_icon};
 use crate::handoff::{self, Run, Stands};
 use crate::planner;
@@ -68,21 +68,8 @@ impl TasksWindow {
                 return y;
             }
             let hit = Hit::Given(Press::Give);
-            let r = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
-            if p.lit(hit) {
-                p.fill(r, 4.0 * s, ui.nav_hover);
-            }
-            p.icon("isle-play-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
-            p.text_mid(
-                "Give to Claude Code or Codex",
-                &p.f.body,
-                x + 26.0 * s,
-                r,
-                ui.accent,
-                inner - 26.0 * s,
-            );
-            p.hit(r, hit);
-            p.ring_if(hit, r, 4.0 * s);
+            let words = "Give to Claude Code or Codex";
+            self.task_adder(p, [x, y, inner], "isle-play-symbolic", words, hit);
             return y + 40.0 * s;
         };
         let open = runs::open(&run);
@@ -294,7 +281,7 @@ impl TasksWindow {
         y += 42.0 * s;
         let agent = Agent::ALL[self.dialog_pick.min(1)];
         if let Some((Edit::Dialog, words)) = self.error {
-            y += p.wrapped(&tr(words), &p.f.small, x, y, inner, ui.accent_error());
+            y += p.wrapped(&tr(words), &p.f.small, x, y, inner, ui.danger);
         } else {
             let hint = if runs::hooked(agent) {
                 "It may change files in this folder. Its window opens, and it asks you there and on the island"

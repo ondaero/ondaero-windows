@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 
-use super::{Errors, Hit, Over, Painter, TasksWindow, pick_file, size_words, tr};
+use super::{Hit, Over, Painter, TasksWindow, pick_file, size_words, tr};
 use crate::people_files::{Answer, Item, key};
 use crate::planner::Ask;
 
@@ -276,7 +276,7 @@ impl TasksWindow {
             ) + 10. * s;
         }
         if let Some(trouble) = book.trouble {
-            y += p.wrapped(trouble, &p.f.small, x, y, w, ui.accent_error()) + 10. * s;
+            y += p.wrapped(trouble, &p.f.small, x, y, w, ui.danger) + 10. * s;
         }
         if self.files.page == Page::Text {
             let words = crate::people_files::glimpse(&self.files.text, 200);
@@ -467,7 +467,7 @@ impl TasksWindow {
                     &p.f.small,
                     inner,
                     below,
-                    ui.accent_error(),
+                    ui.danger,
                     w - 36. * s,
                 );
                 below += 18. * s;

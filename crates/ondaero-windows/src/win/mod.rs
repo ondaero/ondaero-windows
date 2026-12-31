@@ -3227,14 +3227,19 @@ impl App {
             (
                 std::mem::take(&mut window.wants_settings),
                 std::mem::take(&mut window.wants_devices),
-                (window.wants_done.take(), window.wants_start.take()),
+                (
+                    window.wants_done.take(),
+                    window.wants_start.take(),
+                    window.wants_theme.take(),
+                ),
             )
         });
         // What its page's menu set, kept as Settings' Tasks page keeps it.
-        if let Some((_, _, (done, start))) = asked
-            && (done.is_some() || start.is_some())
+        if let Some((_, _, (done, start, theme))) = asked
+            && (done.is_some() || start.is_some() || theme.is_some())
         {
-            use crate::{planner::View, settings::TasksOpens};
+            use crate::planner::{Theme, View};
+            use crate::settings::{TasksOpens, WindowTheme};
             let mut next = self.settings.clone();
             if let Some(done) = done {
                 next.tasks.show_completed = done;
@@ -3244,6 +3249,12 @@ impl App {
                 Some(View::Next7) => next.tasks.opens = TasksOpens::Next7,
                 Some(View::All) => next.tasks.opens = TasksOpens::All,
                 _ => {}
+            }
+            match theme {
+                Some(Theme::Auto) => next.window_theme = WindowTheme::System,
+                Some(Theme::Light) => next.window_theme = WindowTheme::Light,
+                Some(Theme::Dark) => next.window_theme = WindowTheme::Dark,
+                None => {}
             }
             self.adopt(next);
             self.draw_tasks();
@@ -3550,13 +3561,37 @@ impl App {
                 self.draw_settings();
             }
             Asked::Nothing => self.draw_settings(),
-            // Tasks opens as it was; the place asked for is Tasks' own to go to.
-            Asked::Tasks | Asked::Go(_) => {
+            Asked::Tasks => {
                 self.show_mode(Mode::Tasks);
+            }
+            // A place of the island pressed in Settings: Tasks opens there.
+            Asked::Go(go) => {
+                self.show_mode(Mode::Tasks);
+                if let Some(window) = &mut self.tasks_window {
+                    window.go_to(go);
+                }
+                self.draw_tasks();
             }
             later => return Some(later),
         }
         None
+    }
+}
+
+/// A calendar's event as Tasks' black panel has it: when it starts and ends within `day`.
+fn agenda_event(
+    event: &crate::calendar::Listed,
+    day: crate::calendar::Day,
+) -> tasks_window::page_view::Event {
+    const MINUTE: i64 = 60_000;
+    let begin = day.start();
+    let minute = |at: i64| ((at - begin) / MINUTE).clamp(0, 24 * 60) as u32;
+    // Begun before the day: it goes on from its first minute.
+    let start = (!event.all_day).then(|| minute(event.start).min(24 * 60 - 1));
+    tasks_window::page_view::Event {
+        start,
+        end: start.and(event.end).map(minute),
+        title: event.title.to_owned(),
     }
 }
 
@@ -3744,7 +3779,17 @@ impl App {
 
     fn draw_tasks(&mut self) {
         let twelve = twelve_hour(&self.settings);
-        if let Some(window) = &self.tasks_window {
+        if let Some(window) = &mut self.tasks_window {
+            let page = &self.island.calendar;
+            let days = window
+                .agenda_days()
+                .into_iter()
+                .map(|day| {
+                    let events = crate::calendar::events_on(day, &page.system, page.own.events());
+                    (day, events.iter().map(|e| agenda_event(e, day)).collect())
+                })
+                .collect();
+            window.set_agenda(days);
             let _ = window.draw(&self.graphics, twelve);
         }
     }
