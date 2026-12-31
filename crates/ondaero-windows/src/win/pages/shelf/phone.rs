@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use super::clips::{Cut, Words};
 use super::{Ask, ease_out, faded};
 use crate::share::Trust;
-use crate::win::pages::{Action, Cx, Rect};
+use crate::win::pages::{Action, CAPSULE, Cx, Rect};
 use crate::win::text::Style;
 
 /// The tallest the code may be (the page's height less its top padding), the white modules round it, its corners
@@ -26,38 +26,22 @@ const FADE: Duration = Duration::from_millis(200);
 /// Faded, the row folds away this fast, what is under it sliding up (FOLD_MS).
 const FOLD: Duration = Duration::from_millis(220);
 const COPIED: Duration = Duration::from_millis(1500);
-/// Every block 6 px under the one before (`.isle-phone-*`'s padding-bottom); a step's number a 16 px disc 8 px
-/// from its words, steps 2 apart; a phone's dot 7 px; × a 10 px cross 4 px round; a row's parts 8 apart.
+/// Every block 6 px under the one before (`.isle-phone-*`'s padding-bottom); a step's number 8 px from
+/// its words, steps 4 apart; a phone's dot 7 px; × a 14 px cross 5 px round; a row's parts 8 apart.
 const BLOCK: f64 = 6.0;
-const STEP_DISC: f64 = 16.0;
+const STEP_ROOM: f64 = 8.0;
 const STEP_SPACING: f64 = 8.0;
-const STEPS_SPACING: f64 = 2.0;
+const STEPS_SPACING: f64 = 4.0;
 const DOT: f64 = 7.0;
-const REMOVE_ICON: f64 = 10.0;
-const REMOVE_PADDING: f64 = 4.0;
+const REMOVE_ICON: f64 = 14.0;
+const REMOVE_PADDING: f64 = 5.0;
 const ROW_SPACING: f64 = 8.0;
-/// A small pill button: 5 px above and below its word, 14 at its sides (`.isle-pill-small`).
-const PILL_PADDING: (f64, f64) = (5.0, 14.0);
 /// How to connect, one short step a line (STEPS), and what the island says of the network (NETWORK_NOTES).
 const STEPS: [&str; 3] = [
     "Same Wi-Fi as this computer, or its hotspot",
     "Scan the code with the camera",
     "Allow it here with the code it shows",
 ];
-/// The signal colours: green, and orange; on glass a quarter towards white.
-const GREEN: [[f64; 3]; 2] = [
-    [
-        0x30 as f64 / 255.0,
-        0xd1 as f64 / 255.0,
-        0x58 as f64 / 255.0,
-    ],
-    [100.0 / 255.0, 220.0 / 255.0, 130.0 / 255.0],
-];
-const ORANGE: [[f64; 3]; 2] = [
-    [1.0, 0x9f as f64 / 255.0, 0x0a as f64 / 255.0],
-    [1.0, 183.0 / 255.0, 71.0 / 255.0],
-];
-
 /// What a click on the phone's parts asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PhoneAsk {
@@ -290,7 +274,6 @@ impl PhoneView {
         let Some(shown) = &self.shown else {
             return;
         };
-        let glass = usize::from(cx.glass);
         let block = cx.px(BLOCK);
         let leaving: Vec<&Leaving> = self.leaving_now(cx.now).collect();
         let asks = shown.asking.len();
@@ -308,28 +291,22 @@ impl PhoneView {
         let warn = matches!(shown.trust, Trust::Public | Trust::Open);
         if !connected {
             // Three numbered steps, the first a warning on a network to avoid.
-            let disc = cx.px(STEP_DISC);
+            let disc = cx.px(STEP_ROOM);
             let text_x = view.x + disc + cx.px(STEP_SPACING);
             for (index, step) in STEPS.iter().enumerate() {
                 let (words, ink) = if index == 0 && warn {
                     (
                         note(shown.trust).unwrap_or(step),
-                        cx.rgba(ORANGE[glass], 1.0),
+                        cx.tone(crate::look::ORANGE),
                     )
                 } else {
                     (*step, cx.muted())
                 };
-                cx.pill(Rect::new(view.x, y, disc, disc), disc / 2.0, cx.hairline());
                 if let Some(digit) =
                     self.words
-                        .line(cx, &(index + 1).to_string(), 10.0, 700, disc, Cut::End)
+                        .line(cx, &(index + 1).to_string(), 12.0, 600, disc, Cut::End)
                 {
-                    let _ = digit.draw(
-                        cx.context,
-                        view.x + (disc - digit.width) / 2.0,
-                        y + (disc - digit.height) / 2.0 + cx.px(0.5),
-                        cx.text(),
-                    );
+                    let _ = digit.draw(cx.context, view.x, y, ink);
                 }
                 let height = match self.words.wrapped(
                     cx,
@@ -342,7 +319,7 @@ impl PhoneView {
                 ) {
                     Some(text) => {
                         let _ = text.draw(cx.context, text_x, y, ink);
-                        text.height.max(disc)
+                        text.height
                     }
                     None => disc,
                 };
@@ -393,12 +370,7 @@ impl PhoneView {
                 2,
             ) {
                 if opacity > 0.0 {
-                    let _ = text.draw(
-                        dim.context,
-                        x,
-                        y,
-                        dim.white(if dim.glass { 0.7 } else { 0.55 }),
-                    );
+                    let _ = text.draw(dim.context, x, y, dim.muted());
                 }
                 y += (text.height + block) * room.clamp(0.0, 1.0);
             }
@@ -410,16 +382,8 @@ impl PhoneView {
         {
             let size = cx.px(12.0);
             let x = view.x + size + cx.px(6.0);
-            let ink = cx.rgba(ORANGE[glass], 1.0);
-            cx.icons.draw_colored(
-                cx.context,
-                "isle-warning-symbolic",
-                view.x,
-                y + cx.px(1.0),
-                size,
-                cx.alpha,
-                ORANGE[glass],
-            );
+            let ink = cx.tone(crate::look::ORANGE);
+            cx.icon_in("isle-warning-symbolic", view.x, y + cx.px(1.0), size, ink);
             if let Some(text) = self.words.wrapped(
                 cx,
                 &crate::win::ru::tr(words),
@@ -439,15 +403,15 @@ impl PhoneView {
 
     /// A phone asking: its code, what it is and where from; Deny and Allow answer this phone. The row's bottom.
     fn draw_ask(&self, cx: &Cx, view: Rect, y: f64, ask: &PhoneRow) -> f64 {
-        let deny = pill_width(cx, "Deny");
-        let allow = pill_width(cx, "Allow");
+        let deny = cx.capsule_width(false, "Deny");
+        let allow = cx.capsule_width(false, "Allow");
         let spacing = cx.px(ROW_SPACING);
         let words_width = (view.w - deny - allow - 2.0 * spacing).max(1.0);
         let code = self.words.line(
             cx,
             &format!("Code {}", ask.code),
-            13.0,
-            700,
+            14.0,
+            600,
             words_width,
             Cut::End,
         );
@@ -462,7 +426,7 @@ impl PhoneView {
         );
         let height =
             code.as_ref().map_or(0.0, |t| t.height) + what.as_ref().map_or(0.0, |t| t.height);
-        let pill = pill_height(cx);
+        let pill = cx.px(CAPSULE);
         let row = height.max(pill);
         let mut top = y + (row - height) / 2.0;
         if let Some(code) = code {
@@ -480,22 +444,14 @@ impl PhoneView {
             deny,
             pill,
         );
-        pill_button(cx, deny_rect, "Deny", false);
-        pill_button(cx, allow_rect, "Allow", true);
-        cx.target(
-            deny_rect,
-            Action::Shelf(Ask::Phone(PhoneAsk::Answer(ask.id.clone(), false))),
-        );
-        cx.target(
-            allow_rect,
-            Action::Shelf(Ask::Phone(PhoneAsk::Answer(ask.id.clone(), true))),
-        );
+        let answer = |yes| Action::Shelf(Ask::Phone(PhoneAsk::Answer(ask.id.clone(), yes)));
+        cx.capsule(deny_rect, None, "Deny", false, true, answer(false));
+        cx.capsule(allow_rect, None, "Allow", true, true, answer(true));
         y + row
     }
 
     /// A phone let in: a green dot (grey and dim while away), what it is and where, × to take it off. Its bottom.
     fn draw_phone(&self, cx: &Cx, view: Rect, y: f64, phone: &PhoneRow) -> f64 {
-        let glass = usize::from(cx.glass);
         let size = cx.px(REMOVE_ICON + 2.0 * REMOVE_PADDING);
         let spacing = cx.px(ROW_SPACING);
         let x = view.x + cx.px(DOT) + spacing;
@@ -519,9 +475,9 @@ impl PhoneView {
         let middle = y + row / 2.0;
         let dot = cx.px(DOT);
         let fill = if phone.here {
-            cx.rgba(GREEN[glass], 1.0)
+            cx.tone(crate::look::GREEN)
         } else {
-            cx.white(0.35)
+            cx.muted()
         };
         cx.pill(
             Rect::new(view.x, middle - dot / 2.0, dot, dot),
@@ -533,24 +489,12 @@ impl PhoneView {
             let _ = text.draw(cx.context, x, middle - text.height / 2.0, ink);
         }
         let remove = Rect::new(view.right() - size, middle - size / 2.0, size, size);
-        let fill = cx.hover_fill(remove, |lit| match (cx.glass, lit) {
-            (true, false) => cx.white(0.14),
-            (true, true) => cx.white(0.22),
-            (false, false) => cx.field(0.0),
-            (false, true) => cx.field(1.0),
-        });
-        cx.pill(remove, size / 2.0, fill);
-        let icon = cx.px(REMOVE_ICON);
-        let (mx, my) = remove.middle();
-        cx.icon(
-            "isle-close-symbolic",
-            mx - icon / 2.0,
-            my - icon / 2.0,
-            icon,
-            1.0,
-        );
-        cx.target(
+        cx.flat_button(
             remove,
+            "isle-close-symbolic",
+            REMOVE_ICON,
+            1.0,
+            true,
             Action::Shelf(Ask::Phone(PhoneAsk::Remove(phone.id.clone()))),
         );
         y + row
@@ -573,8 +517,8 @@ impl PhoneView {
                 PhoneAsk::CopyLink,
             )
         };
-        let width = pill_width(cx, button);
-        let pill = pill_height(cx);
+        let width = cx.capsule_width(false, button);
+        let pill = cx.px(CAPSULE);
         let spacing = cx.px(ROW_SPACING);
         let text = self.words.wrapped(
             cx,
@@ -592,46 +536,13 @@ impl PhoneView {
             let _ = text.draw(cx.context, view.x, middle - text.height / 2.0, cx.muted());
         }
         let rect = Rect::new(view.right() - width, middle - pill / 2.0, width, pill);
-        pill_button(cx, rect, button, false);
-        cx.target(rect, Action::Shelf(Ask::Phone(ask)));
-    }
-}
-
-/// A small pill's width for `word`.
-pub(super) fn pill_width(cx: &Cx, word: &str) -> f64 {
-    cx.line(word, Style::Small).map_or(0.0, |t| t.width) + cx.px(2.0 * PILL_PADDING.1)
-}
-
-/// A small pill's height: 25 px wherever it is.
-pub(super) fn pill_height(cx: &Cx) -> f64 {
-    cx.line("Ag", Style::Small)
-        .map_or(cx.px(15.0), |t| t.height)
-        + cx.px(2.0 * PILL_PADDING.0)
-}
-
-/// A small pill with `word` (`.isle-pill-small`); `white` is the one to press (`.isle-pill-white`).
-pub(super) fn pill_button(cx: &Cx, rect: Rect, word: &str, white: bool) {
-    let (fill, ink) = if white {
-        (
-            cx.hover_fill(rect, |hover| cx.white(if hover { 0.86 } else { 1.0 })),
-            cx.rgba([0.0; 3], 1.0),
-        )
-    } else {
-        let fill = cx.hover_fill(rect, |hover| match (cx.glass, hover) {
-            (true, false) => cx.white(0.14),
-            (true, true) => cx.white(0.2),
-            (false, false) => cx.field(0.0),
-            (false, true) => cx.field(1.0),
-        });
-        (fill, cx.text())
-    };
-    cx.pill(rect, rect.h / 2.0, fill);
-    if let Some(label) = cx.line(word, Style::Small) {
-        let _ = label.draw(
-            cx.context,
-            rect.x + (rect.w - label.width) / 2.0,
-            rect.y + (rect.h - label.height) / 2.0,
-            ink,
+        cx.capsule(
+            rect,
+            None,
+            button,
+            false,
+            true,
+            Action::Shelf(Ask::Phone(ask)),
         );
     }
 }

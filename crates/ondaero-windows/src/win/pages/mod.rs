@@ -501,6 +501,26 @@ impl Cx<'_> {
                 .is_some_and(|(x, y)| rect.contains(x, y - self.shift))
     }
 
+    /// A small round button over what it is for (a file's corner, the assistant's face): solid enough to be seen on
+    /// any picture, turning light under the pointer; all of it at `opacity`.
+    pub fn corner_button(&self, rect: Rect, icon: &'static str, icon_size: f64, opacity: f64) {
+        let lit = self.hover(rect, HOVER);
+        let shown = |c: D2D1_COLOR_F| D2D1_COLOR_F {
+            a: c.a * opacity as f32,
+            ..c
+        };
+        let fill = mix(self.rgba(look::LINE, 1.0), self.solid(0.0), lit);
+        self.pill(rect, rect.h / 2.0, shown(fill));
+        let size = self.px(icon_size);
+        let (x, y) = rect.middle();
+        let ink = shown(if lit > 0.5 {
+            self.on_solid()
+        } else {
+            self.text()
+        });
+        self.icon_in(icon, x - size / 2.0, y - size / 2.0, size, ink);
+    }
+
     /// How wide a capsule is: its icon (or none) and its word.
     pub fn capsule_width(&self, icon: bool, word: &str) -> f64 {
         let word = self.line(word, Style::PillSmall).map_or(0.0, |w| w.width);

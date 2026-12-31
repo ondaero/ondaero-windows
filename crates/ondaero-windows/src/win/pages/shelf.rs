@@ -2,7 +2,6 @@
 // Copyright (C) 2026 zickrian
 
 mod clips;
-mod glow;
 mod phone;
 
 pub use self::clips::{ClipAsk, Need, REMOVE as CLIP_REMOVE};
@@ -14,14 +13,11 @@ use std::time::{Duration, Instant};
 
 use ondaero_core::shelf::ShelfItem;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DASH_STYLE_CUSTOM,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, ID2D1Bitmap1, ID2D1DeviceContext5,
-    ID2D1Factory1, ID2D1RenderTarget,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DASH_STYLE_CUSTOM, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES1, ID2D1Bitmap1, ID2D1DeviceContext5, ID2D1Factory1,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_WORD_WRAPPING_EMERGENCY_BREAK, IDWriteTextLayout1,
@@ -30,19 +26,13 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use super::{Action, Cx, Rect};
+use super::{Action, CAPSULE, Cx, Rect};
 use crate::drop_light::DropLight;
 use crate::shelf::{self as rules, HintState, Refusal};
-use crate::win::paint::{self, Format, Text, color};
+use crate::win::paint::{self, Format, Text};
 use crate::win::shelf::previews::{Look, Made, Pixels};
 use crate::win::text::Style;
 
-/// The tabs' segmented control: 3 px round its segments, 2 between them; a segment 3 px above and below its word and 10
-/// at its sides, 23 tall at 12 px (`.isle-segmented`, `.isle-segment`: "the filters and the tabs line up at 29").
-const SEGMENTED_PADDING: f64 = 3.0;
-const SEGMENTED_SPACING: f64 = 2.0;
-const SEGMENT_PADDING: f64 = 10.0;
-const SEGMENT_LINE: f64 = 17.0;
 const BAR_SPACING: f64 = 8.0;
 const COLUMN_SPACING: f64 = 8.0;
 /// A tile (files.js, tile.rs): 84 wide, 6 px above and below its box, its corners 14; its preview 52 square, 6 px under
@@ -61,9 +51,8 @@ const NAME_LINES: f64 = 2.5;
 const TILE_SPACING: f64 = 6.0;
 const TILES_PADDING: f64 = 1.0;
 const BOX_SPACING: f64 = 4.0;
-/// The plain file sign while a file's own look is read: 0.6 of the icon, at 160 of 255.
+/// The plain file sign while a file's own look is read: 0.6 of the icon.
 const FILE_SIGN: f64 = ICON * 0.6;
-const FILE_SIGN_OPACITY: f64 = 160.0 / 255.0;
 /// "Copied" over a preview: an 18 px check, shown this long, then fading over 200 ms (COPIED_MS).
 const COPIED_ICON: f64 = 18.0;
 const COPIED: Duration = Duration::from_millis(1100);
@@ -75,18 +64,9 @@ const SAVE_FADE: Duration = Duration::from_millis(120);
 const TAB_FADE: Duration = Duration::from_millis(150);
 const LANDED: Duration = Duration::from_millis(650);
 const ADDED: Duration = Duration::from_millis(2200);
-/// The drop zone: its corners, its dashes, and its outline's and fill's white at rest, a file on its way, a file over
-/// it (ZONE_RADIUS, DASH, ZONE); the light rising in it, blue into violet until the drop light gives its colours.
+/// The drop zone: its corners and its dashes.
 const ZONE_RADIUS: f64 = 16.0;
 const DASH: [f32; 2] = [4.0, 3.0];
-const ZONE_IDLE: (f64, f64) = (0.22, 0.025);
-const ZONE_NEAR: (f64, f64) = (0.35, 0.035);
-const ZONE_OVER: (f64, f64) = (0.65, 0.06);
-const ZONE_GLOW_ALPHA: (f64, f64) = (0.45, 0.12);
-const ZONE_REFUSED: [f64; 4] = [1.0, 0.36, 0.36, 0.6];
-/// The empty shelf: a 24 px icon 4 px over its words, each 4 apart (`.isle-empty`, `.isle-empty-icon`).
-const EMPTY_ICON: f64 = 24.0;
-const EMPTY_SPACING: f64 = 4.0;
 
 /// The Shelf's tabs, in their order (TABS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,11 +297,9 @@ impl Default for ShelfPage {
     }
 }
 
-/// A transfer's card: wide enough for a name and its figures, as tall as a file's tile.
-const TRANSFER_WIDTH: f64 = 176.0;
-/// A transfer's card on a tall tab: its way, its name and how it stands, close together.
-const UPRIGHT_TRANSFER: f64 = 96.0;
-const TRANSFER_HEIGHT: f64 = 2.0 * TILE_PADDING + FRAME_HEIGHT + BOX_SPACING + NAME_LINES * 12.0;
+/// A transfer's row, and the room between two.
+const TRANSFER: f64 = 36.0;
+const TRANSFER_GAP: f64 = 2.0;
 
 /// When a transfer started: its time today, else its day and time ("Dec 16 14:32").
 fn transfer_time(at: u64) -> String {
@@ -704,40 +682,25 @@ impl ShelfPage {
             .map(|at| at - now)
     }
 
-    /// The island's light while a file comes in, inside its shape (left, right, top, corner radius, bottom, in
-    /// pixels), `shown` as much as the open island is.
-    pub fn draw_light(
-        &self,
-        context: &ID2D1DeviceContext5,
-        (left, right, top, radius, bottom): (f64, f64, f64, f64, f64),
-        scale: f64,
-        glass: bool,
-        shown: f64,
-    ) {
+    /// The line along the island's edge while a file comes in: in its colour (else the accent), red when it can't be taken; `cx` as strong
+    /// as the open island is.
+    pub fn draw_light(&self, cx: &Cx, outline: &crate::shape::Outline) {
         let now = self.ms(Instant::now());
         let mut light = self.light.borrow_mut();
         light.tick(now);
-        let strength = light.strength(now) * shown.clamp(0.0, 1.0);
+        let strength = light.strength(now);
         if strength <= 0.0 {
             return;
         }
-        let (time, level) = light.motion();
-        let bloom = light.burst();
-        let _ = glow::paint(
-            context,
-            &glow::Box {
-                left,
-                right,
-                top,
-                radius,
-                height: bottom,
-            },
-            &light.shown_colors(),
-            (time, level, bloom),
-            strength,
-            glass,
-            scale,
-        );
+        let rgb = crate::look::on_dark(light.shown_colors()[0]);
+        let level = light.motion().1.clamp(0.0, 1.0);
+        let ink = cx.tone(rgb);
+        let ink = D2D1_COLOR_F {
+            a: ink.a * (strength * (0.4 + 0.6 * level)) as f32,
+            ..ink
+        };
+        let body = crate::win::aura::Body::of(outline);
+        let _ = crate::win::aura::draw(cx.context, body, ink, cx.scale);
     }
 
     /// The tabs shown, in order.
@@ -804,59 +767,16 @@ impl ShelfPage {
 
     /// The bar: the tabs at the left; the hint at the right. Its height.
     fn draw_bar(&self, cx: &Cx, area: Rect) -> f64 {
-        let segment = cx.px(2.0 * 3.0 + SEGMENT_LINE);
-        let height = segment + cx.px(2.0 * SEGMENTED_PADDING);
+        let height = cx.px(CAPSULE);
         let tabs = self.tabs();
-        let labels: Vec<Option<Text>> = tabs
-            .iter()
-            .map(|tab| cx.line(tab.label(), Style::Small))
-            .collect();
-        let widths: Vec<f64> = labels
-            .iter()
-            .map(|label| label.as_ref().map_or(0.0, |l| l.width) + cx.px(2.0 * SEGMENT_PADDING))
-            .collect();
-        let width = widths.iter().sum::<f64>()
-            + cx.px(SEGMENTED_SPACING) * (tabs.len().saturating_sub(1)) as f64
-            + cx.px(2.0 * SEGMENTED_PADDING);
+        let width = cx.choice(
+            area.x,
+            area.y,
+            tabs.iter()
+                .map(|tab| (tab.label(), *tab == self.tab, Action::Shelf(Ask::Tab(*tab))))
+                .collect(),
+        );
         let control = Rect::new(area.x, area.y, width, height);
-        let channel = if cx.glass {
-            cx.white(0.08)
-        } else {
-            cx.rgba([0.11, 0.11, 0.118], 1.0)
-        };
-        cx.pill(control, height / 2.0, channel);
-        let mut x = control.x + cx.px(SEGMENTED_PADDING);
-        let y = control.y + cx.px(SEGMENTED_PADDING);
-        for ((tab, label), w) in tabs.iter().zip(labels).zip(widths) {
-            let rect = Rect::new(x, y, w, segment);
-            let checked = *tab == self.tab;
-            let hover = !checked && cx.hovered(rect);
-            let lit = cx.hover(rect, super::HOVER);
-            if checked {
-                segment_checked(cx, rect);
-            } else if lit > 0.0 {
-                cx.pill(
-                    rect,
-                    rect.h / 2.0,
-                    cx.white(if cx.glass { 0.08 } else { 0.05 } * lit),
-                );
-            }
-            if let Some(label) = label {
-                let ink = if checked || hover {
-                    cx.text()
-                } else {
-                    cx.muted()
-                };
-                let _ = label.draw(
-                    cx.context,
-                    rect.x + (rect.w - label.width) / 2.0,
-                    rect.y + (rect.h - label.height) / 2.0,
-                    ink,
-                );
-            }
-            cx.target(rect, Action::Shelf(Ask::Tab(*tab)));
-            x += w + cx.px(SEGMENTED_SPACING);
-        }
         // The tab's words at the right end; on a tall tab, too narrow for both, on a line of their own.
         let mut left = control.right() + cx.px(BAR_SPACING);
         let right = area.right();
@@ -868,10 +788,9 @@ impl ShelfPage {
             bar += height + cx.px(COLUMN_SPACING);
         }
         match self.tab {
-            Tab::Clipboard => {
-                self.clips
-                    .draw_controls(cx, left, right, area.y + height / 2.0, height)
-            }
+            Tab::Clipboard => self
+                .clips
+                .draw_controls(cx, left, right, area.y + height / 2.0),
             Tab::Files => {
                 // Phone at the right end, while not sharing; the hint before it.
                 let middle = area.y + height / 2.0;
@@ -889,11 +808,10 @@ impl ShelfPage {
                     .any(|t| t.state != crate::transfers::State::Going)
                 {
                     let middle = area.y + height / 2.0;
-                    let width = phone::pill_width(cx, "Clear");
-                    let pill = phone::pill_height(cx);
-                    let rect = Rect::new(right - width, middle - pill / 2.0, width, pill);
-                    phone::pill_button(cx, rect, "Clear", false);
-                    cx.target(rect, Action::Shelf(Ask::ClearTransfers));
+                    let width = cx.capsule_width(false, "Clear");
+                    let rect = Rect::new(right - width, middle - height / 2.0, width, height);
+                    let action = Action::Shelf(Ask::ClearTransfers);
+                    cx.capsule(rect, None, "Clear", false, true, action);
                 }
             }
             Tab::Phone => {
@@ -904,47 +822,27 @@ impl ShelfPage {
                     0.0
                 };
                 let middle = area.y + down + height / 2.0;
-                let width = phone::pill_width(cx, "Stop");
-                let pill = phone::pill_height(cx);
-                let rect = Rect::new(right - width, middle - pill / 2.0, width, pill);
-                phone::pill_button(cx, rect, "Stop", false);
-                cx.target(rect, Action::Shelf(Ask::Phone(PhoneAsk::Stop)));
+                let width = cx.capsule_width(false, "Stop");
+                let rect = Rect::new(right - width, middle - height / 2.0, width, height);
+                let action = Action::Shelf(Ask::Phone(PhoneAsk::Stop));
+                cx.capsule(rect, None, "Stop", false, true, action);
             }
         }
         bar
     }
 
-    /// Phone (`.isle-shelf-phone`): its icon and word, 5 px apart, 10 px in at the left and 12 at the right; its
-    /// left edge.
+    /// Phone: shares the shelf with one; its left edge.
     fn draw_phone_button(&self, cx: &Cx, right: f64, middle: f64) -> f64 {
-        let Some(label) = cx.line("Phone", Style::Small) else {
-            return right;
-        };
-        let icon = cx.px(13.0);
-        let width = cx.px(10.0 + 13.0 + 5.0 + 12.0) + label.width;
-        let height = phone::pill_height(cx);
+        let (width, height) = (cx.capsule_width(true, "Phone"), cx.px(CAPSULE));
         let rect = Rect::new(right - width, middle - height / 2.0, width, height);
-        let fill = cx.hover_fill(rect, |hover| match (cx.glass, hover) {
-            (true, false) => cx.white(0.14),
-            (true, true) => cx.white(0.2),
-            (false, false) => cx.field(0.0),
-            (false, true) => cx.field(1.0),
-        });
-        cx.pill(rect, height / 2.0, fill);
-        cx.icon(
-            "isle-smartphone-symbolic",
-            rect.x + cx.px(10.0),
-            middle - icon / 2.0,
-            icon,
-            1.0,
+        cx.capsule(
+            rect,
+            Some("isle-smartphone-symbolic"),
+            "Phone",
+            false,
+            true,
+            Action::Shelf(Ask::Phone(PhoneAsk::Start)),
         );
-        let _ = label.draw(
-            cx.context,
-            rect.x + cx.px(10.0 + 13.0 + 5.0),
-            middle - label.height / 2.0,
-            cx.text(),
-        );
-        cx.target(rect, Action::Shelf(Ask::Phone(PhoneAsk::Start)));
         rect.x
     }
 
@@ -986,201 +884,98 @@ impl ShelfPage {
         }
     }
 
-    /// The Transfers tab: a card per file sent or received, the newest at the left, as many as fit; or words saying
-    /// how to send one.
+    /// The Transfers tab: a row per file sent or received, the newest first, as many as fit; or words saying how to
+    /// send one.
     fn draw_transfers(&self, cx: &Cx, view: Rect) {
-        use crate::transfers::{State, Way};
         if self.transfers.is_empty() {
-            let (Some(title), Some(hint)) = (
-                cx.line("No transfers yet", Style::Title),
-                cx.lines(
-                    "Send a file from the Files tab, or share one from your phone",
-                    Style::Hint,
-                    view.w,
-                ),
-            ) else {
-                return;
-            };
-            let icon = cx.px(EMPTY_ICON);
-            let spacing = cx.px(EMPTY_SPACING);
-            let (middle_x, middle_y) = view.middle();
-            let mut y = middle_y - (icon + 3.0 * spacing + title.height + hint.height) / 2.0;
-            cx.icon(
+            cx.empty(
+                view,
                 "isle-send-symbolic",
-                middle_x - icon / 2.0,
-                y,
-                icon,
-                if cx.glass { 0.56 } else { 0.35 },
+                "No transfers yet",
+                "Send a file from the Files tab, or share one from your phone",
+                0.0,
             );
-            y += icon + 2.0 * spacing;
-            let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.text());
-            y += title.height + spacing;
-            hint.draw(cx.context, middle_x - hint.width / 2.0, y, cx.muted());
             return;
         }
-        let pad = cx.px(10.0);
-        let gap = cx.px(TILE_SPACING);
-        // One beside another, or on a tall tab one under another across it.
-        let width = if cx.upright {
-            view.w
-        } else {
-            cx.px(TRANSFER_WIDTH)
-        };
-        let height = if cx.upright {
-            cx.px(UPRIGHT_TRANSFER)
-        } else {
-            view.h.min(cx.px(TRANSFER_HEIGHT))
-        };
-        let top = if cx.upright {
-            view.y
-        } else {
-            view.y + (view.h - height) / 2.0
-        };
-        let (room, each) = if cx.upright {
-            (view.h, height)
-        } else {
-            (view.w, width)
-        };
-        let fits = (((room + gap) / (each + gap)).floor() as usize).max(1);
-        let accent = crate::look::accent();
+        let (height, gap) = (cx.px(TRANSFER), cx.px(TRANSFER_GAP));
+        let fits = (((view.h + gap) / (height + gap)).floor() as usize).max(1);
         for (index, transfer) in self.transfers.iter().take(fits).enumerate() {
-            let along = index as f64 * (each + gap);
-            let card = if cx.upright {
-                Rect::new(view.x, top + along, width, height)
-            } else {
-                Rect::new(view.x + along, top, width, height)
-            };
-            let openable = transfer.way == Way::In
-                && transfer.state == State::Done
-                && !transfer.path.is_empty();
-            let fill = if openable {
-                cx.hover_fill(card, |hover| cx.white(if hover { 0.12 } else { 0.07 }))
-            } else {
-                cx.white(0.07)
-            };
-            cx.pill(card, cx.px(TILE_RADIUS), fill);
-            // Its way: a tinted disc with the send or save sign, the other device's name, and when.
-            let disc = cx.px(22.0);
-            let tint = match (transfer.state, transfer.way) {
-                (State::Failed, _) => crate::look::RED,
-                (_, Way::In) => crate::look::GREEN,
-                (_, Way::Out) => accent,
-            };
-            let disc_rect = Rect::new(card.x + pad, card.y + pad, disc, disc);
-            cx.pill(disc_rect, disc / 2.0, cx.rgba(tint, 0.85));
-            let glyph = cx.px(12.0);
-            cx.icon(
-                if transfer.way == Way::Out {
-                    "isle-send-symbolic"
-                } else {
-                    "isle-save-symbolic"
-                },
-                disc_rect.x + (disc - glyph) / 2.0,
-                disc_rect.y + (disc - glyph) / 2.0,
-                glyph,
-                1.0,
-            );
-            let when = cx.line(&transfer_time(transfer.at), Style::SmallQuiet);
-            let when_w = when.as_ref().map_or(0.0, |w| w.width);
-            if let Some(when) = &when {
-                let _ = when.draw(
-                    cx.context,
-                    card.right() - pad - when_w,
-                    disc_rect.y + (disc - when.height) / 2.0,
-                    cx.muted(),
-                );
+            let y = view.y + index as f64 * (height + gap);
+            self.draw_transfer(cx, Rect::new(view.x, y, view.w, height), transfer);
+        }
+    }
+
+    /// One file on its way or done: which way, its name, whose it is and how big; at the end how far it is, or how it
+    /// ended and when. One received opens in its folder.
+    fn draw_transfer(&self, cx: &Cx, row: Rect, transfer: &crate::transfers::Transfer) {
+        use crate::transfers::{State, Way, size_text};
+        let openable =
+            transfer.way == Way::In && transfer.state == State::Done && !transfer.path.is_empty();
+        if openable {
+            let lit = cx.hover(row, super::HOVER);
+            if lit > 0.0 {
+                let wide = Rect::new(row.x - cx.px(8.0), row.y, row.w + cx.px(16.0), row.h);
+                cx.pill(wide, cx.px(PREVIEW_RADIUS), cx.wash(lit));
             }
-            let arrow = if transfer.way == Way::Out {
-                "\u{2192} "
-            } else {
-                "\u{2190} "
-            };
-            let peer_x = disc_rect.right() + cx.px(7.0);
-            if let Some(peer) = cx.fitted(
-                &format!("{arrow}{}", transfer.peer),
-                Style::Small,
-                (card.right() - pad - when_w - cx.px(6.0) - peer_x).max(0.0),
-            ) {
-                let _ = peer.draw(
-                    cx.context,
-                    peer_x,
-                    disc_rect.y + (disc - peer.height) / 2.0,
-                    cx.text(),
-                );
-            }
-            // Its name.
-            let name_y = disc_rect.bottom() + cx.px(8.0);
-            if let Some(name) = cx.fitted(&transfer.name, Style::RowTitle, card.w - 2.0 * pad) {
-                let _ = name.draw(cx.context, card.x + pad, name_y, cx.text());
-            }
-            // How it stands: a bar and its figures while it goes, else its size and end.
-            let bottom = card.bottom() - pad;
-            match transfer.state {
-                State::Going => {
-                    let bar_h = cx.px(4.0);
-                    let bar = Rect::new(card.x + pad, bottom - bar_h, card.w - 2.0 * pad, bar_h);
-                    cx.pill(bar, bar_h / 2.0, cx.white(0.15));
-                    let filled = (bar.w * transfer.fraction()).round();
-                    if filled > 0.0 {
-                        cx.pill(
-                            Rect::new(bar.x, bar.y, filled, bar_h),
-                            (bar_h / 2.0).min(filled / 2.0),
-                            cx.rgba(tint, 1.0),
-                        );
-                    }
-                    let words = format!(
-                        "{} \u{b7} {}",
-                        transfer.percent(),
-                        if transfer.rate >= 1.0 {
-                            format!("{}/s", crate::transfers::size_text(transfer.rate as u64))
-                        } else {
-                            crate::transfers::size_text(transfer.size)
-                        }
-                    );
-                    if let Some(text) = cx.fitted(&words, Style::SmallQuiet, bar.w) {
-                        let _ = text.draw(
-                            cx.context,
-                            bar.x,
-                            bar.y - cx.px(5.0) - text.height,
-                            cx.muted(),
-                        );
-                    }
-                }
-                State::Done | State::Failed => {
-                    let (end, ink) = match (transfer.state, transfer.way) {
-                        (State::Failed, Way::Out) => ("Not sent", cx.rgba(crate::look::RED, 1.0)),
-                        (State::Failed, Way::In) => {
-                            ("Not received", cx.rgba(crate::look::RED, 1.0))
-                        }
-                        (_, Way::Out) => ("Sent", cx.muted()),
-                        (_, Way::In) => ("Show in folder", cx.rgba(crate::look::GREEN, 1.0)),
-                    };
-                    let size = cx.line(
-                        &crate::transfers::size_text(transfer.size),
-                        Style::SmallQuiet,
-                    );
-                    let end = cx.fitted(
-                        end,
-                        Style::Small,
-                        card.w - 2.0 * pad - size.as_ref().map_or(0.0, |s| s.width) - cx.px(8.0),
-                    );
-                    if let Some(size) = &size {
-                        let _ =
-                            size.draw(cx.context, card.x + pad, bottom - size.height, cx.muted());
-                    }
-                    if let Some(end) = &end {
-                        let _ = end.draw(
-                            cx.context,
-                            card.right() - pad - end.width,
-                            bottom - end.height,
-                            ink,
-                        );
-                    }
-                }
-            }
-            if openable {
-                cx.target(card, Action::Shelf(Ask::Show(transfer.path.clone())));
-            }
+            cx.target(row, Action::Shelf(Ask::Show(transfer.path.clone())));
+        }
+        let failed = transfer.state == State::Failed;
+        let icon = cx.px(16.0);
+        let ink = if failed {
+            cx.tone(crate::look::RED)
+        } else {
+            cx.muted()
+        };
+        let name = if transfer.way == Way::Out {
+            "isle-send-symbolic"
+        } else {
+            "isle-save-symbolic"
+        };
+        cx.icon_in(name, row.x, row.y + (row.h - icon) / 2.0, icon, ink);
+        // At the end, two lines: how it stands over its figures.
+        let (state, state_ink) = match (transfer.state, transfer.way) {
+            (State::Going, _) => (transfer.percent(), cx.text()),
+            (State::Failed, Way::Out) => ("Not sent".to_owned(), ink),
+            (State::Failed, Way::In) => ("Not received".to_owned(), ink),
+            (_, Way::Out) => ("Sent".to_owned(), cx.muted()),
+            (_, Way::In) => ("Show in folder".to_owned(), cx.text()),
+        };
+        let end = cx.px(if cx.upright { 104.0 } else { 150.0 });
+        let left = row.right() - end;
+        let state = cx.fitted(&state, Style::Small, end);
+        let line = state.as_ref().map_or(0.0, |s| s.height);
+        let going = transfer.state == State::Going;
+        let below = if going { cx.px(4.0) } else { line };
+        let gap = cx.px(if going { 5.0 } else { 1.0 });
+        let top = row.y + (row.h - line - gap - below) / 2.0;
+        if let Some(state) = &state {
+            let _ = state.draw(cx.context, row.right() - state.width, top, state_ink);
+        }
+        if going {
+            let track = Rect::new(left, top + line + gap, end, below);
+            cx.bar(track, transfer.fraction(), cx.accent());
+        } else if let Some(when) = cx.line(&transfer_time(transfer.at), Style::SmallQuiet) {
+            let x = row.right() - when.width;
+            let _ = when.draw(cx.context, x, top + line + gap, cx.muted());
+        }
+        let x = row.x + icon + cx.px(12.0);
+        let room = (left - cx.px(12.0) - x).max(1.0);
+        let title = cx.fitted(&transfer.name, Style::StepperName, room);
+        let size = if going && transfer.rate >= 1.0 {
+            format!("{}/s", size_text(transfer.rate as u64))
+        } else {
+            size_text(transfer.size)
+        };
+        let about = format!("{} \u{b7} {size}", transfer.peer);
+        let about = cx.fitted(&about, Style::SmallQuiet, room);
+        let tall = title.as_ref().map_or(0.0, |t| t.height);
+        let all = tall + about.as_ref().map_or(0.0, |t| t.height);
+        let y = row.y + (row.h - all) / 2.0;
+        if let Some(title) = title {
+            let _ = title.draw(cx.context, x, y, cx.text());
+        }
+        if let Some(about) = about {
+            let _ = about.draw(cx.context, x, y + tall, cx.muted());
         }
     }
 
@@ -1293,7 +1088,7 @@ impl ShelfPage {
         let hover = cx.hovered(tile);
         let lit = cx.hover(tile, super::HOVER);
         if lit > 0.0 {
-            cx.pill(tile, cx.px(TILE_RADIUS), cx.white(0.1 * lit));
+            cx.pill(tile, cx.px(TILE_RADIUS), cx.wash(lit));
         }
         cx.target(tile, Action::Shelf(Ask::Copy(item.uri.clone())));
         let frame_top = tile.y + cx.px(TILE_PADDING);
@@ -1337,7 +1132,7 @@ impl ShelfPage {
             cx.px(REMOVE),
             cx.px(REMOVE),
         );
-        disc_button(cx, remove, "isle-close-symbolic", 1.0);
+        cx.corner_button(remove, "isle-close-symbolic", REMOVE_ICON, 1.0);
         cx.target(remove, Action::Shelf(Ask::Remove(item.uri.clone())));
         let own =
             rules::path_from_uri(&item.uri).is_some_and(|p| rules::is_copy(&p, &self.own_dir));
@@ -1363,7 +1158,7 @@ impl ShelfPage {
                 }
             };
             if opacity > 0.0 {
-                disc_button(cx, save, "isle-save-symbolic", opacity);
+                cx.corner_button(save, "isle-save-symbolic", REMOVE_ICON, opacity);
             }
             if hover {
                 cx.target(save, Action::Shelf(Ask::Save(item.uri.clone())));
@@ -1392,7 +1187,7 @@ impl ShelfPage {
                 }
             };
             if opacity > 0.0 {
-                disc_button(cx, send, "isle-send-symbolic", opacity);
+                cx.corner_button(send, "isle-send-symbolic", REMOVE_ICON, opacity);
             }
             if hover {
                 cx.target(send, Action::Shelf(Ask::Send(item.uri.clone())));
@@ -1419,12 +1214,7 @@ impl ShelfPage {
             Some(Shown::Picture { image, whole }) => {
                 let bitmap = image.borrow_mut().bitmap(cx.context);
                 if !*whole {
-                    let grey = if cx.glass {
-                        cx.white(0.1)
-                    } else {
-                        cx.field(0.0)
-                    };
-                    cx.pill(square, cx.px(PREVIEW_RADIUS), grey);
+                    cx.pill(square, cx.px(PREVIEW_RADIUS), cx.field(0.0));
                 }
                 if let Some(bitmap) = bitmap {
                     let radius = if *whole { 0.0 } else { cx.px(PREVIEW_RADIUS) };
@@ -1451,12 +1241,12 @@ impl ShelfPage {
             Some(Shown::Nothing) | None => {
                 let size = cx.px(FILE_SIGN);
                 let (mx, my) = square.middle();
-                cx.icon(
+                cx.icon_in(
                     "isle-file",
                     mx - size / 2.0,
                     my - size / 2.0,
                     size,
-                    FILE_SIGN_OPACITY,
+                    cx.muted(),
                 );
             }
         }
@@ -1507,50 +1297,43 @@ impl ShelfPage {
     /// The empty shelf: its icon, what to do, and how (the words change as a file comes in).
     fn draw_empty(&self, cx: &Cx, view: Rect) {
         let (title, hint) = rules::empty_words(self.dropping, self.over, self.refusal());
-        let (Some(title), Some(hint)) = (
-            cx.line(title, Style::Title),
-            cx.lines(hint, Style::Hint, view.w - cx.px(24.0)),
-        ) else {
-            return;
-        };
-        let icon = cx.px(EMPTY_ICON);
-        let spacing = cx.px(EMPTY_SPACING);
-        let height = icon + spacing + spacing + title.height + spacing + hint.height;
-        let (middle_x, middle_y) = view.middle();
-        let mut y = middle_y - height / 2.0;
-        cx.icon(
-            "isle-shelf",
-            middle_x - icon / 2.0,
-            y,
-            icon,
-            if cx.glass { 0.56 } else { 0.35 },
-        );
-        y += icon + spacing + spacing;
-        let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.text());
-        y += title.height + spacing;
-        hint.draw(cx.context, middle_x - hint.width / 2.0, y, cx.muted());
+        cx.empty(view, "isle-shelf", title, hint, 0.0);
     }
 
-    /// The drop zone (files.js's `_paintZone`): a rounded area, its fill and the light rising in it, its dashed
-    /// outline; at rest only on an empty shelf, and a landing's white flash over files.
+    /// Where a file may be let go: a field with a dashed edge while one is on its way, in the accent under it, red when
+    /// it can't be taken; a landing's flash of the edge over the files.
     fn draw_zone(&self, cx: &Cx, view: Rect) {
         let landed = self
             .landed_at
             .map(|at| 1.0 - ease_out(progress(cx.now, at, LANDED)))
             .unwrap_or(0.0)
             .max(0.0);
-        let zone = self.dropping || self.items.is_empty();
-        if !zone && landed <= 0.0 {
+        if !self.dropping && landed <= 0.0 {
             return;
         }
         let refused = self.refused();
-        let level = self.light.borrow().motion().1;
-        let t = if refused { 0.0 } else { level.min(1.0) };
-        let from = if self.dropping { ZONE_NEAR } else { ZONE_IDLE };
-        let line = from.0 + (ZONE_OVER.0 - from.0) * t;
-        let fill = from.1 + (ZONE_OVER.1 - from.1) * t;
+        let over = if refused {
+            0.0
+        } else {
+            self.light.borrow().motion().1.clamp(0.0, 1.0)
+        };
+        let radius = cx.px(ZONE_RADIUS).min(view.w / 2.0).min(view.h / 2.0);
+        if self.dropping {
+            cx.pill(view, radius, cx.field(0.6 * over));
+        }
+        let ink = if refused && self.dropping {
+            cx.tone(crate::look::RED)
+        } else if self.dropping {
+            super::mix(cx.muted(), cx.accent(), over)
+        } else {
+            cx.accent()
+        };
+        let shown = if self.dropping { 1.0 } else { landed };
+        let ink = D2D1_COLOR_F {
+            a: ink.a * shown as f32,
+            ..ink
+        };
         let inset = 0.5 * cx.scale;
-        let radius = (cx.px(ZONE_RADIUS).min(view.w / 2.0).min(view.h / 2.0) - inset).max(0.0);
         let rounded = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: (view.x + inset) as f32,
@@ -1558,27 +1341,10 @@ impl ShelfPage {
                 right: (view.right() - inset) as f32,
                 bottom: (view.bottom() - inset) as f32,
             },
-            radiusX: radius as f32,
-            radiusY: radius as f32,
+            radiusX: (radius - inset) as f32,
+            radiusY: (radius - inset) as f32,
         };
-        unsafe {
-            if zone {
-                if let Ok(brush) = paint::solid(cx.context, cx.white(fill)) {
-                    cx.context.FillRoundedRectangle(&rounded, &brush);
-                }
-                if t > 0.0 {
-                    let colors = self.light.borrow().shown_colors();
-                    let _ = rising_glow(cx, view, &rounded, [colors[0], colors[2]], t);
-                }
-            }
-            let ink = if refused && self.dropping {
-                let [r, g, b, a] = ZONE_REFUSED;
-                cx.rgba([r, g, b], a)
-            } else {
-                cx.white((if zone { line } else { 0.0 }).max(0.9 * landed))
-            };
-            let _ = dashed(cx, &rounded, ink);
-        }
+        let _ = dashed(cx, &rounded, ink);
     }
 }
 
@@ -1602,46 +1368,14 @@ fn faded<'a>(cx: &Cx<'a>, fade: f64) -> Cx<'a> {
     }
 }
 
-/// The chosen segment: a raised pill, lit from above with a soft shadow beneath (`.isle-segment:checked`); on glass
-/// a frosted one.
-fn segment_checked(cx: &Cx, rect: Rect) {
-    let shadow = Rect::new(rect.x, rect.y + cx.px(1.0), rect.w, rect.h);
-    cx.pill(
-        shadow,
-        shadow.h / 2.0,
-        cx.rgba([0.0, 0.0, 0.0], if cx.glass { 0.15 } else { 0.3 }),
-    );
-    if cx.glass {
-        cx.pill(rect, rect.h / 2.0, cx.white(0.24));
-    } else {
-        let _ = paint::gradient_pill(
-            cx.context,
-            [rect.x, rect.y, rect.w, rect.h],
-            rect.h / 2.0,
-            cx.rgba(
-                [
-                    0x4a as f64 / 255.0,
-                    0x4a as f64 / 255.0,
-                    0x4d as f64 / 255.0,
-                ],
-                1.0,
-            ),
-            cx.rgba(
-                [
-                    0x3a as f64 / 255.0,
-                    0x3a as f64 / 255.0,
-                    0x3c as f64 / 255.0,
-                ],
-                1.0,
-            ),
-        );
-    }
-}
-
 /// The strip over the files: the file's name, a pill for each device online and each person, and × to close it.
 fn draw_sending(cx: &Cx, view: Rect, sending: &Sending, page: usize) {
     // The files dimmed behind it, the whole strip taking clicks (none reach a tile under it).
-    cx.pill(view, cx.px(TILE_RADIUS), cx.rgba([0.0, 0.0, 0.0], 0.82));
+    cx.pill(
+        view,
+        cx.px(TILE_RADIUS),
+        cx.rgba([0.0, 0.0, 0.0], if cx.glass { 0.7 } else { 0.92 }),
+    );
     cx.target(view, Action::Shelf(Ask::SendCancel));
     let title = format!(
         "{} \u{201C}{}\u{201D}",
@@ -1649,21 +1383,20 @@ fn draw_sending(cx: &Cx, view: Rect, sending: &Sending, page: usize) {
         sending.name
     );
     draw_names(cx, view, &title, &sending.peers, page, None);
-    let close = Rect::new(
-        view.right() - cx.px(30.0),
-        view.y + cx.px(8.0),
-        cx.px(22.0),
-        cx.px(22.0),
+    let close = Rect::new(view.right() - cx.px(28.0), view.y, cx.px(28.0), cx.px(28.0));
+    cx.round_button(
+        close,
+        "isle-close-symbolic",
+        12.0,
+        Action::Shelf(Ask::SendCancel),
     );
-    disc_button(cx, close, "isle-close-symbolic", 1.0);
-    cx.target(close, Action::Shelf(Ask::SendCancel));
 }
 
 /// `title` over a pill for each of `peers`, in rows that stay within `view`, with a button for the rest; `aimed`
 /// lit (the pointer tells nothing of itself during a drag).
 fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aimed: Option<&Ask>) {
-    let title = cx.fitted(title, Style::RowTitle, view.w - cx.px(90.0));
-    let pill_h = cx.px(30.0);
+    let title = cx.fitted(title, Style::Title, view.w - cx.px(72.0));
+    let pill_h = cx.px(28.0);
     let gap = cx.px(8.0);
     let spacing = cx.px(6.0);
     let icon = cx.px(16.0);
@@ -1705,15 +1438,19 @@ fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aim
         }
         return;
     };
-    let accent = crate::look::accent();
     let pill = |rect: Rect, ask: Ask| {
         let lit = if aimed == Some(&ask) {
             1.0
         } else {
             cx.hover(rect, super::HOVER)
         };
-        cx.pill(rect, pill_h / 2.0, cx.rgba(accent, 0.28 + 0.5 * lit));
+        cx.pill(
+            rect,
+            pill_h / 2.0,
+            super::mix(cx.field(0.6), cx.solid(0.0), lit),
+        );
         cx.target(rect, Action::Shelf(ask));
+        if lit > 0.5 { cx.on_solid() } else { cx.text() }
     };
     for (index, row) in shown.iter().enumerate() {
         let turns = pages.len() > 1 && index + 1 == shown.len();
@@ -1723,61 +1460,32 @@ fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aim
         let mut x = view.x + ((view.w - total) / 2.0).max(0.0);
         for at in row {
             let rect = Rect::new(x, y, widths[*at], pill_h);
-            pill(rect, Ask::SendTo(peers[*at].to.clone()));
-            cx.icon(
+            let ink = pill(rect, Ask::SendTo(peers[*at].to.clone()));
+            cx.icon_in(
                 peers[*at].icon,
                 x + pad,
                 y + (pill_h - icon) / 2.0,
                 icon,
-                1.0,
+                ink,
             );
             if let Some(name) = &names[*at] {
                 let _ = name.draw(
                     cx.context,
                     x + pad + icon + inner,
                     y + (pill_h - name.height) / 2.0,
-                    cx.text(),
+                    ink,
                 );
             }
             x += widths[*at] + spacing;
         }
         if turns {
-            pill(Rect::new(x, y, more_w, pill_h), Ask::SendMore);
+            let ink = pill(Rect::new(x, y, more_w, pill_h), Ask::SendMore);
             if let Some(more) = &more {
-                let _ = more.draw(
-                    cx.context,
-                    x + pad,
-                    y + (pill_h - more.height) / 2.0,
-                    cx.text(),
-                );
+                let _ = more.draw(cx.context, x + pad, y + (pill_h - more.height) / 2.0, ink);
             }
         }
         y += pill_h + spacing;
     }
-}
-
-/// A small round button over a tile's corner (`.isle-shelf-remove`): grey, lighter under the pointer, its icon
-/// 10 px, all at `opacity`.
-fn disc_button(cx: &Cx, rect: Rect, icon: &'static str, opacity: f64) {
-    let grey = |hover: bool| {
-        let [r, g, b]: [u8; 3] = if hover {
-            [0x5a, 0x5a, 0x5e]
-        } else {
-            [0x3a, 0x3a, 0x3c]
-        };
-        cx.rgba(
-            [
-                f64::from(r) / 255.0,
-                f64::from(g) / 255.0,
-                f64::from(b) / 255.0,
-            ],
-            opacity,
-        )
-    };
-    cx.pill(rect, rect.h / 2.0, cx.hover_fill(rect, grey));
-    let size = cx.px(REMOVE_ICON);
-    let (mx, my) = rect.middle();
-    cx.icon(icon, mx - size / 2.0, my - size / 2.0, size, opacity);
 }
 
 /// `words` wrapped to `width` pixels in `format`, centred line by line, breaking inside a word only when it must.
@@ -1842,47 +1550,6 @@ fn transformed(
         draw();
         context.SetTransform(&before);
     }
-}
-
-/// The light rising inside the zone from below its bottom edge, in the light's first colour into its last, `t` as
-/// strong.
-fn rising_glow(
-    cx: &Cx,
-    view: Rect,
-    rounded: &D2D1_ROUNDED_RECT,
-    [inner, outer]: [[f64; 3]; 2],
-    t: f64,
-) -> windows::core::Result<()> {
-    let stop = |position: f32, rgb: [f64; 3], alpha: f64| D2D1_GRADIENT_STOP {
-        position,
-        color: color(rgb[0], rgb[1], rgb[2], alpha * cx.alpha),
-    };
-    let stops = [
-        stop(0.0, inner, ZONE_GLOW_ALPHA.0 * t),
-        stop(0.55, outer, ZONE_GLOW_ALPHA.1 * t),
-        stop(1.0, [0.0; 3], 0.0),
-    ];
-    unsafe {
-        let target: ID2D1RenderTarget = cx.context.cast()?;
-        let collection =
-            target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
-        let radius = (view.w * 0.55) as f32;
-        let brush = cx.context.CreateRadialGradientBrush(
-            &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                center: Vector2 {
-                    x: (view.x + view.w / 2.0) as f32,
-                    y: (view.y + view.h * 1.3) as f32,
-                },
-                gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 },
-                radiusX: radius,
-                radiusY: radius,
-            },
-            None,
-            &collection,
-        )?;
-        cx.context.FillRoundedRectangle(rounded, &brush);
-    }
-    Ok(())
 }
 
 /// The zone's outline: 1 px dashes, 4 on and 3 off (as GTK draws a dashed border).
