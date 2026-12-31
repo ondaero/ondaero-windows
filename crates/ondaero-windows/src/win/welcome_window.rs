@@ -26,17 +26,15 @@ use windows_numerics::Vector2;
 
 use super::graphics::Graphics;
 use super::icons::Icons;
+use super::nav::{self, CARD_RADIUS, Push, RADIUS, State};
 use super::paint::{self, Format, Text, color};
-use super::settings_window::{Asked, Palette, backdrop, extend_frame, ring};
+use super::settings_window::{Asked, Palette, backdrop, extend_frame, high_contrast, ring};
 use crate::onboarding::{CodeKind, Entry, Step};
 use crate::panel::{self, Key};
 use crate::welcome::{self, Measure, Part, Placed, Screen, Stop};
 
 /// How far a turn of the wheel scrolls, in pixels at 96 DPI.
 const WHEEL: f64 = 48.0;
-/// Corners: a card's, a field's and a button's.
-const CARD_RADIUS: f64 = 8.0;
-const RADIUS: f64 = 4.0;
 
 /// The fonts of the screens (Segoe UI Variable, as Windows 11's own setup screens).
 struct Fonts {
@@ -53,9 +51,9 @@ impl Fonts {
     fn new(graphics: &Graphics, s: f64) -> Result<Self> {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         Ok(Self {
-            title: font(28.0, 600.0)?,
-            header: font(20.0, 600.0)?,
-            card: font(15.0, 600.0)?,
+            title: font(22.0, 600.0)?,
+            header: font(22.0, 600.0)?,
+            card: font(17.0, 600.0)?,
             body: font(14.0, 400.0)?,
             small: font(12.0, 400.0)?,
             label: font(13.0, 600.0)?,
@@ -69,8 +67,6 @@ pub struct WelcomeWindow {
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
     size: (u32, u32),
-    /// Mica behind it (Windows 11 22H2 on, without high contrast); else the window's own colour.
-    mica: bool,
     hover: Option<Stop>,
     /// What a press began on: a click is what it is let go on, if the same.
     pressed: Option<Stop>,
@@ -110,7 +106,6 @@ impl WelcomeWindow {
             visual,
             surface,
             size: (1, 1),
-            mica: false,
             hover: None,
             pressed: None,
             focus: None,
@@ -129,12 +124,16 @@ impl WelcomeWindow {
     }
 
     fn scale(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(scale) = super::graphics::pictures::scale() {
+            return scale;
+        }
         f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
     }
 
     /// Its title bar and backdrop as Windows has them now.
     pub fn theme(&mut self) {
-        self.mica = backdrop(self.hwnd);
+        backdrop(self.hwnd);
     }
 
     /// Shown in the window, or kept behind Tasks or Settings.
@@ -224,17 +223,11 @@ impl WelcomeWindow {
         };
         let placed = welcome::place(&screen, size, s, self.scroll, &measure);
         self.scroll = self.scroll.clamp(0.0, placed.most_scroll);
-        let dark = super::nav::dark();
         // The same colours as the window it stands before.
-        let ui = super::nav::window_colors(dark);
+        let ui = nav::window_colors(nav::dark());
         let pen = Pen {
             g: graphics,
             ui,
-            critical: if dark {
-                color(1.0, 0.6, 0.643, 1.0)
-            } else {
-                color(0.769, 0.169, 0.11, 1.0)
-            },
             s,
             f: &fonts,
             icons: &self.icons,
@@ -246,11 +239,9 @@ impl WelcomeWindow {
             ring: self.ringed && self.focus == Some(stop),
         };
         let focus = self.focus;
-        let (mica, logo) = (self.mica, &self.logo);
+        let logo = &self.logo;
         graphics.draw(&self.surface, |c| {
-            if !mica {
-                let _ = paint::pill(c, 0.0, 0.0, size.0, size.1, 0.0, ui.background);
-            }
+            let _ = paint::pill(c, 0.0, 0.0, size.0, size.1, 0.0, ui.background);
             if let (Some(words), Some(r)) = (&screen.header, placed.header) {
                 pen.words_in(c, words, &fonts.header, r, ui.text);
             }
@@ -316,7 +307,7 @@ impl WelcomeWindow {
                         pen.centred(c, words, &fonts.number, *r, ui.text, 4.0 * s)
                     }
                     Part::Link(_, words) => pen.link(c, words, *r, look(stop)),
-                    Part::Error(words) => pen.wrapped(c, words, &fonts.body, *r, pen.critical),
+                    Part::Error(words) => pen.wrapped(c, words, &fonts.body, *r, ui.danger),
                     Part::Status(words) => pen.wrapped(c, words, &fonts.body, *r, ui.secondary),
                 }
             }
@@ -574,8 +565,6 @@ struct Look {
 struct Pen<'a> {
     g: &'a Graphics,
     ui: Palette,
-    /// Windows 11's colour for what went wrong.
-    critical: D2D1_COLOR_F,
     s: f64,
     f: &'a Fonts,
     icons: &'a Icons,
@@ -665,16 +654,18 @@ impl Pen<'_> {
         }
     }
 
-    /// The lit fill of something pressed (a card's, a button's), under the pointer or pressed.
-    fn lit(&self, c: &ID2D1DeviceContext5, r: [f64; 4], radius: f64, look: Look) {
-        if self.busy {
-            return;
+    /// How what `look` says is drawn: at rest while the hub is asked.
+    fn state(&self, look: Look) -> State {
+        State {
+            hover: look.hover && !self.busy,
+            pressed: look.pressed && !self.busy,
+            ..State::default()
         }
-        if look.pressed {
-            self.fill(c, r, radius, self.ui.nav_on);
-        } else if look.hover {
-            self.fill(c, r, radius, self.ui.nav_hover);
-        }
+    }
+
+    /// The lit fill of something pressed without a box of its own (Back, a link); the ink on it.
+    fn lit(&self, c: &ID2D1DeviceContext5, r: [f64; 4], radius: f64, look: Look) -> D2D1_COLOR_F {
+        nav::lit(c, r, radius, self.state(look), &self.live(), self.s)
     }
 
     fn ring_if(&self, c: &ID2D1DeviceContext5, r: [f64; 4], radius: f64, look: Look) {
@@ -686,15 +677,15 @@ impl Pen<'_> {
     /// Back, at the header's left.
     fn back(&self, c: &ID2D1DeviceContext5, r: [f64; 4], look: Look) {
         let s = self.s;
-        self.lit(c, r, RADIUS * s, look);
-        let size = 18.0 * s;
+        let ink = self.lit(c, r, RADIUS * s, look);
+        let size = nav::ICON * s;
         self.icon(
             c,
             "isle-chevron-left-symbolic",
             r[0] + (r[2] - size) / 2.0,
             r[1] + (r[3] - size) / 2.0,
             size,
-            self.live().text,
+            ink,
         );
         self.ring_if(c, r, RADIUS * s, look);
     }
@@ -763,13 +754,16 @@ impl Pen<'_> {
         let s = self.s;
         let ui = self.live();
         let radius = CARD_RADIUS * s;
-        self.fill(c, r, radius, ui.card);
-        let _ = paint::outline_pill(c, r, radius, ui.stroke, s);
-        if !self.busy && look.pressed {
-            self.fill(c, r, radius, ui.nav_on);
-        } else if !self.busy && look.hover {
-            self.fill(c, r, radius, ui.card_hover);
-        }
+        let state = self.state(look);
+        let lit = state.hover || state.pressed;
+        let fill = match (state.pressed && !high_contrast(), lit) {
+            (true, _) => ui.nav_on,
+            (_, true) => ui.card_hover,
+            _ => ui.card,
+        };
+        self.fill(c, r, radius, fill);
+        let edge = if lit { ui.accent } else { ui.stroke };
+        let _ = paint::outline_pill(c, r, radius, edge, s);
         let mid = r[1] + r[3] / 2.0;
         let (cx, round) = (r[0] + 36.0 * s, 20.0 * s);
         let _ = paint::circle(
@@ -843,7 +837,7 @@ impl Pen<'_> {
     }
 
     /// A field: its label, its box with what is typed (or what goes there, greyed) and the caret while it has the
-    /// focus, its hint, and what is wrong with it.
+    /// focus, its hint, and what is wrong with it. Its outline says it has the keyboard, a ring round it would say it twice.
     fn field(
         &self,
         c: &ID2D1DeviceContext5,
@@ -859,32 +853,8 @@ impl Pen<'_> {
         self.words_in(c, &field.label, &self.f.label, label, ui.text);
         let top = r[1] + (welcome::LABEL + 6.0) * s;
         let b = [r[0], top, r[2], welcome::BOX * s];
-        let radius = RADIUS * s;
-        self.fill(c, b, radius, ui.control);
-        if look.hover && !focused {
-            self.fill(c, b, radius, ui.card_hover);
-        }
-        let _ = paint::outline_pill(c, b, radius, ui.stroke, s);
-        // Windows 11's underline: the accent's, thicker, while typed in; a hairline otherwise.
-        let (line, ink) = if field.error.is_some() {
-            (2.0 * s, self.critical)
-        } else if focused {
-            (2.0 * s, ui.accent)
-        } else {
-            (
-                s,
-                D2D1_COLOR_F {
-                    a: ui.secondary.a * 0.6,
-                    ..ui.secondary
-                },
-            )
-        };
-        self.fill(
-            c,
-            [b[0] + radius / 2.0, b[1] + b[3] - line, b[2] - radius, line],
-            0.0,
-            ink,
-        );
+        let state = (focused, field.error.is_some(), self.state(look).hover);
+        nav::field_box(c, b, state, &ui, s);
         let pad = 12.0 * s;
         let inner = [b[0] + pad, b[1], b[2] - 2.0 * pad, b[3]];
         unsafe {
@@ -906,10 +876,7 @@ impl Pen<'_> {
                     c,
                     inner[0],
                     inner[1] + (inner[3] - t.height) / 2.0,
-                    D2D1_COLOR_F {
-                        a: ui.secondary.a * 0.7,
-                        ..ui.secondary
-                    },
+                    ui.secondary,
                 );
             }
             if focused {
@@ -946,10 +913,9 @@ impl Pen<'_> {
                 error,
                 &self.f.small,
                 [r[0], y, r[2], welcome::LINE * s],
-                self.critical,
+                ui.danger,
             );
         }
-        self.ring_if(c, b, radius, look);
     }
 
     /// The caret at `x` in the box `b`.
@@ -1005,51 +971,28 @@ impl Pen<'_> {
     /// A small button of words alone, in the accent.
     fn link(&self, c: &ID2D1DeviceContext5, words: &str, r: [f64; 4], look: Look) {
         let s = self.s;
-        self.lit(c, r, RADIUS * s, look);
+        let ink = self.lit(c, r, RADIUS * s, look);
+        let ink = if high_contrast() && look.pressed {
+            ink
+        } else {
+            self.live().accent
+        };
         self.words_in(
             c,
             words,
             &self.f.label,
             [r[0] + 8.0 * s, r[1], r[2] - 8.0 * s, r[3]],
-            self.live().accent,
+            ink,
         );
         self.ring_if(c, r, RADIUS * s, look);
     }
 
     /// A button at the foot (or in a part): the primary in the accent, the other as Windows' standard one.
     fn button(&self, c: &ID2D1DeviceContext5, words: &str, r: [f64; 4], primary: bool, look: Look) {
-        let s = self.s;
-        let ui = self.live();
-        let radius = RADIUS * s;
-        let ink = if primary {
-            let mut fill = ui.accent;
-            if !self.busy && look.pressed {
-                fill.a *= 0.8;
-            }
-            self.fill(c, r, radius, fill);
-            if !self.busy && look.hover && !look.pressed {
-                self.fill(c, r, radius, color(1.0, 1.0, 1.0, 0.1));
-            }
-            ui.on_accent
-        } else {
-            self.fill(c, r, radius, ui.control);
-            let _ = paint::outline_pill(c, r, radius, ui.stroke, s);
-            if !self.busy && (look.hover || look.pressed) {
-                self.fill(
-                    c,
-                    r,
-                    radius,
-                    if look.pressed {
-                        ui.nav_on
-                    } else {
-                        ui.card_hover
-                    },
-                );
-            }
-            ui.text
-        };
+        let kind = if primary { Push::Primary } else { Push::Plain };
+        let ink = nav::push_box(c, r, kind, self.state(look), &self.live(), self.s);
         self.centred(c, words, &self.f.body, r, ink, 0.0);
-        self.ring_if(c, r, radius, look);
+        self.ring_if(c, r, RADIUS * self.s, look);
     }
 }
 
@@ -1213,5 +1156,60 @@ impl super::App {
             }
             _ => (None, None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::graphics::pictures;
+    use super::*;
+
+    // The steps of Welcome, light and dark, at 100 and 150 %: pictures to be looked at, no window shown.
+    #[test]
+    #[ignore = "draws pictures: ONDAERO_PICTURES"]
+    fn the_steps_are_pictured() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ONDAERO_PICTURES").unwrap());
+        let (g, hwnd, root, _queue) = super::super::settings_window::tests::hidden();
+        let mut window = WelcomeWindow::new(hwnd, &g, &root).unwrap();
+        for (dark, scale) in [(true, 1.0), (false, 1.0), (true, 1.5), (false, 1.5)] {
+            nav::set_dark(Some(dark));
+            pictures::display(Some(scale), false);
+            for (i, step) in [
+                Step::Welcome,
+                Step::SelfHost,
+                Step::NewHub,
+                Step::Setup,
+                Step::Code,
+                Step::Email,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                panel::note_hub(|note| {
+                    *note = panel::HubNote::default();
+                    note.flow.open();
+                    if step != Step::Welcome {
+                        note.flow.go(step);
+                    }
+                    if step == Step::Setup {
+                        note.texts.insert(Entry::OwnerName, "Ольга".into());
+                        note.flow.error = Some("Enter the setup code the hub shows".into());
+                        note.flow.error_at = Some(Entry::SetupCode);
+                    }
+                });
+                let size = ((1000.0 * scale) as u32, (760.0 * scale) as u32);
+                window.size = size;
+                // Drawn once for its parts' places, then with one of them under the pointer.
+                window.draw(&g).unwrap();
+                window.hover = Some(Stop::Part(3));
+                let shade = if dark { "dark" } else { "light" };
+                let name = format!("welcome-{i}-{shade}-{}.bmp", (scale * 100.0) as u32);
+                pictures::next(dir.join(name), size);
+                window.draw(&g).unwrap();
+            }
+        }
+        pictures::display(None, false);
+        nav::set_dark(None);
+        panel::note_hub(|note| *note = panel::HubNote::default());
     }
 }

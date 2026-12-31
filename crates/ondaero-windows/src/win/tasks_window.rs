@@ -1085,6 +1085,7 @@ impl TasksWindow {
             .is_ok()
                 && !contrast;
         }
+        super::settings_window::caption(self.hwnd);
     }
 
     /// Shown in the window, or kept behind Settings.

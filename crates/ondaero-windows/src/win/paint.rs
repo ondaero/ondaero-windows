@@ -70,6 +70,35 @@ pub fn shown(color: D2D1_COLOR_F) -> D2D1_COLOR_F {
     }
 }
 
+/// How wide a line `width` pixels wide is drawn in a window: whole device pixels, never none (1.25 and 1.5 are 1, as
+/// a browser draws a border).
+pub fn line(width: f64) -> f64 {
+    width.floor().max(1.0)
+}
+
+/// Where a window's rectangle goes on whole device pixels, so its edges and hairlines are sharp at 125 % and 150 %:
+/// each edge to the nearest pixel (what touched still touches), and what is thin as thick wherever it is. The
+/// island's stays where it is: it moves by parts of a pixel.
+pub fn snapped([x, y, w, h]: [f64; 4]) -> [f64; 4] {
+    if ISLAND.get() {
+        return [x, y, w, h];
+    }
+    let span = |at: f64, size: f64| {
+        if size <= 0.0 {
+            return (at, size);
+        }
+        let from = at.round();
+        let long = if size < 3.0 {
+            line(size)
+        } else {
+            (at + size).round() - from
+        };
+        (from, long)
+    };
+    let ((x, w), (y, h)) = (span(x, w), span(y, h));
+    [x, y, w, h]
+}
+
 /// A brush of `color` as it is drawn now (`shown`).
 pub fn solid(
     context: &ID2D1DeviceContext5,
@@ -418,6 +447,41 @@ impl Text {
         }
     }
 
+    /// As `wrapped`, on `most` lines at most, the last cut short with "…" when there is more.
+    pub fn lines(
+        graphics: &Graphics,
+        words: &str,
+        format: &IDWriteTextFormat3,
+        width: f64,
+        most: u32,
+    ) -> Result<Self> {
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        };
+        if most == 1 {
+            return Self::fitted(graphics, words, format, 0.0, width);
+        }
+        let text = Self::wrapped(graphics, words, format, 0.0, width)?;
+        unsafe {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            text.layout.GetMetrics(&mut metrics)?;
+            if metrics.lineCount <= most {
+                return Ok(text);
+            }
+            let height = text.height / f64::from(metrics.lineCount) * f64::from(most);
+            text.layout.SetMaxHeight((height + 0.5) as f32)?;
+            let sign = graphics.write.CreateEllipsisTrimmingSign(&text.layout)?;
+            text.layout.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &sign,
+            )?;
+            Ok(Self { height, ..text })
+        }
+    }
+
     /// Draws it with its top left at (`x`, `y`), in `ink`.
     pub fn draw(
         &self,
@@ -525,6 +589,7 @@ pub fn pill(
     fill: D2D1_COLOR_F,
 ) -> Result<()> {
     use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+    let [left, top, width, height] = snapped([left, top, width, height]);
     unsafe {
         let brush = solid(context, fill)?;
         context.FillRoundedRectangle(
@@ -656,15 +721,17 @@ pub fn white_svg(svg: &str) -> String {
 /// A text format.
 pub type Format = IDWriteTextFormat3;
 
-/// A rounded rectangle's edge, a pixel wide, in `ink`.
+/// A rounded rectangle's edge, `scale` pixels wide (in a window, whole ones: `line`), in `ink`.
 pub fn outline_pill(
     context: &ID2D1DeviceContext5,
-    [left, top, width, height]: [f64; 4],
+    rect: [f64; 4],
     radius: f64,
     ink: D2D1_COLOR_F,
     scale: f64,
 ) -> Result<()> {
     use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+    let [left, top, width, height] = snapped(rect);
+    let scale = if ISLAND.get() { scale } else { line(scale) };
     let half = scale / 2.0;
     unsafe {
         let brush = solid(context, ink)?;
@@ -683,35 +750,6 @@ pub fn outline_pill(
             scale as f32,
             None,
         );
-    }
-    Ok(())
-}
-
-/// A small chevron pointing down, `size` its half-width, centred on (`x`, `y`): a choice's sign.
-pub fn chevron(
-    context: &ID2D1DeviceContext5,
-    x: f64,
-    y: f64,
-    size: f64,
-    ink: D2D1_COLOR_F,
-    scale: f64,
-) -> Result<()> {
-    unsafe {
-        let brush = solid(context, ink)?;
-        let a = Vector2 {
-            x: (x - size) as f32,
-            y: (y - size / 2.0) as f32,
-        };
-        let b = Vector2 {
-            x: x as f32,
-            y: (y + size / 2.0) as f32,
-        };
-        let c = Vector2 {
-            x: (x + size) as f32,
-            y: (y - size / 2.0) as f32,
-        };
-        context.DrawLine(a, b, &brush, scale as f32, None);
-        context.DrawLine(b, c, &brush, scale as f32, None);
     }
     Ok(())
 }
@@ -980,4 +1018,29 @@ fn fill_fading(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_draws_on_whole_pixels_and_the_island_does_not() {
+        for s in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            // A hairline is as thick wherever it falls.
+            for at in 0..40 {
+                let [_, y, _, h] = snapped([0.0, f64::from(at) * 3.1 * s, 300.0 * s, s]);
+                assert_eq!((y.fract(), h), (0.0, if s < 2.0 { 1.0 } else { 2.0 }));
+            }
+            // Two that touch still do.
+            let (a, b) = (
+                snapped([0.0, 10.3 * s, 50.0, 34.0 * s]),
+                snapped([0.0, 44.3 * s, 50.0, 34.0 * s]),
+            );
+            assert_eq!(a[1] + a[3], b[1]);
+        }
+        assert_eq!(snapped([1.2, 1.2, 0.0, 9.6]), [1.2, 1.0, 0.0, 10.0]);
+        let _island = Island::begin();
+        assert_eq!(snapped([1.2, 1.3, 1.4, 1.5]), [1.2, 1.3, 1.4, 1.5]);
+    }
 }

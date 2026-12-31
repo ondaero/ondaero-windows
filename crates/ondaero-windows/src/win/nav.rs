@@ -103,6 +103,8 @@ pub fn window_colors(dark: bool) -> Palette {
     ui.secondary = pair(0xa1a3b1, 0x616161);
     ui.accent = pair(0x8993ff, 0x505aca);
     ui.on_accent = pair(0x101116, 0xffffff);
+    ui.on_nav = ui.accent;
+    ui.danger = pair(0xff7979, 0xcb2a1e);
     ui.stroke = pair(0x30313a, 0xdfe1ea);
     ui.separator = ui.stroke;
     ui.nav_on = pair(0x25283e, 0xe2e6fa);
@@ -113,6 +115,7 @@ pub fn window_colors(dark: bool) -> Palette {
         let accent = shown_color(chosen, dark);
         let ink = |c: [f64; 3]| paint::color(c[0], c[1], c[2], 1.0);
         ui.accent = ink(accent);
+        ui.on_nav = ui.accent;
         let night = rgb(0x101116);
         ui.on_accent = ink(if contrast(accent, [1.0; 3]) >= contrast(accent, night) {
             [1.0; 3]
@@ -135,14 +138,19 @@ pub const WIDTH: f64 = 240.0;
 pub const MINI: f64 = 56.0;
 /// Below this window width the navigation shows its icons alone.
 pub const NARROW: f64 = 820.0;
-/// An item: its height, the gap under it, its inset from the navigation's edges, its icon and its corners.
+/// An item: its height, the gap under it, its inset from the navigation's edges, its icon and its corners (a
+/// button's and a field's too).
 pub const ITEM: f64 = 34.0;
 pub const GAP: f64 = 2.0;
 pub const INSET: f64 = 8.0;
 pub const ICON: f64 = 18.0;
 pub const RADIUS: f64 = 9.0;
-/// Where an item's words start, from its left (after the icon).
+/// Where an item's icon and its words start, from its left: every icon's middle is under the collapse button's (28 from
+/// the window's edge, collapsed or not), and all words, the header's too, start 50 from it.
+const GLYPH: f64 = 11.0;
 const WORDS: f64 = 42.0;
+/// A button's, a choice's and a field's height in a row or a card.
+pub const CONTROL: f64 = 32.0;
 /// The header: the collapse button's top, and where the items start under it.
 pub const TOP: f64 = 12.0;
 pub const FIRST: f64 = 56.0;
@@ -154,7 +162,7 @@ pub const LABEL: f64 = 28.0;
 pub const FOOT: f64 = ITEM + 17.0;
 
 /// The page: its left (after the navigation) and top, its title's and subtitle's place, and its cards.
-pub const PAGE_LEFT: f64 = 20.0;
+pub const PAGE_LEFT: f64 = 24.0;
 pub const PAGE_TOP: f64 = 16.0;
 pub const SUBTITLE_AT: f64 = 48.0;
 pub const CARD_RADIUS: f64 = 12.0;
@@ -408,15 +416,10 @@ impl Ink<'_> {
         }
     }
 
-    /// A hover, pressed or chosen fill in `r` (an item, a button), and the focus ring round it.
-    fn lit(&self, r: [f64; 4], radius: f64, state: State) {
-        let ui = &self.ui;
-        if state.selected || state.pressed {
-            self.fill(r, radius, ui.nav_on);
-        }
-        if state.hover || state.pressed {
-            self.fill(r, radius, ui.nav_hover);
-        }
+    /// The fill in `r` of what is chosen or pressed, else of what is under the pointer (an item, a button); the ink of
+    /// words and icons on it.
+    fn lit(&self, r: [f64; 4], radius: f64, state: State) -> D2D1_COLOR_F {
+        lit(self.c, r, radius, state, &self.ui, self.s)
     }
 
     fn ring_if(&self, r: [f64; 4], radius: f64, state: State) {
@@ -468,10 +471,10 @@ impl Ink<'_> {
         self.words(
             title,
             &self.f.head,
-            54.0 * s,
+            (INSET + WORDS) * s,
             b,
             self.ui.text,
-            width - 74.0 * s - aside_width,
+            width - (INSET + WORDS + 20.0) * s - aside_width,
         );
         if !aside.is_empty() {
             self.words_right(aside, &self.f.small, width - 14.0 * s, b, self.ui.secondary);
@@ -481,7 +484,7 @@ impl Ink<'_> {
     /// A square button with an icon (the collapse button, a page's tools).
     pub fn button(&self, r: [f64; 4], icon: &'static str, state: State) {
         let s = self.s;
-        self.lit(
+        let ink = self.lit(
             r,
             RADIUS * s,
             State {
@@ -495,31 +498,14 @@ impl Ink<'_> {
             r[0] + (r[2] - size) / 2.0,
             r[1] + (r[3] - size) / 2.0,
             size,
-            self.ui.text,
+            ink,
         );
         self.ring_if(r, RADIUS * s, state);
     }
 
-    /// A "more" button (⋯) that opens what something's menu offers.
+    /// A "more" button (three dots) that opens what something's menu offers.
     pub fn more(&self, r: [f64; 4], state: State) {
-        let s = self.s;
-        self.lit(
-            r,
-            RADIUS * s,
-            State {
-                selected: false,
-                ..state
-            },
-        );
-        if let Ok(t) = Text::new(self.g, "\u{22EF}", &self.f.body, 0.0) {
-            let _ = t.draw(
-                self.c,
-                r[0] + (r[2] - t.width) / 2.0,
-                r[1] + (r[3] - t.height) / 2.0,
-                self.ui.text,
-            );
-        }
-        self.ring_if(r, RADIUS * s, state);
+        self.button(r, "isle-more", state);
     }
 
     /// An item: lit when chosen (the accent's mark at its left, its icon in the accent), under the pointer or
@@ -538,12 +524,13 @@ impl Ink<'_> {
     ) {
         let s = self.s;
         let ui = &self.ui;
-        self.lit(r, RADIUS * s, state);
+        // In high contrast the chosen item is the highlight's colour, its words and icon the highlight's text.
+        let ink = self.lit(r, RADIUS * s, state);
         if state.selected {
             self.fill(
                 [r[0], r[1] + r[3] / 2.0 - 8.0 * s, 3.0 * s, 16.0 * s],
                 1.5 * s,
-                ui.accent,
+                ui.on_nav,
             );
         }
         let indent = if mini {
@@ -555,20 +542,9 @@ impl Ink<'_> {
         let gx = if mini {
             r[0] + (r[2] - size) / 2.0
         } else {
-            r[0] + 12.0 * s + indent
+            r[0] + GLYPH * s + indent
         };
-        // In high contrast the chosen item is the highlight's colour, its words and icon the highlight's text.
-        let contrast = high_contrast();
-        let ink = if contrast && state.selected {
-            ui.on_accent
-        } else {
-            ui.text
-        };
-        let glyph = if state.selected && !contrast {
-            ui.accent
-        } else {
-            ink
-        };
+        let glyph = if state.selected { ui.on_nav } else { ink };
         // Use the same slot for both kinds of icon, including the collapsed rail.
         let painted = symbol
             .and_then(|value| self.f.list_glyph(self.g, value, s))
@@ -592,7 +568,7 @@ impl Ink<'_> {
             let x = r[0] + WORDS * s + indent;
             let room = r[0] + r[2] - right - x - pill;
             let used = self.words(item.words, &self.f.body, x, r, ink, room);
-            self.count(count, x + used, r, state.selected && !contrast);
+            self.count(count, x + used, r, state.selected && !high_contrast());
         }
         self.ring_if(r, RADIUS * s, state);
     }
@@ -602,7 +578,7 @@ impl Ink<'_> {
     pub fn label(&self, r: [f64; 4], words: &str, open: Option<bool>, mini: bool, state: State) {
         let s = self.s;
         let ui = &self.ui;
-        self.lit(
+        let ink = self.lit(
             r,
             RADIUS * s,
             State {
@@ -623,7 +599,7 @@ impl Ink<'_> {
                 &self.f.head,
                 r[0] + 12.0 * s,
                 r,
-                ui.text,
+                ink,
                 r[2] - 20.0 * s - chevron,
             );
             if let Some(open) = open {
@@ -705,6 +681,152 @@ impl Ink<'_> {
     }
 }
 
+/// What is chosen or pressed filled with the chosen's colour, else what is under the pointer with the pointer's: a
+/// hover never hides the choice. In high contrast, where the pointer's fill is the window's own, an outline says it.
+/// The ink of what stands on it.
+pub(super) fn lit(
+    c: &ID2D1DeviceContext5,
+    r: [f64; 4],
+    radius: f64,
+    state: State,
+    ui: &Palette,
+    s: f64,
+) -> D2D1_COLOR_F {
+    let contrast = high_contrast();
+    if state.selected || state.pressed {
+        let _ = paint::pill(c, r[0], r[1], r[2], r[3], radius, ui.nav_on);
+        if contrast {
+            return ui.on_nav;
+        }
+    } else if state.hover {
+        let _ = paint::pill(c, r[0], r[1], r[2], r[3], radius, ui.nav_hover);
+        if contrast {
+            let _ = paint::outline_pill(c, r, radius, ui.accent, s);
+        }
+    }
+    ui.text
+}
+
+/// What a button is for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Push {
+    /// The one thing a screen is for: the accent's.
+    Primary,
+    /// Another way on, or back.
+    Plain,
+    /// The last step before something is gone, after its question.
+    Danger,
+}
+
+/// A button's box in `r`, or a choice's (its words are the caller's); the ink of its words. Not one that waits:
+/// give it the palette `greyed` and no state.
+pub(super) fn push_box(
+    c: &ID2D1DeviceContext5,
+    r: [f64; 4],
+    kind: Push,
+    state: State,
+    ui: &Palette,
+    s: f64,
+) -> D2D1_COLOR_F {
+    let radius = RADIUS * s;
+    let fill = |ink| {
+        let _ = paint::pill(c, r[0], r[1], r[2], r[3], radius, ink);
+    };
+    let edge = |ink, width: f64| {
+        let _ = paint::outline_pill(c, r, radius, ink, width);
+    };
+    let contrast = high_contrast();
+    let (filled, words) = match kind {
+        Push::Primary => (ui.accent, ui.on_accent),
+        Push::Danger => (ui.danger, ui.background),
+        Push::Plain => {
+            if state.pressed {
+                fill(ui.nav_on);
+                edge(ui.accent, s);
+                return if contrast { ui.on_nav } else { ui.text };
+            }
+            fill(if state.hover {
+                ui.nav_hover
+            } else {
+                ui.control
+            });
+            edge(if state.hover { ui.accent } else { ui.stroke }, s);
+            return ui.text;
+        }
+    };
+    fill(filled);
+    if contrast {
+        if state.hover || state.pressed {
+            edge(ui.text, 2.0 * s);
+        }
+    } else if state.hover || state.pressed {
+        // Away from its words' colour, further when pressed: they only get clearer.
+        let share = if state.pressed { 0.24 } else { 0.12 };
+        fill(D2D1_COLOR_F {
+            a: share,
+            ..ui.text
+        });
+    }
+    words
+}
+
+/// A field's box in `r`: outlined, in the accent while typed in, in red when something is wrong with it.
+pub(super) fn field_box(
+    c: &ID2D1DeviceContext5,
+    r: [f64; 4],
+    (typing, wrong, hover): (bool, bool, bool),
+    ui: &Palette,
+    s: f64,
+) {
+    let radius = RADIUS * s;
+    let _ = paint::pill(c, r[0], r[1], r[2], r[3], radius, ui.control);
+    let (ink, width) = if wrong {
+        (ui.danger, 2.0 * s)
+    } else if typing {
+        (ui.accent, 2.0 * s)
+    } else if hover {
+        (ui.accent, s)
+    } else {
+        (ui.stroke, s)
+    };
+    let _ = paint::outline_pill(c, r, radius, ink, width);
+}
+
+/// A switch, 40 by 20, its right end at `right` and its middle at `middle`: its knob grows under the pointer and
+/// stretches while pressed, as Windows 11's.
+pub(super) fn switch(
+    c: &ID2D1DeviceContext5,
+    (right, middle): (f64, f64),
+    on: bool,
+    state: State,
+    ui: &Palette,
+    s: f64,
+) {
+    let (w, h) = (SWITCH.0 * s, SWITCH.1 * s);
+    let (x, top) = (right - w, middle - h / 2.0);
+    let tall = if state.hover || state.pressed {
+        14.0
+    } else {
+        12.0
+    } * s;
+    let long = if state.pressed { 18.0 * s } else { tall };
+    let inset = (h - tall) / 2.0;
+    let ink = if on {
+        let _ = paint::pill(c, x, top, w, h, h / 2.0, ui.accent);
+        ui.on_accent
+    } else {
+        let edge = if state.hover { ui.text } else { ui.secondary };
+        let _ = paint::pill(c, x, top, w, h, h / 2.0, ui.control);
+        let _ = paint::outline_pill(c, [x, top, w, h], h / 2.0, edge, s);
+        edge
+    };
+    let at = if on { x + w - inset - long } else { x + inset };
+    let _ = paint::pill(c, at, middle - tall / 2.0, long, tall, tall / 2.0, ink);
+}
+
+/// A switch's width and height.
+pub const SWITCH: (f64, f64) = (40.0, 20.0);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,6 +851,26 @@ mod tests {
         }
         // One that reads as it is stays as it is.
         assert_eq!(shown_color(WindowColor::Orange, true), rgb(0xff9f0a));
+    }
+
+    #[test]
+    fn red_reads_on_the_window_and_the_window_s_colour_on_red() {
+        for dark in [false, true] {
+            let ui = window_colors(dark);
+            let of = |c: D2D1_COLOR_F| [c.r, c.g, c.b].map(f64::from);
+            for ground in [ui.background, ui.card] {
+                assert!(contrast(of(ui.danger), of(ground)) >= 4.5, "{dark}");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_and_words_stand_on_one_edge() {
+        let button = collapse_button(1.0);
+        let middle = button[0] + button[2] / 2.0;
+        assert_eq!(INSET + GLYPH + ICON / 2.0, middle);
+        // Collapsed, an item's icon is in its middle: the same place.
+        assert_eq!(MINI / 2.0, middle);
     }
 
     #[test]

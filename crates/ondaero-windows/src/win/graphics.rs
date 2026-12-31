@@ -193,6 +193,10 @@ impl Graphics {
         part: Option<RECT>,
         draw: impl FnOnce(&ID2D1DeviceContext5),
     ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(picture) = pictures::asked() {
+            return pictures::draw(&self.d2d, &picture, draw);
+        }
         let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = POINT::default();
         let context: ID2D1DeviceContext = unsafe {
@@ -394,4 +398,112 @@ fn d3d_device() -> Result<ID3D11Device> {
         device.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
     };
     make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))
+}
+
+/// What a window draws, as a file instead of on a screen: for looking at it without showing a window.
+#[cfg(test)]
+pub mod pictures {
+    use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
+
+    use windows::Win32::Graphics::Direct2D::Common::{
+        D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    };
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_BITMAP_OPTIONS, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_CPU_READ,
+        D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+        D2D1_MAP_OPTIONS_READ, ID2D1Device, ID2D1DeviceContext5,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::core::{Interface, Result};
+
+    pub struct Picture {
+        pub file: PathBuf,
+        pub size: (u32, u32),
+    }
+
+    thread_local! {
+        static NEXT: RefCell<Option<Picture>> = const { RefCell::new(None) };
+        static SCALE: Cell<Option<f64>> = const { Cell::new(None) };
+        static CONTRAST: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// The next draw goes to `file` (a 32-bit BMP), `size` pixels big.
+    pub fn next(file: PathBuf, size: (u32, u32)) {
+        NEXT.set(Some(Picture { file, size }));
+    }
+
+    pub fn asked() -> Option<Picture> {
+        NEXT.take()
+    }
+
+    /// The display's scale and contrast theme as a test has them.
+    pub fn display(scale: Option<f64>, contrast: bool) {
+        SCALE.set(scale);
+        CONTRAST.set(contrast);
+    }
+
+    pub fn scale() -> Option<f64> {
+        SCALE.get()
+    }
+
+    pub fn contrast() -> bool {
+        CONTRAST.get()
+    }
+
+    pub fn draw(
+        device: &ID2D1Device,
+        picture: &Picture,
+        draw: impl FnOnce(&ID2D1DeviceContext5),
+    ) -> Result<()> {
+        let (width, height) = picture.size;
+        let size = D2D_SIZE_U { width, height };
+        let made = |options: D2D1_BITMAP_OPTIONS| D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: options,
+            ..Default::default()
+        };
+        // A BMP, its rows from the top down.
+        let mut file = Vec::with_capacity(54 + (width * height * 4) as usize);
+        file.extend_from_slice(b"BM");
+        for word in [
+            54 + width * height * 4,
+            0,
+            54,
+            40,
+            width,
+            height.wrapping_neg(),
+        ] {
+            file.extend_from_slice(&word.to_le_bytes());
+        }
+        file.extend_from_slice(&[1, 0, 32, 0]);
+        file.extend_from_slice(&[0; 24]);
+        unsafe {
+            let context: ID2D1DeviceContext5 = device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?
+                .cast()?;
+            let target = context.CreateBitmap(size, None, 0, &made(D2D1_BITMAP_OPTIONS_TARGET))?;
+            context.SetTarget(&target);
+            context.BeginDraw();
+            context.Clear(Some(&D2D1_COLOR_F::default()));
+            draw(&context);
+            context.EndDraw(None, None)?;
+            let options = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+            let read = context.CreateBitmap(size, None, 0, &made(options))?;
+            read.CopyFromBitmap(None, &target, None)?;
+            let map = read.Map(D2D1_MAP_OPTIONS_READ)?;
+            for y in 0..height as usize {
+                let row = map.bits.add(y * map.pitch as usize);
+                file.extend_from_slice(std::slice::from_raw_parts(row, width as usize * 4));
+            }
+            read.Unmap()?;
+        }
+        std::fs::write(&picture.file, file).expect("the picture's folder");
+        Ok(())
+    }
 }
