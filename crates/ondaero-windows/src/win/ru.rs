@@ -1163,8 +1163,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Sending files:", "Отправляются файлы:"),
     (
-        "Not connected to the hub yet. Your tasks show here once this computer reaches it.",
-        "Нет связи с хабом. Задачи появятся, когда компьютер до него достучится.",
+        "Your tasks show here once this computer reaches it.",
+        "Задачи появятся здесь, когда компьютер до него достучится.",
     ),
     (
         "Not connected to the hub. Changes made now are sent once it is back.",
@@ -2174,6 +2174,10 @@ const LINES: &[(&str, &str)] = &[
     ("Break", "Перерыв"),
     ("Short break", "Короткий перерыв"),
     ("Long break", "Длинный перерыв"),
+    (
+        "Take a break when you\u{2019}re ready",
+        "Сделайте перерыв, когда будете готовы",
+    ),
     ("Break is over", "Перерыв окончен"),
     ("Focus session done", "Сессия фокуса завершена"),
     ("Focus sessions and breaks", "Сессии фокуса и перерывы"),

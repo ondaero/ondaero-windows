@@ -1040,7 +1040,11 @@ mod tests {
                 middle(w.rect_of(Hit::Row(w.board.task_by_hub(hub).unwrap())), part)
             }
         };
-        size(1366, 820);
+        // The same layout whatever the screen's scale.
+        let mut scale = 1.0;
+        window(&mut |w| scale = w.scale());
+        let by = |n: i32| (f64::from(n) * scale) as i32;
+        size(by(1366), by(820));
         run_for(400);
         show(&|w| View::List(list(w, "b")));
         shot("d00-board");
@@ -1057,9 +1061,28 @@ mod tests {
                 )
             );
         });
-        // Let go outside: nothing.
-        drag("d03-card-nowhere", &row("t1", 0.3), &|_| (800.0, 12.0));
-        window(&mut |w| assert_eq!(titles(w, 1), ["t4", "t1"]));
+        // Let go over the page's head, or a place of the island that takes no task: nothing.
+        let before = {
+            let mut kept = None;
+            window(&mut |w| kept = w.board.task(task(w, "t1")).cloned());
+            kept
+        };
+        for (name, to) in [
+            (
+                "d03-card-nowhere",
+                &(|_: &TasksWindow| (600.0 * scale, 100.0 * scale)) as At,
+            ),
+            ("d03-card-calendar", &|w| {
+                middle(w.rect_of(Hit::Nav(View::Calendar)), 0.5)
+            }),
+        ] {
+            drag(name, &row("t1", 0.3), to);
+            window(&mut |w| {
+                assert_eq!(titles(w, 1), ["t4", "t1"]);
+                assert_eq!(w.board.task(task(w, "t1")).cloned(), before);
+                assert_eq!(w.view, View::List(list(w, "b")));
+            });
+        }
         // Onto a list in the menu.
         window(&mut |w| {
             for id in ["s", "z"] {
@@ -1073,6 +1096,10 @@ mod tests {
         window(&mut |w| assert_eq!(w.board.task(task(w, "t2")).unwrap().list, list(w, "m")));
         drag("d05-card-to-my-day", &row("t3", 0.3), &|w| {
             middle(w.rect_of(Hit::Nav(View::MyDay)), 0.5)
+        });
+        window(&mut |w| {
+            let day = w.board.tasks_in(View::MyDay, today);
+            assert!(day.iter().any(|t| t.hub == "t3"), "the island takes it");
         });
         // Lists and spaces in the menu.
         drag(
@@ -1126,6 +1153,21 @@ mod tests {
         shot("d09-note");
         window(&mut |w| w.finish_edit(true));
         with_app(App::draw_tasks);
+        // The steps are under the properties and the note: down to them, as the wheel goes.
+        for _ in 0..40 {
+            let mut seen = false;
+            window(&mut |w| {
+                let (step, panel) = (w.rect_of(Hit::SubTitle(2)), w.panel_rect.get());
+                seen = step[2] > 1.0 && step[1] + step[3] <= panel[1] + panel[3];
+                if !seen {
+                    w.panel_scroll = (w.panel_scroll + 24.0 * scale).min(w.most_panel.get());
+                }
+            });
+            if seen {
+                break;
+            }
+            with_app(App::draw_tasks);
+        }
         drag(
             "d10-step",
             &|w| middle(w.rect_of(Hit::SubTitle(2)), 0.5),
@@ -1227,7 +1269,7 @@ mod tests {
         shot("d23-light");
         window(&mut |w| w.close_side(false));
         shot("d24-light-board");
-        size(620, 700);
+        size(by(620), by(700));
         run_for(300);
         shot("d25-narrow");
         window(&mut |w| w.open_task(task(w, "t1"), None));

@@ -185,18 +185,20 @@ impl TasksWindow {
         }
         let mut top = TOOLS_AT * s;
         // The rail says when the hub is out of reach; where it is folded, the page does.
-        if self.cut_off() && self.menu_width() == 0.0 {
-            let words = if self.board.lists.is_empty() {
-                "Not connected to the hub yet. Your tasks show here once this computer reaches it."
-            } else {
-                "Not connected to the hub. Changes made now are sent once it is back."
-            };
+        // While nothing has come from it yet, the page's block is about that alone.
+        if self.cut_off() && !self.waiting() && self.menu_width() == 0.0 {
+            let words = "Not connected to the hub. Changes made now are sent once it is back.";
             top += p.wrapped(words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
         }
         top = self.draw_tools(p, x, top, full) + 4.0 * s;
         self.block_top.set(top);
         self.strip.set(BoardStrip::default());
         match self.view {
+            // Nothing has come yet: nothing to say of any day.
+            _ if self.waiting() => {
+                p.ink().block([x, top, width, h - top + PAST * s]);
+                self.draw_waiting(p, [x, top, width]);
+            }
             View::MyDay | View::All | View::Custom(_) => {
                 self.draw_list_page(p, [x, top, width, h - top]);
             }
@@ -751,6 +753,19 @@ impl TasksWindow {
         p.unclip();
         self.most_scroll
             .set((used - (bottom - y) + 16.0 * s).max(0.0));
+    }
+
+    /// Signed in, and nothing has come from the hub yet: that, instead of saying that there are no tasks, and where
+    /// the connection is looked after. There is no list yet to add a task to.
+    fn draw_waiting(&self, p: &Painter, [x, top, width]: [f64; 3]) {
+        let s = p.s;
+        let line = "Your tasks show here once this computer reaches it.";
+        let used = self.empty(p, [x, top, width], "Waiting for the hub\u{2026}", line);
+        let wide = p.ink().capsule_width(true, "Devices");
+        let at = top + used - 26.0 * s;
+        let r = [x + (width - wide) / 2.0, at, wide, TOOL * s];
+        p.pill_button(r, "isle-devices", "Devices", Hit::ConnectHub, false);
+        self.most_scroll.set(0.0);
     }
 
     /// The field that adds a task, the block's first row; the height used.

@@ -59,6 +59,8 @@ pub struct Graphics {
 
 impl Graphics {
     pub fn new(compositor: Compositor) -> Result<Self> {
+        #[cfg(test)]
+        pictures::keep_com();
         let factory: ID2D1Factory1 = unsafe {
             D2D1CreateFactory(
                 D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -450,6 +452,17 @@ pub mod pictures {
     /// What the pictures are laid on (nothing at first).
     pub fn ground(ground: D2D1_COLOR_F) {
         GROUND.set(ground);
+    }
+
+    /// COM kept for the whole run. The program's own thread keeps it from its start to its end; a test's lets it go as
+    /// the test ends, and with the last such thread Windows unloads what it had loaded for them, while the `windows`
+    /// crate keeps the factories it once asked for (`UISettings`): the next test's window would call into nothing.
+    pub fn keep_com() {
+        static KEPT: std::sync::Once = std::sync::Once::new();
+        KEPT.call_once(|| unsafe {
+            // Never given back: it ends with the process.
+            let _ = windows::Win32::System::Com::CoIncrementMTAUsage().unwrap();
+        });
     }
 
     /// The next draw goes to `file` (a 32-bit BMP), `size` pixels big.
