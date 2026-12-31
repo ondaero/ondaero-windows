@@ -7330,6 +7330,7 @@ mod layout_tests {
             ("dark", Russian, true, false, 1.5, 1180.0, 760.0),
             ("light", English, false, false, 1.5, 1180.0, 760.0),
             ("contrast", English, true, true, 1.0, 1180.0, 760.0),
+            ("dark", Russian, true, false, 2.0, 960.0, 700.0),
             ("narrow", Russian, false, false, 1.0, 620.0, 640.0),
             ("narrow-en", English, true, false, 1.5, 820.0, 640.0),
         ] {
@@ -7490,6 +7491,30 @@ mod layout_tests {
             w.close_over(false);
             w.go(View::List(list(&w, "r")));
             shot(&mut w, "44-empty-list");
+            w.board.files.ready = true;
+            for (id, name, risky) in [
+                ("a", "Смета на витрину.pdf", false),
+                ("b", "setup.exe", true),
+            ] {
+                w.board.files.put(
+                    &serde_json::json!({"id": id, "incoming": true, "status": "offered",
+                    "from": {"person_id": "olga", "name": "Ольга Ким"}, "place": "Пекарня",
+                    "name": name, "size": 48_000, "executable": risky}),
+                );
+            }
+            w.open_files();
+            shot(&mut w, "45-files");
+            w.activate(
+                Hit::FilesPress(files_view::Press::Show(files_view::Page::People)),
+                false,
+            );
+            shot(&mut w, "46-files-people");
+            w.close_over(false);
+            w.board.files.ready = false;
+            w.dialog = Some(Dialog::Give(task(&w, "t1")));
+            w.over = Some(Over::Dialog);
+            shot(&mut w, "47-give");
+            w.close_over(false);
             w.period = 7;
             w.go(View::Calendar);
             w.cal_start = today.add(-3);

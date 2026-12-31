@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 
-use super::{Hit, Over, Painter, TasksWindow, pick_file, size_words, tr};
+use super::{Hit, Over, Painter, TasksWindow, blocks, pick_file, size_words, tr};
 use crate::people_files::{Answer, Item, key};
 use crate::planner::Ask;
 
@@ -228,7 +228,7 @@ impl TasksWindow {
         };
         p.text_mid(
             title,
-            &p.f.head,
+            &p.f.title,
             left,
             [left, y, w, 32. * s],
             ui.text,
@@ -365,13 +365,11 @@ impl TasksWindow {
         for (id, name) in &people {
             let line = [x, *y, w, 40. * s];
             let hit = Hit::FilesPress(Press::To(key(id)));
-            if p.lit(hit) {
-                p.fill(line, 8. * s, p.ui.nav_hover);
-            }
+            p.ink().tint(line, blocks::FIELD_RADIUS * s, p.state(hit));
             p.avatar(name, [x + 6. * s, *y + 7. * s, 26. * s, 26. * s]);
             p.text_mid(name, &p.f.body, x + 42. * s, line, p.ui.text, w - 50. * s);
             p.hit(line, hit);
-            p.ring_if(hit, line, 8. * s);
+            p.ring_if(hit, line, blocks::FIELD_RADIUS * s);
             *y += 42. * s;
         }
     }

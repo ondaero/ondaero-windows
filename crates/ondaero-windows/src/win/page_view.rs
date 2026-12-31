@@ -1454,12 +1454,12 @@ impl TasksWindow {
                 self.adder(p, add, from, from + 26.0 * s, words, hit);
             }
             y += add_h;
-            for (&task, card) in cards.iter().zip(&laid) {
+            for (n, (&task, card)) in cards.iter().zip(&laid).enumerate() {
                 let r = [cx, y, column_width, card.at.height];
                 y += r[3];
                 // Out of sight: nothing to draw, and nothing to press.
                 if p.in_clip(r).is_some() {
-                    self.draw_card(p, task, r, card);
+                    self.draw_card(p, task, r, card, n + 1 == cards.len());
                 }
             }
             most = most.max(height);
@@ -1531,12 +1531,27 @@ impl TasksWindow {
         }
     }
 
-    fn draw_card(&self, p: &Painter, task: &planner::Task, r: [f64; 4], card: &Card) {
+    fn draw_card(&self, p: &Painter, task: &planner::Task, r: [f64; 4], card: &Card, last: bool) {
         let s = p.s;
         let ui = p.ui;
         let hit = Hit::Row(task.id);
         let held = self.held_task() == Some(task.id);
-        p.row_box(r, self.side == Side::Task(task.id) || held, hit);
+        let open = self.side == Side::Task(task.id) || held;
+        if last && !high_contrast() {
+            // Its block's corners begin beside the last one: what is behind it keeps inside them.
+            let around = p.clip.get();
+            p.clip(r);
+            if open {
+                p.chosen(p.above(r), COLUMN_FOOT * s);
+            } else {
+                p.ink().tint(p.above(r), COLUMN_FOOT * s, p.state(hit));
+            }
+            p.unclip();
+            p.clip.set(around);
+            p.row_ring(r, hit);
+        } else {
+            p.row_box(r, open, hit);
+        }
         p.hit(r, hit);
         let from = r[0] + COLUMN_SIDE * s;
         self.check(p, task.id, task.done, from, r[1] + 13.0 * s);
@@ -2069,15 +2084,25 @@ impl Painter<'_> {
     /// Behind a task: chosen, a breath of the accent; under the pointer, of the words' colour. From edge to edge of
     /// its block.
     pub(super) fn row_box(&self, r: [f64; 4], open: bool, hit: Hit) {
-        let s = self.s;
         if open {
             self.chosen(r, 0.0);
         } else {
             self.ink().tint(r, 0.0, self.state(hit));
         }
-        let o = 3.0 * s;
+        self.row_ring(r, hit);
+    }
+
+    /// `r` with its upper corners past its top.
+    fn above(&self, r: [f64; 4]) -> [f64; 4] {
+        let more = 24.0 * self.s;
+        [r[0], r[1] - more, r[2], r[3] + more]
+    }
+
+    /// The focus on a task's row: inside it, as rows touch.
+    fn row_ring(&self, r: [f64; 4], hit: Hit) {
+        let o = 3.0 * self.s;
         let ring = [r[0] + o, r[1] + o, r[2] - 2.0 * o, r[3] - 2.0 * o];
-        self.ring_if(hit, ring, 10.0 * s);
+        self.ring_if(hit, ring, 10.0 * self.s);
     }
 
     /// `bits` one after another from (`x`, `y`), over `most` lines at most; how many lines, and where the last ends.
