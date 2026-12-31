@@ -19,31 +19,34 @@ pub struct Kept<T> {
     /// The file is there but couldn't be read (or put aside): saving would replace what was never seen, so it
     /// waits until Isle starts again (isled's `read_only`).
     read_only: bool,
+    /// Nothing was read: there is no file, or not one to be read. An empty list then says nothing of what was removed.
+    unread: bool,
 }
 
 impl<T: Serialize + DeserializeOwned + Default> Kept<T> {
     /// What `path` holds; none yet, an empty list. One that isn't a list is put aside as `<name>.json.corrupt`
     /// (as isled does), and the list starts empty.
     pub fn load(path: PathBuf) -> Self {
-        let (value, read_only) = match std::fs::read(&path) {
+        let (value, read_only, unread) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
-                Ok(value) => (value, false),
+                Ok(value) => (value, false, false),
                 Err(_) => {
                     crate::report::unreadable(&path);
                     let aside = path.with_extension("json.corrupt");
-                    (T::default(), std::fs::rename(&path, aside).is_err())
+                    (T::default(), std::fs::rename(&path, aside).is_err(), true)
                 }
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (T::default(), false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (T::default(), false, true),
             Err(_) => {
                 crate::report::unreadable(&path);
-                (T::default(), true)
+                (T::default(), true, true)
             }
         };
         Self {
             path,
             value,
             read_only,
+            unread,
         }
     }
 
@@ -54,6 +57,19 @@ impl<T: Serialize + DeserializeOwned + Default> Kept<T> {
         }
         write_whole(&self.path, &self.value)
     }
+}
+
+/// The to-do list kept in `dir` and the tasks as the server last had them. With the list lost, what the server has is
+/// not known to have been here: else each task of it would be taken for one removed here, and deleted for everyone.
+pub fn load_todo(dir: &Path) -> (Kept<TodoList>, Kept<crate::sync::Known>) {
+    let todo = Kept::<TodoList>::load(dir.join("todo.json"));
+    let mut shared = Kept::<crate::sync::Known>::load(dir.join("todo-shared.json"));
+    if todo.unread {
+        shared.value.clear();
+        // The list may be read again at the next start: the two are kept as they belong together.
+        shared.read_only |= todo.read_only;
+    }
+    (todo, shared)
 }
 
 fn write_whole<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
@@ -188,6 +204,71 @@ mod tests {
             None
         );
         assert!(remind(&mut reminders, &"z".repeat(MAX_TEXT), 1000, 0).is_some());
+    }
+
+    #[test]
+    fn a_lost_list_deletes_nothing_for_the_others() {
+        use crate::sync::{SentTasks, take_tasks, task_changes, task_of};
+        let there = [
+            task_of(&serde_json::json!({"id": "a", "title": "A", "done": false, "updated_ms": 5})),
+            task_of(&serde_json::json!({"id": "b", "title": "B", "done": false, "updated_ms": 5})),
+        ]
+        .map(Option::unwrap);
+        for damage in [None, Some(""), Some("{\"items\":[{\"id\"")] {
+            let dir = scratch("lost-list");
+            let (mut todo, mut shared) = load_todo(&dir);
+            let mut sent = SentTasks::new();
+            take_tasks(
+                &mut todo.value,
+                &there,
+                true,
+                &mut shared.value,
+                &mut sent,
+                0,
+            );
+            todo.save().unwrap();
+            shared.save().unwrap();
+            // The computer lost power as the list was written; or someone took the file away.
+            match damage {
+                None => std::fs::remove_file(dir.join("todo.json")).unwrap(),
+                Some(text) => std::fs::write(dir.join("todo.json"), text).unwrap(),
+            }
+            let (mut todo, mut shared) = load_todo(&dir);
+            assert!(todo.value.items().is_empty());
+            take_tasks(
+                &mut todo.value,
+                &there,
+                true,
+                &mut shared.value,
+                &mut sent,
+                0,
+            );
+            assert_eq!(todo.value.items().len(), 2);
+            let out = task_changes(
+                &mut todo.value,
+                &shared.value,
+                &mut sent,
+                9,
+                || unreachable!(),
+            );
+            assert!(out.is_empty(), "{out:?}");
+            // Emptied by the person, it is told.
+            for id in todo.value.items().iter().map(|i| i.id).collect::<Vec<_>>() {
+                todo.value.remove(id);
+            }
+            todo.save().unwrap();
+            shared.save().unwrap();
+            let (mut todo, shared) = load_todo(&dir);
+            let out = task_changes(
+                &mut todo.value,
+                &shared.value,
+                &mut sent,
+                9,
+                || unreachable!(),
+            );
+            assert_eq!(out.len(), 2);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A fresh, empty folder for one test.

@@ -125,9 +125,8 @@ impl Service {
     /// ticked off before today gone (as isled drops them as it starts).
     pub fn start(hwnd: HWND, dir: &Path) -> Self {
         let today = start_of_day(now_ms());
-        let mut todo = Kept::<TodoList>::load(dir.join("todo.json"));
+        let (mut todo, mut shared) = crate::reminders::load_todo(dir);
         let timed = Kept::load(dir.join("reminders.json"));
-        let mut shared = Kept::load(dir.join("todo-shared.json"));
         let sent = &mut crate::sync::SentTasks::new();
         if crate::sync::drop_done_before(&mut todo.value, &mut shared.value, sent, today) {
             let _ = todo.save();
