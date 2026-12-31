@@ -71,7 +71,7 @@ impl BoardStrip {
         let gap = page_view::GAP * s;
         let count = count.max(1) as f64;
         let visible = ((width + gap) / (236. * s + gap)).floor().clamp(1., count);
-        let pitch = ((width + gap) / visible).min(396. * s);
+        let pitch = ((width + gap) / visible).min(410. * s);
         let total = count * pitch - gap;
         let track = (width - 84. * s).max(1.);
         Self {
@@ -94,7 +94,6 @@ impl BoardStrip {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
     Scope(usize),
-    AllPeople,
     PersonFilter(usize),
     Destination(u32),
     Browse(bool, usize),
@@ -123,7 +122,6 @@ enum Hit {
     CalDay(i64),
     CreateView,
     ListsHead,
-    SpaceHead,
     SpacesMenu,
     WorkspaceMenu(usize),
     Workspace(usize),
@@ -198,7 +196,6 @@ enum Hit {
     HeadSpace(u32),
     /// The list's ⋯ among its tools.
     FilterButton,
-    ClearDone,
     CalToday,
     CalStep(bool),
     CalPeriod(u8),
@@ -478,6 +475,7 @@ pub(super) mod page_view;
 /// What is round the page: the island, the rail, the person's menu.
 #[path = "shell_view.rs"]
 mod shell_view;
+pub(super) use shell_view::tell_island;
 /// The open task.
 #[path = "task_view.rs"]
 mod task_view;
@@ -529,7 +527,6 @@ pub struct TasksWindow {
     /// In a narrow window the menu shows its icons; opened, it comes over the middle.
     menu_over: bool,
     lists_open: bool,
-    space_open: bool,
     /// The spaces turned from how they start: folded with the person's own menu, unfolded with an older hub.
     turned: std::collections::HashSet<String>,
     /// Whose menu `turned` is for.
@@ -967,7 +964,6 @@ impl TasksWindow {
             collapsed: false,
             menu_over: false,
             lists_open: true,
-            space_open: true,
             turned: Default::default(),
             menu_of: None,
             people: None,
@@ -1719,6 +1715,7 @@ impl TasksWindow {
         match self.view {
             View::MyDay => tr("My day"),
             View::Next7 => tr("Next 7 days"),
+            View::All if self.mine() => tr("Assigned to me"),
             View::All => tr("All tasks"),
             View::Calendar => tr("Calendar"),
             View::List(id) => self.board.list(id).map(|l| tr(&l.name)).unwrap_or_default(),
@@ -1801,6 +1798,7 @@ impl TasksWindow {
             }
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
+                let p = p.on_raised();
                 match over {
                     Over::Team(anchor) => self.draw_team(&p, anchor),
                     Over::Pop => self.draw_pop(&p),
@@ -2397,10 +2395,31 @@ impl TasksWindow {
         }
     }
 
+    /// How tall the window of a space's or board's people is, whichever of its two tabs is open: they stay in place.
+    fn team_height(&self, anchor: u32) -> f64 {
+        let Some(space) = &self.inviting else {
+            return 140.0;
+        };
+        let members = if self.board_only {
+            self.people(anchor).len()
+        } else {
+            let of = |m: &&planner::Member| m.space == *space;
+            self.board.members.iter().filter(of).count()
+        };
+        let list = 172.0 + 42.0 * members.max(1) as f64;
+        let contacts = candidates(&self.board, space).len();
+        let invite = if self.board.role(space) == "owner" && self.board.teams() {
+            372.0 + 24.0 * f64::from(contacts > 0) + 42.0 * contacts as f64
+        } else {
+            0.0
+        };
+        list.max(invite).min(538.0)
+    }
+
     fn draw_team(&self, p: &Painter, anchor: u32) {
         let s = p.s;
         let ui = p.ui;
-        let r = self.modal(p, 490. * s, 538. * s, false);
+        let r = self.modal(p, 490. * s, self.team_height(anchor) * s, false);
         let x = r[0] + 20. * s;
         let w = r[2] - 40. * s;
         let mut y = r[1] + 16. * s;
@@ -2420,12 +2439,11 @@ impl TasksWindow {
                 &p.f.body,
                 x,
                 y,
-                ui.secondary,
+                ui.muted,
                 w - 40. * s,
             );
             return;
         };
-        p.icon("isle-people", x, y + 5. * s, 22. * s, ui.accent);
         let workspace_name = self.board.space_name(space);
         p.text_mid(
             if self.board_only {
@@ -2433,11 +2451,11 @@ impl TasksWindow {
             } else {
                 &workspace_name
             },
-            &p.f.head,
-            x + 32. * s,
+            &p.f.title,
+            x,
             [x, y, w, 32. * s],
             ui.text,
-            w - 72. * s,
+            w - 40. * s,
         );
         y += 38. * s;
         y += p.wrapped(
@@ -2452,7 +2470,7 @@ impl TasksWindow {
             x,
             y,
             w,
-            ui.secondary,
+            ui.muted,
         ) + 14. * s;
         let owner = self.board.role(space) == "owner" && self.board.teams();
         let owner = owner && (!self.board_only || self.board_capable());
@@ -2489,7 +2507,7 @@ impl TasksWindow {
         let contacts = candidates(&self.board, space);
         if adding {
             if self.team_request.is_some() {
-                p.wrapped("Waiting for the hub…", &p.f.body, x, y, w, ui.secondary);
+                p.wrapped("Waiting for the hub…", &p.f.body, x, y, w, ui.muted);
                 return;
             }
             if !self.can_address() && contacts.is_empty() {
@@ -2499,7 +2517,7 @@ impl TasksWindow {
                     x,
                     y,
                     w,
-                    ui.secondary,
+                    ui.muted,
                 ) + 16. * s;
                 p.pill_button(
                     [x, y, w, 36. * s],
@@ -2529,7 +2547,7 @@ impl TasksWindow {
                 &p.f.small,
                 x,
                 y,
-                ui.secondary,
+                ui.muted,
                 w,
             );
             y += 26. * s;
@@ -2571,7 +2589,7 @@ impl TasksWindow {
                 None if contacts.is_empty() => tr("Type an email address to send the invitation"),
                 None => tr("Type an email address or choose a person to send the invitation"),
             };
-            p.text(&line, &p.f.small, x, end + 4. * s, ui.secondary, w);
+            p.text(&line, &p.f.small, x, end + 4. * s, ui.muted, w);
             let send = [x, end + 26. * s, w, 40. * s];
             if recipient.is_some() {
                 p.main_button(
@@ -2581,9 +2599,8 @@ impl TasksWindow {
                     Hit::SendInvite,
                 );
             } else {
-                p.fill(send, 9. * s, ui.control);
-                p.stroke(send, 9. * s, ui.stroke);
-                p.text_center("Send invitation", &p.f.body, send, ui.secondary);
+                p.stroke(send, send[3] / 2., ui.line);
+                p.text_center("Send invitation", &p.f.body, send, ui.muted);
             }
             if contacts.is_empty()
                 || (self.edit == Some(Edit::InviteEmail(anchor)) && !self.text.is_empty())
@@ -2619,7 +2636,7 @@ impl TasksWindow {
                 );
                 return;
             }
-            p.text("From other spaces", &p.f.small, x, y, ui.secondary, w);
+            p.text("From other spaces", &p.f.small, x, y, ui.muted, w);
             y += 24. * s;
         }
         let rows = if adding { contacts } else { members };
@@ -2630,11 +2647,13 @@ impl TasksWindow {
             let chosen = adding && self.recipient.as_ref() == Some(&m.person);
             let hit = Hit::PickPerson(i);
             if adding {
-                if chosen || p.lit(hit) {
-                    p.fill(line, 8. * s, if chosen { ui.nav_on } else { ui.nav_hover });
+                let wide = [x - 8. * s, y, w + 16. * s, 40. * s];
+                if chosen {
+                    p.chosen(wide, RADIUS * s);
                 }
-                p.hit(line, hit);
-                p.ring_if(hit, line, 8. * s);
+                p.ink().tint(wide, RADIUS * s, p.state(hit));
+                p.hit(wide, hit);
+                p.ring_if(hit, wide, RADIUS * s);
             }
             let label = if adding {
                 self.board.space_name(&m.space)
@@ -2663,17 +2682,18 @@ impl TasksWindow {
             }
             let w = line[2];
             let right = (p.measure(&label, &p.f.small) + 8. * s).min(w * 0.44);
-            p.icon(
-                if chosen {
-                    "isle-check-symbolic"
-                } else {
-                    "isle-people"
-                },
-                x + 6. * s,
-                y + 11. * s,
-                18. * s,
-                if chosen { ui.accent } else { ui.secondary },
-            );
+            if chosen {
+                let at = 18. * s;
+                p.icon(
+                    "isle-check-symbolic",
+                    x + 2. * s,
+                    y + 11. * s,
+                    at,
+                    ui.accent,
+                );
+            } else {
+                p.avatar(&m.name, [x, y + 9. * s, 22. * s, 22. * s]);
+            }
             p.text_mid(
                 &m.name,
                 &p.f.body,
@@ -2682,7 +2702,7 @@ impl TasksWindow {
                 ui.text,
                 w - 44. * s - right,
             );
-            p.text_mid(&label, &p.f.small, x + w - right, line, ui.secondary, right);
+            p.text_right(&label, &p.f.small, x + w, line, ui.muted);
             y += 42. * s;
         }
         if pages > 1 {
@@ -2707,7 +2727,7 @@ impl TasksWindow {
                 &p.f.small,
                 x + (w - p.measure(&n, &p.f.small)) / 2.,
                 row,
-                ui.secondary,
+                ui.muted,
                 w,
             );
         }
@@ -2761,7 +2781,7 @@ impl TasksWindow {
                 planner::weekday_short(*day, p.lang),
                 &p.f.small,
                 at,
-                ui.secondary,
+                ui.muted,
             );
         }
         y += 20.0 * s;
@@ -2772,34 +2792,36 @@ impl TasksWindow {
                 cell - 4.0 * s,
                 line - 2.0 * s,
             ];
+            let d = at[3];
+            let round = [at[0] + (at[2] - d) / 2.0, at[1], d, d];
             let hit = Hit::PickDate(day.number());
             let chosen = *day == pick.day;
             if chosen {
-                p.fill(at, 7.0 * s, ui.accent);
-            } else if p.lit(hit) {
-                p.fill(at, 7.0 * s, ui.nav_hover);
+                p.fill(round, d / 2.0, ui.solid);
+            } else {
+                p.ink().tint(round, d / 2.0, p.state(hit));
             }
             if *day == p.now.day && !chosen {
-                p.stroke(at, 7.0 * s, ui.accent);
+                p.stroke_width(round, d / 2.0, ui.accent, 1.5 * s);
             }
             p.text_center(
                 &day.day.to_string(),
                 &p.f.body,
                 at,
                 if chosen {
-                    ui.on_accent
+                    ui.on_solid
                 } else if day.month == pick.month.month {
                     ui.text
                 } else {
-                    ui.secondary
+                    ui.muted
                 },
             );
             p.hit(at, hit);
-            p.ring_if(hit, at, 7.0 * s);
+            p.ring_if(hit, round, d / 2.0);
         }
         y += 6.0 * line + 8.0 * s;
         // The time: typed, or by quarters of an hour.
-        p.text("Time", &p.f.small, x, y + 8.0 * s, ui.secondary, 54.0 * s);
+        p.text("Time", &p.f.small, x, y + 8.0 * s, ui.muted, 54.0 * s);
         p.button_icon(
             [x + 56.0 * s, y, 30.0 * s, 32.0 * s],
             "isle-chevron-left-symbolic",
@@ -2810,8 +2832,8 @@ impl TasksWindow {
         if typing {
             p.field(field, &self.text, "9:30", true);
         } else {
-            p.fill(field, RADIUS * s, ui.control);
-            p.stroke(field, RADIUS * s, ui.stroke);
+            let state = (false, false, p.lit(Hit::PickTime));
+            nav::field_box(p.c, field, state, &ui, s);
             let time = pick
                 .minute
                 .map(|m| planner::time_words(m, p.twelve))
@@ -3059,7 +3081,7 @@ impl TasksWindow {
         let x = r[0] + 22.0 * s;
         let mut y = r[1] + 20.0 * s;
         y += p.wrapped(&title, &p.f.title, x, y, inner, ui.text) + 8.0 * s;
-        y += p.wrapped(&line, &p.f.body, x, y, inner, ui.secondary) + 12.0 * s;
+        y += p.wrapped(&line, &p.f.body, x, y, inner, ui.muted) + 12.0 * s;
         let say = |y: f64| {
             if let Some(words) = wrong {
                 p.wrapped(words, &p.f.small, x, y, inner, ui.danger);
@@ -3083,10 +3105,7 @@ impl TasksWindow {
                 {
                     let c = [x, y, inner, 46.0 * s];
                     let on = self.dialog_pick == i;
-                    p.fill(c, RADIUS * s, if on { ui.nav_on } else { ui.control });
-                    if on {
-                        p.stroke(c, RADIUS * s, ui.accent);
-                    }
+                    p.choice(c, on);
                     p.text(
                         name,
                         &p.f.body,
@@ -3100,7 +3119,7 @@ impl TasksWindow {
                         &p.f.small,
                         x + 12.0 * s,
                         y + 25.0 * s,
-                        ui.secondary,
+                        ui.muted,
                         inner - 24.0 * s,
                     );
                     p.hit(c, Hit::DialogPick(i));
@@ -3124,7 +3143,7 @@ impl TasksWindow {
                     &p.f.small,
                     x,
                     y + 40.0 * s + wrong_h,
-                    ui.secondary,
+                    ui.muted,
                     inner,
                 );
             }
@@ -3251,30 +3270,52 @@ impl TasksWindow {
             } else {
                 "Hub chat is unavailable on this hub"
             });
-        let text_top = r[1]
-            + 50.0 * s
-            + p.wrapped(status, &p.f.small, x, r[1] + 43.0 * s, inner, ui.secondary);
-        let area = [x, text_top, inner, (foot - 36.0 * s - text_top).max(0.0)];
-        let mut y = text_top - self.hub_chat_scroll;
+        let text_top =
+            r[1] + 50.0 * s + p.wrapped(status, &p.f.small, x, r[1] + 43.0 * s, inner, ui.muted);
+        let area = [x, text_top, inner, (foot - 50.0 * s - text_top).max(0.0)];
+        // Oldest first, the last ones in sight until the wheel goes back: the person's own at the right.
+        let most = inner * 0.8;
+        let pad = 14.0 * s;
+        let laid: Vec<(bool, Text)> = self
+            .hub_chat
+            .messages
+            .iter()
+            .filter_map(|(user, words)| {
+                let width = if *user { most - 2.0 * pad } else { inner };
+                Some((
+                    *user,
+                    Text::wrapped(p.g, words, &p.f.body, 0.0, width).ok()?,
+                ))
+            })
+            .collect();
+        let taken = |(user, text): &(bool, Text)| text.height + if *user { 32.0 } else { 34.0 } * s;
+        let whole: f64 = laid.iter().map(taken).sum();
+        let limit = (whole - area[3]).max(0.0);
+        self.hub_chat_limit.set(limit);
+        let mut y = text_top - limit + self.hub_chat_scroll.min(limit);
         p.clip(area);
-        for (user, words) in self.hub_chat.messages.iter().rev() {
-            p.text(
-                if *user { "You" } else { "Hub assistant" },
-                &p.f.head,
-                x,
-                y,
-                ui.text,
-                inner,
-            );
-            y += 22.0 * s;
-            y += p.wrapped(words, &p.f.body, x, y, inner, ui.text) + 12.0 * s;
+        for part in &laid {
+            let (user, text) = part;
+            if *user {
+                let width = text.width + 2.0 * pad;
+                let r = [x + inner - width, y, width, text.height + 18.0 * s];
+                p.chosen(r, blocks::MENU_RADIUS * s);
+                let _ = text.draw(p.c, r[0] + pad, y + 9.0 * s, ui.text);
+            } else {
+                p.text("Hub assistant", &p.f.small, x, y, ui.muted, inner);
+                let _ = text.draw(p.c, x, y + 18.0 * s, ui.text);
+            }
+            y += taken(part);
         }
         p.unclip();
-        self.hub_chat_limit
-            .set((y + self.hub_chat_scroll - text_top - area[3]).max(0.0));
         if self.hub_chat.messages.iter().any(|(user, _)| !*user) {
             p.pill_button(
-                [x, foot - 34.0 * s, 118.0 * s, 28.0 * s],
+                [
+                    x,
+                    foot - 42.0 * s,
+                    p.ink().capsule_width(false, "Copy answer"),
+                    32.0 * s,
+                ],
                 "",
                 "Copy answer",
                 Hit::HubChatCopy,
@@ -3363,7 +3404,7 @@ impl TasksWindow {
             f[0] + f[2] - 28.0 * s,
             f[1] + 10.0 * s,
             18.0 * s,
-            ui.secondary,
+            ui.muted,
         );
         p.hit(f, Hit::SearchField);
         let mut y = f[1] + 50.0 * s;
@@ -3374,7 +3415,7 @@ impl TasksWindow {
                 x,
                 y + 8.0 * s,
                 inner,
-                ui.secondary,
+                ui.muted,
             );
             return;
         }
@@ -3385,7 +3426,7 @@ impl TasksWindow {
                 &p.f.small,
                 x,
                 y + 28.0 * s,
-                ui.secondary,
+                ui.muted,
                 inner,
             );
             return;
@@ -3396,7 +3437,7 @@ impl TasksWindow {
             p.ink().tint(row, RADIUS * s, p.state(hit));
             let board = list.kind == Kind::Board;
             let icon = if board { "isle-board" } else { list.icon };
-            p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.secondary);
+            p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
             let words = inner - 28.0 * s;
             let name = tr(&list.name);
             p.text(&name, &p.f.body, x + 28.0 * s, y + 4.0 * s, ui.text, words);
@@ -3406,7 +3447,7 @@ impl TasksWindow {
                 tr("My lists")
             };
             let under = y + 24.0 * s;
-            p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.secondary, words);
+            p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.muted, words);
             p.hit(row, hit);
             p.ring_if(hit, row, RADIUS * s);
             y += 48.0 * s;
@@ -3417,9 +3458,9 @@ impl TasksWindow {
             p.ink().tint(row, RADIUS * s, p.state(hit));
             let list = self.board.list(task.list);
             if let Some(l) = list {
-                p.icon(l.icon, x, y + 13.0 * s, 18.0 * s, ui.secondary);
+                p.icon(l.icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
             }
-            let ink = if task.done { ui.secondary } else { ui.text };
+            let ink = if task.done { ui.muted } else { ui.text };
             p.text(
                 &task.title,
                 &p.f.body,
@@ -3437,7 +3478,7 @@ impl TasksWindow {
                 &p.f.small,
                 x + 28.0 * s,
                 y + 24.0 * s,
-                ui.secondary,
+                ui.muted,
                 inner - 180.0 * s,
             );
             if let Some(due) = task.due {
@@ -3446,7 +3487,7 @@ impl TasksWindow {
                     &p.f.small,
                     x + inner,
                     row,
-                    ui.secondary,
+                    ui.muted,
                 );
             }
             p.hit(row, hit);
@@ -3484,18 +3525,11 @@ impl TasksWindow {
             x,
             y,
             inner,
-            ui.secondary,
+            ui.muted,
         );
         y += 40.0 * s;
         if self.board.feed.is_empty() {
-            p.text(
-                "Nothing new",
-                &p.f.body,
-                x,
-                y + 10.0 * s,
-                ui.secondary,
-                inner,
-            );
+            p.text("Nothing new", &p.f.body, x, y + 10.0 * s, ui.muted, inner);
             return;
         }
         for (i, note) in self.board.feed.iter().take(8).enumerate() {
@@ -3560,19 +3594,32 @@ impl TasksWindow {
             return false;
         }
         let (x, y) = self.pointer;
-        let (left, right) = self.middle();
-        if x < left || x > right || y < 0. || y > f64::from(self.size.1) {
+        if y < 0. || y > f64::from(self.size.1) {
             return false;
         }
-        let edge = 48. * self.scale();
-        let amount = if x < left + edge {
-            -12.
-        } else if x > right - edge {
-            12.
+        let toward = self.pan_toward(x);
+        toward != 0. && self.pan_to(self.pan.get() + toward * 12. * self.scale())
+    }
+
+    /// Which way something held at `x` pans a board: from its first and last 48 px and the page's margin beyond them.
+    fn pan_toward(&self, x: f64) -> f64 {
+        let s = self.scale();
+        let (left, right) = self.middle();
+        let margin = 12. * s;
+        let after = if self.side_open() {
+            margin
         } else {
-            return false;
+            self.edge()
         };
-        self.pan_to(self.pan.get() + amount * self.scale())
+        if x < left - margin || x > right + after {
+            0.
+        } else if x < left + 48. * s {
+            -1.
+        } else if x > right - 48. * s {
+            1.
+        } else {
+            0.
+        }
     }
 
     fn end_column_drag(&mut self) -> Option<ColumnDrag> {
@@ -3825,7 +3872,7 @@ impl TasksWindow {
                 self.open_pop(PopKind::Row(id), [x, y, 0.0, 0.0], Some(Hit::Row(id)));
                 true
             }
-            Hit::SpaceHead | Hit::SpacesMenu if self.board.teams() => {
+            Hit::SpacesMenu if self.board.teams() => {
                 self.open_pop(PopKind::Spaces, [x, y, 0.0, 0.0], Some(hit));
                 true
             }
@@ -3893,7 +3940,7 @@ impl TasksWindow {
         let step = f64::from(delta) / 120.0 * 48.0 * self.scale();
         if self.over == Some(Over::HubChat) {
             let before = self.hub_chat_scroll;
-            self.hub_chat_scroll = (before - step).clamp(0.0, self.hub_chat_limit.get());
+            self.hub_chat_scroll = (before + step).clamp(0.0, self.hub_chat_limit.get());
             return before != self.hub_chat_scroll;
         }
         if self.over == Some(Over::Files) {
@@ -4093,7 +4140,9 @@ impl TasksWindow {
             }),
             Some(Over::Search) => Some(Hit::Search),
             Some(Over::HubChat) => Some(Hit::HubChat),
-            Some(Over::Files) => Some(Hit::Files),
+            // From the rail's line while something waits, else from the person's menu.
+            Some(Over::Files) if self.rect_of(Hit::Files)[2] > 0.0 => Some(Hit::Files),
+            Some(Over::Files) => Some(Hit::Person),
             Some(Over::Feed) => Some(Hit::Bell),
             _ => self.focus,
         };
@@ -5341,6 +5390,7 @@ impl TasksWindow {
             Hit::Nav(view) => self.go(view),
             Hit::Mine => {
                 self.go(View::All);
+                self.scope = None;
                 self.assignee = Some(self.board.me.0.clone());
             }
             Hit::NewTask => self.new_task(keyboard),
@@ -5394,7 +5444,6 @@ impl TasksWindow {
                 self.focus = Some(Hit::DialogPick(0));
             }
             Hit::ListsHead => self.lists_open = !self.lists_open,
-            Hit::SpaceHead => self.space_open = !self.space_open,
             Hit::PinSpace(i) | Hit::MoveSpace(i, _) => {
                 if let Some(id) = self.board.shared_spaces().get(i).map(|s| s.id.clone()) {
                     match hit {
@@ -5542,7 +5591,6 @@ impl TasksWindow {
                 }
             }
             Hit::ClaimEmailInvite => {
-                self.space_open = true;
                 if self.board.teams() && self.board.email_invites && self.team_request.is_none() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
@@ -5565,7 +5613,6 @@ impl TasksWindow {
                 }
             }
             Hit::RefreshInvites => {
-                self.space_open = true;
                 self.request_team("invites_list", serde_json::json!({}));
             }
             Hit::AcceptInvite(index) => {
@@ -5574,7 +5621,6 @@ impl TasksWindow {
                 }
             }
             Hit::NewWorkspace => {
-                self.space_open = true;
                 if self.creating_workspace.is_none() && self.board.teams() {
                     if self.collapsed && !self.narrow() {
                         self.collapsed = false;
@@ -5768,12 +5814,11 @@ impl TasksWindow {
                     self.error = None;
                 }
             }
-            Hit::AllPeople | Hit::ResetFilters | Hit::Scope(_) | Hit::PersonFilter(_) => {
+            Hit::ResetFilters | Hit::Scope(_) | Hit::PersonFilter(_) => {
                 if matches!(self.side, Side::Task(_)) {
                     self.close_side(false);
                 }
                 match hit {
-                    Hit::AllPeople => self.assignee = None,
                     Hit::Scope(n) => {
                         self.scope = match n {
                             0 => None,
@@ -5846,7 +5891,6 @@ impl TasksWindow {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::Filter, under, Some(hit));
             }
-            Hit::ClearDone => self.ask_clear_done(self.view),
             Hit::CalToday => self.cal_start = self.period_start(today),
             Hit::CalStep(forward) => {
                 let step = i64::from(self.period);
@@ -6511,7 +6555,6 @@ impl TasksWindow {
                 Some(
                     hit @ (Hit::Row(_)
                     | Hit::Nav(View::List(_))
-                    | Hit::SpaceHead
                     | Hit::SpacesMenu
                     | Hit::Workspace(_)
                     | Hit::WorkspaceMenu(_)
@@ -6719,6 +6762,23 @@ impl Painter<'_> {
         }
     }
 
+    /// The same, drawing on what lies over the page: its ground is lighter in the dark, and so are lines on it.
+    fn on_raised(&self) -> Self {
+        let mut ui = self.ui;
+        if !high_contrast() {
+            ui.line = D2D1_COLOR_F {
+                a: 0.32,
+                ..ui.muted
+            };
+            ui.stroke = ui.line;
+        }
+        Painter {
+            ui,
+            clip: self.clip.clone(),
+            ..*self
+        }
+    }
+
     /// How a target is: under the pointer, pressed, with the focus.
     fn state(&self, hit: Hit) -> nav::State {
         nav::State {
@@ -6726,6 +6786,29 @@ impl Painter<'_> {
             hover: self.hover == Some(hit),
             pressed: self.pressed == Some(hit) && self.hover == Some(hit),
             focus: self.focus == Some(hit),
+        }
+    }
+
+    /// Under what is chosen: a breath of the accent; the system's colour round it with high contrast, whose own
+    /// highlight is solid and would need its own ink for every word.
+    fn chosen(&self, r: [f64; 4], radius: f64) {
+        if high_contrast() {
+            let o = self.s;
+            let inside = [r[0] + o, r[1] + o, r[2] - 2.0 * o, r[3] - 2.0 * o];
+            self.stroke_width(inside, (radius - o).max(0.0), self.ui.accent, 2.0 * self.s);
+        } else {
+            self.fill(r, radius, self.ui.nav_on);
+        }
+    }
+
+    /// One of a few to choose from, in a dialog.
+    fn choice(&self, r: [f64; 4], on: bool) {
+        let radius = RADIUS * self.s;
+        if on {
+            self.chosen(r, radius);
+            self.stroke_width(r, radius, self.ui.accent, 1.5 * self.s);
+        } else {
+            self.stroke(r, radius, self.ui.line);
         }
     }
 
@@ -6966,10 +7049,7 @@ impl Painter<'_> {
         let radius = r[3] / 2.0;
         let mut ink = self.ink();
         if on {
-            self.fill(r, radius, self.ui.nav_on);
-            if high_contrast() {
-                self.stroke_width(r, radius, self.ui.accent, 2.0 * self.s);
-            }
+            self.chosen(r, radius);
         }
         if hit == Hit::Delete || hit == Hit::PreviewSpace {
             ink.ui.text = self.ui.danger;
@@ -7024,7 +7104,7 @@ impl Painter<'_> {
                 &self.f.body,
                 x,
                 r,
-                ui.secondary,
+                ui.muted,
                 r[2] - (x - r[0]) - 10.0 * s,
             );
             if active {
@@ -7250,6 +7330,7 @@ mod layout_tests {
             ("dark", Russian, true, false, 1.5, 1180.0, 760.0),
             ("light", English, false, false, 1.5, 1180.0, 760.0),
             ("contrast", English, true, true, 1.0, 1180.0, 760.0),
+            ("dark", Russian, true, false, 2.0, 960.0, 700.0),
             ("narrow", Russian, false, false, 1.0, 620.0, 640.0),
             ("narrow-en", English, true, false, 1.5, 820.0, 640.0),
         ] {
@@ -7268,7 +7349,6 @@ mod layout_tests {
                 pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
                 w.draw(&g, false).unwrap();
             };
-            w.space_open = true;
             w.open_space("s", true);
             w.go(View::MyDay);
             shot(&mut w, "01-my-day-none-picked");
@@ -7401,7 +7481,7 @@ mod layout_tests {
             w.over = Some(Over::HubChat);
             w.hub_chat.configured = true;
             w.hub_chat.messages = vec![
-                (true, "Что у нас на завтра?".into()),
+                (true, "Что у нас на завтра? Посмотри, пожалуйста, и личные дела, и задачи пекарни, и скажи, что из этого можно спокойно перенести на следующую неделю".into()),
                 (
                     false,
                     "Завтра нужно обновить меню на сайте и забрать посылку.".into(),
@@ -7411,6 +7491,30 @@ mod layout_tests {
             w.close_over(false);
             w.go(View::List(list(&w, "r")));
             shot(&mut w, "44-empty-list");
+            w.board.files.ready = true;
+            for (id, name, risky) in [
+                ("a", "Смета на витрину.pdf", false),
+                ("b", "setup.exe", true),
+            ] {
+                w.board.files.put(
+                    &serde_json::json!({"id": id, "incoming": true, "status": "offered",
+                    "from": {"person_id": "olga", "name": "Ольга Ким"}, "place": "Пекарня",
+                    "name": name, "size": 48_000, "executable": risky}),
+                );
+            }
+            w.open_files();
+            shot(&mut w, "45-files");
+            w.activate(
+                Hit::FilesPress(files_view::Press::Show(files_view::Page::People)),
+                false,
+            );
+            shot(&mut w, "46-files-people");
+            w.close_over(false);
+            w.board.files.ready = false;
+            w.dialog = Some(Dialog::Give(task(&w, "t1")));
+            w.over = Some(Over::Dialog);
+            shot(&mut w, "47-give");
+            w.close_over(false);
             w.period = 7;
             w.go(View::Calendar);
             w.cal_start = today.add(-3);
@@ -7422,7 +7526,7 @@ mod layout_tests {
             w.focus = None;
             shot(&mut w, "14-delete-list");
             w.close_over(false);
-            w.activate(Hit::ClearDone, false);
+            w.ask_clear_done(w.view);
             shot(&mut w, "15-clear-done");
             w.close_over(false);
             for (dialog, name) in [
@@ -7758,7 +7862,7 @@ mod layout_tests {
             w.close_side(false);
             // Clearing asks first, and only then clears.
             w.go(View::List(team));
-            w.activate(Hit::ClearDone, false);
+            w.ask_clear_done(w.view);
             assert_eq!(w.dialog, Some(Dialog::ClearDone(View::List(team))));
             assert_eq!(w.board.tasks_of(team), 3);
         });
@@ -7819,7 +7923,7 @@ mod layout_tests {
         window(&mut |w| {
             w.close_over(false);
             w.go(View::List(team));
-            w.activate(Hit::ClearDone, false);
+            w.ask_clear_done(w.view);
         });
         shot("c16-light-clear");
         window(&mut |w| w.activate(Hit::DialogYes, false));
@@ -7908,7 +8012,10 @@ mod layout_tests {
         assert_eq!(w.rect_of(Hit::Nav(View::List(id))), nested);
         w.collapsed = true;
         w.draw(&g, false)?;
-        assert!(w.rect_of(Hit::Nav(View::List(id)))[2] > 0.);
+        // Folded, the page has the rail's room.
+        assert_eq!(w.menu_width(), 0.);
+        assert_eq!(w.rect_of(Hit::Nav(View::List(id)))[2], 0.);
+        assert!(w.rect_of(Hit::Collapse)[2] > 0.);
         w.collapsed = false;
         w.board.lists = saved;
         w.draw(&g, false)?;
@@ -8082,8 +8189,10 @@ mod layout_tests {
         w.draw(&g, false)?;
         let was_planned = w.board.task(first).unwrap().my_day;
         for action in [Hit::CardDay(first), Hit::CardDue(first)] {
+            w.hover = Some(Hit::RowMenu(first));
+            w.draw(&g, false)?;
             let b = w.rect_of(action);
-            assert!(b[2] > 0.);
+            assert!(b[2] > 1.);
             let x = (b[0] + 12.) as i32;
             let y = (b[1] + 12.) as i32;
             w.press(x, y);
@@ -8346,7 +8455,6 @@ mod layout_tests {
         ] {
             assert!(!targets.contains(&hidden), "{hidden:?}");
         }
-        w.activate(Hit::SpaceHead, true);
         w.activate(Hit::SpacesMenu, true);
         w.draw(&g, false)?;
         assert!(w.rect_of(Hit::Pop(0))[0] >= w.menu_width());
@@ -8359,7 +8467,6 @@ mod layout_tests {
             ]
         );
         w.pick(2);
-        assert!(w.space_open);
         assert_eq!(w.edit, Some(Edit::ClaimEmailInvite));
         w.finish_edit(false);
         w.activate(Hit::Workspace(0), true);
@@ -8478,13 +8585,16 @@ mod layout_tests {
             g.resize(&w.surface, width, height)?;
             w.size = (width, height);
             w.draw(&g, false)?;
-            let (files, settings) = (w.rect_of(Hit::Files), w.rect_of(Hit::AppSettings));
-            assert!(files[3] > 0. && files[1] + files[3] < settings[1]);
-            assert!(
-                settings[1] - files[1] < 40. * w.scale(),
-                "right over Settings"
+            // In the person's own menu, over Settings.
+            w.activate(Hit::Person, true);
+            w.draw(&g, false)?;
+            let of = |own| w.own_actions().iter().position(|(_, _, o, _)| *o == own);
+            let (files, settings) = (
+                of(shell_view::Own::Files).unwrap(),
+                of(shell_view::Own::Settings).unwrap(),
             );
-            w.activate(Hit::Files, true);
+            assert!(files < settings && w.rect_of(Hit::Pop(settings))[2] > 0.);
+            w.pick(files);
             w.draw(&g, false)?;
             assert!(
                 w.focusable()
@@ -8549,7 +8659,7 @@ mod layout_tests {
                 .contains(&Hit::FilesPress(Press::To(key("9"))))
         );
         w.close_over(true);
-        assert_eq!(w.focus, Some(Hit::Files));
+        assert!(matches!(w.focus, Some(Hit::Files | Hit::Person)));
         w.board.asks.clear();
 
         w.activate(Hit::BoardTeam(id), true);
@@ -8650,7 +8760,7 @@ mod layout_tests {
                     assert_eq!(w.hit_at(r[0] + r[2] / 2.0, y), Some(hit));
                 }
                 // What it can do shows under the pointer, inside it.
-                w.hover = Some(Hit::Row(of(&w, hub)));
+                w.hover = Some(Hit::RowMenu(of(&w, hub)));
                 w.draw(&g, false).unwrap();
                 let day = w.rect_of(Hit::CardDay(of(&w, hub)));
                 assert!(day[2] > 0.0 && day[1] >= r[1] && day[1] + day[3] <= r[1] + r[3]);
@@ -8768,7 +8878,7 @@ mod layout_tests {
                 for n in [1, 3, 6, 30] {
                     let strip = BoardStrip::new(width, scale, n);
                     let card = strip.pitch - 14. * scale;
-                    assert!(card >= width.min(236. * scale) - 0.01 && card <= 380. * scale + 0.01);
+                    assert!(card >= width.min(236. * scale) - 0.01 && card <= 396. * scale + 0.01);
                     let end = n as f64 * strip.pitch - 14. * scale - strip.limit;
                     assert!(end <= width + 0.01);
                     if strip.limit > 0. {

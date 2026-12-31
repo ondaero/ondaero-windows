@@ -3361,6 +3361,10 @@ impl App {
                 account::load_keys(false);
             }
         }
+        let board = self.tasks_window.as_ref().map(TasksWindow::board);
+        if let Some(board) = board.or(self.planner.as_ref()) {
+            tasks_window::tell_island(board);
+        }
         let starts = tray::starts_with_windows();
         if let Some(window) = &mut self.settings_window {
             let _ = window.draw(&self.graphics, &self.settings, starts);

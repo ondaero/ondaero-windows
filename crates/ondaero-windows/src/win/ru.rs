@@ -487,6 +487,34 @@ const DATE_WORDS: &[(&str, &str)] = &[
 ];
 
 const LINES: &[(&str, &str)] = &[
+    ("Views", "Виды"),
+    ("Theme: as in Windows", "Тема: как в Windows"),
+    ("Theme: light", "Тема: светлая"),
+    ("Theme: dark", "Тема: тёмная"),
+    ("h", "ч"),
+    ("min", "мин"),
+    (
+        "From every list you can see",
+        "Из всех доступных вам списков",
+    ),
+    ("Invite", "Пригласить"),
+    ("Schedule", "Расписание"),
+    ("What needs doing?", "Что нужно сделать?"),
+    ("Nothing is assigned to you", "Вам ничего не назначено"),
+    (
+        "Tasks others give you in shared lists show here.",
+        "Здесь появятся задачи, которые вам дадут в общих списках.",
+    ),
+    ("due then", "срок"),
+    ("Nothing at a set time.", "Ничего на определённое время."),
+    ("Not set", "Не указано"),
+    ("Not pinned", "Не закреплена"),
+    ("On unlock", "При входе"),
+    ("of", "из"),
+    ("Show the lists", "Показать списки"),
+    ("Hide the lists", "Скрыть списки"),
+    ("Whole window", "На всё окно"),
+    ("Smaller", "Уменьшить"),
     (
         "Allow or deny, and when it is done \u{b7} in Codex, type /hooks once and allow Ondaero",
         "Разрешить или запретить, и когда готово \u{b7} один раз введите /hooks в Codex и разрешите Ondaero",

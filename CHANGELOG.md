@@ -4,6 +4,9 @@
 
 - A new look, "Island": the black island at the window's top holds the places (My day, 7 days, All tasks, Assigned to
   me, Calendar), search, a new task, notifications and the person; Settings has it too.
+- Tasks: a board's columns and the lists are one block each with rows in it; the open task is a black panel with a row
+  for each property; My day and the calendar have the day's events and tasks at an hour beside them; the theme is chosen
+  in the person's menu.
 - Settings: sections in the rail at the left, a large title, one block for each group, round buttons, choices and
   switches, new colours for light and dark, Lucide's icons. Back to Tasks is at the rail's top.
 - First steps and signing in: the same blocks and buttons; the number to compare stands on black.

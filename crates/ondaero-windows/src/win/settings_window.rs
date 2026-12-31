@@ -308,7 +308,7 @@ pub enum Asked {
     /// The window shows Tasks instead.
     Tasks,
     /// Tasks, at one of the island's places.
-    Go(#[allow(dead_code)] Go),
+    Go(Go),
     /// The settings as they are to be (saved and shown at once).
     Settings(Settings),
     StartWithWindows(bool),

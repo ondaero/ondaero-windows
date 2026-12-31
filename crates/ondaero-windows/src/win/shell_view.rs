@@ -57,6 +57,13 @@ fn label_buttons(r: [f64; 4], s: f64) -> [[f64; 4]; 2] {
     [[last, y, d, d], [last - 28.0 * s, y, d, d]]
 }
 
+/// Who the person is and whether something waits for them, for the island of every half of the window.
+pub fn tell_island(board: &Board) {
+    let me = &board.me.1;
+    blocks::set_person((!me.trim().is_empty()).then(|| (initials(me), person_color(me))));
+    blocks::set_unread(board.unseen() > 0);
+}
+
 impl TasksWindow {
     /// Whether the page shows what is assigned to the person.
     pub(super) fn mine(&self) -> bool {
@@ -116,8 +123,7 @@ impl TasksWindow {
     }
 
     pub(super) fn draw_island(&self, p: &Painter) {
-        let me = &self.board.me.1;
-        blocks::set_person((!me.trim().is_empty()).then(|| (initials(me), person_color(me))));
+        tell_island(&self.board);
         let ink = p.ink();
         let mut items: Vec<Go> = Vec::new();
         if self.narrow() {
@@ -133,7 +139,7 @@ impl TasksWindow {
             (chosen, count),
             &|words, bold| ink.bar_words(words, bold),
         );
-        ink.island(&bar, count, self.board.unseen() > 0, &|go| nav::State {
+        ink.island(&bar, count, blocks::unread(), &|go| nav::State {
             selected: chosen == Some(go),
             ..p.state(Self::go_hit(go))
         });
@@ -164,7 +170,7 @@ impl TasksWindow {
             clip = [r[0], r[1] + 6.0 * s, r[2], r[3] - 12.0 * s];
         }
         p.clip(clip);
-        let from = top + 12.0 * s;
+        let from = top + 16.0 * s;
         let mut column = Column {
             y: from - self.menu_scroll,
             s,

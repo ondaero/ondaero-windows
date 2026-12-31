@@ -1006,9 +1006,13 @@ impl TasksWindow {
         match task.due {
             Some(due) if dated && due.day != p.now.day => (
                 planner::short_date(due.day, p.lang),
-                due.minute.is_none() && due.day.year == p.now.day.year,
+                // The day and month alone are plain for a day not far off.
+                due.minute.is_none() && (due.day.number() - p.now.day.number()).abs() < 300,
             ),
-            Some(due) if due.day == p.now.day || (!dated && self.view == View::Next7) => {
+            Some(due)
+                if due.day == p.now.day
+                    || (!dated && self.view == View::Next7 && due.day > p.now.day) =>
+            {
                 match due.minute {
                     Some(minute) => (time(minute), true),
                     None => ("\u{2014}".to_owned(), true),
@@ -1400,7 +1404,7 @@ impl TasksWindow {
             p.ink().block(col);
             if dropping {
                 let radius = blocks::BLOCK_RADIUS * s;
-                p.fill(col, radius, ui.nav_on);
+                p.chosen(col, radius);
                 p.stroke_width(col, radius, ui.accent, 2.0 * s);
             }
             if let Some(d) = moving
@@ -1450,12 +1454,12 @@ impl TasksWindow {
                 self.adder(p, add, from, from + 26.0 * s, words, hit);
             }
             y += add_h;
-            for (&task, card) in cards.iter().zip(&laid) {
+            for (n, (&task, card)) in cards.iter().zip(&laid).enumerate() {
                 let r = [cx, y, column_width, card.at.height];
                 y += r[3];
                 // Out of sight: nothing to draw, and nothing to press.
                 if p.in_clip(r).is_some() {
-                    self.draw_card(p, task, r, card);
+                    self.draw_card(p, task, r, card, n + 1 == cards.len());
                 }
             }
             most = most.max(height);
@@ -1527,12 +1531,27 @@ impl TasksWindow {
         }
     }
 
-    fn draw_card(&self, p: &Painter, task: &planner::Task, r: [f64; 4], card: &Card) {
+    fn draw_card(&self, p: &Painter, task: &planner::Task, r: [f64; 4], card: &Card, last: bool) {
         let s = p.s;
         let ui = p.ui;
         let hit = Hit::Row(task.id);
         let held = self.held_task() == Some(task.id);
-        p.row_box(r, self.side == Side::Task(task.id) || held, hit);
+        let open = self.side == Side::Task(task.id) || held;
+        if last && !high_contrast() {
+            // Its block's corners begin beside the last one: what is behind it keeps inside them.
+            let around = p.clip.get();
+            p.clip(r);
+            if open {
+                p.chosen(p.above(r), COLUMN_FOOT * s);
+            } else {
+                p.ink().tint(p.above(r), COLUMN_FOOT * s, p.state(hit));
+            }
+            p.unclip();
+            p.clip.set(around);
+            p.row_ring(r, hit);
+        } else {
+            p.row_box(r, open, hit);
+        }
         p.hit(r, hit);
         let from = r[0] + COLUMN_SIDE * s;
         self.check(p, task.id, task.done, from, r[1] + 13.0 * s);
@@ -1543,7 +1562,7 @@ impl TasksWindow {
             let _ = title.draw(p.c, x, r[1] + 12.0 * s, ink);
         }
         let details = r[1] + card.at.details;
-        p.bits(&card.bits, x, details, room, 3, true);
+        let (_, last) = p.bits(&card.bits, x, details, room, 3, true);
         if !task.assignees.is_empty() {
             let mut right = x + room;
             let y = details + (card.lines.max(1) - 1) as f64 * 20.0 * s - s;
@@ -1553,11 +1572,17 @@ impl TasksWindow {
                 p.avatar(&self.board.person_name(person), at);
             }
         }
-        self.card_actions(p, task, r);
+        // Where the words of its last line end.
+        let words = match &card.title {
+            Some(title) if card.bits.is_empty() => x + title.width,
+            _ => x + last,
+        };
+        self.card_actions(p, task, r, words);
     }
 
     /// What is done with a card without opening it, on its lower right corner under the pointer; Tab reaches it.
-    fn card_actions(&self, p: &Painter, task: &planner::Task, r: [f64; 4]) {
+    /// Where they would lie on the card's `words`, its menu comes alone, and the rest once the pointer is on that.
+    fn card_actions(&self, p: &Painter, task: &planner::Task, r: [f64; 4], words: f64) {
         let s = p.s;
         let id = task.id;
         let writable = self.board.task_writable(id);
@@ -1574,8 +1599,8 @@ impl TasksWindow {
         }
         actions.push((Hit::RowMenu(id), "isle-more", false));
         let near = |hit| p.lit(hit) || p.focus == Some(hit);
-        let lit = (p.lit(Hit::Row(id)) || p.lit(Hit::Check(id)))
-            || actions.iter().any(|(hit, ..)| near(*hit));
+        let busy = actions.iter().any(|(hit, ..)| near(*hit));
+        let lit = busy || p.lit(Hit::Row(id)) || p.lit(Hit::Check(id));
         let d = 30.0 * s;
         let wide = actions.len() as f64 * d + 6.0 * s;
         let bar = [
@@ -1585,18 +1610,22 @@ impl TasksWindow {
             d + 4.0 * s,
         ];
         let lit = lit && self.dragging.is_none();
+        let alone = lit && !busy && words + 6.0 * s > bar[0];
+        let first = if alone { actions.len() - 1 } else { 0 };
         if lit {
+            let skip = first as f64 * d;
+            let bar = [bar[0] + skip, bar[1], bar[2] - skip, bar[3]];
             p.fill(bar, bar[3] / 2.0, p.ui.raised);
             p.stroke(bar, bar[3] / 2.0, p.ui.line);
         }
         for (i, (hit, icon, on)) in actions.into_iter().enumerate() {
             let b = [
                 bar[0] + 3.0 * s + i as f64 * d,
-                bar[1] + 2.0 * s + s,
-                d - 2.0 * s + 2.0 * s,
+                bar[1] + 3.0 * s,
+                d,
                 d - 2.0 * s,
             ];
-            if !lit {
+            if !lit || i < first {
                 p.hit_hidden(b, hit);
                 continue;
             }
@@ -1804,10 +1833,10 @@ impl TasksWindow {
         let bar = if task.done { ui.muted } else { ui.accent };
         // Solid under the tint: the hours' lines do not run through the words.
         p.fill(r, radius, ui.surface);
-        let quiet = D2D1_COLOR_F { a: 0.14, ..bar };
-        p.fill(r, radius, quiet);
         if high_contrast() {
             p.stroke(r, radius, ui.line);
+        } else {
+            p.fill(r, radius, D2D1_COLOR_F { a: 0.14, ..bar });
         }
         if self.side == Side::Task(task.id) {
             p.stroke_width(r, radius, ui.accent, 2.0 * s);
@@ -1854,7 +1883,7 @@ impl TasksWindow {
         let (s, ui) = (p.s, p.ui);
         let x = r[0] + SIDE * s;
         let room = r[2] - 2.0 * SIDE * s;
-        let hours = if p.twelve { 76.0 } else { 72.0 } * s;
+        let hours = 76.0 * s;
         let clip = [
             r[0],
             r[1] + 10.0 * s,
@@ -1924,6 +1953,9 @@ impl TasksWindow {
     /// What could go into My day, in a block beside it.
     pub(super) fn draw_suggestions(&self, p: &Painter) {
         let s = p.s;
+        // Over the page it is a lighter ground.
+        let raised = self.panel_over().then(|| p.on_raised());
+        let p = raised.as_ref().unwrap_or(p);
         let ui = p.ui;
         let r = self.side_rect();
         let h = f64::from(self.size.1);
@@ -2052,18 +2084,25 @@ impl Painter<'_> {
     /// Behind a task: chosen, a breath of the accent; under the pointer, of the words' colour. From edge to edge of
     /// its block.
     pub(super) fn row_box(&self, r: [f64; 4], open: bool, hit: Hit) {
-        let s = self.s;
         if open {
-            self.fill(r, 0.0, self.ui.nav_on);
-            if high_contrast() {
-                self.stroke_width(r, 0.0, self.ui.accent, 2.0 * s);
-            }
+            self.chosen(r, 0.0);
         } else {
             self.ink().tint(r, 0.0, self.state(hit));
         }
-        let o = 3.0 * s;
+        self.row_ring(r, hit);
+    }
+
+    /// `r` with its upper corners past its top.
+    fn above(&self, r: [f64; 4]) -> [f64; 4] {
+        let more = 24.0 * self.s;
+        [r[0], r[1] - more, r[2], r[3] + more]
+    }
+
+    /// The focus on a task's row: inside it, as rows touch.
+    fn row_ring(&self, r: [f64; 4], hit: Hit) {
+        let o = 3.0 * self.s;
         let ring = [r[0] + o, r[1] + o, r[2] - 2.0 * o, r[3] - 2.0 * o];
-        self.ring_if(hit, ring, 10.0 * s);
+        self.ring_if(hit, ring, 10.0 * self.s);
     }
 
     /// `bits` one after another from (`x`, `y`), over `most` lines at most; how many lines, and where the last ends.
