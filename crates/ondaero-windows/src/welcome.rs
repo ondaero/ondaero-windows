@@ -29,7 +29,7 @@ const CARD_GAP: f64 = 8.0;
 /// The parts' heights.
 pub const LOGO: f64 = 72.0;
 pub const TICK: f64 = 56.0;
-const TITLE: f64 = 40.0;
+const TITLE: f64 = 32.0;
 const SUBTITLE: f64 = 24.0;
 const HEADING: f64 = 24.0;
 pub const CARD: f64 = 76.0;
