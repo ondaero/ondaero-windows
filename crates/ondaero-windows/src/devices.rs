@@ -88,7 +88,7 @@ pub fn device_icon(name: &str) -> &'static str {
         ("audio-card", "isle-speaker-2-symbolic"),
         ("computer", "isle-laptop-symbolic"),
         ("camera", "isle-video-symbolic"),
-        ("phone", "isle-phone-symbolic"),
+        ("phone", "isle-smartphone-symbolic"),
     ];
     let base = name.strip_suffix("-symbolic").unwrap_or(name);
     OWN.iter()
@@ -753,7 +753,7 @@ mod tests {
         assert_eq!(device_icon("audio-headphones"), "isle-headphones-symbolic");
         assert_eq!(device_icon("audio-headset"), "isle-headphones-symbolic");
         assert_eq!(device_icon("input-mouse"), "isle-mouse-symbolic");
-        assert_eq!(device_icon("phone"), "isle-phone-symbolic");
+        assert_eq!(device_icon("phone"), "isle-smartphone-symbolic");
         assert_eq!(device_icon("computer"), "isle-laptop-symbolic");
         assert_eq!(device_icon("camera-video"), "isle-video-symbolic");
         assert_eq!(device_icon("video-display"), "isle-display-symbolic");

@@ -6,8 +6,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP,
-    D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
@@ -28,26 +27,19 @@ pub const PAGE_TOP: f64 = 6.0;
 /// The heading's row: 10 px between its parts, 6 below it (`.isle-apps-bar`).
 const BAR_SPACING: f64 = 10.0;
 const BAR_BOTTOM: f64 = 6.0;
-/// The period switch: 3 px round its segments, 2 between them, each 3 px above and below its word and 10 at its
-/// sides (`.isle-segmented`, `.isle-segment`).
-const SEGMENTED_PADDING: f64 = 3.0;
-const SEGMENTED_SPACING: f64 = 2.0;
-const SEGMENT_PADDING: (f64, f64) = (3.0, 10.0);
 /// The rows: 2 px above them and 6 below, 8 between (`.isle-apps-scroll`, `.isle-apps-list`).
 const LIST_PADDING: (f64, f64) = (2.0, 6.0);
-const ROW_SPACING: f64 = 8.0;
+const ROW_SPACING: f64 = 10.0;
 /// A scrolled list fades out this far into an edge it has more beyond (`-st-vfade-offset`).
 pub const FADE: f64 = 16.0;
 /// A row: its icon (18 px), 10 px between its parts, the bar (120 × 4, round at its ends) and the time, at least
 /// 44 px and right-aligned (`.isle-apps-row`, `.isle-apps-track`, `.isle-apps-time`).
 const ICON: f64 = 18.0;
 const ROW_GAP: f64 = 10.0;
-const TRACK: (f64, f64) = (120.0, 4.0);
+const TRACK: (f64, f64) = (160.0, 4.0);
+/// Narrower on a tall tab, the names needing the room.
+const UPRIGHT_TRACK: f64 = 88.0;
 const TIME_WIDTH: f64 = 44.0;
-/// The empty state's icon (24 px, 4 px under it) and the room between its lines (`.isle-empty`).
-const EMPTY_ICON: f64 = 24.0;
-const EMPTY_SPACING: f64 = 4.0;
-
 /// An app's icon as Windows drew it: premultiplied BGRA, `width` × `height`.
 pub struct Pixels {
     pub width: u32,
@@ -59,8 +51,6 @@ pub struct Pixels {
 pub struct AppsPage {
     /// Settings → Pages → Apps: the tab shows, and the app in front is timed.
     pub on: bool,
-    /// The glass's tint (Settings), for the switch's three steps of glass.
-    pub tint: u8,
     /// Each period's apps, as last kept.
     pub stats: Stats,
     pub period: Period,
@@ -141,62 +131,31 @@ impl AppsPage {
     }
 
     pub fn draw(&self, cx: &Cx, area: Rect) {
-        let glass = Glass::of(cx, self.tint);
         let apps = self.shown(cx.now);
         let total: i64 = apps.iter().map(|app| app.ms.max(0)).sum();
         let top = area.y + cx.px(PAGE_TOP);
 
         // The switch at the right, the total before it, the heading at the left.
-        let segments: Vec<_> = Period::ALL
-            .iter()
-            .filter_map(|&period| cx.line(period.label(), Style::Segment).map(|t| (period, t)))
-            .collect();
-        let segment_h = segments
-            .first()
-            .map_or(0.0, |(_, t)| t.height + cx.px(2.0 * SEGMENT_PADDING.0));
-        let switch_w = segments
-            .iter()
-            .map(|(_, t)| t.width + cx.px(2.0 * SEGMENT_PADDING.1))
-            .sum::<f64>()
-            + cx.px(
-                2.0 * SEGMENTED_PADDING + SEGMENTED_SPACING * (segments.len().max(1) - 1) as f64
-            );
-        let bar_h = segment_h + cx.px(2.0 * SEGMENTED_PADDING);
+        let words: Vec<&str> = Period::ALL.iter().map(|period| period.label()).collect();
+        let bar_h = cx.px(super::CAPSULE);
+        let switch = Rect::new(
+            area.right() - cx.choice_width(&words),
+            top,
+            cx.choice_width(&words),
+            bar_h,
+        );
         let middle = top + bar_h / 2.0;
-        let switch = Rect::new(area.right() - switch_w, top, switch_w, bar_h);
-        cx.pill(switch, bar_h / 2.0, glass.channel(cx));
-        let mut x = switch.x + cx.px(SEGMENTED_PADDING);
-        for (period, word) in &segments {
-            let rect = Rect::new(
-                x,
-                top + cx.px(SEGMENTED_PADDING),
-                word.width + cx.px(2.0 * SEGMENT_PADDING.1),
-                segment_h,
-            );
-            let chosen = *period == self.period;
-            let hover = !chosen && cx.hovered(rect);
-            let lit = cx.hover(rect, super::HOVER);
-            if chosen {
-                glass.chosen(cx, rect);
-            } else if lit > 0.0 {
-                cx.pill(rect, rect.h / 2.0, cx.white(glass.hover() * lit));
-            }
-            let ink = if chosen || hover {
-                cx.white(1.0)
-            } else {
-                cx.white(glass.quiet(0.6, 0.73))
-            };
-            let _ = word.draw(
-                cx.context,
-                rect.x + cx.px(SEGMENT_PADDING.1),
-                middle - word.height / 2.0,
-                ink,
-            );
-            if !chosen {
-                cx.target(rect, Action::Apps(Ask::Period(*period)));
-            }
-            x += rect.w + cx.px(SEGMENTED_SPACING);
-        }
+        cx.choice(
+            switch.x,
+            top,
+            Period::ALL
+                .iter()
+                .map(|&period| {
+                    let ask = Action::Apps(Ask::Period(period));
+                    (period.label(), period == self.period, ask)
+                })
+                .collect(),
+        );
         let mut right = switch.x - cx.px(BAR_SPACING);
         if total > 0 {
             let words = format!("{} {}", apps::hours_minutes(total), self.period.total());
@@ -207,24 +166,14 @@ impl AppsPage {
                 } else {
                     right - total.width
                 };
-                let _ = total.draw(
-                    cx.context,
-                    right,
-                    middle - total.height / 2.0,
-                    cx.white(glass.quiet(0.46, 0.64)),
-                );
+                let _ = total.draw(cx.context, right, middle - total.height / 2.0, cx.muted());
                 right -= cx.px(BAR_SPACING);
             }
         }
         if !cx.upright
             && let Some(heading) = cx.fitted("App Usage", Style::AppsHeading, right - area.x)
         {
-            let _ = heading.draw(
-                cx.context,
-                area.x,
-                middle - heading.height / 2.0,
-                cx.white(glass.quiet(0.6, 0.73)),
-            );
+            let _ = heading.draw(cx.context, area.x, middle - heading.height / 2.0, cx.text());
         }
 
         // The list under it, or the empty state in its place.
@@ -238,7 +187,13 @@ impl AppsPage {
         if apps.is_empty() {
             self.most.set(0.0);
             self.scrolled.set(0.0);
-            draw_empty(cx, view, &glass);
+            cx.empty(
+                view,
+                "isle-apps",
+                "No usage yet",
+                "Use an app for a minute and it shows up here",
+                0.0,
+            );
             return;
         }
         let row = cx.px(ICON);
@@ -251,11 +206,16 @@ impl AppsPage {
         let scrolled = self.scrolled.get().clamp(0.0, most);
         self.scrolled.set(scrolled);
         let longest = apps.iter().map(|app| app.ms).max().unwrap_or(0).max(1);
+        // The bars all end at one place, before the longest time's words.
+        let time_w = apps
+            .iter()
+            .filter_map(|app| cx.line(&apps::hours_minutes(app.ms), Style::AppsTime))
+            .fold(cx.px(TIME_WIDTH), |most, time| most.max(time.width));
         faded(cx, view, scrolled > 0.0, scrolled < most, || {
             let mut y = view.y + cx.px(LIST_PADDING.0) - scrolled;
             for app in &apps {
                 if y + row >= view.y && y <= view.bottom() {
-                    self.draw_row(cx, app, view, y, longest, &glass);
+                    self.draw_row(cx, app, view, y, longest, time_w);
                 }
                 y += step;
             }
@@ -270,7 +230,7 @@ impl AppsPage {
         view: Rect,
         y: f64,
         longest: i64,
-        glass: &Glass,
+        time_w: f64,
     ) {
         let row = cx.px(ICON);
         let middle = y + row / 2.0;
@@ -278,44 +238,30 @@ impl AppsPage {
             let _ = paint::draw_cover(cx.context, &icon, view.x, y, row, 0.0, cx.alpha);
         }
         let time = cx.line(&apps::hours_minutes(app.ms), Style::AppsTime);
-        let time_w = time
-            .as_ref()
-            .map_or(cx.px(TIME_WIDTH), |t| t.width.max(cx.px(TIME_WIDTH)));
         if let Some(time) = &time {
             let _ = time.draw(
                 cx.context,
                 view.right() - time.width,
                 middle - time.height / 2.0,
-                cx.white(glass.quiet(0.6, 0.73)),
+                cx.muted(),
             );
         }
         // The bar: its fill a share of its width against the most used, a sliver at least for a minute beside hours.
-        let (track_w, track_h) = (cx.px(TRACK.0), cx.px(TRACK.1));
+        let (track_w, track_h) = (
+            cx.px(if cx.upright { UPRIGHT_TRACK } else { TRACK.0 }),
+            cx.px(TRACK.1),
+        );
         let track = Rect::new(
             view.right() - time_w - cx.px(ROW_GAP) - track_w,
             middle - track_h / 2.0,
             track_w,
             track_h,
         );
-        cx.pill(track, track_h / 2.0, cx.white(glass.track()));
-        let share = app.ms.max(0) as f64 / longest as f64;
-        if share > 0.0 {
-            let filled = track_h.max((track_w * share).round()).min(track_w);
-            cx.pill(
-                Rect::new(track.x, track.y, filled, track_h),
-                track_h / 2.0,
-                cx.white(0.8),
-            );
-        }
+        cx.bar(track, app.ms.max(0) as f64 / longest as f64, cx.text());
         let name_x = view.x + row + cx.px(ROW_GAP);
         let name_w = track.x - cx.px(ROW_GAP) - name_x;
         if let Some(name) = cx.fitted(&app.name, Style::AppsName, name_w) {
-            let _ = name.draw(
-                cx.context,
-                name_x,
-                middle - name.height / 2.0,
-                cx.white(0.92),
-            );
+            let _ = name.draw(cx.context, name_x, middle - name.height / 2.0, cx.text());
         }
     }
 
@@ -352,129 +298,6 @@ impl AppsPage {
             .borrow_mut()
             .insert(id.to_owned(), bitmap.clone());
         Some(bitmap)
-    }
-}
-
-/// Nothing timed yet: its icon, "No usage yet" and a hint, in the middle of the list's room.
-fn draw_empty(cx: &Cx, view: Rect, glass: &Glass) {
-    let (Some(title), Some(hint)) = (
-        cx.line("No usage yet", Style::Title),
-        cx.lines(
-            "Use an app for a minute and it shows up here",
-            Style::Hint,
-            view.w,
-        ),
-    ) else {
-        return;
-    };
-    let icon = cx.px(EMPTY_ICON);
-    let spacing = cx.px(EMPTY_SPACING);
-    let height = icon + cx.px(4.0) + spacing + title.height + spacing + hint.height;
-    let (middle_x, middle_y) = view.middle();
-    let mut y = middle_y - height / 2.0;
-    cx.icon(
-        "isle-apps",
-        middle_x - icon / 2.0,
-        y,
-        icon,
-        glass.quiet(0.35, 0.56),
-    );
-    y += icon + cx.px(4.0) + spacing;
-    let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(1.0));
-    y += title.height + spacing;
-    hint.draw(
-        cx.context,
-        middle_x - hint.width / 2.0,
-        y,
-        cx.white(glass.quiet(0.5, 0.67)),
-    );
-}
-
-/// The island's look as the stylesheet tells its controls apart: black, glass, and glass in its middle and dark
-/// thirds (`isle-translucent`, `isle-glass-mid` from tint 34, `isle-glass-dark` from 67).
-pub struct Glass {
-    pub on: bool,
-    pub mid: bool,
-    pub dark: bool,
-}
-
-impl Glass {
-    pub fn of(cx: &Cx, tint: u8) -> Self {
-        Self {
-            on: cx.glass,
-            mid: cx.glass && (34..67).contains(&tint),
-            dark: cx.glass && tint >= 67,
-        }
-    }
-
-    /// A grey word's opacity: `black`'s, or `glass`'s a step brighter.
-    pub fn quiet(&self, black: f64, glass: f64) -> f64 {
-        if self.on { glass } else { black }
-    }
-
-    /// The switch's channel (`.isle-segmented`): #1c1c1e, or frosted.
-    fn channel(&self, cx: &Cx) -> D2D1_COLOR_F {
-        match (self.on, self.dark) {
-            (false, _) => cx.rgba(
-                [
-                    0x1c as f64 / 255.0,
-                    0x1c as f64 / 255.0,
-                    0x1e as f64 / 255.0,
-                ],
-                1.0,
-            ),
-            (true, false) => cx.white(0.08),
-            (true, true) => cx.white(0.07),
-        }
-    }
-
-    /// A segment under the pointer (`.isle-segment:hover`).
-    fn hover(&self) -> f64 {
-        match (self.on, self.dark) {
-            (false, _) => 0.05,
-            (true, false) => 0.08,
-            (true, true) => 0.06,
-        }
-    }
-
-    /// The chosen segment, raised: lit from above on black, frosted on glass, with a soft shadow beneath but on
-    /// dark glass (`.isle-segment:checked`).
-    fn chosen(&self, cx: &Cx, rect: Rect) {
-        let radius = rect.h / 2.0;
-        let shadow = match (self.on, self.mid, self.dark) {
-            (false, ..) => Some((1.0, 0.55)),
-            (true, _, true) => None,
-            (true, true, false) => Some((1.0, 0.2)),
-            (true, false, false) => Some((1.0, 0.3)),
-        };
-        if let Some((drop, alpha)) = shadow {
-            cx.pill(
-                Rect::new(rect.x, rect.y + cx.px(drop), rect.w, rect.h),
-                radius,
-                cx.rgba([0.0, 0.0, 0.0], alpha * 0.5),
-            );
-        }
-        if self.on {
-            let fill = if self.dark {
-                0.16
-            } else if self.mid {
-                0.19
-            } else {
-                0.24
-            };
-            cx.pill(rect, radius, cx.white(fill));
-        } else {
-            cx.chip(rect, radius);
-        }
-    }
-
-    /// The bar's track (`.isle-apps-track`).
-    fn track(&self) -> f64 {
-        match (self.on, self.dark) {
-            (false, _) => 0.1,
-            (true, false) => 0.16,
-            (true, true) => 0.12,
-        }
     }
 }
 

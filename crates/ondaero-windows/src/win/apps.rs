@@ -392,7 +392,6 @@ impl App {
 
     /// Settings changed (or Isle started): timing on or off, and the glass for the page's switch.
     pub(super) fn apps_settings(&mut self) {
-        self.island.apps.tint = self.settings.glass_tint;
         let on = self.settings.app_usage;
         if on == self.apps.on() {
             return;
