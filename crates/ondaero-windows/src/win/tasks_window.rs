@@ -45,16 +45,27 @@ use crate::planner::{
 pub const SIZE: (f64, f64) = (1180.0, 760.0);
 pub const LEAST: (f64, f64) = (520.0, 460.0);
 
+/// The island's strip at the window's top, over the page and the rail.
+const BAR: f64 = 62.0;
 const PANEL: f64 = 380.0;
 /// The middle never narrower than this beside the open task (else the task comes over it); the menu's measures
 /// are the navigation's (`nav.rs`), which Settings shares.
 const LEAST_MIDDLE: f64 = 420.0;
 const ROW: f64 = 60.0;
-const HEAD: f64 = 60.0;
+const HEAD: f64 = 68.0;
 const TOOLS: f64 = 40.0;
 const QUICK: f64 = 54.0;
-const PAD: f64 = 26.0;
+const PAD: f64 = 24.0;
+/// The open task's and Suggestions' top, under the page's own buttons.
+const PANEL_TOP: f64 = 56.0;
+/// Corners, as `design-tokens.json` of Ondaero Web has them: a button's and a field's own, a card's, a dialog's.
+const SMALL: f64 = 9.0;
 const RADIUS: f64 = 12.0;
+const LARGE: f64 = 16.0;
+/// The line under a field that says what is wrong with what was typed in it.
+const WRONG: f64 = 18.0;
+/// A dialog's foot: its buttons, and the room under them.
+const FOOT: f64 = 52.0;
 
 #[derive(Clone, Copy, Default)]
 struct BoardStrip {
@@ -297,6 +308,16 @@ enum Edit {
     Comment,
 }
 
+/// What is typed in a column, its column now `at` (none: deleted): a new card goes on in the first one, where the
+/// deleted column's cards go; a name goes with its column.
+fn in_column(edit: Edit, at: Option<usize>) -> Option<Edit> {
+    match edit {
+        Edit::QuickColumn(_) => Some(Edit::QuickColumn(at.unwrap_or(0))),
+        Edit::RenameColumn(_) => at.map(Edit::RenameColumn),
+        _ => Some(edit),
+    }
+}
+
 /// A small menu by what opened it.
 #[derive(Debug, Clone, PartialEq)]
 enum PopKind {
@@ -530,8 +551,9 @@ pub struct TasksWindow {
     /// Deletes that can be undone a while (the newest shows with its Undo).
     undos: planner::Undos,
 
-    comment_drafts: std::collections::HashMap<u32, String>,
     step_id: String,
+    /// The hub's id of the column being typed in: its place among the others may change meanwhile.
+    edit_column: String,
     filter: Filter,
     // None includes all workspaces. An empty id denotes personal lists.
     scope: Option<String>,
@@ -709,6 +731,58 @@ pub(super) fn name_a_file(
 
 fn lang() -> Lang {
     if super::ru::on() { Lang::Ru } else { Lang::En }
+}
+
+/// A board's card: the room above its title, and between two of them.
+const CARD_TOP: f64 = 10.0;
+const CARD_GAP: f64 = 8.0;
+
+/// Where a board's card has what is under its title, from the card's own top, and how tall it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Card {
+    /// Its due date, reminder, tags and people; as `actions` where it has none.
+    details: f64,
+    actions: f64,
+    height: f64,
+}
+
+impl Card {
+    fn new(title: f64, details: bool, s: f64) -> Self {
+        let under = CARD_TOP * s + title + 4.0 * s;
+        let actions = under + if details { 26.0 * s } else { 0.0 };
+        Self {
+            details: under,
+            actions,
+            height: actions + 36.0 * s,
+        }
+    }
+}
+
+fn has_details(task: &planner::Task) -> bool {
+    task.due.is_some()
+        || task.remind.is_some()
+        || !task.tags.is_empty()
+        || !task.assignees.is_empty()
+}
+
+/// What cards this tall take in a column, one under another.
+fn column_height(cards: impl Iterator<Item = f64>, s: f64) -> f64 {
+    cards.map(|card| card + CARD_GAP * s).sum::<f64>() + 4.0 * s
+}
+
+/// How tall a dialog is: its title, its words under it, what it asks for, and its buttons.
+fn dialog_height(title: f64, words: f64, content: f64, s: f64) -> f64 {
+    let gap = if content > 0.0 { 12.0 + 14.0 } else { 22.0 };
+    20.0 * s + title + 8.0 * s + words + gap * s + content + FOOT * s
+}
+
+/// Where a message `wide` pixels wide goes: in the middle of the page (`left` to `right`), at least 16 from either
+/// edge of the window (`window` wide), and no wider than that leaves. Its left, and its width.
+fn toast_place(left: f64, right: f64, window: f64, wide: f64, s: f64) -> (f64, f64) {
+    let edge = 16.0 * s;
+    let wide = wide.min(window - 2.0 * edge);
+    let x = left + (right - left - wide) / 2.0;
+    (x.clamp(edge, (window - edge - wide).max(edge)), wide)
 }
 
 fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
@@ -958,8 +1032,8 @@ impl TasksWindow {
             undos: planner::Undos::default(),
             give: give_view::State::default(),
 
-            comment_drafts: Default::default(),
             step_id: String::new(),
+            edit_column: String::new(),
             filter: Filter::Everything,
             scope: None,
             assignee: None,
@@ -1049,6 +1123,10 @@ impl TasksWindow {
     }
 
     fn scale(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(scale) = super::graphics::pictures::scale() {
+            return scale;
+        }
         f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
     }
 
@@ -1457,6 +1535,7 @@ impl TasksWindow {
         {
             self.focus = Some(Hit::Nav(View::MyDay));
         }
+        self.follow_column();
         if let Some(error) = refused {
             let words = match error {
                 "forbidden" => "The hub did not delete the list: only its space's editors may",
@@ -1716,8 +1795,8 @@ impl TasksWindow {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         let fonts = Fonts {
             nav: nav::Fonts::new(graphics, s)?,
-            big: font(26.0, 600.0)?,
-            title: font(20.0, 600.0)?,
+            big: font(22.0, 600.0)?,
+            title: font(17.0, 600.0)?,
             head: font(13.0, 600.0)?,
             body: font(14.0, 400.0)?,
             small: font(12.0, 400.0)?,
@@ -2066,17 +2145,17 @@ impl TasksWindow {
             let search = column.item();
             p.fill(
                 search,
-                11. * s,
+                SMALL * s,
                 if p.lit(Hit::Search) {
                     ui.nav_hover
                 } else {
                     ui.card
                 },
             );
-            p.stroke(search, 11. * s, ui.stroke);
+            p.stroke(search, SMALL * s, ui.stroke);
             p.icon(
                 "isle-search",
-                search[0] + 12. * s,
+                search[0] + 13. * s,
                 search[1] + 9. * s,
                 16. * s,
                 ui.secondary,
@@ -2084,13 +2163,13 @@ impl TasksWindow {
             p.text_mid(
                 &tr("Search"),
                 &p.f.body,
-                search[0] + 38. * s,
+                search[0] + 42. * s,
                 search,
                 ui.text,
-                search[2] - 55. * s,
+                search[2] - 52. * s,
             );
             p.hit(search, Hit::Search);
-            p.ring_if(Hit::Search, search, 11. * s);
+            p.ring_if(Hit::Search, search, SMALL * s);
             column.room(10. * s);
         }
         // Above the lists: below them it is out of sight once there are a few.
@@ -2576,13 +2655,7 @@ impl TasksWindow {
         {
             let b = [r[0] + i as f64 * (half + 8.0 * s), r[1], half, r[3]];
             if hit == Hit::EditSave {
-                p.fill(b, RADIUS * s, p.ui.accent);
-                if p.lit(hit) {
-                    p.stroke_width(b, RADIUS * s, p.ui.text, 1.5 * s);
-                }
-                p.text_center(&tr(words), &p.f.body, b, p.ui.on_accent);
-                p.hit(b, hit);
-                p.ring_if(hit, b, RADIUS * s);
+                p.main_button(b, "", words, hit);
             } else {
                 p.pill_button(b, "", words, hit, false);
             }
@@ -2710,7 +2783,7 @@ impl TasksWindow {
             && self.board.list(id).is_some_and(|l| l.kind == Kind::Board)
         {
             let mut options = vec![
-                (tr("Everything"), Hit::AllPeople, self.assignee.is_none()),
+                (tr("Everyone"), Hit::AllPeople, self.assignee.is_none()),
                 (
                     tr("Unassigned"),
                     Hit::PersonFilter(usize::MAX),
@@ -3153,8 +3226,13 @@ impl TasksWindow {
             _ => false,
         };
         let quick = quick && !closed;
+        // What is wrong with what is typed goes on its own line under the field.
+        let wrong = match self.error {
+            Some((Edit::Quick, words)) if !self.text.is_empty() => Some(words),
+            _ => None,
+        };
         if quick {
-            top += (QUICK + 10.0) * s;
+            top += (QUICK + 10.0 + if wrong.is_some() { WRONG } else { 0.0 }) * s;
         }
         if let Some(id) = self.board_shown()
             && self.look(id) == BoardLook::Columns
@@ -3223,19 +3301,8 @@ impl TasksWindow {
                 self.entry(p, r, hint, "Add", None);
             }
             p.ring_if(Hit::Quick, r, RADIUS * s);
-            if let Some((Edit::Quick, words)) = self.error
-                && !self.text.is_empty()
-            {
-                let words = tr(words);
-                let wide = p.measure(&words, &p.f.small) + 16.0 * s;
-                let e = [
-                    r[0] + r[2] - wide - 228.0 * s,
-                    r[1] + (r[3] - 22.0 * s) / 2.0,
-                    wide,
-                    22.0 * s,
-                ];
-                p.fill(e, 11.0 * s, ui.accent_error_soft());
-                p.text_center(&words, &p.f.small, e, ui.accent_error());
+            if let Some(words) = wrong {
+                p.wrong(words, [r[0], r[1] + r[3], r[2], WRONG * s]);
             }
         }
     }
@@ -3252,16 +3319,17 @@ impl TasksWindow {
         let clear = tasks.is_empty() && self.board.due_unpicked(today) == (0, 0);
         if self.view == View::MyDay && !clear {
             // Today's card: the date big, how many are left.
-            let r = [x, y, width, 78.0 * s];
+            // How far the day has gone, once it has tasks.
+            let r = [x, y, width, if tasks.is_empty() { 68.0 } else { 78.0 } * s];
             p.fill(r, RADIUS * s, ui.card);
             p.stroke(r, RADIUS * s, ui.stroke);
             p.text(
                 &today.day.to_string(),
                 &p.f.big,
-                x + 18.0 * s,
-                y + 14.0 * s,
+                x + 20.0 * s,
+                y + 17.0 * s,
                 ui.accent,
-                60.0 * s,
+                50.0 * s,
             );
             let left = tasks.iter().filter(|t| !t.done).count();
             let words = match (p.lang, left) {
@@ -3290,7 +3358,9 @@ impl TasksWindow {
                 r[2] - 90.0 * s,
             );
             let track = [x + 16. * s, y + 65. * s, width - 32. * s, 4. * s];
-            p.fill(track, 2. * s, ui.control);
+            if !tasks.is_empty() {
+                p.fill(track, 2. * s, ui.control);
+            }
             if tasks.len() > left {
                 p.fill(
                     [
@@ -3307,27 +3377,23 @@ impl TasksWindow {
             // What is due but not picked: said here, or an empty day reads as a free one.
             let (late, due) = self.board.due_unpicked(today);
             if late + due > 0 && self.side != Side::Suggestions {
-                let words = match (due, late) {
-                    (due, 0) => format!("{} {due}", tr("Also due today:")),
-                    (0, late) => format!("{} {late}", tr("Overdue tasks:")),
-                    (due, late) => format!(
-                        "{} {due}  \u{b7}  {} {late}",
-                        tr("Also due today:"),
-                        tr("Overdue tasks:")
-                    ),
-                };
                 let r = [x, y, width, 44.0 * s];
-                p.fill(r, RADIUS * s, ui.accent_error_soft());
-                let show = tr("Show");
-                let bw = p.measure(&show, &p.f.body) + 32.0 * s;
-                p.text_mid(
-                    &words,
-                    &p.f.body,
-                    x + 18.0 * s,
-                    r,
-                    ui.text,
-                    width - bw - 36.0 * s,
-                );
+                p.fill(r, RADIUS * s, ui.card);
+                p.stroke(r, RADIUS * s, ui.stroke);
+                let bw = p.measure(&tr("Show"), &p.f.body) + 32.0 * s;
+                let end = x + width - bw - 20.0 * s;
+                let mut at = x + 20.0 * s;
+                // Only what is overdue is red: being due today is no trouble yet.
+                for (count, words, ink) in [
+                    (due, "Also due today:", ui.text),
+                    (late, "Overdue tasks:", ui.accent_error()),
+                ] {
+                    if count == 0 {
+                        continue;
+                    }
+                    let words = format!("{} {count}", tr(words));
+                    at += p.text_mid(&words, &p.f.body, at, r, ink, end - at) + 20.0 * s;
+                }
                 p.pill_button(
                     [x + width - bw - 8.0 * s, y + 7.0 * s, bw, 30.0 * s],
                     "",
@@ -3371,9 +3437,10 @@ impl TasksWindow {
             return y + used - top;
         }
         let groups = self.board.groups(&tasks, today);
-        let names = ["Today", "Tomorrow", "Upcoming", "No date"];
+        let names = ["Overdue", "Today", "Tomorrow", "Upcoming", "No date"];
         let one_group = groups.iter().filter(|g| !g.is_empty()).count() == 1;
         let zones = [
+            Zone::Overdue,
             Zone::Day(today),
             Zone::Day(today.add(1)),
             Zone::Later,
@@ -3387,14 +3454,18 @@ impl TasksWindow {
             }
             let from = y;
             // A heading over the group's card, its rows in it with a hairline between (as Settings' groups).
-            if !one_group || self.view != View::MyDay {
-                p.ink().heading(
-                    name,
-                    x + 4.0 * s,
-                    y + 4.0 * s,
-                    width - 4.0 * s,
-                    &tasks.len().to_string(),
-                );
+            let late = zone == Zone::Overdue;
+            if !one_group || self.view != View::MyDay || late {
+                let count = tasks.len().to_string();
+                if late {
+                    let line = [x, y + 4.0 * s, width, 20.0 * s];
+                    let red = ui.accent_error();
+                    p.text_mid(name, &p.f.head, x, line, red, width - 40.0 * s);
+                    p.text_right(&count, &p.f.small, x + width, line, red);
+                } else {
+                    p.ink()
+                        .heading(name, x, y + 4.0 * s, width + 4.0 * s, &count);
+                }
                 y += 30.0 * s;
             }
             y += self.rows(p, &tasks, [x, y, width, 0.0]) + 18.0 * s;
@@ -3504,7 +3575,7 @@ impl TasksWindow {
             if shown {
                 p.fill(
                     m,
-                    4.0 * s,
+                    SMALL * s,
                     if p.lit(action) { ui.nav_on } else { ui.control },
                 );
                 if action == menu {
@@ -3526,7 +3597,7 @@ impl TasksWindow {
             } else {
                 p.hit_hidden(m, action);
             }
-            p.ring_if(action, m, 4.0 * s);
+            p.ring_if(action, m, SMALL * s);
             right -= 4.0 * s;
         }
         right -= 2.0 * s;
@@ -3624,7 +3695,17 @@ impl TasksWindow {
             } else {
                 tasks.len() as f64 * ROW * s + 4.0 * s
             };
-            let height = 38.0 * s + rows + (ROW + 8.0) * s;
+            let number = day.number();
+            let wrong = match self.error {
+                Some((edit @ Edit::QuickDay(_), words))
+                    if edit == Edit::QuickDay(number) && !self.text.is_empty() =>
+                {
+                    Some(words)
+                }
+                _ => None,
+            };
+            let under = if wrong.is_some() { WRONG * s } else { 0.0 };
+            let height = 38.0 * s + rows + (ROW + 8.0) * s + under;
             let card = [x, y, width, height];
             p.fill(card, RADIUS * s, ui.card);
             p.stroke(card, RADIUS * s, ui.stroke);
@@ -3649,21 +3730,12 @@ impl TasksWindow {
                 ry += self.rows(p, &tasks, [x + 8.0 * s, ry, width - 16.0 * s, 0.0]) + 4.0 * s;
             }
             let add = [x + 8.0 * s, ry, width - 16.0 * s, ROW * s];
-            let number = day.number();
             let hit = Hit::QuickDay(number);
             if self.edit == Some(Edit::QuickDay(number)) {
                 p.hit(add, hit);
                 self.entry(p, add, "Task title", "Add", None);
-                if let Some((Edit::QuickDay(_), words)) = self.error
-                    && !self.text.is_empty()
-                {
-                    p.text_right(
-                        words,
-                        &p.f.small,
-                        add[0] + add[2] - 10.0 * s,
-                        add,
-                        ui.accent_error(),
-                    );
+                if let Some(words) = wrong {
+                    p.wrong(words, [add[0], add[1] + add[3], add[2], WRONG * s]);
                 }
             } else {
                 if p.lit(hit) {
@@ -3744,8 +3816,6 @@ impl TasksWindow {
         let strip = self.strip.get();
         self.strip_top.set(top);
         let column_width = strip.pitch - 16. * s;
-        let card_h = 104. * s;
-
         let mut most: f64 = 0.;
         // A single display column keeps the list usable without writing to the hub.
         let preview = [planner::Column {
@@ -3807,13 +3877,22 @@ impl TasksWindow {
             } else {
                 44. * s
             };
-            let height = header + add_h + cards.len() as f64 * (card_h + 8. * s) + 4. * s;
+            // Each as tall as what it holds: two lines of its title at most, its details where it has any.
+            let laid: Vec<(Option<Text>, Card)> = cards
+                .iter()
+                .map(|task| {
+                    let title = p.two_lines(&task.title, &p.f.body, column_width - 72. * s);
+                    let tall = title.as_ref().map_or(20. * s, |t| t.height);
+                    (title, Card::new(tall, has_details(task), s))
+                })
+                .collect();
+            let height = header + add_h + column_height(laid.iter().map(|(_, c)| c.height), s);
             // Short columns stay at the top when their taller neighbour scrolls.
             let top = top - self.scroll.min((height + 16. * s - (bottom - top)).max(0.));
             let col = [cx, top, column_width, height];
             let dropping = destination == Some(i);
             self.zone(p, col, Zone::Column(i));
-            p.fill(col, 16. * s, if dropping { ui.nav_on } else { ui.card });
+            p.fill(col, RADIUS * s, if dropping { ui.nav_on } else { ui.card });
             p.stroke(
                 col,
                 RADIUS * s,
@@ -3887,7 +3966,11 @@ impl TasksWindow {
                         || p.lit(menu)
                         || p.focus == Some(menu));
                 if shown {
-                    p.fill(m, 4.0 * s, if p.lit(menu) { ui.nav_on } else { ui.control });
+                    p.fill(
+                        m,
+                        SMALL * s,
+                        if p.lit(menu) { ui.nav_on } else { ui.control },
+                    );
                     p.text_center("\u{22EF}", &p.f.body, m, ui.text);
                     p.hit(m, menu);
                 } else {
@@ -3903,7 +3986,7 @@ impl TasksWindow {
                     }
                 }
                 if editable {
-                    p.ring_if(menu, m, 4.0 * s);
+                    p.ring_if(menu, m, SMALL * s);
                 }
             }
             if self.edit == Some(Edit::RenameColumn(i)) {
@@ -3948,8 +4031,13 @@ impl TasksWindow {
             p.hit(add, hit);
             p.ring_if(hit, add, RADIUS * s);
             y += add_h;
-            for &task in cards.iter() {
-                let r = [cx + 12.0 * s, y, column_width - 24.0 * s, card_h];
+            for (&task, (title, card)) in cards.iter().zip(&laid) {
+                let r = [cx + 12.0 * s, y, column_width - 24.0 * s, card.height];
+                y += card.height + CARD_GAP * s;
+                // Out of sight: nothing to draw, and nothing to press.
+                if p.in_clip(r).is_none() {
+                    continue;
+                }
                 let hit = Hit::Row(task.id);
                 let open = self.side == Side::Task(task.id);
                 p.fill(r, RADIUS * s, if open { ui.nav_on } else { ui.control });
@@ -3969,14 +4057,11 @@ impl TasksWindow {
                 p.ring_if(hit, r, RADIUS * s);
                 self.check(p, task.id, task.done, r[0] + 10.0 * s, r[1] + 10.0 * s);
                 let ink = if task.done { ui.secondary } else { ui.text };
-                p.text(
-                    &task.title,
-                    &p.f.body,
-                    r[0] + 38.0 * s,
-                    r[1] + 10.0 * s,
-                    ink,
-                    r[2] - 48.0 * s,
-                );
+                if let Some(title) = title {
+                    let _ = title.draw(p.c, r[0] + 38.0 * s, r[1] + CARD_TOP * s, ink);
+                }
+                let details = r[1] + card.details;
+                let actions = r[1] + card.actions;
                 let mut limit = r[0] + r[2] - 8. * s;
                 for person in task.assignees.iter().take(2) {
                     if limit < r[0] + 128. * s {
@@ -3985,11 +4070,11 @@ impl TasksWindow {
                     limit -= 24. * s;
                     p.avatar(
                         &self.board.person_name(person),
-                        [limit, r[1] + 40. * s, 22. * s, 22. * s],
+                        [limit, details, 22. * s, 22. * s],
                     );
                 }
                 let mut bx = r[0] + 38.0 * s;
-                let by = r[1] + 44.0 * s;
+                let by = details + 3.0 * s;
                 if let Some(due) = task.due {
                     let words = planner::due_words(due, today, p.lang, p.twelve);
                     let late = !task.done && due.day < today;
@@ -4046,7 +4131,7 @@ impl TasksWindow {
                     if !available {
                         continue;
                     }
-                    let b = [x, r[1] + 68. * s, 32. * s, 30. * s];
+                    let b = [x, actions, 32. * s, 30. * s];
                     if active || p.lit(action) {
                         p.fill(b, 7. * s, ui.nav_on);
                     }
@@ -4068,7 +4153,7 @@ impl TasksWindow {
                 let held = self.holder_words(task);
                 let mut words = self.mark_words(task);
                 if let Some((_, icon)) = &held {
-                    p.icon(icon, x + 2. * s, r[1] + 76. * s, 14. * s, ui.accent);
+                    p.icon(icon, x + 2. * s, actions + 8. * s, 14. * s, ui.accent);
                     x += 18. * s;
                 }
                 words.extend(held.map(|(words, _)| words));
@@ -4078,20 +4163,19 @@ impl TasksWindow {
                         &words.join("  ·  "),
                         &p.f.tiny,
                         x + 2. * s,
-                        r[1] + 76. * s,
+                        actions + 8. * s,
                         ui.secondary,
                         (end - x - 2. * s).max(0.),
                     );
                 }
                 let more = Hit::RowMenu(task.id);
-                let b = [r[0] + r[2] - 40. * s, r[1] + 68. * s, 32. * s, 30. * s];
+                let b = [r[0] + r[2] - 40. * s, actions, 32. * s, 30. * s];
                 if p.lit(more) {
                     p.fill(b, 7. * s, ui.nav_on);
                 }
                 p.text_center("\u{22EF}", &p.f.body, b, ui.secondary);
                 p.hit(b, more);
                 p.ring_if(more, b, 7. * s);
-                y += card_h + 8.0 * s;
             }
             most = most.max(height);
         }
@@ -4200,10 +4284,15 @@ impl TasksWindow {
                 let r = [cx + 2.0 * s, y, col_w - 4.0 * s, 22.0 * s];
                 let hit = Hit::Row(task.id);
                 // Solid, filled with the accent: a day's task, no time.
-                p.fill(r, 11.0 * s, if task.done { ui.control } else { ui.accent });
-                if p.lit(hit) {
-                    p.fill(r, 11.0 * s, ui.card_hover);
+                let mut fill = match (task.done, p.lit(hit)) {
+                    (false, _) => ui.accent,
+                    (true, false) => ui.control,
+                    (true, true) => ui.card_hover,
+                };
+                if !task.done && p.lit(hit) {
+                    fill.a *= 0.85;
                 }
+                p.fill(r, 11.0 * s, fill);
                 let ink = if task.done {
                     ui.secondary
                 } else {
@@ -4331,10 +4420,10 @@ impl TasksWindow {
                     ..ui.accent
                 },
             );
-            p.fill([r[0], r[1], 4.0 * s, r[3]], 2.0 * s, ui.accent);
             if p.lit(hit) {
                 p.fill(r, 4.0 * s, ui.card_hover);
             }
+            p.fill([r[0], r[1], 4.0 * s, r[3]], 2.0 * s, ui.accent);
             let ink = if task.done { ui.secondary } else { ui.text };
             p.text(
                 &task.title,
@@ -4359,7 +4448,7 @@ impl TasksWindow {
                 );
             }
             p.hit(r, hit);
-            p.ring_if(hit, r, 4.0 * s);
+            p.ring_if(hit, r, SMALL * s);
         }
         // Now: a line across today.
         if today >= start && today < start.add(period) {
@@ -4391,7 +4480,7 @@ impl TasksWindow {
             self.panel_width()
         };
         let left = w - width;
-        let top = if full { 0. } else { HEAD * s - 4.0 * s };
+        let top = if full { 0. } else { PANEL_TOP * s };
         if over && !self.board_dialog() {
             p.fill([0.0, 0.0, left, h], 0.0, color(0.0, 0.0, 0.0, 0.25));
             p.hit([0.0, 0.0, left, h], Hit::Scrim);
@@ -4410,8 +4499,9 @@ impl TasksWindow {
         } else {
             [left + 8.0 * s, top, width - 16.0 * s, h - top - 10.0 * s]
         };
-        p.fill(panel, RADIUS * s, ui.card);
-        p.stroke(panel, RADIUS * s, ui.stroke);
+        let radius = if modal { LARGE } else { RADIUS } * s;
+        p.fill(panel, radius, ui.card);
+        p.stroke(panel, radius, ui.stroke);
         p.hit(panel, Hit::Scrim.not_scrim());
         self.panel_rect.set(panel);
         let margin = if full {
@@ -4454,7 +4544,7 @@ impl TasksWindow {
         let lw = (p.measure(&place, &p.f.small) + 34.0 * s).min(inner - 90.0 * s);
         let lr = [x - 6.0 * s, y, lw, 28.0 * s];
         if p.lit(Hit::ListButton) {
-            p.fill(lr, 4.0 * s, ui.nav_hover);
+            p.fill(lr, SMALL * s, ui.nav_hover);
         }
         p.text_mid(
             &place,
@@ -4472,7 +4562,7 @@ impl TasksWindow {
             ui.secondary,
         );
         p.hit(lr, Hit::ListButton);
-        p.ring_if(Hit::ListButton, lr, 4.0 * s);
+        p.ring_if(Hit::ListButton, lr, SMALL * s);
         p.button_icon(
             [
                 panel[0] + panel[2] - 44.0 * s,
@@ -4534,7 +4624,7 @@ impl TasksWindow {
                 );
             }
             p.hit([tr_[0], y, tr_[2], used], Hit::Title);
-            p.ring_if(Hit::Title, [tr_[0], y, tr_[2], used], 4.0 * s);
+            p.ring_if(Hit::Title, [tr_[0], y, tr_[2], used], SMALL * s);
             y += used + 10.0 * s;
         }
         if !writable {
@@ -4925,7 +5015,9 @@ impl TasksWindow {
         }
         y += 10. * s;
         // What is not on the task yet is one press away, and takes no room of its own.
-        let steps = !task.subtasks.is_empty() || self.edit == Some(Edit::Subtask);
+        let step_draft = self.draft(Edit::Subtask);
+        let steps =
+            !task.subtasks.is_empty() || self.edit == Some(Edit::Subtask) || !step_draft.is_empty();
         let files = !task.attachments.is_empty();
         if writable && (!steps || (!files && self.board.online)) {
             let mut bx = x;
@@ -4981,7 +5073,7 @@ impl TasksWindow {
                 let r = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
                 let hit = Hit::SubCheck(i);
                 if p.lit(hit) {
-                    p.fill(r, 4.0 * s, ui.nav_hover);
+                    p.fill(r, SMALL * s, ui.nav_hover);
                 }
                 // Under the pointer: it can be dragged to another place.
                 if writable && task.subtasks.len() > 1 && (p.lit(hit) || p.lit(Hit::SubTitle(i))) {
@@ -5042,14 +5134,19 @@ impl TasksWindow {
                     self.entry(p, sr, "Subtask", "Add", None);
                 } else {
                     if p.lit(Hit::SubAdd) {
-                        p.fill(sr, 4.0 * s, ui.nav_hover);
+                        p.fill(sr, SMALL * s, ui.nav_hover);
                     }
                     p.icon("isle-plus-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
-                    p.text_mid("Add subtask", &p.f.body, x + 26.0 * s, sr, ui.accent, inner);
+                    let words = if step_draft.is_empty() {
+                        "Add subtask"
+                    } else {
+                        step_draft
+                    };
+                    p.text_mid(words, &p.f.body, x + 26.0 * s, sr, ui.accent, inner);
                 }
                 if self.edit != Some(Edit::Subtask) {
                     p.hit(sr, Hit::SubAdd);
-                    p.ring_if(Hit::SubAdd, sr, 4.0 * s);
+                    p.ring_if(Hit::SubAdd, sr, SMALL * s);
                 }
                 y += 40.0 * s;
             } else {
@@ -5072,7 +5169,7 @@ impl TasksWindow {
                 let r = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
                 let hit = Hit::FileOpen(i);
                 if p.lit(hit) {
-                    p.fill(r, 4.0 * s, ui.nav_hover);
+                    p.fill(r, SMALL * s, ui.nav_hover);
                 }
                 p.icon(
                     if file.mime.starts_with("image/") {
@@ -5099,7 +5196,7 @@ impl TasksWindow {
                 let right = r[0] + r[2] - if writable { 40.0 } else { 10.0 } * s;
                 p.text_mid(&size, &p.f.small, right - sw, r, ui.secondary, sw + 2.0 * s);
                 p.hit(r, hit);
-                p.ring_if(hit, r, 4.0 * s);
+                p.ring_if(hit, r, SMALL * s);
                 if writable {
                     p.remove_button(
                         [r[0] + r[2] - 34.0 * s, y + 3.0 * s, 28.0 * s, 24.0 * s],
@@ -5111,12 +5208,12 @@ impl TasksWindow {
             if writable && self.board.online {
                 let fr = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
                 if p.lit(Hit::FileAdd) {
-                    p.fill(fr, 4.0 * s, ui.nav_hover);
+                    p.fill(fr, SMALL * s, ui.nav_hover);
                 }
                 p.icon("isle-plus-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
                 p.text_mid("Add file", &p.f.body, x + 26.0 * s, fr, ui.accent, inner);
                 p.hit(fr, Hit::FileAdd);
-                p.ring_if(Hit::FileAdd, fr, 4.0 * s);
+                p.ring_if(Hit::FileAdd, fr, SMALL * s);
                 y += 30.0 * s;
             }
         }
@@ -5198,11 +5295,12 @@ impl TasksWindow {
                     self.entry(p, cr, "Write a comment", "Send", None);
                 } else {
                     if p.lit(Hit::CommentAdd) {
-                        p.fill(cr, 4.0 * s, ui.nav_hover);
+                        p.fill(cr, SMALL * s, ui.nav_hover);
                     }
                     p.icon("isle-text", x, y + 8.0 * s, 16.0 * s, ui.accent);
                     p.text_mid(
-                        self.comment_drafts
+                        self.board
+                            .comment_drafts
                             .get(&id)
                             .map_or("Write a comment", String::as_str),
                         &p.f.body,
@@ -5214,7 +5312,7 @@ impl TasksWindow {
                 }
                 if self.edit != Some(Edit::Comment) {
                     p.hit(cr, Hit::CommentAdd);
-                    p.ring_if(Hit::CommentAdd, cr, 4.0 * s);
+                    p.ring_if(Hit::CommentAdd, cr, SMALL * s);
                 }
                 y += 34.0 * s;
             }
@@ -5282,7 +5380,7 @@ impl TasksWindow {
             PANEL * s
         };
         let left = w - width;
-        let top = HEAD * s - 4.0 * s;
+        let top = PANEL_TOP * s;
         if over {
             p.fill([0.0, 0.0, left, h], 0.0, color(0.0, 0.0, 0.0, 0.25));
             p.hit([0.0, 0.0, left, h], Hit::Scrim);
@@ -5410,14 +5508,10 @@ impl TasksWindow {
         let words = tr(words);
         let tw = p.measure(&words, &p.f.body);
         let u = p.measure(&tr("Undo"), &p.f.head) + 28.0 * s;
-        let width = tw + if undo { u + 32.0 * s } else { 32.0 * s };
-        let h = f64::from(self.size.1);
-        let r = [
-            left + (right - left - width) / 2.0,
-            h - QUICK * s - 64.0 * s,
-            width,
-            38.0 * s,
-        ];
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        let around = if undo { u + 32.0 * s } else { 32.0 * s };
+        let (x, width) = toast_place(left, right, w, tw + around, s);
+        let r = [x, h - QUICK * s - 64.0 * s, width, 38.0 * s];
         p.fill(r, 19.0 * s, ui.text);
         p.text_mid(
             &words,
@@ -5425,7 +5519,7 @@ impl TasksWindow {
             r[0] + 16.0 * s,
             r,
             ui.background,
-            tw + 2.0 * s,
+            width - around + 2.0 * s,
         );
         if undo {
             let u = [r[0] + r[2] - u - 5.0 * s, r[1] + 5.0 * s, u, 28.0 * s];
@@ -5728,12 +5822,6 @@ impl TasksWindow {
             }
         }
         let box_ = [x, y, width, height];
-        p.fill(
-            [x + 2.0 * s, y + 4.0 * s, width, height],
-            RADIUS * s,
-            color(0.0, 0.0, 0.0, 0.18),
-        );
-        p.fill(box_, RADIUS * s, ui.background);
         p.fill(box_, RADIUS * s, ui.card);
         p.stroke(box_, RADIUS * s, ui.stroke);
         p.hit(box_, Hit::Scrim.not_scrim());
@@ -5809,9 +5897,8 @@ impl TasksWindow {
         let height = height.min(h - 24.0 * s);
         let y = if at_top { 56.0 * s } else { (h - height) / 2.0 };
         let r = [(w - width) / 2.0, y, width, height];
-        p.fill(r, 8.0 * s, p.ui.background);
-        p.fill(r, 8.0 * s, p.ui.card);
-        p.stroke(r, 8.0 * s, p.ui.stroke);
+        p.fill(r, LARGE * s, p.ui.card);
+        p.stroke(r, LARGE * s, p.ui.stroke);
         p.hit(r, Hit::Scrim.not_scrim());
         r
     }
@@ -6290,12 +6377,11 @@ impl TasksWindow {
             Hit::PickCancel,
             false,
         );
-        p.pill_button(
+        p.main_button(
             [x + inner - bw, foot, bw, 34.0 * s],
             "",
             "Save",
             Hit::PickSave,
-            true,
         );
     }
 
@@ -6463,25 +6549,45 @@ impl TasksWindow {
                 "Add",
             ),
         };
-        let height = match dialog {
-            Dialog::DeleteSpace => 290.0,
-            Dialog::ManageSpace => 300.0,
-            Dialog::EmptyList => 245.0,
-            Dialog::CreateView => 330.0,
-            Dialog::NewTask(_) => 230.0,
-            Dialog::NewColumn(_) => 270.0,
-            Dialog::Give(_) => 520.0,
-            Dialog::DeleteList(_) | Dialog::ClearDone(_) => 212.0,
-            _ => 190.0,
+        let wide = if matches!(dialog, Dialog::Give(_)) {
+            540.0
+        } else {
+            440.0
         } * s;
-        let wide = matches!(dialog, Dialog::Give(_));
-        let r = self.modal(p, if wide { 540.0 } else { 440.0 } * s, height, false);
+        // As tall as its words (a translation's take more lines), what it asks for and its buttons.
+        let inner = wide.min(f64::from(self.size.0) - 24.0 * s) - 44.0 * s;
+        let lines = |words: &str, font: &Format| p.wrapped_height(words, font, inner);
+        let wrong = match self.error {
+            Some((Edit::Dialog, words)) => Some(words),
+            _ => None,
+        };
+        // Its line is kept free while nothing is wrong, so that the dialog stays where it is.
+        let wrong_h = wrong
+            .map_or(0.0, |words| lines(words, &p.f.small) + 4.0 * s)
+            .max(WRONG * s);
+        let title_h = lines(&title, &p.f.title);
+        let line_h = lines(&line, &p.f.body);
+        let content = match dialog {
+            Dialog::DeleteSpace => 42.0 * s + wrong_h,
+            Dialog::ManageSpace => 118.0 * s + wrong_h,
+            Dialog::EmptyList => 80.0 * s + wrong_h,
+            Dialog::CreateView => 3.0 * 52.0 * s,
+            Dialog::NewTask(_) => 60.0 * s + wrong_h,
+            Dialog::NewColumn(_) => 76.0 * s + wrong_h,
+            Dialog::Give(_) => 370.0 * s,
+            Dialog::DeleteList(_) | Dialog::ClearDone(_) | Dialog::DeleteColumn(..) => 0.0,
+        };
+        let height = dialog_height(title_h, line_h, content, s);
+        let r = self.modal(p, wide, height, false);
         let x = r[0] + 22.0 * s;
-        let inner = r[2] - 44.0 * s;
         let mut y = r[1] + 20.0 * s;
-        p.text(&title, &p.f.title, x, y, ui.text, inner);
-        y += 36.0 * s;
+        y += p.wrapped(&title, &p.f.title, x, y, inner, ui.text) + 8.0 * s;
         y += p.wrapped(&line, &p.f.body, x, y, inner, ui.secondary) + 12.0 * s;
+        let say = |y: f64| {
+            if let Some(words) = wrong {
+                p.wrapped(words, &p.f.small, x, y, inner, ui.accent_error());
+            }
+        };
         match dialog {
             Dialog::CreateView => {
                 for (i, (name, about)) in [
@@ -6529,9 +6635,7 @@ impl TasksWindow {
                 let f = [x, y, inner, 36.0 * s];
                 p.field(f, &self.text, "Task title", self.edit == Some(Edit::Dialog));
                 p.hit(f, Hit::DialogField);
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y + 40.0 * s, ui.accent_error(), inner);
-                }
+                say(y + 40.0 * s);
                 let list = self
                     .board
                     .first_list()
@@ -6542,13 +6646,13 @@ impl TasksWindow {
                     &format!("{} \u{ab}{}\u{bb}", tr("Goes to"), list),
                     &p.f.small,
                     x,
-                    y + 58.0 * s,
+                    y + 40.0 * s + wrong_h,
                     ui.secondary,
                     inner,
                 );
             }
             Dialog::Give(id) => {
-                self.draw_give(p, id, x, y, inner, r[1] + r[3] - 52.0 * s);
+                self.draw_give(p, id, x, y, inner, r[1] + r[3] - FOOT * s);
             }
             Dialog::DeleteSpace => {
                 let r = [x, y, inner, 36. * s];
@@ -6579,9 +6683,7 @@ impl TasksWindow {
                 );
                 p.hit(r, Hit::DialogSure);
                 p.ring_if(Hit::DialogSure, r, RADIUS * s);
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y + 42. * s, ui.accent_error(), inner);
-                }
+                say(y + 42. * s);
             }
             Dialog::ManageSpace | Dialog::EmptyList => {
                 let f = [x, y, inner, 36. * s];
@@ -6600,9 +6702,7 @@ impl TasksWindow {
                     );
                     y += 38. * s;
                 }
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y, ui.accent_error(), inner);
-                }
+                say(y);
             }
             Dialog::NewColumn(_) => {
                 let f = [x, y, inner, 36.0 * s];
@@ -6612,15 +6712,13 @@ impl TasksWindow {
                     "Column name",
                     self.edit == Some(Edit::Dialog),
                 );
-                p.symbols([x, y + 64. * s, inner, 34. * s]);
+                p.symbols([x, y + 40. * s + wrong_h, inner, 34. * s]);
                 p.hit(f, Hit::DialogField);
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y + 40.0 * s, ui.accent_error(), inner);
-                }
+                say(y + 40.0 * s);
             }
             _ => {}
         }
-        let foot = r[1] + r[3] - 52.0 * s;
+        let foot = r[1] + r[3] - FOOT * s;
         let bw = (p.measure(&tr(yes), &p.f.body) + 32.0 * s).max(110.0 * s);
         let no = 110.0 * s;
         p.pill_button(
@@ -6630,19 +6728,18 @@ impl TasksWindow {
             Hit::DialogNo,
             false,
         );
-        let deleting = dialog == Dialog::DeleteSpace;
-        if matches!(dialog, Dialog::DeleteList(_) | Dialog::ClearDone(_)) {
-            p.grave_button([x + inner - bw, foot, bw, 34.0 * s], yes, Hit::DialogYes);
-            return;
+        let b = [x + inner - bw, foot, bw, 34.0 * s];
+        match dialog {
+            // Not sure yet: the button is there, and says what is to be ticked first.
+            Dialog::DeleteSpace if !self.dialog_sure => {
+                p.pill_button(b, "", yes, Hit::DialogYes, false);
+            }
+            Dialog::DeleteSpace
+            | Dialog::DeleteList(_)
+            | Dialog::DeleteColumn(..)
+            | Dialog::ClearDone(_) => p.grave_button(b, yes, Hit::DialogYes),
+            _ => p.main_button(b, "", yes, Hit::DialogYes),
         }
-        p.pill_button_of(
-            [x + inner - bw, foot, bw, 34.0 * s],
-            "",
-            yes,
-            Hit::DialogYes,
-            !deleting || self.dialog_sure,
-            deleting && self.dialog_sure,
-        );
     }
 
     fn draw_hub_chat(&self, p: &Painter) {
@@ -6708,7 +6805,8 @@ impl TasksWindow {
             );
         }
         if self.hub_chat.configured && !self.hub_chat.waiting() && !self.hub_chat.timed_out() {
-            let f = [x, foot, inner - 86.0 * s, 36.0 * s];
+            let bw = (p.measure(&tr("Send"), &p.f.body) + 32.0 * s).max(80.0 * s);
+            let f = [x, foot, inner - bw - 6.0 * s, 36.0 * s];
             p.field(
                 f,
                 &self.text,
@@ -6716,12 +6814,11 @@ impl TasksWindow {
                 self.edit == Some(Edit::HubChat),
             );
             p.hit(f, Hit::HubChatField);
-            p.pill_button(
-                [x + inner - 80.0 * s, foot, 80.0 * s, 36.0 * s],
+            p.main_button(
+                [x + inner - bw, foot, bw, 36.0 * s],
                 "",
                 "Send",
                 Hit::HubChatSend,
-                true,
             );
         }
     }
@@ -6820,7 +6917,7 @@ impl TasksWindow {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
             let hit = Hit::FoundList(list.id);
             if p.lit(hit) {
-                p.fill(row, 4.0 * s, ui.nav_hover);
+                p.fill(row, SMALL * s, ui.nav_hover);
             }
             let board = list.kind == Kind::Board;
             let icon = if board { "isle-board" } else { list.icon };
@@ -6836,14 +6933,14 @@ impl TasksWindow {
             let under = y + 24.0 * s;
             p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.secondary, words);
             p.hit(row, hit);
-            p.ring_if(hit, row, 4.0 * s);
+            p.ring_if(hit, row, SMALL * s);
             y += 48.0 * s;
         }
         for task in found.into_iter().take(8 - lists.len()) {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
             let hit = Hit::Found(task.id);
             if p.lit(hit) {
-                p.fill(row, 4.0 * s, ui.nav_hover);
+                p.fill(row, SMALL * s, ui.nav_hover);
             }
             let list = self.board.list(task.list);
             if let Some(l) = list {
@@ -6880,7 +6977,7 @@ impl TasksWindow {
                 );
             }
             p.hit(row, hit);
-            p.ring_if(hit, row, 4.0 * s);
+            p.ring_if(hit, row, SMALL * s);
             y += 48.0 * s;
         }
     }
@@ -6898,21 +6995,16 @@ impl TasksWindow {
             width,
             92.0 * s + rows * 52.0 * s,
         ];
-        p.fill(
-            [r[0] + 2.0 * s, r[1] + 4.0 * s, r[2], r[3]],
-            RADIUS * s,
-            color(0.0, 0.0, 0.0, 0.18),
-        );
-        p.fill(r, RADIUS * s, ui.background);
         p.fill(r, RADIUS * s, ui.card);
         p.stroke(r, RADIUS * s, ui.stroke);
         p.hit(r, Hit::Scrim.not_scrim());
         let x = r[0] + 16.0 * s;
         let inner = r[2] - 32.0 * s;
         let mut y = r[1] + 14.0 * s;
-        p.text("Notifications", &p.f.head, x, y, ui.text, inner - 90.0 * s);
+        p.text("Notifications", &p.f.head, x, y, ui.text, inner * 0.5);
         if !self.board.feed.is_empty() {
-            let c = [x + inner - 80.0 * s, y - 6.0 * s, 80.0 * s, 28.0 * s];
+            let bw = (p.measure(&tr("Clear all"), &p.f.body) + 24.0 * s).max(80.0 * s);
+            let c = [x + inner - bw, y - 6.0 * s, bw, 28.0 * s];
             p.pill_button(c, "", "Clear all", Hit::FeedClear, false);
         }
         y += 26.0 * s;
@@ -6940,7 +7032,7 @@ impl TasksWindow {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 48.0 * s];
             let hit = Hit::FeedItem(i);
             if p.lit(hit) {
-                p.fill(row, 4.0 * s, ui.nav_hover);
+                p.fill(row, SMALL * s, ui.nav_hover);
             }
             if !note.seen {
                 p.circle(x + 3.0 * s, y + 24.0 * s, 4.0 * s, ui.accent);
@@ -6954,7 +7046,7 @@ impl TasksWindow {
                 ui.text,
             );
             p.hit(row, hit);
-            p.ring_if(hit, row, 4.0 * s);
+            p.ring_if(hit, row, SMALL * s);
             y += 52.0 * s;
         }
     }
@@ -6969,6 +7061,11 @@ impl TasksWindow {
             .find(|(r, _)| inside(*r, x, y))
             .map(|(_, h)| *h)
             .filter(|h| *h != Hit::Scrim.not_scrim())
+    }
+
+    /// Whether (`x`, `y`) is the frame's: at the window's top, with nothing to press there.
+    pub(super) fn free_at(&self, x: f64, y: f64) -> bool {
+        y < BAR * self.scale() && self.over.is_none() && self.hit_at(x, y).is_none()
     }
 
     fn column_at(&self, x: f64, y: f64) -> Option<usize> {
@@ -7530,6 +7627,14 @@ impl TasksWindow {
         self.finish_edit(true);
         self.edit = Some(edit);
         self.text = text;
+        self.edit_column = match edit {
+            Edit::QuickColumn(i) | Edit::RenameColumn(i) => self
+                .board_shown()
+                .and_then(|list| self.board.list(list)?.columns.get(i))
+                .map(|column| column.hub.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
         // A new task left unfinished here goes on.
         if self.text.is_empty()
             && let Some(draft) = self
@@ -7541,7 +7646,37 @@ impl TasksWindow {
         self.error = None;
     }
 
-    /// Where a new task is being typed, as its draft is kept by; none for any other field.
+    /// The board's columns came: what is typed in one goes on in it, wherever it is now.
+    fn follow_column(&mut self) {
+        let (Some(edit), Some(list)) = (self.edit, self.board_shown()) else {
+            return;
+        };
+        if self.edit_column.is_empty() {
+            return;
+        }
+        let at = self.board.column_by_hub(list, &self.edit_column);
+        let now = in_column(edit, at);
+        if now == Some(edit) {
+            return;
+        }
+        self.edit = now;
+        self.error = None;
+        match now {
+            Some(Edit::QuickColumn(i)) => {
+                self.edit_column = self
+                    .board
+                    .list(list)
+                    .and_then(|l| l.columns.get(i))
+                    .map(|column| column.hub.clone())
+                    .unwrap_or_default();
+                self.focus = Some(Hit::QuickColumn(i));
+            }
+            Some(_) => {}
+            None => self.text.clear(),
+        }
+    }
+
+    /// Where a new task or step is being typed, as its draft is kept by; none for any other field.
     fn draft_place(&self, edit: Edit) -> Option<String> {
         match edit {
             Edit::Quick => Some(format!("{:?}", self.view)),
@@ -7555,11 +7690,15 @@ impl TasksWindow {
                     format!("list {} column {column}", list.id)
                 })
             }
+            Edit::Subtask => match self.side {
+                Side::Task(id) => Some(format!("step of {id}")),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    /// A new task typed there and not added yet.
+    /// A new task or step typed there and not added yet.
     fn draft(&self, edit: Edit) -> &str {
         self.draft_place(edit)
             .and_then(|place| self.board.quick_drafts.get(&place))
@@ -7623,8 +7762,8 @@ impl TasksWindow {
                     t.note = text.trim_end().to_owned();
                 }
             }
-            // Only Enter or Add adds a task. A click elsewhere keeps its words in the field.
-            Edit::Quick | Edit::QuickDay(_) | Edit::QuickColumn(_) => {
+            // Only Enter or Add adds a task or a step. A click elsewhere keeps its words in the field.
+            Edit::Quick | Edit::QuickDay(_) | Edit::QuickColumn(_) | Edit::Subtask => {
                 if let Some(place) = self.draft_place(edit)
                     && !text.trim().is_empty()
                 {
@@ -7632,11 +7771,11 @@ impl TasksWindow {
                 }
             }
             Edit::Comment => {
-                // Only Enter publishes a comment. Moving to another task keeps an in-window draft.
+                // Only Enter publishes a comment. A click elsewhere, or the window closed, keeps its words.
                 if let Some(id) = task
                     && !text.trim().is_empty()
                 {
-                    self.comment_drafts.insert(id, text);
+                    self.board.comment_drafts.insert(id, text);
                 }
             }
             _ => {}
@@ -8255,10 +8394,7 @@ impl TasksWindow {
                     .list(id)
                     .map(|l| l.name.clone())
                     .unwrap_or_default();
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_millis() as i64);
-                let deleted = self.board.delete_list(id, now_ms);
+                let deleted = self.board.delete_list(id, super::sync::hub_now_ms());
                 self.close_over(false);
                 if let Side::Task(task) = self.side
                     && self.board.task(task).is_none()
@@ -9371,7 +9507,7 @@ impl TasksWindow {
                     && let Side::Task(id) = self.side
                     && self.board.task_writable(id)
                 {
-                    let draft = self.comment_drafts.remove(&id).unwrap_or_default();
+                    let draft = self.board.comment_drafts.remove(&id).unwrap_or_default();
                     self.start_edit(Edit::Comment, draft);
                 }
             }
@@ -10208,6 +10344,35 @@ impl Painter<'_> {
         }
     }
 
+    /// `words` wrapped at `width`, two lines at most: what is left of them is cut short with "…".
+    fn two_lines(&self, words: &str, font: &Format, width: f64) -> Option<Text> {
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        };
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = Text::new(self.g, &words, font, 0.0).ok()?.height;
+        let text = Text::wrapped(self.g, &words, font, 0.0, width.max(10.0)).ok()?;
+        if text.height <= 2.5 * line {
+            return Some(text);
+        }
+        let height = 2.0 * line;
+        unsafe {
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                ..Default::default()
+            };
+            let sign = self.g.write.CreateEllipsisTrimmingSign(font).ok()?;
+            text.layout.SetMaxHeight(height as f32).ok()?;
+            text.layout.SetTrimming(&trimming, &sign).ok()?;
+        }
+        Some(Text { height, ..text })
+    }
+
+    /// How tall `words` are, wrapped at `width`.
+    fn wrapped_height(&self, words: &str, font: &Format, width: f64) -> f64 {
+        Text::wrapped(self.g, words, font, 0.0, width.max(10.0)).map_or(0.0, |t| t.height)
+    }
+
     fn lit(&self, hit: Hit) -> bool {
         self.hover == Some(hit)
     }
@@ -10268,9 +10433,22 @@ impl Painter<'_> {
         self.clip.set(None);
     }
 
+    /// What is wrong with what was typed, on its line `r` under the field.
+    fn wrong(&self, words: &str, r: [f64; 4]) {
+        let x = r[0] + 12.0 * self.s;
+        self.text_mid(
+            words,
+            &self.f.small,
+            x,
+            r,
+            self.ui.accent_error(),
+            r[2] - 24.0 * self.s,
+        );
+    }
+
     fn button_icon(&self, r: [f64; 4], icon: &'static str, hit: Hit) {
         if self.lit(hit) {
-            self.fill(r, 4.0 * self.s, self.ui.nav_hover);
+            self.fill(r, SMALL * self.s, self.ui.nav_hover);
         }
         let size = 18.0 * self.s;
         self.icon(
@@ -10281,7 +10459,7 @@ impl Painter<'_> {
             self.ui.text,
         );
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * self.s);
+        self.ring_if(hit, r, SMALL * self.s);
     }
 
     /// A remove control (a subtask, a file, a comment): a bin, red under the pointer.
@@ -10289,7 +10467,7 @@ impl Painter<'_> {
         let s = self.s;
         let lit = self.lit(hit) || self.focus == Some(hit);
         if lit {
-            self.fill(r, 4.0 * s, self.ui.accent_error_soft());
+            self.fill(r, SMALL * s, self.ui.accent_error_soft());
         }
         let size = 16.0 * s;
         self.icon(
@@ -10304,7 +10482,7 @@ impl Painter<'_> {
             },
         );
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     /// A tag's remove control: its ×, red under the pointer.
@@ -10358,18 +10536,24 @@ impl Painter<'_> {
     }
 
     /// The same, `grave` (red) for one that deletes.
-    /// The one thing to do here: the whole button in the accent.
+    /// The one thing to do here: the whole button in the accent, without an icon where `icon` is empty.
     fn main_button(&self, r: [f64; 4], icon: &'static str, label: &str, hit: Hit) {
         let s = self.s;
         let mut fill = self.ui.accent;
         if self.lit(hit) {
             fill.a *= 0.85;
         }
-        self.fill(r, 9.0 * s, fill);
+        self.fill(r, SMALL * s, fill);
         let label = tr(label);
+        let ink = self.ui.on_accent;
+        if icon.is_empty() {
+            self.text_center(&label, &self.f.body, r, ink);
+            self.hit(r, hit);
+            self.ring_if(hit, r, SMALL * s);
+            return;
+        }
         let wide = self.measure(&label, &self.f.body) + 24.0 * s;
         let x = r[0] + ((r[2] - wide) / 2.0).max(8.0 * s);
-        let ink = self.ui.on_accent;
         self.icon(icon, x, r[1] + (r[3] - 16.0 * s) / 2.0, 16.0 * s, ink);
         self.text_mid(
             &label,
@@ -10380,7 +10564,7 @@ impl Painter<'_> {
             r[0] + r[2] - x - 30.0 * s,
         );
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     /// What can't be taken back lightly: the whole button red.
@@ -10390,10 +10574,10 @@ impl Painter<'_> {
         if self.lit(hit) {
             fill.a *= 0.85;
         }
-        self.fill(r, 9.0 * s, fill);
+        self.fill(r, SMALL * s, fill);
         self.text_center(label, &self.f.body, r, self.ui.background);
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     fn pill_button_of(
@@ -10407,11 +10591,11 @@ impl Painter<'_> {
     ) {
         let s = self.s;
         let ui = self.ui;
-        self.fill(r, 9.0 * s, if on { ui.nav_on } else { ui.card });
+        self.fill(r, SMALL * s, if on { ui.nav_on } else { ui.card });
         if self.lit(hit) {
-            self.fill(r, 9.0 * s, ui.card_hover);
+            self.fill(r, SMALL * s, ui.card_hover);
         }
-        self.stroke(r, 9.0 * s, ui.stroke);
+        self.stroke(r, SMALL * s, ui.stroke);
         let ink = if grave {
             ui.accent_error()
         } else if on {
@@ -10446,7 +10630,7 @@ impl Painter<'_> {
             self.text_mid(&label, &self.f.body, x, r, ink, r[0] + r[2] - x - 6.0 * s);
         }
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     fn symbols(&self, r: [f64; 4]) {
@@ -10564,6 +10748,293 @@ pub fn first_place() -> (i32, i32, i32, i32) {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_in_a_column_follows_it_as_the_columns_change() {
+        let mut board = Board::empty();
+        board.take_local(None, true, now().day);
+        let list = board.lists[0].id;
+        let column = |hub: &str| planner::Column {
+            hub: hub.into(),
+            name: hub.to_uppercase(),
+        };
+        // Being typed in the second, as someone puts one before it.
+        board.lists[0].columns = vec![column("a"), column("new"), column("b")];
+        let at = board.column_by_hub(list, "b");
+        assert_eq!(at, Some(2));
+        for edit in [Edit::RenameColumn, Edit::QuickColumn] {
+            assert_eq!(in_column(edit(1), at), Some(edit(2)));
+        }
+        // Deleted: its name with it, a new card in the first, where its cards go.
+        board.lists[0].columns.pop();
+        let at = board.column_by_hub(list, "b");
+        assert_eq!(in_column(Edit::RenameColumn(1), at), None);
+        assert_eq!(
+            in_column(Edit::QuickColumn(1), at),
+            Some(Edit::QuickColumn(0))
+        );
+    }
+
+    /// What draws, and Ondaero's window made but never shown.
+    fn hidden() -> (
+        Graphics,
+        HWND,
+        ContainerVisual,
+        windows::System::DispatcherQueueController,
+    ) {
+        use crate::win;
+        unsafe {
+            let _ = win::RoInitialize(win::RO_INIT_SINGLETHREADED);
+            let queue = win::CreateDispatcherQueueController(win::DispatcherQueueOptions {
+                dwSize: size_of::<win::DispatcherQueueOptions>() as u32,
+                threadType: win::DQTYPE_THREAD_CURRENT,
+                apartmentType: win::DQTAT_COM_STA,
+            })
+            .unwrap();
+            let g = Graphics::new(win::Compositor::new().unwrap()).unwrap();
+            let hwnd = win::main_window_handle().unwrap();
+            let root = g.compositor.CreateContainerVisual().unwrap();
+            (g, hwnd, root, queue)
+        }
+    }
+
+    /// Made-up tasks of a bakery, as its hub says them.
+    fn bakery(today: Day) -> Board {
+        use serde_json::json;
+        let day = |n: i64| today.add(n).key();
+        let task = |id: &str,
+                    list: &str,
+                    title: &str,
+                    column: &str,
+                    due: Option<String>,
+                    n: i64| {
+            json!({"id": id, "list_id": list, "title": title, "column_id": column, "due_date": due,
+                    "created_ms": n, "updated_ms": n, "rank": null, "subtasks": []})
+        };
+        let mut menu = task(
+            "t1",
+            "b",
+            "Обновить меню на сайте и сверить зимние цены с кухней до открытия новой витрины на Садовой",
+            "c1",
+            Some(day(1)),
+            1,
+        );
+        menu["note"] =
+            json!("Новые цены взять у кухни.\n\nФото десертов уже готовы, осталось подписать.");
+        menu["subtasks"] = json!([{"id": "s1", "title": "Собрать цены", "done": true},
+            {"id": "s2", "title": "Подписать фото", "done": false}]);
+        menu["tags"] = json!(["сайт"]);
+        menu["assignee_ids"] = json!(["olga"]);
+        let mut done = task("t6", "b", "Заказать вывеску", "c3", None, 9);
+        done["done"] = json!(true);
+        let mut late = task(
+            "t5",
+            "b",
+            "Ответить поставщику муки",
+            "c2",
+            Some(day(-2)),
+            5,
+        );
+        late["assignee_ids"] = json!(["anna", "olga"]);
+        let mut timed = task("p5", "p", "Встреча с пекарем", "", Some(day(0)), 12);
+        timed["due_time"] = json!("11:30");
+        let mut board = Board::empty();
+        board.online = true;
+        board.email_invites = true;
+        board.hub_welcome(
+            &json!({
+                "me": {"person_id": "anna", "name": "Анна"},
+                "team_capabilities": {"team": true, "board_columns": true, "task_order": true, "navigation": true,
+                    "list_delete": true, "space_manage": true, "board_invites": true},
+                "order": {"sorts": {"b": "manual"}, "day_ranks": {}},
+                "navigation": {"spaces": ["s"], "pinned_spaces": [], "pinned_lists": []},
+                "spaces": [{"id": "h", "name": "Личное", "role": "owner"}, {"id": "s", "name": "Пекарня", "role": "owner"}],
+                "members": [{"space_id": "s", "person_id": "anna", "name": "Анна Белова", "role": "owner"},
+                    {"space_id": "s", "person_id": "olga", "name": "Ольга Ким", "role": "editor"}],
+                "lists": [{"id": "p", "space_id": "h", "name": "Личные дела", "default": true, "position": 0},
+                    {"id": "q", "space_id": "h", "name": "Покупки", "position": 1},
+                    {"id": "b", "space_id": "s", "name": "Сайт", "position": 0, "columns": [
+                        {"id": "c1", "name": "Сделать"}, {"id": "c2", "name": "В работе"}, {"id": "c3", "name": "Готово"}]},
+                    {"id": "r", "space_id": "s", "name": "Рецепты", "position": 1}],
+                "tasks": [menu, late, done, timed,
+                    task("t2", "b", "Проверить форму заказа", "c1", None, 2),
+                    task("t3", "b", "Написать о доставке по выходным", "c1", None, 3),
+                    task("t4", "b", "Выбрать шрифт", "c2", None, 4),
+                    task("p1", "p", "Записаться к врачу", "", Some(day(0)), 6),
+                    task("p2", "p", "Оплатить счёт за свет", "", Some(day(-3)), 7),
+                    task("p3", "p", "Разобрать балкон", "", None, 8),
+                    task("p4", "p", "Забрать посылку", "", Some(day(1)), 10),
+                    task("q1", "q", "Молоко", "", Some(day(5)), 11)]
+            }),
+            &planner::Clock {
+                at_of: &|_| None,
+                ms_of: &|_| None,
+                today,
+            },
+        );
+        board
+    }
+
+    // Tasks' pages, its card and its dialogs in Russian, light and dark, at 100 and 150 %: pictures to be looked at,
+    // no window shown.
+    #[test]
+    #[ignore = "draws pictures: ONDAERO_PICTURES"]
+    fn every_page_of_tasks_is_drawn_to_a_file() {
+        use super::super::graphics::pictures;
+        let dir = std::path::PathBuf::from(std::env::var_os("ONDAERO_PICTURES").unwrap());
+        super::super::ru::choose(crate::settings::Language::Russian);
+        let (g, hwnd, root, _queue) = hidden();
+        let today = now().day;
+        for (shade, dark, scale, wide, high) in [
+            ("dark", true, 1.0, 1180.0, 760.0),
+            ("light", false, 1.0, 1180.0, 760.0),
+            ("dark", true, 1.5, 1180.0, 760.0),
+            ("light", false, 1.5, 1180.0, 760.0),
+            ("narrow", false, 1.0, 560.0, 640.0),
+        ] {
+            pictures::display(Some(scale), false);
+            let mut w = TasksWindow::new(hwnd, &g, bakery(today), &root).unwrap();
+            nav::set_dark(Some(dark));
+            w.theme_dark = Some(dark);
+            w.size = ((wide * scale) as u32, (high * scale) as u32);
+            let list = |w: &TasksWindow, hub: &str| {
+                w.board.lists.iter().find(|l| l.hub == hub).unwrap().id
+            };
+            let task = |w: &TasksWindow, hub: &str| w.board.task_by_hub(hub).unwrap();
+            let shot = |w: &mut TasksWindow, name: &str| {
+                let percent = (scale * 100.0) as u32;
+                pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
+                w.draw(&g, false).unwrap();
+            };
+            w.space_open = true;
+            w.open_space("s", true);
+            w.go(View::MyDay);
+            shot(&mut w, "01-my-day-none-picked");
+            for hub in ["p1", "p5"] {
+                let id = task(&w, hub);
+                w.board.task_mut(id).unwrap().my_day = true;
+            }
+            w.hover = Some(Hit::Row(task(&w, "p1")));
+            shot(&mut w, "02-my-day");
+            w.side = Side::Suggestions;
+            shot(&mut w, "03-suggestions");
+            w.go(View::All);
+            shot(&mut w, "04-all");
+            let personal = list(&w, "p");
+            w.go(View::List(personal));
+            w.start_edit(Edit::Quick, "#".into());
+            w.error = Some((Edit::Quick, "Type a title first"));
+            shot(&mut w, "05-list-wrong");
+            w.finish_edit(false);
+            w.focus = Some(Hit::HeadMenu(personal));
+            w.ringed = true;
+            w.toast = Some(
+                "Список удалён: \u{201C}Очень длинное название списка покупок к празднику для всей большой семьи и гостей\u{201D}"
+                    .into(),
+            );
+            shot(&mut w, "06-list-toast");
+            w.toast = None;
+            w.open_task(task(&w, "p5"), None);
+            shot(&mut w, "07-list-task");
+            w.close_side(false);
+            w.go(View::Next7);
+            w.start_edit(Edit::QuickDay(today.number()), "#".into());
+            w.error = Some((Edit::QuickDay(today.number()), "Type a title first"));
+            shot(&mut w, "08-week-wrong");
+            w.finish_edit(false);
+            let board = list(&w, "b");
+            w.go(View::List(board));
+            w.hover = Some(Hit::Row(task(&w, "t5")));
+            shot(&mut w, "09-board");
+            w.hover = None;
+            w.activate(Hit::QuickColumn(1), false);
+            shot(&mut w, "10-board-add");
+            w.finish_edit(false);
+            w.draw(&g, false).unwrap();
+            // A card on its way between two others.
+            let held = w.rect_of(Hit::Row(task(&w, "t2")));
+            let over = w.rect_of(Hit::Row(task(&w, "t4")));
+            if over[2] > 1.0 {
+                w.press((held[0] + 60.0) as i32, (held[1] + 20.0) as i32);
+                w.pointer(
+                    (over[0] + 60.0) as i32,
+                    (over[1] + over[3] - 2.0) as i32,
+                    true,
+                );
+                shot(&mut w, "11-board-drag");
+                w.cancel_drag();
+            }
+            w.open_task(task(&w, "t1"), None);
+            shot(&mut w, "12-card");
+            w.close_side(false);
+            w.period = 7;
+            w.go(View::Calendar);
+            w.cal_start = today.add(-3);
+            w.hover = Some(Hit::Row(task(&w, "p1")));
+            shot(&mut w, "13-calendar");
+            w.hover = None;
+            w.go(View::List(board));
+            w.list_action(board, ListAction::Delete, false);
+            w.focus = None;
+            shot(&mut w, "14-delete-list");
+            w.close_over(false);
+            w.activate(Hit::ClearDone, false);
+            shot(&mut w, "15-clear-done");
+            w.close_over(false);
+            for (dialog, name) in [
+                (Dialog::CreateView, "16-new-view"),
+                (Dialog::NewColumn(board), "17-new-column"),
+                (
+                    Dialog::NewTask(Due {
+                        day: today,
+                        minute: None,
+                    }),
+                    "18-new-task",
+                ),
+                (Dialog::DeleteColumn(board, 0), "19-delete-column"),
+            ] {
+                w.dialog = Some(dialog);
+                w.over = Some(Over::Dialog);
+                w.error = Some((Edit::Dialog, "Type a name first"));
+                shot(&mut w, name);
+                w.close_over(false);
+            }
+            w.activate(Hit::HeadSpace(board), false);
+            w.error = Some((Edit::Dialog, "Type a name first"));
+            shot(&mut w, "20-space");
+            w.managed_space =
+                serde_json::json!({"space_id": "s", "name": "Пекарня", "lists": 2, "tasks": 6});
+            w.dialog = Some(Dialog::DeleteSpace);
+            w.dialog_sure = true;
+            shot(&mut w, "21-delete-space");
+            w.close_over(false);
+            w.picker = Some(Picker::new(false, today, Some(570)));
+            w.over = Some(Over::Picker);
+            shot(&mut w, "22-date");
+            w.close_over(false);
+            w.draw(&g, false).unwrap();
+            w.activate(Hit::FilterButton, false);
+            shot(&mut w, "23-filter");
+            w.close_over(false);
+            w.board.feed = vec![planner::Note {
+                text: "Ольга поручила вам задачу \u{ab}Ответить поставщику муки\u{bb}".into(),
+                task: None,
+                seen: false,
+            }];
+            w.over = Some(Over::Feed);
+            shot(&mut w, "24-feed");
+            w.close_over(false);
+            w.activate(Hit::Search, false);
+            w.text = "по".into();
+            w.hover = Some(Hit::Found(task(&w, "p4")));
+            shot(&mut w, "25-search");
+            w.close_over(false);
+        }
+        pictures::display(None, false);
+        assert!(!pictures::contrast());
+        nav::set_dark(None);
+        super::super::ru::choose(crate::settings::Language::System);
+    }
 
     #[test]
     fn list_icons_do_not_repeat_in_navigation_text() {
@@ -11723,6 +12194,136 @@ mod layout_tests {
     }
 
     #[test]
+    fn a_card_is_as_tall_as_what_it_holds() {
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            let line = 19.0 * s;
+            let bare = Card::new(line, false, s);
+            let full = Card::new(line, true, s);
+            let long = Card::new(2.0 * line, true, s);
+            assert!((full.height - bare.height - 26.0 * s).abs() < 0.01);
+            assert!((long.height - full.height - line).abs() < 0.01);
+            assert_eq!(bare.details, bare.actions);
+            for card in [bare, full, long] {
+                // The title and the 30 px buttons, none over another, room under the last.
+                assert!(card.details >= CARD_TOP * s + line);
+                assert!((card.height - card.actions - 36.0 * s).abs() < 0.01);
+            }
+            assert!(full.actions - full.details >= 22.0 * s);
+            let all = column_height([bare, full, long].iter().map(|c| c.height), s);
+            let each = bare.height + full.height + long.height;
+            assert!((all - each - 28.0 * s).abs() < 0.01);
+            assert_eq!(column_height(std::iter::empty(), s), 4.0 * s);
+        }
+        let mut board = Board::empty();
+        board.take_local(None, true, now().day);
+        let list = board.lists[0].id;
+        let id = board.add("Task", list, 0, None, false).unwrap();
+        assert!(!has_details(board.task(id).unwrap()));
+        board.task_mut(id).unwrap().tags.push("home".into());
+        assert!(has_details(board.task(id).unwrap()));
+    }
+
+    // Cards of several heights drawn, pressed and dropped between where they are, reached by the wheel and the keys.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn cards_of_every_height_are_pressed_and_dropped_where_they_are() {
+        let (g, hwnd, root, _queue) = hidden();
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        let of = |w: &TasksWindow, hub: &str| w.board.task_by_hub(hub).unwrap();
+        let board = w.board.lists.iter().find(|l| l.hub == "b").unwrap().id;
+        for scale in [1.0, 1.5] {
+            super::super::graphics::pictures::display(Some(scale), false);
+            w.size = ((1180.0 * scale) as u32, (760.0 * scale) as u32);
+            w.go(View::List(board));
+            w.draw(&g, false).unwrap();
+            let [tall, bare, last] = ["t1", "t2", "t3"].map(|hub| w.rect_of(Hit::Row(of(&w, hub))));
+            assert!(tall[3] > bare[3] + 40.0 * scale);
+            assert!((bare[1] - tall[1] - tall[3] - 8.0 * scale).abs() < 0.01);
+            assert!((last[1] - bare[1] - bare[3] - 8.0 * scale).abs() < 0.01);
+            let foot = w.rect_of(Hit::Column(0));
+            assert!((foot[1] + foot[3] - last[1] - last[3] - 12.0 * scale).abs() < 0.01);
+            // Its first and last pixels are the card's own; the gap under it is the column's.
+            for (hub, r) in [("t1", tall), ("t2", bare)] {
+                for y in [r[1] + 2.0, r[1] + r[3] - 2.0] {
+                    let hit = Hit::Row(of(&w, hub));
+                    assert_eq!(w.hit_at(r[0] + r[2] / 2.0, y), Some(hit));
+                }
+                let under = w.hit_at(r[0] + r[2] / 2.0, r[1] + r[3] + 4.0 * scale);
+                assert_eq!(under, Some(Hit::Column(0)));
+                let day = w.rect_of(Hit::CardDay(of(&w, hub)));
+                assert!(day[1] + day[3] < r[1] + r[3] && day[3] == 30.0 * scale);
+            }
+        }
+        let order = |w: &TasksWindow| -> Vec<String> {
+            let tasks = w.board.tasks_in(View::List(board), now().day);
+            let first = tasks.iter().filter(|t| t.column == 0);
+            first.map(|t| t.hub.clone()).collect()
+        };
+        // A card let go above, then below, the middle of the tall one.
+        let drop = |w: &mut TasksWindow, hub: &str, part: f64| {
+            let tall = w.rect_of(Hit::Row(of(w, "t1")));
+            let r = w.rect_of(Hit::Row(of(w, hub)));
+            let (x, y) = (
+                (r[0] + r[2] / 2.0) as i32,
+                (tall[1] + tall[3] * part) as i32,
+            );
+            w.press(x, (r[1] + 4.0) as i32);
+            w.pointer(x, y, true);
+            w.draw(&g, false).unwrap();
+            w.release(x, y);
+            w.draw(&g, false).unwrap();
+        };
+        let was = order(&w);
+        assert_eq!(was.len(), 3);
+        drop(&mut w, "t3", 0.45);
+        assert_eq!(order(&w), ["t3", "t1", "t2"]);
+        drop(&mut w, "t3", 0.55);
+        assert_eq!(order(&w), ["t1", "t3", "t2"]);
+        // The keys take them in the order they are seen in.
+        w.focus = Some(Hit::Row(of(&w, "t1")));
+        for hub in ["t3", "t2"] {
+            w.row_step(true);
+            assert_eq!(w.focus, Some(Hit::Row(of(&w, hub))));
+        }
+        // More than fit: the wheel goes as far as the last one's foot, and no further.
+        for i in 0..20 {
+            let id = w.board.add(&format!("Card {i}"), board, 0, None, false);
+            w.board.task_mut(id.unwrap()).unwrap().tags = vec!["x".into(); i % 2];
+        }
+        w.draw(&g, false).unwrap();
+        while w.wheel(-120, false, false) {
+            w.draw(&g, false).unwrap();
+        }
+        w.draw(&g, false).unwrap();
+        let foot = w.rect_of(Hit::Column(0));
+        let gap = f64::from(w.size.1) - foot[1] - foot[3];
+        assert!((gap - 16.0 * w.scale()).abs() < 0.01, "{gap}");
+        super::super::graphics::pictures::display(None, false);
+    }
+
+    #[test]
+    fn a_message_stays_in_the_window_and_a_dialog_s_words_clear_its_buttons() {
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            let window = 520.0 * s;
+            // Longer than the window, beside the menu.
+            let (x, wide) = toast_place(56.0 * s, window, window, 900.0 * s, s);
+            assert_eq!((x, wide), (16.0 * s, window - 32.0 * s));
+            // A short one is in the middle of the page.
+            let (x, wide) = toast_place(240.0 * s, 1180.0 * s, 1180.0 * s, 200.0 * s, s);
+            assert_eq!((x, wide), (610.0 * s, 200.0 * s));
+            for lines in 1..6 {
+                let words = f64::from(lines) * 19.0 * s;
+                for content in [0.0, 156.0 * s] {
+                    let height = dialog_height(23.0 * s, words, content, s);
+                    let gap = if content > 0.0 { 12.0 * s } else { 0.0 };
+                    let end = (20.0 + 23.0 + 8.0) * s + words + gap + content;
+                    assert!(end + 13.9 * s <= height - FOOT * s);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn member_paging_handles_resize_and_changes() {
         assert_eq!(team_pages(0, 200., 4), (0, 1, 4));
         assert_eq!(team_pages(4, 168., 0), (0, 1, 4));
@@ -11850,6 +12451,24 @@ mod layout_tests {
         w.finish_edit(true);
         assert_eq!(w.draft(Edit::QuickColumn(0)), "In a column");
         assert_eq!(w.draft(Edit::QuickColumn(1)), "");
+        // A step typed and not added waits in its task.
+        w.open_task(task, None);
+        w.start_edit(Edit::Subtask, "First step".into());
+        w.close_side(false);
+        assert_eq!(w.draft(Edit::Subtask), "");
+        w.open_task(task, None);
+        w.draw(&g, false)?;
+        assert!(w.board.task(task).unwrap().subtasks.is_empty());
+        w.activate(Hit::SubAdd, false);
+        assert_eq!(w.text, "First step");
+        // A comment too, also as the window closes.
+        w.start_edit(Edit::Comment, "Not sent".into());
+        let b = w.take_board();
+        assert_eq!(b.comment_drafts[&task], "Not sent");
+        let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        w.open_task(task, None);
+        w.activate(Hit::CommentAdd, false);
+        assert_eq!(w.text, "Not sent");
         w.draw(&g, false)?;
         Ok(())
     }

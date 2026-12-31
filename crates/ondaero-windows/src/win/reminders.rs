@@ -128,7 +128,8 @@ impl Service {
         let mut todo = Kept::<TodoList>::load(dir.join("todo.json"));
         let timed = Kept::load(dir.join("reminders.json"));
         let mut shared = Kept::load(dir.join("todo-shared.json"));
-        if crate::sync::drop_done_before(&mut todo.value, &mut shared.value, today) {
+        let sent = &mut crate::sync::SentTasks::new();
+        if crate::sync::drop_done_before(&mut todo.value, &mut shared.value, sent, today) {
             let _ = todo.save();
         }
         let _ = shared.save();
@@ -415,12 +416,16 @@ impl App {
             let dropped = crate::sync::drop_done_before(
                 &mut self.reminders.todo.value,
                 &mut self.reminders.shared.value,
+                &mut self.sync.sent_tasks,
                 today,
             );
             let _ = self.reminders.shared.save();
             if dropped {
                 self.reminders_saved();
             }
+            // My day is another day's now, with a hub or without one.
+            self.tasks_tell();
+            self.draw_tasks();
         }
         self.reminders_alerts(now);
         self.reminders_wake(now);

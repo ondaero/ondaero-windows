@@ -332,7 +332,7 @@ impl App {
     /// This computer's own tasks written to their file if they changed (removed once there are none).
     fn local_save(&mut self) {
         let file = self.planner_mut().local_file(today());
-        if file == self.local_saved {
+        if file == self.local_saved || !self.local_writable {
             return;
         }
         if let Some(dir) = super::sync::dir()
@@ -345,7 +345,7 @@ impl App {
     /// Changes the hub hasn't taken yet written to their file if they changed (removed once it has them all).
     fn unsent_save(&mut self, clock: &Clock) {
         let unsent = self.planner_mut().unsent(clock);
-        if unsent == self.unsent_saved {
+        if unsent == self.unsent_saved || !self.unsent_writable {
             return;
         }
         if let Some(dir) = super::sync::dir()
@@ -363,7 +363,7 @@ impl App {
             today: today(),
         };
         // By the hub's clock: it keeps the newer of two changes, and says when it took one.
-        let now = now_ms() + self.sync.offset_ms;
+        let now = super::sync::hub_now_ms();
         let board = self.planner_mut();
         let mut messages = board.changes(now, &clock, &mut new_id);
         messages.append(&mut board.outbox);

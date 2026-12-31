@@ -24,6 +24,7 @@ mod devices;
 pub(crate) mod dongles;
 mod field;
 mod focus;
+mod frame;
 mod fullscreen;
 mod gcal;
 mod glass;
@@ -118,10 +119,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
     WM_GETMINMAXINFO, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED, WM_TIMECHANGE, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
+    WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -299,6 +300,9 @@ struct App {
     /// This computer's own tasks as last written to `tasks-local.json` (none: no file), and whether moving them to
     /// the hub was asked for and waits for the hub's lists.
     local_saved: Option<crate::local_tasks::LocalFile>,
+    /// Whether each of the two files may be written: not one that is there and couldn't be read as the app started.
+    local_writable: bool,
+    unsent_writable: bool,
     /// What the file of changes the hub hasn't taken yet holds now.
     unsent_saved: Option<crate::unsent::Unsent>,
     local_move: bool,
@@ -553,20 +557,24 @@ unsafe fn start() -> windows::core::Result<App> {
     let phonecall = phonecall::Service::start(hwnd);
     let sync = sync::Service::start(hwnd, &dir);
     // This computer's own tasks (with no hub, at least an empty list to write in), and what its file holds now.
-    let (planner, local_saved, unsent_saved) = {
+    let (planner, local_saved, unsent_saved, local_writable, unsent_writable) = {
         let today = tasks_hub::today();
         let mut board = crate::planner::Board::empty();
+        let local = crate::local_tasks::load(&dir);
+        let local_writable = local.is_ok();
         board.take_local(
-            crate::local_tasks::load(&dir).as_ref(),
+            local.unwrap_or_default().as_ref(),
             crate::line::Hub::load(&dir).is_none(),
             today,
         );
         let saved = board.local_file(today);
         let unsent = crate::unsent::load(&dir);
+        let unsent_writable = unsent.is_ok();
+        let unsent = unsent.unwrap_or_default();
         if crate::line::Hub::load(&dir).is_some() {
             board.keep_unsent(unsent.clone());
         }
-        (board, saved, unsent)
+        (board, saved, unsent, local_writable, unsent_writable)
     };
     let apps = apps::Service::start(hwnd, &dir);
     let devices = devices::Service::start(hwnd, &dir);
@@ -624,6 +632,8 @@ unsafe fn start() -> windows::core::Result<App> {
         planner: Some(planner),
         local_saved,
         unsent_saved,
+        local_writable,
+        unsent_writable,
         local_move: false,
         shortcuts_paused: false,
         session_locked: false,
@@ -729,7 +739,9 @@ enum Mode {
 struct Shell {
     hwnd: HWND,
     _target: windows::UI::Composition::Desktop::DesktopWindowTarget,
+    /// Where the pages are, under the frame's buttons.
     root: windows::UI::Composition::ContainerVisual,
+    frame: frame::Frame,
     mode: Mode,
 }
 
@@ -740,6 +752,15 @@ unsafe extern "system" fn main_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // The frame is asked of while the app is busy (the window made, moved, maximized) too.
+    if message == WM_NCCALCSIZE && wparam.0 != 0 {
+        return frame::calc(hwnd, wparam, lparam);
+    }
+    if message == WM_NCHITTEST {
+        return frame::hit(hwnd, wparam, lparam, |x, y| {
+            with_app(|app| app.frame_at(x, y)).unwrap_or(false)
+        });
+    }
     let handled = with_app(|app| {
         // While the window is still being made, it isn't the app's yet.
         let answer = if app.shell.as_ref().is_some_and(|shell| shell.hwnd == hwnd) {
@@ -2768,6 +2789,7 @@ impl App {
             if let Some(window) = &mut self.settings_window {
                 window.theme();
             }
+            self.draw_frame();
         }
         if bot {
             self.island.voice.set_look(&self.settings);
@@ -2859,7 +2881,29 @@ impl App {
         }
     }
 
+    /// The frame's buttons as the window's size, scale and theme have them now.
+    fn draw_frame(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            let _ = shell.frame.update(&self.graphics);
+        }
+    }
+
+    /// Whether nothing of the page is at (`x`, `y`) of the window's top: the window is moved by it.
+    fn frame_at(&self, x: f64, y: f64) -> bool {
+        let Some(shell) = &self.shell else {
+            return false;
+        };
+        match (shell.mode, &self.tasks_window) {
+            (Mode::Tasks, Some(window)) => window.free_at(x, y),
+            _ => {
+                let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell.hwnd) };
+                y < frame::BUTTON.1 * f64::from(dpi.max(96)) / 96.0
+            }
+        }
+    }
+
     fn draw_current_view(&mut self) {
+        self.draw_frame();
         match self.shell.as_ref().map(|s| s.mode) {
             Some(Mode::Tasks) => self.draw_tasks(),
             Some(Mode::Settings) => self.draw_settings(),
@@ -2876,12 +2920,16 @@ impl App {
         let made = (|| -> windows::core::Result<Shell> {
             let interop: ICompositorDesktopInterop = self.graphics.compositor.cast()?;
             let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
+            let whole = self.graphics.compositor.CreateContainerVisual()?;
+            target.SetRoot(&whole)?;
             let root = self.graphics.compositor.CreateContainerVisual()?;
-            target.SetRoot(&root)?;
+            whole.Children()?.InsertAtTop(&root)?;
+            let frame = frame::Frame::new(hwnd, &self.graphics, &whole)?;
             Ok(Shell {
                 hwnd,
                 _target: target,
                 root,
+                frame,
                 mode: Mode::Tasks,
             })
         })();
@@ -3063,6 +3111,11 @@ impl App {
             return (None, None);
         };
         let done = Some(LRESULT(0));
+        if let Some(shell) = &mut self.shell
+            && let Some(answer) = shell.frame.message(&self.graphics, message, wparam)
+        {
+            return (Some(answer), None);
+        }
         match message {
             WM_SIZE | REDRAW_MESSAGE => {
                 self.resize_views();
@@ -3154,6 +3207,7 @@ impl App {
                     window.theme();
                 }
                 self.draw_welcome();
+                self.draw_frame();
                 return (None, None);
             }
             _ => {}
@@ -3166,6 +3220,7 @@ impl App {
         if message == WM_DPICHANGED {
             // The half shown placed the window at the new scale; the other follows.
             self.resize_views();
+            self.draw_frame();
         }
         // Settings asked for from Tasks' menu.
         let asked = self.tasks_window.as_mut().map(|window| {
@@ -3268,6 +3323,7 @@ impl App {
             window.forget();
         }
         self.draw_tasks();
+        self.draw_frame();
     }
 
     /// Settings drawn as it now is, and Welcome with it: both show what the hub says (`sync::refresh`).
@@ -3621,7 +3677,7 @@ unsafe fn main_window_handle() -> windows::core::Result<HWND> {
         };
         RegisterClassExW(&wc);
         let (x, y, width, height) = tasks_window::first_place();
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
             class,
             w!("Ondaero"),
@@ -3634,7 +3690,9 @@ unsafe fn main_window_handle() -> windows::core::Result<HWND> {
             None,
             Some(instance.into()),
             None,
-        )
+        )?;
+        frame::apply(hwnd);
+        Ok(hwnd)
     }
 }
 

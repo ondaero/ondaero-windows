@@ -67,12 +67,32 @@ pub fn path(dir: &Path) -> PathBuf {
     dir.join(FILE)
 }
 
-/// The file in `dir`; none if there is none (or it can't be read: it is then left as it is, not overwritten by an
-/// empty board, until something is saved).
-pub fn load(dir: &Path) -> Option<LocalFile> {
-    let text = std::fs::read_to_string(path(dir)).ok()?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str(text).ok()
+/// The file in `dir`, as `read` reads it.
+pub fn load(dir: &Path) -> std::io::Result<Option<LocalFile>> {
+    read(&path(dir))
+}
+
+/// What the file at `path` holds; none if there is none. One that isn't what it should be is put aside as
+/// `<name>.json.corrupt` (as reminders.rs does), and there is none then. An error: it is there and couldn't be read
+/// (or put aside), so it is not to be written over.
+pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> std::io::Result<Option<T>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            crate::report::unreadable(path);
+            return Err(error);
+        }
+    };
+    let text = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    match serde_json::from_slice(text) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => {
+            crate::report::unreadable(path);
+            std::fs::rename(path, path.with_extension("json.corrupt"))?;
+            Ok(None)
+        }
+    }
 }
 
 /// `file` written whole or not at all: to a file beside it first, then put in its place. `None` removes it (the tasks
@@ -138,7 +158,7 @@ mod tests {
     #[test]
     fn local_tasks_are_saved_whole_and_read_back() {
         let dir = scratch("save");
-        assert_eq!(load(&dir.0), None);
+        assert_eq!(load(&dir.0).unwrap(), None);
         let file = LocalFile {
             version: 0,
             lists: vec![LocalList {
@@ -159,7 +179,7 @@ mod tests {
             }],
         };
         save(&dir.0, Some(&file)).unwrap();
-        let back = load(&dir.0).unwrap();
+        let back = load(&dir.0).unwrap().unwrap();
         assert_eq!(back.version, 1);
         assert_eq!(back.lists, file.lists);
         assert_eq!(back.tasks(), 1);
@@ -171,10 +191,10 @@ mod tests {
         assert_eq!(names, [std::ffi::OsString::from(FILE)]);
         // Written again over it, then removed.
         save(&dir.0, Some(&LocalFile::default())).unwrap();
-        assert_eq!(load(&dir.0).unwrap().tasks(), 0);
+        assert_eq!(load(&dir.0).unwrap().unwrap().tasks(), 0);
         save(&dir.0, None).unwrap();
         save(&dir.0, None).unwrap();
-        assert_eq!(load(&dir.0), None);
+        assert_eq!(load(&dir.0).unwrap(), None);
     }
 
     #[test]
@@ -185,7 +205,29 @@ mod tests {
             "\u{feff}{\"version\": 2, \"lists\": [{\"name\": \"Tasks\", \"colour\": 3, \"tasks\": [{\"title\": \"A\", \"later\": 1}]}]}",
         )
         .unwrap();
-        let file = load(&dir.0).unwrap();
+        let file = load(&dir.0).unwrap().unwrap();
         assert_eq!(file.lists[0].tasks[0].title, "A");
+    }
+
+    #[test]
+    fn a_damaged_file_is_put_aside_and_one_not_read_is_left_alone() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("damaged");
+        let damaged = "{\"version\": 1, \"lists\": [{\"name\": \"Tasks\", \"tas";
+        std::fs::write(path(&dir.0), damaged).unwrap();
+        assert_eq!(load(&dir.0).unwrap(), None);
+        // The first change after it takes nothing with it.
+        save(&dir.0, Some(&LocalFile::default())).unwrap();
+        let aside = std::fs::read_to_string(dir.0.join("tasks-local.json.corrupt")).unwrap();
+        assert_eq!(aside, damaged);
+        // Held by another program: there, but not read.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path(&dir.0))
+            .unwrap();
+        assert!(load(&dir.0).is_err());
+        drop(held);
+        assert!(load(&dir.0).unwrap().is_some());
     }
 }
