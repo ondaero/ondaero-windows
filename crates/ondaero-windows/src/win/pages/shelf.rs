@@ -1018,7 +1018,7 @@ impl ShelfPage {
             y += icon + 2.0 * spacing;
             let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(1.0));
             y += title.height + spacing;
-            let _ = hint.draw(
+            hint.draw(
                 cx.context,
                 middle_x - hint.width / 2.0,
                 y,
@@ -1540,7 +1540,7 @@ impl ShelfPage {
         y += icon + spacing + spacing;
         let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(1.0));
         y += title.height + spacing;
-        let _ = hint.draw(
+        hint.draw(
             cx.context,
             middle_x - hint.width / 2.0,
             y,

@@ -297,6 +297,16 @@ enum Edit {
     Comment,
 }
 
+/// What is typed in a column, its column now `at` (none: deleted): a new card goes on in the first one, where the
+/// deleted column's cards go; a name goes with its column.
+fn in_column(edit: Edit, at: Option<usize>) -> Option<Edit> {
+    match edit {
+        Edit::QuickColumn(_) => Some(Edit::QuickColumn(at.unwrap_or(0))),
+        Edit::RenameColumn(_) => at.map(Edit::RenameColumn),
+        _ => Some(edit),
+    }
+}
+
 /// A small menu by what opened it.
 #[derive(Debug, Clone, PartialEq)]
 enum PopKind {
@@ -530,8 +540,9 @@ pub struct TasksWindow {
     /// Deletes that can be undone a while (the newest shows with its Undo).
     undos: planner::Undos,
 
-    comment_drafts: std::collections::HashMap<u32, String>,
     step_id: String,
+    /// The hub's id of the column being typed in: its place among the others may change meanwhile.
+    edit_column: String,
     filter: Filter,
     // None includes all workspaces. An empty id denotes personal lists.
     scope: Option<String>,
@@ -958,8 +969,8 @@ impl TasksWindow {
             undos: planner::Undos::default(),
             give: give_view::State::default(),
 
-            comment_drafts: Default::default(),
             step_id: String::new(),
+            edit_column: String::new(),
             filter: Filter::Everything,
             scope: None,
             assignee: None,
@@ -1456,6 +1467,7 @@ impl TasksWindow {
         {
             self.focus = Some(Hit::Nav(View::MyDay));
         }
+        self.follow_column();
         if let Some(error) = refused {
             let words = match error {
                 "forbidden" => "The hub did not delete the list: only its space's editors may",
@@ -4924,7 +4936,9 @@ impl TasksWindow {
         }
         y += 10. * s;
         // What is not on the task yet is one press away, and takes no room of its own.
-        let steps = !task.subtasks.is_empty() || self.edit == Some(Edit::Subtask);
+        let step_draft = self.draft(Edit::Subtask);
+        let steps =
+            !task.subtasks.is_empty() || self.edit == Some(Edit::Subtask) || !step_draft.is_empty();
         let files = !task.attachments.is_empty();
         if writable && (!steps || (!files && self.board.online)) {
             let mut bx = x;
@@ -5044,7 +5058,12 @@ impl TasksWindow {
                         p.fill(sr, 4.0 * s, ui.nav_hover);
                     }
                     p.icon("isle-plus-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
-                    p.text_mid("Add subtask", &p.f.body, x + 26.0 * s, sr, ui.accent, inner);
+                    let words = if step_draft.is_empty() {
+                        "Add subtask"
+                    } else {
+                        step_draft
+                    };
+                    p.text_mid(words, &p.f.body, x + 26.0 * s, sr, ui.accent, inner);
                 }
                 if self.edit != Some(Edit::Subtask) {
                     p.hit(sr, Hit::SubAdd);
@@ -5201,7 +5220,8 @@ impl TasksWindow {
                     }
                     p.icon("isle-text", x, y + 8.0 * s, 16.0 * s, ui.accent);
                     p.text_mid(
-                        self.comment_drafts
+                        self.board
+                            .comment_drafts
                             .get(&id)
                             .map_or("Write a comment", String::as_str),
                         &p.f.body,
@@ -7529,6 +7549,14 @@ impl TasksWindow {
         self.finish_edit(true);
         self.edit = Some(edit);
         self.text = text;
+        self.edit_column = match edit {
+            Edit::QuickColumn(i) | Edit::RenameColumn(i) => self
+                .board_shown()
+                .and_then(|list| self.board.list(list)?.columns.get(i))
+                .map(|column| column.hub.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
         // A new task left unfinished here goes on.
         if self.text.is_empty()
             && let Some(draft) = self
@@ -7540,7 +7568,37 @@ impl TasksWindow {
         self.error = None;
     }
 
-    /// Where a new task is being typed, as its draft is kept by; none for any other field.
+    /// The board's columns came: what is typed in one goes on in it, wherever it is now.
+    fn follow_column(&mut self) {
+        let (Some(edit), Some(list)) = (self.edit, self.board_shown()) else {
+            return;
+        };
+        if self.edit_column.is_empty() {
+            return;
+        }
+        let at = self.board.column_by_hub(list, &self.edit_column);
+        let now = in_column(edit, at);
+        if now == Some(edit) {
+            return;
+        }
+        self.edit = now;
+        self.error = None;
+        match now {
+            Some(Edit::QuickColumn(i)) => {
+                self.edit_column = self
+                    .board
+                    .list(list)
+                    .and_then(|l| l.columns.get(i))
+                    .map(|column| column.hub.clone())
+                    .unwrap_or_default();
+                self.focus = Some(Hit::QuickColumn(i));
+            }
+            Some(_) => {}
+            None => self.text.clear(),
+        }
+    }
+
+    /// Where a new task or step is being typed, as its draft is kept by; none for any other field.
     fn draft_place(&self, edit: Edit) -> Option<String> {
         match edit {
             Edit::Quick => Some(format!("{:?}", self.view)),
@@ -7554,11 +7612,15 @@ impl TasksWindow {
                     format!("list {} column {column}", list.id)
                 })
             }
+            Edit::Subtask => match self.side {
+                Side::Task(id) => Some(format!("step of {id}")),
+                _ => None,
+            },
             _ => None,
         }
     }
 
-    /// A new task typed there and not added yet.
+    /// A new task or step typed there and not added yet.
     fn draft(&self, edit: Edit) -> &str {
         self.draft_place(edit)
             .and_then(|place| self.board.quick_drafts.get(&place))
@@ -7622,8 +7684,8 @@ impl TasksWindow {
                     t.note = text.trim_end().to_owned();
                 }
             }
-            // Only Enter or Add adds a task. A click elsewhere keeps its words in the field.
-            Edit::Quick | Edit::QuickDay(_) | Edit::QuickColumn(_) => {
+            // Only Enter or Add adds a task or a step. A click elsewhere keeps its words in the field.
+            Edit::Quick | Edit::QuickDay(_) | Edit::QuickColumn(_) | Edit::Subtask => {
                 if let Some(place) = self.draft_place(edit)
                     && !text.trim().is_empty()
                 {
@@ -7631,11 +7693,11 @@ impl TasksWindow {
                 }
             }
             Edit::Comment => {
-                // Only Enter publishes a comment. Moving to another task keeps an in-window draft.
+                // Only Enter publishes a comment. A click elsewhere, or the window closed, keeps its words.
                 if let Some(id) = task
                     && !text.trim().is_empty()
                 {
-                    self.comment_drafts.insert(id, text);
+                    self.board.comment_drafts.insert(id, text);
                 }
             }
             _ => {}
@@ -8254,10 +8316,7 @@ impl TasksWindow {
                     .list(id)
                     .map(|l| l.name.clone())
                     .unwrap_or_default();
-                let now_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_millis() as i64);
-                let deleted = self.board.delete_list(id, now_ms);
+                let deleted = self.board.delete_list(id, super::sync::hub_now_ms());
                 self.close_over(false);
                 if let Side::Task(task) = self.side
                     && self.board.task(task).is_none()
@@ -9370,7 +9429,7 @@ impl TasksWindow {
                     && let Side::Task(id) = self.side
                     && self.board.task_writable(id)
                 {
-                    let draft = self.comment_drafts.remove(&id).unwrap_or_default();
+                    let draft = self.board.comment_drafts.remove(&id).unwrap_or_default();
                     self.start_edit(Edit::Comment, draft);
                 }
             }
@@ -10563,6 +10622,32 @@ pub fn first_place() -> (i32, i32, i32, i32) {
 #[cfg(test)]
 mod layout_tests {
     use super::*;
+
+    #[test]
+    fn what_is_typed_in_a_column_follows_it_as_the_columns_change() {
+        let mut board = Board::empty();
+        board.take_local(None, true, now().day);
+        let list = board.lists[0].id;
+        let column = |hub: &str| planner::Column {
+            hub: hub.into(),
+            name: hub.to_uppercase(),
+        };
+        // Being typed in the second, as someone puts one before it.
+        board.lists[0].columns = vec![column("a"), column("new"), column("b")];
+        let at = board.column_by_hub(list, "b");
+        assert_eq!(at, Some(2));
+        for edit in [Edit::RenameColumn, Edit::QuickColumn] {
+            assert_eq!(in_column(edit(1), at), Some(edit(2)));
+        }
+        // Deleted: its name with it, a new card in the first, where its cards go.
+        board.lists[0].columns.pop();
+        let at = board.column_by_hub(list, "b");
+        assert_eq!(in_column(Edit::RenameColumn(1), at), None);
+        assert_eq!(
+            in_column(Edit::QuickColumn(1), at),
+            Some(Edit::QuickColumn(0))
+        );
+    }
 
     #[test]
     fn list_icons_do_not_repeat_in_navigation_text() {
@@ -11849,6 +11934,24 @@ mod layout_tests {
         w.finish_edit(true);
         assert_eq!(w.draft(Edit::QuickColumn(0)), "In a column");
         assert_eq!(w.draft(Edit::QuickColumn(1)), "");
+        // A step typed and not added waits in its task.
+        w.open_task(task, None);
+        w.start_edit(Edit::Subtask, "First step".into());
+        w.close_side(false);
+        assert_eq!(w.draft(Edit::Subtask), "");
+        w.open_task(task, None);
+        w.draw(&g, false)?;
+        assert!(w.board.task(task).unwrap().subtasks.is_empty());
+        w.activate(Hit::SubAdd, false);
+        assert_eq!(w.text, "First step");
+        // A comment too, also as the window closes.
+        w.start_edit(Edit::Comment, "Not sent".into());
+        let b = w.take_board();
+        assert_eq!(b.comment_drafts[&task], "Not sent");
+        let mut w = TasksWindow::new(hwnd, &g, b, &root)?;
+        w.open_task(task, None);
+        w.activate(Hit::CommentAdd, false);
+        assert_eq!(w.text, "Not sent");
         w.draw(&g, false)?;
         Ok(())
     }

@@ -106,7 +106,7 @@ impl HomePage {
                 area.w,
             ) {
                 let (middle_x, middle_y) = area.middle();
-                let _ = line.draw(
+                line.draw(
                     cx.context,
                     (middle_x - line.width / 2.0).round(),
                     (middle_y - line.height / 2.0).round(),

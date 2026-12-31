@@ -3633,10 +3633,10 @@ impl Island {
 
     /// Whether Do Not Disturb is on, Windows' own or Isle's (the page's bell): the closed island's moon.
     fn quiet(&self) -> bool {
-        self.echo.map_or_else(
-            || self.notifications.dnd || self.notifications.muted,
-            |echo| echo.quiet,
-        )
+        self.echo
+            .map_or(self.notifications.dnd || self.notifications.muted, |echo| {
+                echo.quiet
+            })
     }
 
     /// How far in the right end's sign moves for the privacy dots after it (their width and the 6 px before them,
