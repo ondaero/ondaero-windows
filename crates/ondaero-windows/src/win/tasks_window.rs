@@ -1060,6 +1060,10 @@ impl TasksWindow {
     }
 
     fn scale(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(scale) = super::graphics::pictures::scale() {
+            return scale;
+        }
         f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
     }
 
@@ -10647,6 +10651,267 @@ mod layout_tests {
             in_column(Edit::QuickColumn(1), at),
             Some(Edit::QuickColumn(0))
         );
+    }
+
+    /// What draws, and Ondaero's window made but never shown.
+    fn hidden() -> (
+        Graphics,
+        HWND,
+        ContainerVisual,
+        windows::System::DispatcherQueueController,
+    ) {
+        use crate::win;
+        unsafe {
+            let _ = win::RoInitialize(win::RO_INIT_SINGLETHREADED);
+            let queue = win::CreateDispatcherQueueController(win::DispatcherQueueOptions {
+                dwSize: size_of::<win::DispatcherQueueOptions>() as u32,
+                threadType: win::DQTYPE_THREAD_CURRENT,
+                apartmentType: win::DQTAT_COM_STA,
+            })
+            .unwrap();
+            let g = Graphics::new(win::Compositor::new().unwrap()).unwrap();
+            let hwnd = win::main_window_handle().unwrap();
+            let root = g.compositor.CreateContainerVisual().unwrap();
+            (g, hwnd, root, queue)
+        }
+    }
+
+    /// Made-up tasks of a bakery, as its hub says them.
+    fn bakery(today: Day) -> Board {
+        use serde_json::json;
+        let day = |n: i64| today.add(n).key();
+        let task = |id: &str,
+                    list: &str,
+                    title: &str,
+                    column: &str,
+                    due: Option<String>,
+                    n: i64| {
+            json!({"id": id, "list_id": list, "title": title, "column_id": column, "due_date": due,
+                    "created_ms": n, "updated_ms": n, "rank": null, "subtasks": []})
+        };
+        let mut menu = task(
+            "t1",
+            "b",
+            "Обновить меню на сайте и сверить зимние цены с кухней до открытия новой витрины на Садовой",
+            "c1",
+            Some(day(1)),
+            1,
+        );
+        menu["note"] =
+            json!("Новые цены взять у кухни.\n\nФото десертов уже готовы, осталось подписать.");
+        menu["subtasks"] = json!([{"id": "s1", "title": "Собрать цены", "done": true},
+            {"id": "s2", "title": "Подписать фото", "done": false}]);
+        menu["tags"] = json!(["сайт"]);
+        menu["assignees"] = json!(["olga"]);
+        let mut done = task("t6", "b", "Заказать вывеску", "c3", None, 9);
+        done["done"] = json!(true);
+        let mut late = task(
+            "t5",
+            "b",
+            "Ответить поставщику муки",
+            "c2",
+            Some(day(-2)),
+            5,
+        );
+        late["assignees"] = json!(["anna", "olga"]);
+        let mut timed = task("p5", "p", "Встреча с пекарем", "", Some(day(0)), 12);
+        timed["due_time"] = json!("11:30");
+        let mut board = Board::empty();
+        board.online = true;
+        board.email_invites = true;
+        board.hub_welcome(
+            &json!({
+                "me": {"person_id": "anna", "name": "Анна"},
+                "team_capabilities": {"team": true, "board_columns": true, "task_order": true, "navigation": true,
+                    "list_delete": true, "space_manage": true, "board_invites": true},
+                "order": {"sorts": {"b": "manual"}, "day_ranks": {}},
+                "navigation": {"spaces": ["s"], "pinned_spaces": [], "pinned_lists": []},
+                "spaces": [{"id": "h", "name": "Личное", "role": "owner"}, {"id": "s", "name": "Пекарня", "role": "owner"}],
+                "members": [{"space_id": "s", "person_id": "anna", "name": "Анна Белова", "role": "owner"},
+                    {"space_id": "s", "person_id": "olga", "name": "Ольга Ким", "role": "editor"}],
+                "lists": [{"id": "p", "space_id": "h", "name": "Личные дела", "default": true, "position": 0},
+                    {"id": "q", "space_id": "h", "name": "Покупки", "position": 1},
+                    {"id": "b", "space_id": "s", "name": "Сайт", "position": 0, "columns": [
+                        {"id": "c1", "name": "Сделать"}, {"id": "c2", "name": "В работе"}, {"id": "c3", "name": "Готово"}]},
+                    {"id": "r", "space_id": "s", "name": "Рецепты", "position": 1}],
+                "tasks": [menu, late, done, timed,
+                    task("t2", "b", "Проверить форму заказа", "c1", None, 2),
+                    task("t3", "b", "Написать о доставке по выходным", "c1", None, 3),
+                    task("t4", "b", "Выбрать шрифт", "c2", None, 4),
+                    task("p1", "p", "Записаться к врачу", "", Some(day(0)), 6),
+                    task("p2", "p", "Оплатить счёт за свет", "", Some(day(-3)), 7),
+                    task("p3", "p", "Разобрать балкон", "", None, 8),
+                    task("p4", "p", "Забрать посылку", "", Some(day(1)), 10),
+                    task("q1", "q", "Молоко", "", Some(day(5)), 11)]
+            }),
+            &planner::Clock {
+                at_of: &|_| None,
+                ms_of: &|_| None,
+                today,
+            },
+        );
+        board
+    }
+
+    // Tasks' pages, its card and its dialogs in Russian, light and dark, at 100 and 150 %: pictures to be looked at,
+    // no window shown.
+    #[test]
+    #[ignore = "draws pictures: ONDAERO_PICTURES"]
+    fn every_page_of_tasks_is_drawn_to_a_file() {
+        use super::super::graphics::pictures;
+        let dir = std::path::PathBuf::from(std::env::var_os("ONDAERO_PICTURES").unwrap());
+        super::super::ru::choose(crate::settings::Language::Russian);
+        let (g, hwnd, root, _queue) = hidden();
+        let today = now().day;
+        for (shade, dark, scale, wide, high) in [
+            ("dark", true, 1.0, 1180.0, 760.0),
+            ("light", false, 1.0, 1180.0, 760.0),
+            ("dark", true, 1.5, 1180.0, 760.0),
+            ("light", false, 1.5, 1180.0, 760.0),
+            ("narrow", false, 1.0, 560.0, 640.0),
+        ] {
+            pictures::display(Some(scale), false);
+            let mut w = TasksWindow::new(hwnd, &g, bakery(today), &root).unwrap();
+            nav::set_dark(Some(dark));
+            w.theme_dark = Some(dark);
+            w.size = ((wide * scale) as u32, (high * scale) as u32);
+            let list = |w: &TasksWindow, hub: &str| {
+                w.board.lists.iter().find(|l| l.hub == hub).unwrap().id
+            };
+            let task = |w: &TasksWindow, hub: &str| w.board.task_by_hub(hub).unwrap();
+            let shot = |w: &mut TasksWindow, name: &str| {
+                let percent = (scale * 100.0) as u32;
+                pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
+                w.draw(&g, false).unwrap();
+            };
+            w.space_open = true;
+            w.open_space("s", true);
+            w.go(View::MyDay);
+            shot(&mut w, "01-my-day-none-picked");
+            for hub in ["p1", "p5"] {
+                let id = task(&w, hub);
+                w.board.task_mut(id).unwrap().my_day = true;
+            }
+            w.hover = Some(Hit::Row(task(&w, "p1")));
+            shot(&mut w, "02-my-day");
+            w.side = Side::Suggestions;
+            shot(&mut w, "03-suggestions");
+            w.go(View::All);
+            shot(&mut w, "04-all");
+            let personal = list(&w, "p");
+            w.go(View::List(personal));
+            w.start_edit(Edit::Quick, "#".into());
+            w.error = Some((Edit::Quick, "Type a title first"));
+            shot(&mut w, "05-list-wrong");
+            w.finish_edit(false);
+            w.focus = Some(Hit::HeadMenu(personal));
+            w.ringed = true;
+            w.toast = Some(
+                "Список удалён: \u{201C}Очень длинное название списка покупок к празднику для всей большой семьи и гостей\u{201D}"
+                    .into(),
+            );
+            shot(&mut w, "06-list-toast");
+            w.toast = None;
+            w.open_task(task(&w, "p5"), None);
+            shot(&mut w, "07-list-task");
+            w.close_side(false);
+            w.go(View::Next7);
+            w.start_edit(Edit::QuickDay(today.number()), "#".into());
+            w.error = Some((Edit::QuickDay(today.number()), "Type a title first"));
+            shot(&mut w, "08-week-wrong");
+            w.finish_edit(false);
+            let board = list(&w, "b");
+            w.go(View::List(board));
+            w.hover = Some(Hit::Row(task(&w, "t5")));
+            shot(&mut w, "09-board");
+            w.hover = None;
+            w.activate(Hit::QuickColumn(1), false);
+            shot(&mut w, "10-board-add");
+            w.finish_edit(false);
+            w.draw(&g, false).unwrap();
+            // A card on its way between two others.
+            let held = w.rect_of(Hit::Row(task(&w, "t2")));
+            let over = w.rect_of(Hit::Row(task(&w, "t4")));
+            if over[2] > 1.0 {
+                w.press((held[0] + 60.0) as i32, (held[1] + 20.0) as i32);
+                w.pointer(
+                    (over[0] + 60.0) as i32,
+                    (over[1] + over[3] - 2.0) as i32,
+                    true,
+                );
+                shot(&mut w, "11-board-drag");
+                w.cancel_drag();
+            }
+            w.open_task(task(&w, "t1"), None);
+            shot(&mut w, "12-card");
+            w.close_side(false);
+            w.period = 7;
+            w.go(View::Calendar);
+            w.cal_start = today.add(-3);
+            w.hover = Some(Hit::Row(task(&w, "p1")));
+            shot(&mut w, "13-calendar");
+            w.hover = None;
+            w.go(View::List(board));
+            w.list_action(board, ListAction::Delete, false);
+            w.focus = None;
+            shot(&mut w, "14-delete-list");
+            w.close_over(false);
+            w.activate(Hit::ClearDone, false);
+            shot(&mut w, "15-clear-done");
+            w.close_over(false);
+            for (dialog, name) in [
+                (Dialog::CreateView, "16-new-view"),
+                (Dialog::NewColumn(board), "17-new-column"),
+                (
+                    Dialog::NewTask(Due {
+                        day: today,
+                        minute: None,
+                    }),
+                    "18-new-task",
+                ),
+                (Dialog::DeleteColumn(board, 0), "19-delete-column"),
+            ] {
+                w.dialog = Some(dialog);
+                w.over = Some(Over::Dialog);
+                w.error = Some((Edit::Dialog, "Type a name first"));
+                shot(&mut w, name);
+                w.close_over(false);
+            }
+            w.activate(Hit::HeadSpace(board), false);
+            w.error = Some((Edit::Dialog, "Type a name first"));
+            shot(&mut w, "20-space");
+            w.managed_space =
+                serde_json::json!({"space_id": "s", "name": "Пекарня", "lists": 2, "tasks": 6});
+            w.dialog = Some(Dialog::DeleteSpace);
+            w.dialog_sure = true;
+            shot(&mut w, "21-delete-space");
+            w.close_over(false);
+            w.picker = Some(Picker::new(false, today, Some(570)));
+            w.over = Some(Over::Picker);
+            shot(&mut w, "22-date");
+            w.close_over(false);
+            w.draw(&g, false).unwrap();
+            w.activate(Hit::FilterButton, false);
+            shot(&mut w, "23-filter");
+            w.close_over(false);
+            w.board.feed = vec![planner::Note {
+                text: "Ольга поручила вам задачу \u{ab}Ответить поставщику муки\u{bb}".into(),
+                task: None,
+                seen: false,
+            }];
+            w.over = Some(Over::Feed);
+            shot(&mut w, "24-feed");
+            w.close_over(false);
+            w.activate(Hit::Search, false);
+            w.text = "по".into();
+            w.hover = Some(Hit::Found(task(&w, "p4")));
+            shot(&mut w, "25-search");
+            w.close_over(false);
+        }
+        pictures::display(None, false);
+        assert!(!pictures::contrast());
+        nav::set_dark(None);
+        super::super::ru::choose(crate::settings::Language::System);
     }
 
     #[test]
