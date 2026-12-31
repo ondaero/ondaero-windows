@@ -16,21 +16,20 @@ use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{Action, Cx, Rect};
-use crate::look::ORANGE;
 use crate::win::field::{Field, FieldLook};
 use crate::win::paint;
 use crate::win::text::Style;
 
 /// The room above the page's content (`.isle-page`'s padding-top).
 const PAGE_TOP: f64 = 6.0;
-/// The header (`.isle-reminders-header`): 25 px tall, 8 px between its parts, the count 2 px in from them
+/// The header (`.isle-reminders-header`): 28 px tall, 8 px between its parts, the count 2 px in from them
 /// (`.isle-reminders-count`'s padding-right).
-const HEADER: f64 = 25.0;
+const HEADER: f64 = 28.0;
 const HEADER_SPACING: f64 = 8.0;
 const COUNT_PADDING: f64 = 2.0;
-/// The add button (`.isle-button-round.isle-button-small`): a 13 px icon with 6 px round it, its middle under the
+/// The add button (`.isle-button-round.isle-button-small`): a 14 px icon with 6 px round it, its middle under the
 /// header's gear (widgets.js's `underGear`: the gear's icon, GEAR_ICON, ends on the page's edge).
-const ADD_ICON: f64 = 13.0;
+const ADD_ICON: f64 = 14.0;
 const ADD_PADDING: f64 = 6.0;
 const GEAR_ICON: f64 = 15.0;
 /// A row (`.isle-reminder`): at least 24 px tall, its ring 10 px from its title.
@@ -43,13 +42,13 @@ const RING_BORDER: f64 = 1.5;
 const RING_TOP: f64 = 3.0;
 const DOT: f64 = 10.0;
 /// The title (`.isle-reminder-title-box`): 3 px above and below it; 8 px from it to × (`.isle-reminder-content`),
-/// a 9 px icon with 3 px round it (`.isle-reminder-remove`), and 6 px past × to the row's end.
+/// a 12 px icon with 3 px round it (`.isle-reminder-remove`), and 6 px past × to the row's end.
 const TITLE_PADDING: f64 = 3.0;
 const CONTENT_SPACING: f64 = 8.0;
-const REMOVE_ICON: f64 = 9.0;
+const REMOVE_ICON: f64 = 12.0;
 const REMOVE_PADDING: f64 = 3.0;
 const CONTENT_END: f64 = 6.0;
-/// The hairline under a title (`.isle-reminder-line`) and the strike through a ticked one
+/// The room under a title's row and the strike through a ticked one
 /// (`.isle-reminder-strike`).
 const LINE: f64 = 1.0;
 const STRIKE: f64 = 1.5;
@@ -70,9 +69,6 @@ const RING_FADE_MS: f64 = 160.0;
 const TITLE_FADE_MS: f64 = 200.0;
 /// The longest title a field takes: as long as a to-do's may be (isled refuses a longer one).
 const MAX_LENGTH: usize = crate::reminders::MAX_TITLE;
-/// The island's lighter orange on glass (#ffb340): the title and the count.
-const GLASS_ORANGE: [f64; 3] = [1.0, 0xb3 as f64 / 255.0, 0x40 as f64 / 255.0];
-
 /// The page's fields: the one adding a reminder, and the one a title becomes while renamed.
 pub const NEW: u8 = 0;
 pub const RENAME: u8 = 1;
@@ -100,11 +96,6 @@ const STRIKE_PART: usize = 1;
 const RING_PART: usize = 2;
 const TITLE_PART: usize = 3;
 const PART_MS: [f64; 4] = [TICK_MS, STRIKE_MS, RING_FADE_MS, TITLE_FADE_MS];
-
-/// The orange of a ticked ring on this look.
-pub fn orange(glass: bool) -> [f64; 3] {
-    if glass { GLASS_ORANGE } else { ORANGE }
-}
 
 /// A ticked reminder as the Home card draws it: each part of its tick (0 unticked, 1 ticked) and how far it has
 /// folded away (0 while it lingers, 1 gone).
@@ -506,25 +497,19 @@ impl RemindersPage {
                 cx.context,
                 list.x + (list.w - words.width) / 2.0,
                 list.y + (list.h - room) / 2.0 + cx.px(EMPTY_TOP),
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
+                cx.muted(),
             );
         }
     }
 
     /// "Tasks" at the left, the count of those open, the Tasks window and + at the right.
     fn draw_header(&self, cx: &Cx, header: Rect) {
-        let orange = if cx.glass { GLASS_ORANGE } else { ORANGE };
         let (_, middle) = header.middle();
         // (On a tall tab the line above says it.)
         if !cx.upright
             && let Some(title) = cx.line("Tasks", Style::RemindersTitle)
         {
-            let _ = title.draw(
-                cx.context,
-                header.x,
-                middle - title.height / 2.0,
-                cx.rgba(orange, 1.0),
-            );
+            let _ = title.draw(cx.context, header.x, middle - title.height / 2.0, cx.text());
         }
         let size = cx.px(ADD_ICON + 2.0 * ADD_PADDING);
         let hang = ((size - cx.px(GEAR_ICON)) / 2.0).max(0.0);
@@ -554,7 +539,7 @@ impl RemindersPage {
                 cx.context,
                 right - count.width,
                 middle - count.height / 2.0,
-                cx.rgba(orange, 1.0),
+                cx.muted(),
             );
         }
     }
@@ -663,12 +648,7 @@ impl RemindersPage {
                 cx.px(RING),
                 cx.px(RING),
             );
-            draw_ring(
-                cx,
-                ring,
-                ([1.0; 3], if cx.glass { 0.22 } else { 0.14 }),
-                0.0,
-            );
+            draw_ring(cx, ring, cx.hairline(), 0.0);
             let field = Rect::new(
                 title_x,
                 y,
@@ -678,12 +658,7 @@ impl RemindersPage {
             self.new.draw(cx, field, &look);
             target_in(cx, field, list, Action::Reminders(Ask::Field(NEW)));
             if let Some(words) = note {
-                let _ = words.draw(
-                    cx.context,
-                    title_x,
-                    field.bottom(),
-                    cx.white(if cx.glass { 0.7 } else { 0.55 }),
-                );
+                let _ = words.draw(cx.context, title_x, field.bottom(), cx.muted());
             }
             return;
         };
@@ -692,15 +667,14 @@ impl RemindersPage {
         cut(cx, whole, row.height < row.natural, || {
             let tick = self.ticks.iter().find(|tick| tick.id == item.id);
             let part = |part: usize| tick.map(|t| t.part(part, cx.now)).unwrap_or(0.0);
-            // The ring: brighter under the pointer (its border eased over 160 ms, `.isle-reminder-check`), orange
+            // The ring: brighter under the pointer (its border eased over 160 ms, `.isle-reminder-check`), the accent
             // once ticked, its dot popping in.
             let lit = cx.hover(ring, super::HOVER_RING);
-            let (rest, under) = if cx.glass { (0.46, 0.7) } else { (0.32, 0.6) };
-            let border = rest + (under - rest) * lit;
+            let border = super::mix(cx.muted(), cx.text(), lit);
             draw_ring(
                 cx,
                 ring,
-                mix(([1.0; 3], border), (ORANGE, 1.0), part(RING_PART)),
+                super::mix(border, cx.accent(), part(RING_PART)),
                 part(DOT_PART),
             );
             target_in(cx, ring, list, Action::Reminders(Ask::Tick(item.id)));
@@ -721,10 +695,8 @@ impl RemindersPage {
                         cx.texts
                             .wrapped(cx.graphics, &item.title, Style::ReminderTitle, width)
                     {
-                        let done = if cx.glass { 0.58 } else { 0.38 };
-                        let (rgb, opacity) =
-                            mix(([1.0; 3], 1.0), ([1.0; 3], done), part(TITLE_PART));
-                        let _ = title.draw(cx.context, words.x, words.y, cx.rgba(rgb, opacity));
+                        let ink = super::mix(cx.text(), cx.muted(), part(TITLE_PART));
+                        let _ = title.draw(cx.context, words.x, words.y, ink);
                         // Struck from the left, as wide as the words (or the box, cut short).
                         let strike = part(STRIKE_PART);
                         if strike > 0.001 {
@@ -736,7 +708,7 @@ impl RemindersPage {
                                     cx.px(STRIKE),
                                 ),
                                 0.0,
-                                cx.white(if cx.glass { 0.6 } else { 0.45 }),
+                                cx.muted(),
                             );
                         }
                     }
@@ -758,28 +730,17 @@ impl RemindersPage {
                     alpha: cx.alpha * shown,
                     ..*cx
                 };
-                let hover = cx.hovered(remove);
                 let lit = cx.hover(remove, super::HOVER);
                 if lit > 0.0 {
-                    dim.pill(
-                        remove,
-                        size / 2.0,
-                        dim.white(if cx.glass { 0.16 } else { 0.1 } * lit),
-                    );
+                    dim.pill(remove, size / 2.0, dim.wash(lit));
                 }
                 let icon = cx.px(REMOVE_ICON);
-                dim.icon(
+                dim.icon_in(
                     "isle-close-symbolic",
                     remove.x + (size - icon) / 2.0,
                     remove.y + (size - icon) / 2.0,
                     icon,
-                    if hover {
-                        1.0
-                    } else if cx.glass {
-                        0.67
-                    } else {
-                        0.5
-                    },
+                    super::mix(dim.muted(), dim.text(), lit),
                 );
             }
             target_in(cx, remove, list, Action::Reminders(Ask::Remove(item.id)));
@@ -790,42 +751,20 @@ impl RemindersPage {
                     alpha: cx.alpha * shown,
                     ..*cx
                 };
-                let hover = cx.hovered(open);
                 let lit = cx.hover(open, super::HOVER);
                 if lit > 0.0 {
-                    dim.pill(
-                        open,
-                        size / 2.0,
-                        dim.white(if cx.glass { 0.16 } else { 0.1 } * lit),
-                    );
+                    dim.pill(open, size / 2.0, dim.wash(lit));
                 }
                 let icon = cx.px(REMOVE_ICON);
-                dim.icon(
+                dim.icon_in(
                     "isle-open-symbolic",
                     open.x + (size - icon) / 2.0,
                     open.y + (size - icon) / 2.0,
                     icon,
-                    if hover {
-                        1.0
-                    } else if cx.glass {
-                        0.67
-                    } else {
-                        0.5
-                    },
+                    super::mix(dim.muted(), dim.text(), lit),
                 );
             }
             target_in(cx, open, list, Action::Reminders(Ask::Open(item.id)));
-            // The hairline, from the title to the row's end.
-            cx.pill(
-                Rect::new(
-                    title_x,
-                    y + row.natural - cx.px(LINE),
-                    list.right() - title_x,
-                    cx.px(LINE),
-                ),
-                0.0,
-                cx.white(if cx.glass { 0.16 } else { 0.1 }),
-            );
         });
     }
 
@@ -863,17 +802,8 @@ fn ease_out_back(t: f64) -> f64 {
     p * p * ((s + 1.0) * p + s) + 1.0
 }
 
-/// `a` (a colour and its opacity) `t` of the way to `b`.
-fn mix(a: ([f64; 3], f64), b: ([f64; 3], f64), t: f64) -> ([f64; 3], f64) {
-    let t = t.clamp(0.0, 1.0);
-    (
-        std::array::from_fn(|i| a.0[i] + (b.0[i] - a.0[i]) * t),
-        a.1 + (b.1 - a.1) * t,
-    )
-}
-
-/// The ring in `rect`, its border in `color`, its orange dot at `dot` of its size.
-fn draw_ring(cx: &Cx, rect: Rect, (rgb, opacity): ([f64; 3], f64), dot: f64) {
+/// The ring in `rect`, its border in `color`, its dot at `dot` of its size.
+fn draw_ring(cx: &Cx, rect: Rect, color: D2D1_COLOR_F, dot: f64) {
     let (x, y) = rect.middle();
     let line = cx.px(RING_BORDER);
     let _ = paint::ring(
@@ -883,17 +813,11 @@ fn draw_ring(cx: &Cx, rect: Rect, (rgb, opacity): ([f64; 3], f64), dot: f64) {
         rect.w / 2.0 - line / 2.0,
         line,
         0.0,
-        cx.rgba(rgb, 0.0),
-        cx.rgba(rgb, opacity),
+        color,
+        color,
     );
     if dot > 0.001 {
-        let _ = paint::circle(
-            cx.context,
-            x,
-            y,
-            cx.px(DOT) / 2.0 * dot,
-            cx.rgba(ORANGE, 1.0),
-        );
+        let _ = paint::circle(cx.context, x, y, cx.px(DOT) / 2.0 * dot, cx.accent());
     }
 }
 

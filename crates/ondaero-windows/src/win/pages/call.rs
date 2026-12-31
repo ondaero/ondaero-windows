@@ -28,12 +28,10 @@ use crate::win::call::{Icon, Now};
 use crate::win::paint;
 use crate::win::text::Style;
 
-/// The preview's corners (PREVIEW_RADIUS) and its fill until the window shows (`.isle-call-preview`: #1c1c1e, black
-/// at 0.3 on glass); its edge, white at 0.1 (`_repaintCorners`).
-const PREVIEW_RADIUS: f64 = 14.0;
-const PREVIEW_FILL: [f64; 3] = rgb(0x1c, 0x1c, 0x1e);
-/// The app's icon in it while there is no live window (`.isle-call-placeholder`'s 40 px icon).
-const PLACEHOLDER_ICON: f64 = 40.0;
+/// The preview's corners (PREVIEW_RADIUS) and its edge over a live window.
+const PREVIEW_RADIUS: f64 = 16.0;
+/// The app's icon in it while there is no live window (`.isle-call-placeholder`'s 32 px icon).
+const PLACEHOLDER_ICON: f64 = 32.0;
 /// The mark over it under the pointer: a 16 px "open" icon, 9 px round it, on black at 0.55
 /// (`.isle-call-preview-hover`).
 const HOVER_ICON: f64 = 16.0;
@@ -50,20 +48,13 @@ const HEAD_SPACING: f64 = 8.0;
 const SIDE_SPACING: f64 = 2.0;
 const STATUS_SPACING: f64 = 5.0;
 const STATUS_INSET: f64 = 1.0;
-/// The controls: 14 px above them, 18 apart (`.isle-call-controls`); each a 40 px round button with an 18 px icon
+/// The controls: 14 px above them, 18 apart (`.isle-call-controls`); each a 40 px round button with a 16 px icon
 /// (`.isle-call-control`), its caption 5 px below it (`.isle-call-control-box`).
 const CONTROLS_TOP: f64 = 14.0;
 const CONTROLS_SPACING: f64 = 18.0;
 const CONTROL: f64 = 40.0;
-const CONTROL_ICON: f64 = 18.0;
+const CONTROL_ICON: f64 = 16.0;
 const CONTROL_SPACING: f64 = 5.0;
-/// A control that can't be used is this faint, on black and on glass (DISABLED_OPACITY and
-/// DISABLED_OPACITY_SEE_THROUGH in widgets.js).
-const DISABLED: [f64; 2] = [90.0 / 255.0, 105.0 / 255.0];
-/// Mute while on (`.isle-call-control:checked`): white (#e6e6e6 under the pointer) with a black icon on black; on
-/// glass Windows' accent (where GNOME has its own blue), its icon as Windows writes on the accent.
-const CHECKED_HOVER: [f64; 3] = rgb(0xe6, 0xe6, 0xe6);
-
 const fn rgb(r: u8, g: u8, b: u8) -> [f64; 3] {
     [r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0]
 }
@@ -199,12 +190,7 @@ impl CallPage {
         let reachable = exists(call.window);
         let hovered = reachable && cx.hovered(preview);
         let radius = cx.px(PREVIEW_RADIUS);
-        let fill = if cx.glass {
-            cx.rgba([0.0; 3], 0.3)
-        } else {
-            cx.rgba(PREVIEW_FILL, 1.0)
-        };
-        cx.pill(preview, radius, fill);
+        cx.pill(preview, radius, cx.field(0.0));
         // The live copy, once the page is settled; until then the window waits, dark.
         let live = frame.is_some_and(|frame| cx.live && self.place(&frame, preview, hovered));
         if frame.is_none() || (cx.live && !live) {
@@ -225,13 +211,15 @@ impl CallPage {
                 1.0,
             );
         }
-        let _ = paint::outline_pill(
-            cx.context,
-            [preview.x, preview.y, preview.w, preview.h],
-            radius,
-            cx.white(0.1),
-            cx.scale,
-        );
+        if live {
+            let _ = paint::outline_pill(
+                cx.context,
+                [preview.x, preview.y, preview.w, preview.h],
+                radius,
+                cx.hairline(),
+                cx.scale,
+            );
+        }
         if reachable {
             cx.target(preview, Action::Call(Ask::Open));
         }
@@ -303,17 +291,17 @@ impl CallPage {
             cx.context,
             x + head_icon + cx.px(HEAD_SPACING),
             y + (head - name.height) / 2.0,
-            cx.white(1.0),
+            cx.text(),
         );
         y += head + cx.px(SIDE_SPACING);
-        let quiet = cx.white(if cx.glass { 0.7 } else { 0.55 });
+        let quiet = cx.muted();
         let mut at = start(kind.width + dot.width + length.width + cx.px(2.0 * STATUS_SPACING))
             + cx.px(STATUS_INSET);
         let _ = kind.draw(cx.context, at, y, quiet);
         at += kind.width + cx.px(STATUS_SPACING);
         let _ = dot.draw(cx.context, at, y, quiet);
         at += dot.width + cx.px(STATUS_SPACING);
-        let _ = length.draw(cx.context, at, y, cx.rgba(green(cx.glass), 1.0));
+        let _ = length.draw(cx.context, at, y, cx.tone(crate::look::GREEN));
         y += status + cx.px(SIDE_SPACING + CONTROLS_TOP);
         let mut at = start(
             captions
@@ -335,7 +323,7 @@ impl CallPage {
             ),
             ("isle-open-symbolic", false, reachable, Ask::Open),
         ];
-        let ink = cx.white(if cx.glass { 0.73 } else { 0.6 });
+        let ink = cx.muted();
         for ((icon, checked, enabled, ask), caption) in controls.into_iter().zip(captions) {
             let box_width = control.max(caption.as_ref().map(|c| c.width).unwrap_or(0.0));
             let rect = Rect::new(at + (box_width - control) / 2.0, y, control, control);
@@ -358,7 +346,7 @@ impl CallPage {
             Some(bitmap) => {
                 let _ = paint::draw_cover(cx.context, &bitmap, x, y, size, 0.0, cx.alpha);
             }
-            None => cx.icon("isle-phone-symbolic", x, y, size, 1.0),
+            None => cx.icon_in("isle-phone-symbolic", x, y, size, cx.muted()),
         }
     }
 
@@ -472,38 +460,22 @@ impl Drop for CallPage {
     }
 }
 
-/// A round control with its icon (`.isle-call-control`): Mute white (accent on glass) while on.
+/// A round control with its icon: Mute solid while on, one that can't be used muted.
 fn control_button(cx: &Cx, rect: Rect, icon: &'static str, checked: bool, enabled: bool, ask: Ask) {
-    let faint = if enabled {
-        1.0
+    let lit = if enabled {
+        cx.hover(rect, super::HOVER)
     } else {
-        DISABLED[usize::from(cx.glass)]
+        0.0
     };
-    let fill = cx.hover_fill(rect, |hover| match (checked, cx.glass, hover && enabled) {
-        (true, false, false) => cx.rgba([1.0; 3], faint),
-        (true, false, true) => cx.rgba(CHECKED_HOVER, faint),
-        (true, true, false) => cx.rgba(crate::look::accent(), faint),
-        (true, true, true) => cx.rgba(crate::look::accent_hover(), faint),
-        (false, true, false) => cx.white(0.14 * faint),
-        (false, true, true) => cx.white(0.2 * faint),
-        (false, false, false) => cx.rgba([0.173, 0.173, 0.18], faint),
-        (false, false, true) => cx.rgba([0.227, 0.227, 0.235], faint),
-    });
+    let (fill, ink) = match (checked, enabled) {
+        (true, _) => (cx.solid(lit), cx.on_solid()),
+        (false, true) => (cx.field(lit), cx.text()),
+        (false, false) => (cx.field(0.0), cx.muted()),
+    };
     cx.pill(rect, rect.h / 2.0, fill);
     let size = cx.px(CONTROL_ICON);
     let (x, y) = rect.middle();
-    let (x, y) = (x - size / 2.0, y - size / 2.0);
-    if checked {
-        let ink = if cx.glass {
-            crate::look::on_accent()
-        } else {
-            [0.0; 3]
-        };
-        cx.icons
-            .draw_colored(cx.context, icon, x, y, size, cx.alpha * faint, ink);
-    } else {
-        cx.icon(icon, x, y, size, faint);
-    }
+    cx.icon_in(icon, x - size / 2.0, y - size / 2.0, size, ink);
     if enabled {
         cx.target(rect, Action::Call(ask));
     }
