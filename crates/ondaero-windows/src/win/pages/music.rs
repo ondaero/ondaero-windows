@@ -11,10 +11,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext5,
-    ID2D1Geometry, ID2D1RenderTarget,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext5, ID2D1Geometry, ID2D1RenderTarget,
 };
 use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
@@ -30,7 +29,7 @@ use crate::win::paint::Text;
 use crate::win::text::Style;
 
 /// The cover (104 px), its corners, the gap to the column, the times' least width and their gap to the seekbar, the
-/// seekbar's line and its row, and the transport's buttons (an icon and 6 px round it) and their gaps.
+/// seekbar's line and its row, and the transport's buttons and their gaps.
 const COVER: f64 = 104.0;
 const COVER_RADIUS: f64 = 16.0;
 /// On a tall tab the cover is over the column: its side, and the room under it.
@@ -44,14 +43,16 @@ const TIME_WIDTH: f64 = 34.0;
 const PROGRESS_SPACING: f64 = 10.0;
 const TRACK: f64 = 4.0;
 const SLIDER: f64 = 16.0;
-const PLAY_ICON: f64 = 22.0;
-const SKIP_ICON: f64 = 18.0;
-const BUTTON_PADDING: f64 = 6.0;
-const TRANSPORT_SPACING: f64 = 20.0;
-/// The lyrics' toggle by the title: an 18 px icon, 5 px round it, 8 from the title (`.isle-player-modes .isle-button`,
+const PLAY: f64 = 40.0;
+const SKIP: f64 = 32.0;
+const TRANSPORT_ICON: f64 = 16.0;
+const TRANSPORT_SPACING: f64 = 16.0;
+/// The room round the seekbar's row.
+const ROWS: f64 = 8.0;
+/// The lyrics' toggle by the title: a 16 px icon, 6 px round it, 8 from the title (`.isle-player-modes .isle-button`,
 /// `.isle-player-head`), its padding hanging 6 px past the page's edge under the header's gear.
-const MODE_ICON: f64 = 18.0;
-const MODE_PADDING: f64 = 5.0;
+const MODE_ICON: f64 = 16.0;
+const MODE_PADDING: f64 = 6.0;
 const HEAD_SPACING: f64 = 8.0;
 const MODES_PAST: f64 = 6.0;
 /// The lyrics' layout: the player's column 248 wide, 26 from the lines (`.isle-lyrics-side`, `.isle-lyrics-layout`),
@@ -65,8 +66,8 @@ const TOP_SPACING: f64 = 12.0;
 const TEXTS_SPACING: f64 = 1.0;
 const BARS_HEIGHT: f64 = 11.0;
 const BARS_TOP: f64 = 5.0;
-const PIN_ICON: f64 = 13.0;
-const PIN_PADDING: f64 = 2.0;
+const PIN_ICON: f64 = 14.0;
+const PIN_PADDING: f64 = 4.0;
 const TITLE_SPACING: f64 = 4.0;
 const SIDE_PROGRESS_TOP: f64 = 2.0;
 const SIDE_TRANSPORT_SPACING: f64 = 14.0;
@@ -105,7 +106,7 @@ const BREATH_SCALE: f64 = 1.35;
 const BREATH_REST: f64 = 110.0 / 255.0;
 /// With no lines: a 22 px icon 5 above the title (or the dots, 4 above and 8 below), the hint 3 below it
 /// (`.isle-lyrics-state-icon`, `.isle-lyrics-state-dots`, `.isle-lyrics-state`).
-const STATE_ICON: f64 = 22.0;
+const STATE_ICON: f64 = 20.0;
 const STATE_ICON_BELOW: f64 = 5.0;
 const STATE_DOTS: (f64, f64) = (4.0, 8.0);
 const STATE_SPACING: f64 = 3.0;
@@ -114,12 +115,6 @@ const NOTCH: f64 = 120.0;
 
 /// The seekbar's knob, shown while the wave moves: it ends there (`.isle-slider-knob`, 12 px in widgets.js).
 const KNOB: f64 = 12.0;
-/// The grey behind a song with no cover (`.isle-art`, #2c2c2e).
-const ART_FILL: [f64; 3] = [
-    0x2c as f64 / 255.0,
-    0x2c as f64 / 255.0,
-    0x2e as f64 / 255.0,
-];
 /// A cover is kept no larger than this (pixels a side): the largest drawn is 104 px, 312 at 300%. A
 /// player may hand over a poster of several megapixels, tens of megabytes decoded whole (GNOME's `smallCover`).
 const COVER_MOST: u32 = 512;
@@ -173,26 +168,20 @@ const BADGE_RING_GLASS: [f64; 3] = [
     0x1c as f64 / 255.0,
 ];
 
-/// #1c1c1e behind the current output or under the pointer (`.isle-output-active`, `.isle-output:hover`).
-const OUTPUT_FILL: [f64; 3] = [
-    0x1c as f64 / 255.0,
-    0x1c as f64 / 255.0,
-    0x1e as f64 / 255.0,
-];
 /// "Volume and output" (`.isle-audio-layout` and its parts): 2 px from the top, 8 between the volume and the outputs;
 /// the volume's row 6 px in, its parts 8 apart, its words 12 px at least 46 wide; the outputs 4 apart.
 const AUDIO_TOP: f64 = 2.0;
 const AUDIO_SPACING: f64 = 8.0;
-const VOLUME_INSET: f64 = 6.0;
+const VOLUME_INSET: f64 = 0.0;
 const VOLUME_SPACING: f64 = 8.0;
 const VOLUME_TEXT: f64 = 46.0;
 const OUTPUTS_SPACING: f64 = 4.0;
 const OUTPUT_RADIUS: f64 = 12.0;
 const OUTPUT_PAD_Y: f64 = 6.0;
-const OUTPUT_PAD_X: f64 = 12.0;
-const OUTPUT_ICON: f64 = 18.0;
+const OUTPUT_PAD_X: f64 = 6.0;
+const OUTPUT_ICON: f64 = 16.0;
 const OUTPUT_SPACING: f64 = 12.0;
-const OUTPUT_CHECK: f64 = 14.0;
+const OUTPUT_CHECK: f64 = 16.0;
 
 /// A cover's bytes as the player handed them, to know them again without keeping them: a dropped song's address
 /// can't be taken by the next while this is held, so another song's cover is never mistaken for it.
@@ -544,7 +533,6 @@ impl Music {
         // The head's buttons at its right, the last under the header's gear (`.isle-player-modes`): the switch to the
         // next player (with more than one), the lyrics, "Volume and output", and while paused the ×.
         let toggle = cx.px(MODE_ICON + 2.0 * MODE_PADDING);
-        let ink = if cx.glass { 0.83 } else { 0.75 };
         let middle = at.texts + toggle / 2.0;
         let mut right = area.right() + cx.px(MODES_PAST);
         let mut place = |side: f64| {
@@ -559,7 +547,6 @@ impl Music {
                 place(side),
                 ("isle-close-symbolic", MODE_PADDING),
                 false,
-                ink,
                 Action::Music(Ask::Dismiss),
             );
         }
@@ -568,7 +555,6 @@ impl Music {
             place(toggle),
             ("isle-output", MODE_PADDING),
             false,
-            ink,
             Action::Music(Ask::Audio),
         );
         mode_toggle(
@@ -576,7 +562,6 @@ impl Music {
             place(toggle),
             ("isle-lyrics", MODE_PADDING),
             false,
-            ink,
             Action::Music(Ask::Lyrics),
         );
         if let Some(next) = self.next_player() {
@@ -586,14 +571,13 @@ impl Music {
                 cx,
                 rect,
                 logo.as_ref(),
-                ink,
                 Action::Music(Ask::Switch(next.to_owned())),
             );
         }
         let texts_width = (right + cx.px(MODES_SPACING) - at.column - cx.px(HEAD_SPACING)).max(1.0);
         let mut y = at.texts;
         if let Some(title) = cx.fitted(&playing.song.title, Style::TrackTitle, texts_width) {
-            let _ = title.draw(cx.context, at.column, y, cx.white(1.0));
+            let _ = title.draw(cx.context, at.column, y, cx.text());
             y += title.height + cx.scale;
         }
         let subtitle = Some(playing.subtitle())
@@ -603,12 +587,7 @@ impl Music {
             .as_deref()
             .and_then(|words| cx.fitted(words, Style::TrackSubtitle, texts_width))
         {
-            let _ = subtitle.draw(
-                cx.context,
-                at.column,
-                y,
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
-            );
+            let _ = subtitle.draw(cx.context, at.column, y, cx.muted());
         }
         let (x0, x1, row) = at.track;
         let strip = self.draw_progress(cx, playing, (at.column, x0, x1, row));
@@ -637,14 +616,14 @@ impl Music {
             }
             None => {
                 let square = Rect::new(x, y, side, side);
-                cx.pill(square, radius, cx.rgba(ART_FILL, 1.0));
-                let note = side * 0.34;
-                cx.icon(
+                cx.pill(square, radius, cx.field(0.0));
+                let note = side * 0.25;
+                cx.icon_in(
                     "isle-music",
                     x + (side - note) / 2.0,
                     y + (side - note) / 2.0,
                     note,
-                    if cx.glass { 0.6 } else { 0.4 },
+                    cx.muted(),
                 );
             }
         }
@@ -683,7 +662,6 @@ impl Music {
     /// words, the way back under the gear; then the outputs, the current one checked, a click making one the default.
     fn draw_audio(&self, cx: &Cx, area: Rect) {
         let toggle = cx.px(MODE_ICON + 2.0 * MODE_PADDING);
-        let ink = if cx.glass { 0.83 } else { 0.75 };
         let top = area.y + cx.px(AUDIO_TOP);
         let middle = top + toggle / 2.0;
         let volume = self.volume.unwrap_or_default();
@@ -697,9 +675,8 @@ impl Music {
         mode_toggle(
             cx,
             back,
-            ("isle-output-fill", MODE_PADDING),
+            ("isle-output", MODE_PADDING),
             true,
-            ink,
             Action::Music(Ask::Audio),
         );
         // The speaker, its waves as loud as it is (`audio.iconName`).
@@ -709,7 +686,6 @@ impl Music {
             speaker,
             (speaker_icon(volume), MODE_PADDING),
             false,
-            1.0,
             Action::Music(Ask::Mute),
         );
         // Its level in words, right-aligned in at least 46 px before the way back.
@@ -729,7 +705,7 @@ impl Music {
                 cx.context,
                 text_right - text.width,
                 middle - text.height / 2.0,
-                cx.white(0.85),
+                cx.text(),
             );
         }
         // The slider between them: its line, the part heard, the knob under the pointer.
@@ -779,115 +755,80 @@ impl Music {
                     cx.context,
                     list.x + (list.w - none.width) / 2.0,
                     list.y + (list.h - none.height) / 2.0,
-                    cx.white(0.5),
+                    cx.muted(),
                 );
             }
             return;
         }
-        unsafe {
-            cx.context.PushAxisAlignedClip(
-                &D2D_RECT_F {
-                    left: list.x as f32,
-                    top: list.y as f32,
-                    right: list.right() as f32,
-                    bottom: list.bottom() as f32,
-                },
-                D2D1_ANTIALIAS_MODE_ALIASED,
-            );
-        }
-        let mut y = list.y - scroll;
-        for app in &self.apps {
-            let row = Rect::new(list.x, y, list.w, cx.px(APP_ROW));
-            y += cx.px(APP_ROW) + cx.px(OUTPUTS_SPACING);
-            if row.bottom() < list.y || row.y > list.bottom() {
-                continue;
-            }
-            self.draw_app(cx, app, row);
-        }
-        if !self.apps.is_empty() {
-            y += cx.px(APPS_GAP);
-        }
-        for (output, name, detail, height) in &rows {
-            let row = Rect::new(list.x, y, list.w, *height);
-            y += height + cx.px(OUTPUTS_SPACING);
-            if row.bottom() < list.y || row.y > list.bottom() {
-                continue;
-            }
-            if cx.glass {
-                let fill = cx.hover_fill(row, |hover| match (output.active, hover) {
-                    (true, true) => cx.white(0.12),
-                    (true, false) => cx.white(0.08),
-                    (false, true) => cx.white(0.1),
-                    (false, false) => cx.white(0.0),
-                });
-                if fill.a > 0.0 {
-                    cx.pill(row, cx.px(OUTPUT_RADIUS), fill);
+        super::apps::faded(cx, list, scroll > 0.0, scroll < most, || {
+            let mut y = list.y - scroll;
+            for app in &self.apps {
+                let row = Rect::new(list.x, y, list.w, cx.px(APP_ROW));
+                y += cx.px(APP_ROW) + cx.px(OUTPUTS_SPACING);
+                if row.bottom() < list.y || row.y > list.bottom() {
+                    continue;
                 }
-            } else {
-                // The pointer's fill fades in on one not in use.
+                self.draw_app(cx, app, row);
+            }
+            if !self.apps.is_empty() {
+                y += cx.px(APPS_GAP);
+            }
+            for (output, name, detail, height) in &rows {
+                let row = Rect::new(list.x, y, list.w, *height);
+                y += height + cx.px(OUTPUTS_SPACING);
+                if row.bottom() < list.y || row.y > list.bottom() {
+                    continue;
+                }
+                // Lit under the pointer; the one in use has the tick.
                 let lit = cx.hover(row, super::HOVER);
-                if output.active || lit > 0.0 {
-                    let flat = cx.rgba(OUTPUT_FILL, 1.0);
-                    let flat = if output.active {
-                        flat
-                    } else {
-                        super::mix(cx.white(0.0), flat, lit)
-                    };
-                    cx.pill(row, cx.px(OUTPUT_RADIUS), flat);
+                if lit > 0.0 && !output.active {
+                    cx.pill(row, cx.px(OUTPUT_RADIUS), cx.field(0.0));
                 }
-            }
-            let icon = cx.px(OUTPUT_ICON);
-            let mid = row.y + row.h / 2.0;
-            cx.icon(
-                if output.worn {
-                    "isle-headphones-symbolic"
-                } else {
-                    "isle-speaker-device-symbolic"
-                },
-                row.x + cx.px(OUTPUT_PAD_X),
-                mid - icon / 2.0,
-                icon,
-                1.0,
-            );
-            let words_x = row.x + cx.px(OUTPUT_PAD_X) + icon + cx.px(OUTPUT_SPACING);
-            let words_h =
-                name.as_ref().map_or(0.0, |t| t.height) + detail.as_ref().map_or(0.0, |t| t.height);
-            let mut ty = mid - words_h / 2.0;
-            if let Some(name) = name {
-                let _ = name.draw(cx.context, words_x, ty, cx.white(1.0));
-                ty += name.height;
-            }
-            if let Some(detail) = detail {
-                let _ = detail.draw(
-                    cx.context,
-                    words_x,
-                    ty,
-                    cx.white(if cx.glass { 0.67 } else { 0.5 }),
+                let icon = cx.px(OUTPUT_ICON);
+                let mid = row.y + row.h / 2.0;
+                cx.icon_in(
+                    if output.worn {
+                        "isle-headphones-symbolic"
+                    } else {
+                        "isle-speaker-device-symbolic"
+                    },
+                    row.x + cx.px(OUTPUT_PAD_X),
+                    mid - icon / 2.0,
+                    icon,
+                    cx.muted(),
                 );
-            }
-            if output.active {
-                let check = cx.px(OUTPUT_CHECK);
-                cx.icon(
-                    "isle-check-symbolic",
-                    row.right() - cx.px(OUTPUT_PAD_X) - check,
-                    mid - check / 2.0,
-                    check,
-                    1.0,
+                let words_x = row.x + cx.px(OUTPUT_PAD_X) + icon + cx.px(OUTPUT_SPACING);
+                let words_h = name.as_ref().map_or(0.0, |t| t.height)
+                    + detail.as_ref().map_or(0.0, |t| t.height);
+                let mut ty = mid - words_h / 2.0;
+                if let Some(name) = name {
+                    let _ = name.draw(cx.context, words_x, ty, cx.text());
+                    ty += name.height;
+                }
+                if let Some(detail) = detail {
+                    let _ = detail.draw(cx.context, words_x, ty, cx.muted());
+                }
+                if output.active {
+                    let check = cx.px(OUTPUT_CHECK);
+                    cx.icon_in(
+                        "isle-check-symbolic",
+                        row.right() - cx.px(OUTPUT_PAD_X) - check,
+                        mid - check / 2.0,
+                        check,
+                        cx.text(),
+                    );
+                }
+                // A click on a row that shows (not on its part scrolled out of the list).
+                let shown_top = row.y.max(list.y);
+                let shown = Rect::new(
+                    row.x,
+                    shown_top,
+                    row.w,
+                    row.bottom().min(list.bottom()) - shown_top,
                 );
+                cx.target(shown, Action::Music(Ask::Output(output.id.clone())));
             }
-            // A click on a row that shows (not on its part scrolled out of the list).
-            let shown_top = row.y.max(list.y);
-            let shown = Rect::new(
-                row.x,
-                shown_top,
-                row.w,
-                row.bottom().min(list.bottom()) - shown_top,
-            );
-            cx.target(shown, Action::Music(Ask::Output(output.id.clone())));
-        }
-        unsafe {
-            cx.context.PopAxisAlignedClip();
-        }
+        });
     }
 
     /// One app in the mixer: its speaker (muting), its name, its slider and its level in words.
@@ -902,14 +843,15 @@ impl Music {
         );
         let lit = cx.hover(speaker, super::HOVER);
         if lit > 0.0 {
-            cx.pill(speaker, speaker.h / 2.0, cx.white(0.12 * lit));
+            cx.pill(speaker, speaker.h / 2.0, cx.wash(lit));
         }
+        let ink = if app.muted { cx.muted() } else { cx.text() };
         let level = if app.muted {
             0.0
         } else {
             app.level.clamp(0.0, 1.0)
         };
-        cx.icon(
+        cx.icon_in(
             speaker_icon(Volume {
                 level: app.level,
                 muted: app.muted,
@@ -917,18 +859,13 @@ impl Music {
             row.x + cx.px(OUTPUT_PAD_X),
             middle - icon / 2.0,
             icon,
-            if app.muted { 0.5 } else { 1.0 },
+            super::mix(cx.muted(), cx.text(), lit),
         );
         cx.target(speaker, Action::Music(Ask::AppMute(app.key.clone())));
         let name_x = speaker.right() + cx.px(OUTPUT_SPACING);
         let name_w = row.w * APP_NAME_SHARE;
         if let Some(name) = cx.fitted(&app.name, Style::RowTitle, name_w) {
-            let _ = name.draw(
-                cx.context,
-                name_x,
-                middle - name.height / 2.0,
-                cx.white(if app.muted { 0.5 } else { 1.0 }),
-            );
+            cx.at(&name, name_x, row, ink);
         }
         let words = format!("{}%", (level * 100.0).round());
         let text = cx.line(&words, Style::Small);
@@ -939,7 +876,7 @@ impl Music {
                 cx.context,
                 text_right - text.width,
                 middle - text.height / 2.0,
-                cx.white(0.85),
+                cx.text(),
             );
         }
         let x0 = name_x + name_w + cx.px(VOLUME_SPACING) + cx.px(KNOB) / 2.0;
@@ -947,34 +884,7 @@ impl Music {
         if x1 <= x0 {
             return;
         }
-        let reach = Rect::new(
-            x0 - cx.px(KNOB) / 2.0,
-            middle - cx.px(SLIDER) / 2.0,
-            x1 - x0 + cx.px(KNOB),
-            cx.px(SLIDER),
-        );
-        let line_y = middle - cx.px(TRACK) / 2.0;
-        cx.pill(
-            Rect::new(x0, line_y, x1 - x0, cx.px(TRACK)),
-            cx.px(2.0),
-            cx.white(if cx.glass { 0.24 } else { 0.2 }),
-        );
-        if level > 0.0 {
-            cx.pill(
-                Rect::new(x0, line_y, (x1 - x0) * level, cx.px(TRACK)),
-                cx.px(2.0),
-                cx.white(1.0),
-            );
-        }
-        let knob_lit = cx.hover(reach, super::HOVER);
-        if knob_lit > 0.0 {
-            let knob = cx.px(KNOB);
-            cx.pill(
-                Rect::around(x0 + (x1 - x0) * level, middle, knob, knob),
-                knob / 2.0,
-                cx.white(knob_lit),
-            );
-        }
+        let reach = cx.slider((x0, x1), middle, level, ink);
         cx.target(
             reach,
             Action::Music(Ask::AppLevel(app.key.clone(), f64::NAN)),
@@ -984,46 +894,18 @@ impl Music {
             .push((app.key.clone(), x0, x1, reach));
     }
 
-    /// The volume slider from `x0` to `x1` round `middle`: its line, the part heard, the knob under the pointer;
+    /// The volume slider from `x0` to `x1` round `middle`: its line, the part heard, its knob;
     /// a click or a drag anywhere along it sets the level (`level_at` reads the ends kept here).
     fn draw_volume_slider(&self, cx: &Cx, x0: f64, x1: f64, middle: f64, volume: Volume) {
         if x1 <= x0 {
             return;
         }
-        let reach = Rect::new(
-            x0 - cx.px(KNOB) / 2.0,
-            middle - cx.px(SLIDER) / 2.0,
-            x1 - x0 + cx.px(KNOB),
-            cx.px(SLIDER),
-        );
-        let line_y = middle - cx.px(TRACK) / 2.0;
-        cx.pill(
-            Rect::new(x0, line_y, x1 - x0, cx.px(TRACK)),
-            cx.px(2.0),
-            cx.white(if cx.glass { 0.24 } else { 0.2 }),
-        );
         let share = if volume.muted {
             0.0
         } else {
             volume.level.clamp(0.0, 1.0)
         };
-        let fill = cx.white(1.0);
-        if share > 0.0 {
-            cx.pill(
-                Rect::new(x0, line_y, (x1 - x0) * share, cx.px(TRACK)),
-                cx.px(2.0),
-                fill,
-            );
-        }
-        let lit = cx.hover(reach, super::HOVER);
-        if lit > 0.0 {
-            let knob = cx.px(KNOB);
-            cx.pill(
-                Rect::around(x0 + (x1 - x0) * share, middle, knob, knob),
-                knob / 2.0,
-                cx.white(lit),
-            );
-        }
+        let reach = cx.slider((x0, x1), middle, share, cx.text());
         cx.target(reach, Action::Music(Ask::Level(f64::NAN)));
         self.volume_ends.set(Some((x0, x1, reach)));
     }
@@ -1041,7 +923,7 @@ impl Music {
         cx.pill(
             Rect::new(x0, track_y, x1 - x0, cx.px(TRACK)),
             cx.px(2.0),
-            cx.white(if cx.glass { 0.24 } else { 0.2 }),
+            cx.hairline(),
         );
         match self.swell(cx.now) {
             // The played part waving with the music, ending at the knob.
@@ -1054,14 +936,14 @@ impl Music {
                 cx.pill(
                     Rect::around(x0 + (x1 - x0) * fraction, row, knob, knob),
                     knob / 2.0,
-                    cx.white(1.0),
+                    cx.text(),
                 );
             }
             // White on every look, as GNOME's `.isle-slider-fill`.
             None if fraction > 0.0 => cx.pill(
                 Rect::new(x0, track_y, (x1 - x0) * fraction, cx.px(TRACK)),
                 cx.px(2.0),
-                cx.white(1.0),
+                cx.text(),
             ),
             None => {}
         }
@@ -1077,7 +959,7 @@ impl Music {
             cx.target(bar, Action::Seek(f64::NAN));
             self.track_ends.set(Some((x0, x1)));
         }
-        let ink = cx.white(if cx.glass { 0.73 } else { 0.6 });
+        let ink = cx.muted();
         let position = self
             .scrub
             .map_or_else(|| playing.position_at(cx.now), |at| at * playing.length_ms);
@@ -1174,7 +1056,7 @@ impl Music {
         let top_h = art.max(texts_h);
         let time_h = cx.line("0:00", Style::Time).map_or(0.0, |t| t.height);
         let progress_h = cx.px(SIDE_PROGRESS_TOP) + time_h.max(cx.px(SLIDER));
-        let controls_h = cx.px(PLAY_ICON + 2.0 * BUTTON_PADDING);
+        let controls_h = cx.px(PLAY);
         let total = top_h + progress_h + controls_h + 2.0 * cx.px(SIDE_SPACING);
         let mut y = (side.y + (side.h - total) / 2.0).round();
         // The top: the cover, and beside it the title with the pin, the artist, the bars.
@@ -1198,33 +1080,19 @@ impl Music {
                 cx.context,
                 texts_x,
                 ty + (title_h - title.height) / 2.0,
-                cx.white(1.0),
+                cx.text(),
             );
         }
-        let hover = cx.hovered(pin_rect);
         mode_toggle(
             cx,
             pin_rect,
-            (
-                if self.pinned {
-                    "isle-pin-fill"
-                } else {
-                    "isle-pin"
-                },
-                PIN_PADDING,
-            ),
+            ("isle-pin", PIN_PADDING),
             self.pinned,
-            if self.pinned || hover { 1.0 } else { 0.55 },
             Action::Music(Ask::Pin),
         );
         ty += title_h + cx.px(TEXTS_SPACING);
         if let Some(artist) = cx.fitted(&artist_words, Style::SideArtist, texts_w.max(1.0)) {
-            let _ = artist.draw(
-                cx.context,
-                texts_x,
-                ty,
-                cx.white(if cx.glass { 0.73 } else { 0.6 }),
-            );
+            let _ = artist.draw(cx.context, texts_x, ty, cx.muted());
         }
         ty += artist_h + cx.px(TEXTS_SPACING + BARS_TOP);
         // The bars: settled on screen, the island's own dance there (as the header's, `.isle-side-bars`); sliding in
@@ -1253,16 +1121,15 @@ impl Music {
         y += progress_h + cx.px(SIDE_SPACING);
         // The lyrics' toggle (on), and the transport in the middle of the column.
         let middle = y + controls_h / 2.0;
-        let toggle = cx.px(MODE_ICON + 2.0 * BUTTON_PADDING);
+        let toggle = cx.px(MODE_ICON + 2.0 * MODE_PADDING);
         mode_toggle(
             cx,
             Rect::new(side.x, middle - toggle / 2.0, toggle, toggle),
-            ("isle-lyrics-fill", BUTTON_PADDING),
+            ("isle-lyrics", MODE_PADDING),
             true,
-            if cx.glass { 1.0 } else { 0.75 },
             Action::Music(Ask::Lyrics),
         );
-        let skip = cx.px(SKIP_ICON + 2.0 * BUTTON_PADDING);
+        let skip = cx.px(SKIP);
         let gap = cx.px(SIDE_TRANSPORT_SPACING);
         let centre = side.x + side.w / 2.0;
         let play = if playing.playing {
@@ -1428,7 +1295,7 @@ impl View {
             self.scroll = Eased::at(0.0, SCROLL_EASE);
             // All resting, as dim as the farthest to come, until `follow` picks the sung one.
             let rest = (
-                Eased::at(90.0 / 255.0, LINE_EASE),
+                Eased::at(125.0 / 255.0, LINE_EASE),
                 Eased::at(RESTING_SCALE, LINE_EASE),
             );
             self.looks = if self.synced {
@@ -1624,7 +1491,7 @@ struct Layout {
     next: (f64, f64, f64),
 }
 
-/// The column stacked from the page's middle with its lines' heights (Inter's line is 1.21 of its size), as
+/// The column stacked from the page's middle with its lines' heights (Segoe's line is 1.33 of its size), as
 /// GNOME's column centres its rows.
 fn layout(area: Rect, scale: f64, upright: bool) -> Layout {
     let side = if upright { UPRIGHT_COVER } else { COVER } * scale;
@@ -1634,22 +1501,22 @@ fn layout(area: Rect, scale: f64, upright: bool) -> Layout {
     } else {
         area.x + side + PLAYER_SPACING * scale
     };
-    // Title and artist (1 px apart), the seekbar's row (6 px below them, 16 tall), the transport, 4 px between rows.
-    let texts = (17.0 * 1.21 + 1.0 + 13.0 * 1.21) * scale;
-    let transport_h = (PLAY_ICON + 2.0 * BUTTON_PADDING) * scale;
-    let total = texts + (4.0 + 6.0 + SLIDER + 4.0) * scale + transport_h;
+    // Title and artist, the seekbar's row, the transport.
+    let texts = (20.0 + 14.0) * 1.33 * scale;
+    let transport_h = PLAY * scale;
+    let total = texts + (2.0 * ROWS + SLIDER) * scale + transport_h;
     let over = if upright {
         side + UPRIGHT_SPACING * scale
     } else {
         0.0
     };
     let top = middle - (total + over) / 2.0 + over;
-    let row = top + texts + (4.0 + 6.0 + SLIDER / 2.0) * scale;
-    let transport = row + (SLIDER / 2.0 + 4.0) * scale + transport_h / 2.0;
+    let row = top + texts + (ROWS + SLIDER / 2.0) * scale;
+    let transport = row + (SLIDER / 2.0 + ROWS) * scale + transport_h / 2.0;
     let x0 = column + (TIME_WIDTH + PROGRESS_SPACING) * scale;
     let x1 = area.right() - (TIME_WIDTH + PROGRESS_SPACING) * scale;
     let centre = (column + area.right()) / 2.0;
-    let skip = (SKIP_ICON + 2.0 * BUTTON_PADDING) * scale;
+    let skip = SKIP * scale;
     let gap = TRANSPORT_SPACING * scale;
     Layout {
         cover: if upright {
@@ -1685,82 +1552,67 @@ pub(super) fn speaker_icon(volume: Volume) -> &'static str {
     }
 }
 
-/// Previous, play or pause, or next: a flat button, lit under the pointer.
+/// Previous, play or pause, or next: play the solid one, the others lit under the pointer.
 pub(super) fn transport_button(cx: &Cx, rect: Rect, icon: &'static str, command: Command) {
-    let glyph = rect.w - 2.0 * cx.px(BUTTON_PADDING);
+    let action = Action::Media(command);
+    if command == Command::PlayPause {
+        cx.main_button(rect, icon, TRANSPORT_ICON, action);
+        return;
+    }
     let lit = cx.hover(rect, super::HOVER);
     if lit > 0.0 {
-        cx.pill(
-            rect,
-            rect.h / 2.0,
-            cx.white(if cx.glass { 0.16 } else { 0.12 } * lit),
-        );
+        cx.pill(rect, rect.h / 2.0, cx.wash(lit));
     }
+    let glyph = cx.px(TRANSPORT_ICON);
     let (x, y) = rect.middle();
-    cx.icon(icon, x - glyph / 2.0, y - glyph / 2.0, glyph, 1.0);
-    cx.target(rect, Action::Media(command));
-}
-
-/// One of Music's toggles (the lyrics', the pin): a flat round button, its icon at `ink`; lit while `on`
-/// (`.isle-mode-toggle.on`: 0.16, on glass 0.22 under the pointer and a hairline of light along its top).
-fn switch_button(cx: &Cx, rect: Rect, logo: Option<&ID2D1Bitmap1>, ink: f64, action: Action) {
-    let lit = cx.hover(rect, super::HOVER);
-    let fill = if cx.glass { 0.16 } else { 0.12 } * lit;
-    if fill > 0.0 {
-        cx.pill(rect, rect.h / 2.0, cx.white(fill));
-    }
-    let size = cx.px(SWITCH_ICON);
-    let (x, y) = rect.middle();
-    match logo {
-        Some(logo) => super::notifications::draw_logo(
-            cx.context,
-            logo,
-            x - size / 2.0,
-            y - size / 2.0,
-            size,
-            cx.alpha,
-        ),
-        None => cx.icon("isle-music", x - size / 2.0, y - size / 2.0, size, ink),
-    }
+    cx.icon_in(icon, x - glyph / 2.0, y - glyph / 2.0, glyph, cx.text());
     cx.target(rect, action);
 }
 
+/// The next player's switch: its app's icon, a flat round button.
+fn switch_button(cx: &Cx, rect: Rect, logo: Option<&ID2D1Bitmap1>, action: Action) {
+    let Some(logo) = logo else {
+        mode_toggle(cx, rect, ("isle-music", MODE_PADDING), false, action);
+        return;
+    };
+    let lit = cx.hover(rect, super::HOVER);
+    if lit > 0.0 {
+        cx.pill(rect, rect.h / 2.0, cx.wash(lit));
+    }
+    let size = cx.px(SWITCH_ICON);
+    let (x, y) = rect.middle();
+    super::notifications::draw_logo(
+        cx.context,
+        logo,
+        x - size / 2.0,
+        y - size / 2.0,
+        size,
+        cx.alpha,
+    );
+    cx.target(rect, action);
+}
+
+/// One of Music's toggles (the lyrics', the pin): a flat round button, solid while `on`.
 fn mode_toggle(
     cx: &Cx,
     rect: Rect,
     (icon, padding): (&'static str, f64),
     on: bool,
-    ink: f64,
     action: Action,
 ) {
-    // Lit under the pointer, eased (`.isle-button`).
-    let shade = |hover: bool| match (on, hover, cx.glass) {
-        (true, true, true) => 0.22,
-        (true, _, _) => 0.16,
-        (false, true, true) => 0.16,
-        (false, true, false) => 0.12,
-        (false, false, _) => 0.0,
-    };
     let lit = cx.hover(rect, super::HOVER);
-    let fill = Some(shade(false) + (shade(true) - shade(false)) * lit).filter(|&fill| fill > 0.0);
-    if on && !cx.glass {
-        cx.pill(rect, rect.h / 2.0, cx.white(0.16));
-    } else if let Some(fill) = fill {
-        cx.pill(rect, rect.h / 2.0, cx.white(fill));
-        if on && cx.glass {
-            // The inset light along its top.
-            let _ = paint::outline_pill(
-                cx.context,
-                [rect.x, rect.y, rect.w, rect.h],
-                rect.h / 2.0,
-                cx.white(0.04),
-                cx.scale,
-            );
+    let ink = if on {
+        cx.pill(rect, rect.h / 2.0, cx.solid(lit));
+        cx.on_solid()
+    } else {
+        if lit > 0.0 {
+            cx.pill(rect, rect.h / 2.0, cx.wash(lit));
         }
-    }
+        super::mix(cx.muted(), cx.text(), lit)
+    };
     let size = rect.w - 2.0 * cx.px(padding);
     let (x, y) = rect.middle();
-    cx.icon(icon, x - size / 2.0, y - size / 2.0, size, ink);
+    cx.icon_in(icon, x - size / 2.0, y - size / 2.0, size, ink);
     cx.target(rect, action);
 }
 
@@ -1792,26 +1644,15 @@ fn draw_said(cx: &Cx, pane: Rect, said: &lyrics::Said, since: Option<Instant>) {
         );
     } else if let Some(icon) = said.icon {
         let size = cx.px(STATE_ICON);
-        cx.icon(
-            icon,
-            middle_x - size / 2.0,
-            y,
-            size,
-            if cx.glass { 0.6 } else { 0.4 },
-        );
+        cx.icon_in(icon, middle_x - size / 2.0, y, size, cx.muted());
     }
     y += lead + cx.px(STATE_SPACING);
     if let Some(title) = title {
-        let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(0.85));
+        let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.text());
         y += title.height + cx.px(STATE_SPACING);
     }
     if let Some(hint) = hint {
-        let _ = hint.draw(
-            cx.context,
-            middle_x - hint.width / 2.0,
-            y,
-            cx.white(if cx.glass { 0.7 } else { 0.55 }),
-        );
+        let _ = hint.draw(cx.context, middle_x - hint.width / 2.0, y, cx.muted());
     }
 }
 
@@ -2103,36 +1944,12 @@ fn ease_quad(t: f64) -> f64 {
 
 /// Nothing playing: its icon, "Nothing playing" and a hint, centred in the page.
 fn draw_empty(cx: &Cx, area: Rect) {
-    let (Some(title), Some(hint)) = (
-        cx.line("Nothing playing", Style::Title),
-        cx.lines(
-            "Play something in Spotify or on YouTube",
-            Style::Hint,
-            area.w,
-        ),
-    ) else {
-        return;
-    };
-    let icon_size = cx.px(28.0);
-    let spacing = cx.px(4.0);
-    let height = icon_size + cx.px(4.0) + spacing + title.height + spacing + hint.height;
-    let (middle_x, middle_y) = area.middle();
-    let mut y = middle_y - height / 2.0;
-    cx.icon(
+    cx.empty(
+        area,
         "isle-music",
-        middle_x - icon_size / 2.0,
-        y,
-        icon_size,
-        if cx.glass { 0.56 } else { 0.35 },
-    );
-    y += icon_size + cx.px(4.0) + spacing;
-    let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(1.0));
-    y += title.height + spacing;
-    hint.draw(
-        cx.context,
-        middle_x - hint.width / 2.0,
-        y,
-        cx.white(if cx.glass { 0.67 } else { 0.5 }),
+        "Nothing playing",
+        "Play something in Spotify or on YouTube",
+        0.0,
     );
 }
 
@@ -2143,7 +1960,7 @@ fn draw_wave(cx: &Cx, x0: f64, row: f64, played: f64, levels: &[f64; LEVELS], ph
     cx.pill(
         Rect::new(x0, row - line / 2.0, played, line),
         (line / 2.0).min(played / 2.0),
-        cx.white(1.0),
+        cx.text(),
     );
     let top = row - line / 2.0;
     let most = (cx.px(SLIDER) / 2.0 - line / 2.0 - cx.px(1.0)).max(0.0);
@@ -2172,7 +1989,7 @@ fn draw_wave(cx: &Cx, x0: f64, row: f64, played: f64, levels: &[f64; LEVELS], ph
             sink.AddLine(point(from + span, top + 1.0));
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
-            let brush = paint::solid(cx.context, cx.white(1.0))?;
+            let brush = paint::solid(cx.context, cx.text())?;
             cx.context
                 .FillGeometry(&path.cast::<ID2D1Geometry>()?, &brush, None);
             Ok(())

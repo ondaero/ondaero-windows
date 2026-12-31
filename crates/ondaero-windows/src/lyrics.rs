@@ -637,11 +637,11 @@ pub fn ms_until_line(lines: &[LyricLine], index: isize, position: f64, rate: f64
 /// A line's brightness: the sung one whole, those to come by how far off (150, 115 then 90 of 255), those sung
 /// 75 (CURRENT_OPACITY, COMING_OPACITY, SUNG_OPACITY).
 pub fn line_opacity(line: isize, sung: isize) -> f64 {
-    const COMING: [f64; 3] = [150.0, 115.0, 90.0];
+    const COMING: [f64; 3] = [165.0, 140.0, 125.0];
     let opacity = if line == sung {
         255.0
     } else if line < sung {
-        75.0
+        125.0
     } else {
         COMING[((line - sung - 1) as usize).min(COMING.len() - 1)]
     };
@@ -1041,9 +1041,9 @@ mod tests {
         assert_eq!(ms_until_line(&lyrics.lines, 2, 9_500.0, 1.0), None);
         assert_eq!(ms_until_line(&lyrics.lines, 0, 6_000.0, 0.0), None);
         assert_eq!(line_opacity(3, 3), 1.0);
-        assert_eq!(line_opacity(2, 3), 75.0 / 255.0);
-        assert_eq!(line_opacity(4, 3), 150.0 / 255.0);
-        assert_eq!(line_opacity(9, 3), 90.0 / 255.0);
+        assert_eq!(line_opacity(2, 3), 125.0 / 255.0);
+        assert_eq!(line_opacity(4, 3), 165.0 / 255.0);
+        assert_eq!(line_opacity(9, 3), 125.0 / 255.0);
         assert_eq!(said(Status::Loading).unwrap().title, "Looking for lyrics");
         assert!(said(Status::Synced).is_none());
     }
