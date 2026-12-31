@@ -27,14 +27,12 @@ const BODY_TOP: f64 = 30.0;
 /// The Music card: its small cover beside the artist, the seekbar's line, the transport's icons.
 const SMALL_COVER: f64 = 28.0;
 const TRACK: f64 = 4.0;
-const PLAY_ICON: f64 = 20.0;
-const SKIP_ICON: f64 = 16.0;
-const BUTTON_PADDING: f64 = 6.0;
+const PLAY: f64 = 32.0;
+const SKIP: f64 = 28.0;
 const TRANSPORT_SPACING: f64 = 18.0;
 /// The Timer card: its ring and line, its buttons, the room between their middles, under the ring and above a name.
 const RING: f64 = 70.0;
 const RING_LINE: f64 = 4.0;
-const RING_TRACK: f64 = 0.14;
 const TIMER_BUTTON: f64 = 26.0;
 const TIMER_BUTTONS_APART: f64 = 60.0;
 const TIMER_GAP: f64 = 8.0;
@@ -64,12 +62,10 @@ pub struct Sources<'a> {
     pub now_ms: i64,
 }
 
-/// Home's own state: where the Music card's seekbar was last drawn (what a tick of the song changes), and the
-/// glass's tint (Settings), which makes its cards a step lighter on a dark glass.
+/// Home's own state: where the Music card's seekbar was last drawn (what a tick of the song changes).
 #[derive(Default)]
 pub struct HomePage {
     strip: Cell<Option<Rect>>,
-    pub tint: u8,
 }
 
 /// A card's least and preferred widths, in CSS pixels (homeRules.js's `cardWidths`).
@@ -137,17 +133,12 @@ impl HomePage {
         }
     }
 
-    /// Whether the glass is a dark one (`.isle-glass-dark`, as the other pages read it).
-    fn dark(&self, cx: &Cx) -> bool {
-        super::apps::Glass::of(cx, self.tint).dark
-    }
-
     fn card(&self, cx: &Cx, kind: Kind, card: Rect, s: &Sources) {
         let banner = kind == Kind::Music && s.music.playing.is_some();
         let lit = cx.hover(card, HOVER);
         let radius = cx.px(RADIUS);
         if !banner {
-            background(cx, card, radius, lit, self.dark(cx));
+            cx.pill(card, radius, cx.field(lit));
         }
         // A click anywhere on it opens its page; its buttons, drawn after, are over it.
         cx.target(card, Action::Tab(kind));
@@ -167,7 +158,7 @@ impl HomePage {
         }
         // The Calendar card titles its month as the Calendar page does, in place of the caption (`draw_home`).
         if kind != Kind::Calendar {
-            caption(cx, inner, kind.icon(false), kind.label());
+            caption(cx, inner, kind.icon(), kind.label());
         }
         let body = Rect::new(
             inner.x,
@@ -207,10 +198,10 @@ impl HomePage {
                     radius,
                     cx.alpha,
                 );
-                // One thin even shade: the words stay readable, and no bright part of the cover stands out.
+                // One even shade: the words stay readable, and no bright part of the cover stands out.
                 cx.pill(card, radius, cx.rgba([0.0; 3], COVER_SHADE));
             }
-            None => background(cx, card, radius, lit, self.dark(cx)),
+            None => cx.pill(card, radius, cx.field(lit)),
         }
         // The small cover and the artist (or the player) where the other cards' captions are.
         let small = cx.px(SMALL_COVER);
@@ -238,7 +229,7 @@ impl HomePage {
             x += small + cx.px(CAPTION_SPACING);
         } else {
             let icon = cx.px(CAPTION_ICON);
-            cx.icon("isle-music", x, middle - icon / 2.0, icon, 0.8);
+            cx.icon_in("isle-music", x, middle - icon / 2.0, icon, cx.muted());
             x += icon + cx.px(CAPTION_SPACING);
         }
         let artist = Some(playing.song.artist.as_str())
@@ -251,7 +242,7 @@ impl HomePage {
             middle - cx.px(7.0)
         };
         if let Some(text) = cx.fitted(artist, Style::Small, inner.right() - x) {
-            let _ = text.draw(cx.context, x, by - text.height / 2.0, cx.white(1.0));
+            let _ = text.draw(cx.context, x, by - text.height / 2.0, cx.text());
         }
         if !album.is_empty()
             && let Some(text) = cx.fitted(album, Style::Tiny, inner.right() - x)
@@ -260,12 +251,12 @@ impl HomePage {
                 cx.context,
                 x,
                 middle + cx.px(8.0) - text.height / 2.0,
-                cx.white(0.86),
+                cx.text(),
             );
         }
         // From the bottom: the transport, the seekbar with its times, the title.
-        let play = cx.px(PLAY_ICON + 2.0 * BUTTON_PADDING);
-        let skip = cx.px(SKIP_ICON + 2.0 * BUTTON_PADDING);
+        let play = cx.px(PLAY);
+        let skip = cx.px(SKIP);
         let row = inner.bottom() - play / 2.0 + cx.px(4.0);
         let (mid, _) = inner.middle();
         let spacing = cx.px(TRANSPORT_SPACING);
@@ -296,7 +287,7 @@ impl HomePage {
                 command,
             );
         }
-        let ink = cx.white(0.75);
+        let ink = cx.text();
         let bar_row = (row - play / 2.0 - cx.px(16.0)).round();
         let position = playing.position_at(cx.now);
         let elapsed = cx.line(&media::duration(position), Style::Time);
@@ -327,13 +318,13 @@ impl HomePage {
         }
         if x1 > x0 {
             let track = Rect::new(x0, bar_row - cx.px(TRACK) / 2.0, x1 - x0, cx.px(TRACK));
-            cx.pill(track, cx.px(2.0), cx.white(0.28));
+            cx.pill(track, cx.px(2.0), cx.white(0.3));
             let fraction = playing.fraction_at(cx.now).clamp(0.0, 1.0);
             if fraction > 0.0 {
                 cx.pill(
                     Rect::new(track.x, track.y, (track.w * fraction).max(track.h), track.h),
                     cx.px(2.0),
-                    cx.white(1.0),
+                    cx.text(),
                 );
             }
         }
@@ -346,55 +337,22 @@ impl HomePage {
         )));
         if let Some(title) = cx.fitted(&playing.song.title, Style::TrackTitle, inner.w) {
             let y = bar_row - half - cx.px(6.0) - title.height;
-            let _ = title.draw(cx.context, inner.x, y, cx.white(1.0));
+            let _ = title.draw(cx.context, inner.x, y, cx.text());
         }
     }
 }
 
-/// The Music card's black over its cover (GNOME's .isle-home-music-shade).
-const COVER_SHADE: f64 = 0.20;
-
-/// A card's fill (GNOME's .isle-home-card): #1c1c1e, lighter under the pointer; on Glass a quiet white (a step
-/// lighter on a `dark` glass) with a hairline of light round its inside.
-fn background(cx: &Cx, card: Rect, radius: f64, lit: f64, dark: bool) {
-    if cx.glass {
-        let (rest, under) = if dark { (0.10, 0.15) } else { (0.08, 0.12) };
-        cx.pill(card, radius, cx.white(rest + (under - rest) * lit));
-        hairline(cx, card, radius);
-        return;
-    }
-    let grey = (28.0 + 8.0 * lit) / 255.0;
-    cx.pill(
-        card,
-        radius,
-        cx.rgba([grey, grey, (30.0 + 8.0 * lit) / 255.0], 1.0),
-    );
-}
-
-/// One device pixel of light just inside `card`'s edge (the card is on whole pixels, so the line is too).
-fn hairline(cx: &Cx, card: Rect, radius: f64) {
-    let _ = paint::outline_pill(
-        cx.context,
-        [card.x, card.y, card.w, card.h],
-        radius - 0.5,
-        cx.white(0.1),
-        1.0,
-    );
-}
+/// The Music card's black over its cover: white words read on it over a white cover too.
+const COVER_SHADE: f64 = 0.56;
 
 /// The page's icon and name, on the same line in every card (GNOME's `caption(name)`).
 fn caption(cx: &Cx, inner: Rect, icon: &'static str, name: &str) {
     let size = cx.px(CAPTION_ICON);
     let middle = inner.y + size / 2.0;
-    cx.icon(icon, inner.x, inner.y, size, 0.7);
+    cx.icon_in(icon, inner.x, inner.y, size, cx.muted());
     let x = inner.x + size + cx.px(CAPTION_SPACING);
     if let Some(text) = cx.line(name, Style::Small) {
-        let _ = text.draw(
-            cx.context,
-            x,
-            middle - text.height / 2.0,
-            cx.white(if cx.glass { 0.75 } else { 0.6 }),
-        );
+        let _ = text.draw(cx.context, x, middle - text.height / 2.0, cx.muted());
     }
 }
 
@@ -406,13 +364,7 @@ fn empty(cx: &Cx, body: Rect, kind: Kind, says: &str) {
     let height = size + cx.px(6.0) + lines.iter().map(|t| t.height).sum::<f64>();
     let (middle_x, middle_y) = body.middle();
     let mut y = (middle_y - height / 2.0).round();
-    cx.icon(
-        kind.icon(false),
-        middle_x - size / 2.0,
-        y,
-        size,
-        if cx.glass { 0.5 } else { 0.35 },
-    );
+    cx.icon_in(kind.icon(), middle_x - size / 2.0, y, size, cx.muted());
     y += size + cx.px(6.0);
     for line in lines {
         let _ = line.draw(cx.context, middle_x - line.width / 2.0, y, quiet(cx));
@@ -422,7 +374,7 @@ fn empty(cx: &Cx, body: Rect, kind: Kind, says: &str) {
 
 /// The quieter words' ink, as the pages' own second lines.
 fn quiet(cx: &Cx) -> D2D1_COLOR_F {
-    cx.white(if cx.glass { 0.7 } else { 0.55 })
+    cx.muted()
 }
 
 /// `words` laid out in one text at most `width` wide, broken between words, on at most `most` lines, the last ending in
@@ -581,7 +533,10 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
     let room = ((body.h + cx.px(4.0)) / (line + cx.px(4.0))).floor() as usize;
     let mut spare = room.saturating_sub(shown + usize::from(more.is_some()));
     let mut y = body.y - cx.px(2.0);
-    let orange = reminders::orange(cx.glass);
+    let clear = |ink: D2D1_COLOR_F| D2D1_COLOR_F {
+        a: ink.a * 0.0,
+        ..ink
+    };
     for item in open.iter().take(shown) {
         let most = if spare > 0 { 2 } else { 1 };
         let title = wrap(cx, &item.title, Style::RowBody, body.right() - x, most);
@@ -593,6 +548,7 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
         let middle = y + line / 2.0;
         let ring = Rect::around(body.x + tick / 2.0, middle, tick, tick);
         let lit = cx.hover(ring.grown(cx.px(4.0)), super::HOVER_RING);
+        let faded = |ink: D2D1_COLOR_F| super::mix(clear(ink), ink, here);
         let _ = paint::ring(
             cx.context,
             ring.x + tick / 2.0,
@@ -601,11 +557,11 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
             cx.px(1.5),
             1.0,
             super::mix(
-                cx.white((0.55 + 0.45 * lit) * here),
-                cx.rgba(orange, here),
+                faded(super::mix(cx.muted(), cx.text(), lit)),
+                faded(cx.accent()),
                 ticked.ring,
             ),
-            cx.white(0.0),
+            clear(cx.text()),
         );
         if ticked.dot > 0.001 {
             let _ = paint::circle(
@@ -613,15 +569,14 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
                 ring.x + tick / 2.0,
                 middle,
                 cx.px(DOT) / 2.0 * ticked.dot,
-                cx.rgba(orange, here),
+                faded(cx.accent()),
             );
         }
         cx.target(
             ring.grown(cx.px(4.0)),
             Action::Reminders(reminders::Ask::Tick(item.id)),
         );
-        let done = if cx.glass { 0.58 } else { 0.38 };
-        let ink = cx.white((0.95 + (done - 0.95) * ticked.title) * here);
+        let ink = faded(super::mix(cx.text(), cx.muted(), ticked.title));
         let below = put(cx, &title, x, y, ink) + cx.px(4.0);
         if here > 0.0 {
             cx.target(
@@ -633,7 +588,7 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
             && let Some(text) = &title.0
         {
             let length = item.title.encode_utf16().count() as u32;
-            strike(cx, text, length, x, y, ticked.strike.min(1.0), here);
+            strike(cx, text, length, x, y, ticked.strike.min(1.0), ink);
         }
         y += (below - y) * here;
     }
@@ -652,7 +607,7 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
 
 /// The line through a ticked reminder's words, drawn `share` of the way from the left: each line of a title on two
 /// struck in turn, as wide as its own words.
-fn strike(cx: &Cx, text: &Text, length: u32, x: f64, y: f64, share: f64, opacity: f64) {
+fn strike(cx: &Cx, text: &Text, length: u32, x: f64, y: f64, share: f64, ink: D2D1_COLOR_F) {
     use windows::Win32::Graphics::DirectWrite::DWRITE_HIT_TEST_METRICS;
     let mut boxes = [DWRITE_HIT_TEST_METRICS::default(); 16];
     let mut count = 0u32;
@@ -681,7 +636,7 @@ fn strike(cx: &Cx, text: &Text, length: u32, x: f64, y: f64, share: f64, opacity
                 cx.px(STRIKE),
             ),
             0.0,
-            cx.white(if cx.glass { 0.6 } else { 0.45 } * opacity),
+            ink,
         );
     }
 }
@@ -703,20 +658,10 @@ fn notifications(cx: &Cx, body: Rect, page: &NotificationsPage) {
     if unseen > 0
         && let Some(text) = cx.line(&unseen.to_string(), Style::Tiny)
     {
-        let h = cx.px(16.0);
-        let w = (text.width + cx.px(10.0)).max(h);
+        // The figure alone, at the end of the caption's line.
         let mid = body.y - cx.px(BODY_TOP - CAPTION_ICON / 2.0);
-        cx.pill(
-            Rect::new(body.right() - w, mid - h / 2.0, w, h),
-            h / 2.0,
-            cx.rgba(crate::look::RED, 1.0),
-        );
-        let _ = text.draw(
-            cx.context,
-            body.right() - (w + text.width) / 2.0,
-            mid - text.height / 2.0,
-            cx.white(1.0),
-        );
+        let x = body.right() - text.width;
+        let _ = text.draw(cx.context, x, mid - text.height / 2.0, cx.text());
     }
     for item in items.iter().take(2) {
         let line = if item.body.is_empty() {
@@ -734,7 +679,7 @@ fn notifications(cx: &Cx, body: Rect, page: &NotificationsPage) {
         if y + height > body.bottom() {
             break;
         }
-        y = put(cx, &title, body.x, y, cx.white(0.95));
+        y = put(cx, &title, body.x, y, cx.text());
         y = put(cx, &said, body.x, y, quiet(cx)) + cx.px(7.0);
     }
 }
@@ -753,7 +698,7 @@ fn usage(cx: &Cx, body: Rect, page: &UsagePage) {
         let mut x = body.x;
         if let Some(logo) = crate::usage::logo(&id) {
             let s = cx.px(CAPTION_ICON);
-            cx.icon(logo, x, middle - s / 2.0, s, 1.0);
+            cx.icon_in(logo, x, middle - s / 2.0, s, cx.text());
             x += s + cx.px(6.0);
         }
         let share = format!("{}%", percent.clamp(0.0, 100.0).round());
@@ -765,20 +710,14 @@ fn usage(cx: &Cx, body: Rect, page: &UsagePage) {
             x,
             middle,
             body.right() - x - width - cx.px(6.0),
-            cx.white(0.95),
+            cx.text(),
         );
-        // Red on Glass a touch lighter, as the Usage page has it.
-        let red = if cx.glass {
-            [1.0, 0.588, 0.553]
+        let ink = if critical {
+            cx.tone(crate::look::RED)
         } else {
-            crate::look::RED
+            cx.text()
         };
         if let Some(text) = cx.line(&share, Style::Small) {
-            let ink = if critical {
-                cx.rgba(red, 1.0)
-            } else {
-                cx.white(1.0)
-            };
             let _ = text.draw(
                 cx.context,
                 body.right() - text.width,
@@ -787,24 +726,7 @@ fn usage(cx: &Cx, body: Rect, page: &UsagePage) {
             );
         }
         let bar = Rect::new(body.x, middle + cx.px(9.0), body.w, cx.px(BAR));
-        cx.pill(
-            bar,
-            bar.h / 2.0,
-            cx.white(if cx.glass { 0.16 } else { 0.1 }),
-        );
-        let filled = (bar.w * percent.clamp(0.0, 100.0) / 100.0).round();
-        if filled > 0.0 {
-            let color = if critical {
-                crate::look::RED
-            } else {
-                crate::usage::accent(&id)
-            };
-            cx.pill(
-                Rect::new(bar.x, bar.y, filled.max(bar.h), bar.h),
-                bar.h / 2.0,
-                cx.rgba(color, 1.0),
-            );
-        }
+        cx.bar(bar, percent.clamp(0.0, 100.0) / 100.0, ink);
         y += row;
     }
 }
@@ -819,7 +741,7 @@ fn apps(cx: &Cx, body: Rect, page: &AppsPage) {
     }
     let mut y = body.y - cx.px(6.0);
     if let Some(text) = cx.line(&crate::apps::hours_minutes(total), Style::Title) {
-        let _ = text.draw(cx.context, body.x, y, cx.white(1.0));
+        let _ = text.draw(cx.context, body.x, y, cx.text());
         y += text.height;
     }
     if let Some(text) = cx.line("today", Style::Tiny) {
@@ -844,7 +766,7 @@ fn apps(cx: &Cx, body: Rect, page: &AppsPage) {
             body.x,
             middle,
             body.w - width - cx.px(6.0),
-            cx.white(0.95),
+            cx.text(),
         );
         words(
             cx,
@@ -869,7 +791,7 @@ fn devices(cx: &Cx, body: Rect, page: &DevicesPage) {
     for device in page.devices.iter().take(MOST_ROWS) {
         let middle = y + row / 2.0;
         let s = cx.px(CAPTION_ICON);
-        cx.icon(device.icon, body.x, middle - s / 2.0, s, 0.85);
+        cx.icon_in(device.icon, body.x, middle - s / 2.0, s, cx.muted());
         let level = device.battery.map_or_else(
             || "\u{2014}".to_owned(),
             |b| match device.short() {
@@ -886,15 +808,15 @@ fn devices(cx: &Cx, body: Rect, page: &DevicesPage) {
             x,
             middle,
             body.right() - x - width - cx.px(6.0),
-            cx.white(0.95),
+            cx.text(),
         );
         if let Some(text) = cx.line(&level, Style::Small) {
             let ink = if device.low() {
-                cx.rgba(crate::look::RED, 1.0)
+                cx.tone(crate::look::RED)
             } else if device.age.is_some() {
                 quiet(cx)
             } else {
-                cx.white(1.0)
+                cx.text()
             };
             let _ = text.draw(
                 cx.context,
@@ -950,8 +872,8 @@ fn timer(cx: &Cx, inner: Rect, page: &TimerPage, now_ms: i64) {
         side / 2.0 - line / 2.0,
         line,
         progress,
-        cx.rgba(rgb, 1.0),
-        cx.rgba(rgb, RING_TRACK),
+        cx.tone(rgb),
+        cx.hairline(),
     );
     // The time alone in the ring, its digits' ink (their cap height) centred on its middle, not the layout box.
     if let Some(text) = cx.line(&crate::timer::clock(remaining), Style::TrackTitle) {
@@ -960,7 +882,7 @@ fn timer(cx: &Cx, inner: Rect, page: &TimerPage, now_ms: i64) {
             cx.context,
             rx - text.width / 2.0,
             ry + cap / 2.0 - text.baseline,
-            cx.white(1.0),
+            cx.text(),
         );
     }
     let row = top + side + cx.px(TIMER_GAP);
@@ -978,12 +900,12 @@ fn timer(cx: &Cx, inner: Rect, page: &TimerPage, now_ms: i64) {
             (_, true) => "isle-pause-symbolic",
             _ => "isle-play-symbolic",
         };
-        cx.round_button(
-            Rect::new((mx - button / 2.0).round(), row, button, button),
-            icon,
-            13.0,
-            Action::Timer(action),
-        );
+        let place = Rect::new((mx - button / 2.0).round(), row, button, button);
+        if index == 0 {
+            cx.main_button(place, icon, 12.0, Action::Timer(action));
+        } else {
+            cx.round_button(place, icon, 12.0, Action::Timer(action));
+        }
         if let Some(text) = name {
             let _ = text.draw(
                 cx.context,
