@@ -2174,6 +2174,10 @@ const LINES: &[(&str, &str)] = &[
     ("Break", "Перерыв"),
     ("Short break", "Короткий перерыв"),
     ("Long break", "Длинный перерыв"),
+    (
+        "Take a break when you\u{2019}re ready",
+        "Сделайте перерыв, когда будете готовы",
+    ),
     ("Break is over", "Перерыв окончен"),
     ("Focus session done", "Сессия фокуса завершена"),
     ("Focus sessions and breaks", "Сессии фокуса и перерывы"),
