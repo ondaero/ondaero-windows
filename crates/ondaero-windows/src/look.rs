@@ -184,17 +184,6 @@ pub fn accent() -> [f64; 3] {
     unpack(ACCENT.load(Ordering::Relaxed))
 }
 
-/// The accent under the pointer: a tenth dimmer, as Windows' own accent buttons go.
-pub fn accent_hover() -> [f64; 3] {
-    accent().map(|c| c * 0.9)
-}
-
-/// The colour of words and icons on the accent: black, as Windows writes on it in the dark (a contrast theme's own
-/// under one).
-pub fn on_accent() -> [f64; 3] {
-    unpack(ON_ACCENT.load(Ordering::Relaxed))
-}
-
 /// A contrast theme's colours while one is on (Settings → Accessibility → Contrast themes): its window's, which the
 /// island is filled with, and its text's, which everything on it is written and drawn in.
 static CONTRAST: AtomicU32 = AtomicU32::new(0);

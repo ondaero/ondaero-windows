@@ -1321,12 +1321,6 @@ pub fn accent(id: &str) -> [f64; 3] {
     }
 }
 
-/// Whether `logo` is drawn in its AI's own colour (Claude's, Antigravity's; alerts.js's COLOURED_MARKS): its badge
-/// then stays grey, where the colour reads, while a white mark (OpenAI's) stands on a badge of its colour.
-pub fn coloured_mark(logo: &str) -> bool {
-    matches!(logo, "isle-claude" | "isle-agy")
-}
-
 /// Whether `icon` is an AI's mark (`logo`), drawn in its own colours wherever it shows.
 pub fn is_mark(icon: &str) -> bool {
     matches!(icon, "isle-claude" | "isle-openai" | "isle-agy")
@@ -1654,8 +1648,6 @@ mod tests {
             assert!(palette.contains(&format!("rgb('{hex}')")), "{hex}");
         }
         // A mark in its own colour stands on grey; a white one on its AI's colour.
-        assert!(coloured_mark("isle-claude") && coloured_mark("isle-agy"));
-        assert!(!coloured_mark("isle-openai") && !coloured_mark("isle-gauge"));
         assert!(is_mark("isle-openai") && !is_mark("isle-bell"));
     }
 
