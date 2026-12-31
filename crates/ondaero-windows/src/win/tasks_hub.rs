@@ -363,7 +363,7 @@ impl App {
             today: today(),
         };
         // By the hub's clock: it keeps the newer of two changes, and says when it took one.
-        let now = now_ms() + self.sync.offset_ms;
+        let now = super::sync::hub_now_ms();
         let board = self.planner_mut();
         let mut messages = board.changes(now, &clock, &mut new_id);
         messages.append(&mut board.outbox);

@@ -43,13 +43,13 @@ pub(super) fn dir() -> Option<std::path::PathBuf> {
 pub struct Service {
     /// This computer's id at the server, once welcomed.
     pub me: String,
-    /// The server's time less this computer's.
-    pub offset_ms: i64,
     pub names: BTreeMap<String, String>,
     /// What plays on each device, by its id.
     pub media: BTreeMap<String, Remote>,
     /// The timer as last told or heard.
     timer_key: String,
+    /// Changes of the to-do list sent and not answered.
+    pub(super) sent_tasks: sums::SentTasks,
     /// The song last told, so it is told once.
     told_song: String,
     /// Taking the server's word (a timer or tasks): not to be told back.
@@ -87,10 +87,6 @@ impl Service {
             transfers: crate::transfers::Transfers::load(dir_for_transfers),
             ..Self::default()
         }
-    }
-
-    fn now_ms(&self) -> i64 {
-        now_ms() + self.offset_ms
     }
 
     pub fn online(&self) -> bool {
@@ -208,6 +204,16 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The hub's clock, as it last said.
+static HUB_CLOCK: Mutex<sums::HubClock> = Mutex::new(sums::HubClock::new());
+
+/// The hub's time now: it keeps the newer of two changes, and says when it took one.
+pub(super) fn hub_now_ms() -> i64 {
+    HUB_CLOCK
+        .lock()
+        .map_or_else(|_| now_ms(), |clock| clock.now(now_ms(), Instant::now()))
 }
 
 fn random() -> u128 {
@@ -646,6 +652,11 @@ impl App {
     }
 
     fn sync_one_message(&mut self, message: &Value) {
+        if message["t"] == "welcome"
+            && let Ok(mut clock) = HUB_CLOCK.lock()
+        {
+            clock.hear(message["server_ms"].as_i64(), Instant::now());
+        }
         // The Tasks window's planner hears all of it first (spaces, lists, tasks, comments).
         self.tasks_heard(message);
         // Onboarding, the profile, approvals and person invites (win/onboarding.rs).
@@ -663,9 +674,6 @@ impl App {
             "welcome" => {
                 super::dongles::set_protocol_2(true);
                 self.sync.me = message["you"]["id"].as_str().unwrap_or_default().to_owned();
-                self.sync.offset_ms = message["server_ms"]
-                    .as_i64()
-                    .map_or(0, |server| server - now_ms());
                 self.sync.names.clear();
                 self.sync.roles.clear();
                 self.sync.seen.clear();
@@ -687,6 +695,21 @@ impl App {
                     .flatten()
                     .filter_map(sums::task_of)
                     .collect();
+                // Not this person's to change (any more): as the hub has them, whatever was done to them here.
+                let refused: Vec<String> = self.planner_now().map_or_else(Vec::new, |board| {
+                    let known = self.reminders.shared.value.keys();
+                    known
+                        .filter(|id| {
+                            board
+                                .task_by_hub(id)
+                                .is_some_and(|task| !board.task_writable(task))
+                        })
+                        .cloned()
+                        .collect()
+                });
+                for id in &refused {
+                    self.reminders.shared.value.remove(id);
+                }
                 self.sync_tasks_came(&tasks, true);
                 // What is here, told.
                 self.sync.told_song.clear();
@@ -733,6 +756,7 @@ impl App {
             "offline" => {
                 super::dongles::set_protocol_2(false);
                 self.sync.me.clear();
+                self.sync.sent_tasks.clear();
                 self.sync.media.clear();
                 self.playing_changed();
             }
@@ -759,7 +783,8 @@ impl App {
             "task" => {
                 if text("op") == "delete" {
                     let list = &mut self.reminders.todo.value;
-                    if sums::drop_task(list, &text("id"), &mut self.reminders.shared.value) {
+                    let known = &mut self.reminders.shared.value;
+                    if sums::drop_task(list, &text("id"), known, &mut self.sync.sent_tasks) {
                         self.sync_tasks_saved();
                     }
                     let _ = self.reminders.shared.save();
@@ -800,6 +825,7 @@ impl App {
             }
             "removed" => {
                 self.sync.me.clear();
+                self.sync.sent_tasks.clear();
                 self.sync.media.clear();
                 self.playing_changed();
             }
@@ -1149,7 +1175,8 @@ impl App {
             tasks,
             whole,
             &mut self.reminders.shared.value,
-            super::reminders::start_of_day(self.sync.now_ms()),
+            &mut self.sync.sent_tasks,
+            super::reminders::start_of_day(hub_now_ms()),
         ) {
             self.sync_tasks_saved();
         }
@@ -1167,11 +1194,12 @@ impl App {
         if self.sync.taking || !self.sync.online() {
             return;
         }
-        let now = self.sync.now_ms();
+        let now = hub_now_ms();
         let before = self.reminders.todo.value.items().len();
         let messages = sums::task_changes(
             &mut self.reminders.todo.value,
-            &mut self.reminders.shared.value,
+            &self.reminders.shared.value,
+            &mut self.sync.sent_tasks,
             now,
             || sums::new_id(random()),
         );
@@ -1179,7 +1207,6 @@ impl App {
             // The ids given, kept.
             debug_assert_eq!(before, self.reminders.todo.value.items().len());
             self.reminders.save_todo_now();
-            let _ = self.reminders.shared.save();
         }
         for message in &messages {
             send(message);
@@ -1204,7 +1231,7 @@ impl App {
             json!({
                 "title": p.song.title, "artist": p.song.artist, "app": app, "playing": p.playing,
                 "position_ms": p.position_at(Instant::now()) as i64, "duration_ms": p.length_ms as i64,
-                "at_ms": self.sync.now_ms(),
+                "at_ms": hub_now_ms(),
             })
         });
         send(&json!({"t": "media", "data": data}));
@@ -1224,7 +1251,7 @@ impl App {
             format!("{} \u{b7} {place}", remote.artist)
         };
         let late = if remote.playing {
-            (self.sync.now_ms() - remote.at_ms).max(0) as f64
+            (hub_now_ms() - remote.at_ms).max(0) as f64
         } else {
             0.0
         };
