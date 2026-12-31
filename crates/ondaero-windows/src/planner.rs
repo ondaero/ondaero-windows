@@ -443,6 +443,8 @@ pub struct Board {
     last_team: Option<TeamCapabilities>,
     /// New tasks typed and not added yet, by where they were being typed.
     pub quick_drafts: HashMap<String, String>,
+    /// Comments typed and not sent yet, by task.
+    pub comment_drafts: HashMap<u32, String>,
     /// The day `my_day` was last read for.
     today: Option<Day>,
     pub layouts: HashMap<u32, BoardLook>,
@@ -1454,6 +1456,11 @@ impl Board {
                 .is_some_and(|l| l.columns.len() >= 2 && column < l.columns.len())
     }
 
+    /// Where the column the hub knows as `hub` is on its board now.
+    pub fn column_by_hub(&self, list: u32, hub: &str) -> Option<usize> {
+        self.list(list)?.columns.iter().position(|c| c.hub == hub)
+    }
+
     /// How many tasks are in a board's column.
     pub fn tasks_in_column(&self, list: u32, column: usize) -> usize {
         self.tasks
@@ -1828,6 +1835,7 @@ impl Board {
             kept: None,
             last_team: None,
             quick_drafts: HashMap::new(),
+            comment_drafts: HashMap::new(),
             today: None,
             layouts: HashMap::new(),
             pending_layouts: HashMap::new(),

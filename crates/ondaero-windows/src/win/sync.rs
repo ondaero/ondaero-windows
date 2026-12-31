@@ -1095,9 +1095,14 @@ impl App {
     }
 
     /// The clipboard's words sent to the phone: a link to open there, other text onto its clipboard. What can't go (a
-    /// password manager's copy) stays here, and why is said.
+    /// password manager's copy) stays here, and why is said, as when the hub is out of reach.
     pub(super) fn send_clipboard_to_phone(&mut self) {
-        let (link, words) = match clipboard_for_phone() {
+        let found = if self.sync.online() {
+            clipboard_for_phone()
+        } else {
+            Err("The hub could not be reached. Try again when it is back.")
+        };
+        let (link, words) = match found {
             Ok(found) => found,
             Err(why) => {
                 self.post(super::alert::Alert {
