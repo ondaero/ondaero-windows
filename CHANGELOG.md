@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: closing Ondaero left an error in Windows' log (nothing was lost).
+
 ## 0.10.0
 
 - A new look, "Island": the black island at the window's top holds the places (My day, 7 days, All tasks, Assigned to

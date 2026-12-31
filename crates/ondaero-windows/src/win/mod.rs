@@ -440,6 +440,9 @@ pub fn run() {
         // Quit (the tray's Quit, or the window gone): what is unsaved written, then all let go (the icon, the hot
         // keys, the hooks, the app bar: each by its own Drop).
         with_app(App::finish);
+        // The bot's drawings too: let go by Windows as the process ends, Direct2D asks DXGI for a new factory then, and
+        // that ends Ondaero with an error (0x87a).
+        bot::forget_device();
         APP.with(|slot| slot.borrow_mut().take());
     }
 }
