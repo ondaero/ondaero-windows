@@ -716,6 +716,7 @@ pub fn draw_cover_in(
 pub fn white_svg(svg: &str) -> String {
     svg.replace("#2e3436", "#ffffff")
         .replace("#000000", "#ffffff")
+        .replace("#FFFFFF", "#ffffff")
 }
 
 /// A text format.

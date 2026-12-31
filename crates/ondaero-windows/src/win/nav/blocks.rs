@@ -128,6 +128,19 @@ pub fn set_person(who: Option<(String, [f64; 3])>) {
     WHO.with(|slot| *slot.borrow_mut() = who);
 }
 
+thread_local! {
+    static UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether some notifications are unread, for the island's bell in every half of the window.
+pub fn set_unread(unread: bool) {
+    UNREAD.set(unread);
+}
+
+pub fn unread() -> bool {
+    UNREAD.get()
+}
+
 /// The island placed, in the window's pixels.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Bar {

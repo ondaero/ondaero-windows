@@ -734,6 +734,8 @@ const LINES: &[(&str, &str)] = &[
     ("Tasks", "Задачи"),
     ("Demo", "Демо"),
     ("My day", "Мой день"),
+    ("Assigned to me", "Назначено мне"),
+    ("Account", "Аккаунт"),
     ("Next 7 days", "Следующие 7 дней"),
     ("All tasks", "Все задачи"),
     ("Create view", "Новая подборка"),

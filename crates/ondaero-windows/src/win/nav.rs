@@ -202,11 +202,9 @@ pub const LABEL: f64 = 28.0;
 /// The foot, where the window's other half is: a separator and one item.
 pub const FOOT: f64 = ITEM + 17.0;
 
-/// The page: its left (after the navigation) and top, its title's and subtitle's place, and its cards.
-pub const PAGE_LEFT: f64 = 24.0;
+/// The page: its top, its title's and subtitle's place.
 pub const PAGE_TOP: f64 = 16.0;
 pub const SUBTITLE_AT: f64 = 48.0;
-pub const CARD_RADIUS: f64 = blocks::BLOCK_RADIUS;
 
 /// The theme both halves draw in: 0 as Windows has it, 1 light, 2 dark (Tasks' own Theme preference).
 static THEME: AtomicU8 = AtomicU8::new(0);
@@ -536,14 +534,7 @@ impl Ink<'_> {
     /// A round button with an icon (the collapse button, a page's tools).
     pub fn button(&self, r: [f64; 4], icon: &'static str, state: State) {
         let s = self.s;
-        let ink = self.lit(
-            r,
-            r[3] / 2.0,
-            State {
-                selected: false,
-                ..state
-            },
-        );
+        let ink = push_box(self.c, r, Push::Quiet, state, &self.ui, s);
         let size = ICON * s;
         self.icon(
             icon,

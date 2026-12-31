@@ -2895,6 +2895,14 @@ impl App {
         };
         match (shell.mode, &self.tasks_window) {
             (Mode::Tasks, Some(window)) => window.free_at(x, y),
+            (Mode::Settings, _) if self.settings_window.is_some() => self
+                .settings_window
+                .as_ref()
+                .is_some_and(|window| window.free_at(x, y)),
+            (Mode::Welcome, _) if self.welcome_window.is_some() => self
+                .welcome_window
+                .as_ref()
+                .is_some_and(|window| window.free_at(x, y)),
             _ => {
                 let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell.hwnd) };
                 y < frame::BUTTON.1 * f64::from(dpi.max(96)) / 96.0
