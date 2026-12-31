@@ -14,11 +14,11 @@ use super::with_app;
 use crate::layout::State;
 use crate::settings::{Edge, Settings};
 
-fn from<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
+pub fn from<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> T {
     serde_json::from_value(value).unwrap()
 }
 
-fn song(playing: bool) -> crate::media::Playing {
+pub fn song(playing: bool) -> crate::media::Playing {
     crate::media::Playing {
         song: crate::media::Song {
             title: "Дорога домой через весь город".into(),
@@ -37,8 +37,12 @@ fn song(playing: bool) -> crate::media::Playing {
 
 /// Everything the pages show, made up.
 fn fill(app: &mut super::App) {
+    fill_island(&mut app.island);
+}
+
+/// The same, on an island alone.
+pub fn fill_island(island: &mut super::island::Island) {
     let now = super::island::now_ms();
-    let island = &mut app.island;
     island.call.view = Some(super::call::Now {
         since: Instant::now()
             .checked_sub(Duration::from_secs(65))

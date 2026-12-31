@@ -34,6 +34,8 @@ mod http;
 mod icons;
 mod identity;
 mod island;
+#[cfg(test)]
+mod island_pictures;
 mod joining;
 mod lyrics;
 mod media;

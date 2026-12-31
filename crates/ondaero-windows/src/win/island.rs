@@ -704,6 +704,15 @@ impl Island {
         Ok(island)
     }
 
+    /// At rest and still, its glass over whatever a picture is laid on; the window's size.
+    #[cfg(test)]
+    pub fn for_pictures(&mut self, graphics: &Graphics) -> (u32, u32) {
+        self.animations = false;
+        (self.backdrop, self.held) = (true, false);
+        self.size_mask(graphics).unwrap();
+        (self.room.0 as u32, self.room.1 as u32)
+    }
+
     /// The closed island's parts at this shape and size.
     fn signs(&self) -> &'static Signs {
         &SIGNS[usize::from(self.shape == Shape::Pill)]
@@ -728,6 +737,20 @@ impl Island {
         let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
         let dpi = f64::from(dpi_x) / 96.0;
         let rect: RECT = info.rcMonitor;
+        // A picture's display: 1920 × 1080 at its scale.
+        #[cfg(test)]
+        let (dpi, rect) = super::graphics::pictures::scale().map_or((dpi, rect), |scale| {
+            let far = |length: f64| (length * scale) as i32;
+            (
+                scale,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: far(1920.0),
+                    bottom: far(1080.0),
+                },
+            )
+        });
         // Windows' scale for the display, and the island fitted to the display's size (`layout::fit`).
         let (width, height) = (
             f64::from(rect.right - rect.left),
@@ -1925,6 +1948,9 @@ impl Island {
                     && rect.bottom() <= outline.bottom + 1.0,
                 "{name}: {action:?} at {rect:?} is off the island {outline:?}"
             );
+        }
+        if !self.upright() {
+            return;
         }
         let (_, moved) = self.shift_of(&outline);
         let usual = layout::side(self.tab_rows(), layout::SIDE_PAGE).height * self.scale;

@@ -443,6 +443,13 @@ pub mod pictures {
         static NEXT: RefCell<Option<Picture>> = const { RefCell::new(None) };
         static SCALE: Cell<Option<f64>> = const { Cell::new(None) };
         static CONTRAST: Cell<bool> = const { Cell::new(false) };
+        static GROUND: Cell<D2D1_COLOR_F> =
+            const { Cell::new(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }) };
+    }
+
+    /// What the pictures are laid on (nothing at first).
+    pub fn ground(ground: D2D1_COLOR_F) {
+        GROUND.set(ground);
     }
 
     /// The next draw goes to `file` (a 32-bit BMP), `size` pixels big.
@@ -507,7 +514,7 @@ pub mod pictures {
             let target = context.CreateBitmap(size, None, 0, &made(D2D1_BITMAP_OPTIONS_TARGET))?;
             context.SetTarget(&target);
             context.BeginDraw();
-            context.Clear(Some(&D2D1_COLOR_F::default()));
+            context.Clear(Some(&GROUND.get()));
             draw(&context);
             context.EndDraw(None, None)?;
             let options = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
