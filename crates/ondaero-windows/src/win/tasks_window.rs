@@ -1755,8 +1755,8 @@ impl TasksWindow {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         let fonts = Fonts {
             nav: nav::Fonts::new(graphics, s)?,
-            big: font(26.0, 600.0)?,
-            title: font(20.0, 600.0)?,
+            big: font(22.0, 600.0)?,
+            title: font(17.0, 600.0)?,
             head: font(13.0, 600.0)?,
             body: font(14.0, 400.0)?,
             small: font(12.0, 400.0)?,
@@ -2105,17 +2105,17 @@ impl TasksWindow {
             let search = column.item();
             p.fill(
                 search,
-                11. * s,
+                SMALL * s,
                 if p.lit(Hit::Search) {
                     ui.nav_hover
                 } else {
                     ui.card
                 },
             );
-            p.stroke(search, 11. * s, ui.stroke);
+            p.stroke(search, SMALL * s, ui.stroke);
             p.icon(
                 "isle-search",
-                search[0] + 12. * s,
+                search[0] + 13. * s,
                 search[1] + 9. * s,
                 16. * s,
                 ui.secondary,
@@ -2123,13 +2123,13 @@ impl TasksWindow {
             p.text_mid(
                 &tr("Search"),
                 &p.f.body,
-                search[0] + 38. * s,
+                search[0] + 42. * s,
                 search,
                 ui.text,
-                search[2] - 55. * s,
+                search[2] - 52. * s,
             );
             p.hit(search, Hit::Search);
-            p.ring_if(Hit::Search, search, 11. * s);
+            p.ring_if(Hit::Search, search, SMALL * s);
             column.room(10. * s);
         }
         // Above the lists: below them it is out of sight once there are a few.
@@ -3535,7 +3535,7 @@ impl TasksWindow {
             if shown {
                 p.fill(
                     m,
-                    4.0 * s,
+                    SMALL * s,
                     if p.lit(action) { ui.nav_on } else { ui.control },
                 );
                 if action == menu {
@@ -3557,7 +3557,7 @@ impl TasksWindow {
             } else {
                 p.hit_hidden(m, action);
             }
-            p.ring_if(action, m, 4.0 * s);
+            p.ring_if(action, m, SMALL * s);
             right -= 4.0 * s;
         }
         right -= 2.0 * s;
@@ -3845,7 +3845,7 @@ impl TasksWindow {
             let col = [cx, top, column_width, height];
             let dropping = destination == Some(i);
             self.zone(p, col, Zone::Column(i));
-            p.fill(col, 16. * s, if dropping { ui.nav_on } else { ui.card });
+            p.fill(col, RADIUS * s, if dropping { ui.nav_on } else { ui.card });
             p.stroke(
                 col,
                 RADIUS * s,
@@ -3919,7 +3919,11 @@ impl TasksWindow {
                         || p.lit(menu)
                         || p.focus == Some(menu));
                 if shown {
-                    p.fill(m, 4.0 * s, if p.lit(menu) { ui.nav_on } else { ui.control });
+                    p.fill(
+                        m,
+                        SMALL * s,
+                        if p.lit(menu) { ui.nav_on } else { ui.control },
+                    );
                     p.text_center("\u{22EF}", &p.f.body, m, ui.text);
                     p.hit(m, menu);
                 } else {
@@ -3935,7 +3939,7 @@ impl TasksWindow {
                     }
                 }
                 if editable {
-                    p.ring_if(menu, m, 4.0 * s);
+                    p.ring_if(menu, m, SMALL * s);
                 }
             }
             if self.edit == Some(Edit::RenameColumn(i)) {
@@ -4232,10 +4236,15 @@ impl TasksWindow {
                 let r = [cx + 2.0 * s, y, col_w - 4.0 * s, 22.0 * s];
                 let hit = Hit::Row(task.id);
                 // Solid, filled with the accent: a day's task, no time.
-                p.fill(r, 11.0 * s, if task.done { ui.control } else { ui.accent });
-                if p.lit(hit) {
-                    p.fill(r, 11.0 * s, ui.card_hover);
+                let mut fill = match (task.done, p.lit(hit)) {
+                    (false, _) => ui.accent,
+                    (true, false) => ui.control,
+                    (true, true) => ui.card_hover,
+                };
+                if !task.done && p.lit(hit) {
+                    fill.a *= 0.85;
                 }
+                p.fill(r, 11.0 * s, fill);
                 let ink = if task.done {
                     ui.secondary
                 } else {
@@ -4363,10 +4372,10 @@ impl TasksWindow {
                     ..ui.accent
                 },
             );
-            p.fill([r[0], r[1], 4.0 * s, r[3]], 2.0 * s, ui.accent);
             if p.lit(hit) {
                 p.fill(r, 4.0 * s, ui.card_hover);
             }
+            p.fill([r[0], r[1], 4.0 * s, r[3]], 2.0 * s, ui.accent);
             let ink = if task.done { ui.secondary } else { ui.text };
             p.text(
                 &task.title,
@@ -4391,7 +4400,7 @@ impl TasksWindow {
                 );
             }
             p.hit(r, hit);
-            p.ring_if(hit, r, 4.0 * s);
+            p.ring_if(hit, r, SMALL * s);
         }
         // Now: a line across today.
         if today >= start && today < start.add(period) {
@@ -4442,8 +4451,9 @@ impl TasksWindow {
         } else {
             [left + 8.0 * s, top, width - 16.0 * s, h - top - 10.0 * s]
         };
-        p.fill(panel, RADIUS * s, ui.card);
-        p.stroke(panel, RADIUS * s, ui.stroke);
+        let radius = if modal { LARGE } else { RADIUS } * s;
+        p.fill(panel, radius, ui.card);
+        p.stroke(panel, radius, ui.stroke);
         p.hit(panel, Hit::Scrim.not_scrim());
         self.panel_rect.set(panel);
         let margin = if full {
@@ -4486,7 +4496,7 @@ impl TasksWindow {
         let lw = (p.measure(&place, &p.f.small) + 34.0 * s).min(inner - 90.0 * s);
         let lr = [x - 6.0 * s, y, lw, 28.0 * s];
         if p.lit(Hit::ListButton) {
-            p.fill(lr, 4.0 * s, ui.nav_hover);
+            p.fill(lr, SMALL * s, ui.nav_hover);
         }
         p.text_mid(
             &place,
@@ -4504,7 +4514,7 @@ impl TasksWindow {
             ui.secondary,
         );
         p.hit(lr, Hit::ListButton);
-        p.ring_if(Hit::ListButton, lr, 4.0 * s);
+        p.ring_if(Hit::ListButton, lr, SMALL * s);
         p.button_icon(
             [
                 panel[0] + panel[2] - 44.0 * s,
@@ -4566,7 +4576,7 @@ impl TasksWindow {
                 );
             }
             p.hit([tr_[0], y, tr_[2], used], Hit::Title);
-            p.ring_if(Hit::Title, [tr_[0], y, tr_[2], used], 4.0 * s);
+            p.ring_if(Hit::Title, [tr_[0], y, tr_[2], used], SMALL * s);
             y += used + 10.0 * s;
         }
         if !writable {
@@ -5015,7 +5025,7 @@ impl TasksWindow {
                 let r = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
                 let hit = Hit::SubCheck(i);
                 if p.lit(hit) {
-                    p.fill(r, 4.0 * s, ui.nav_hover);
+                    p.fill(r, SMALL * s, ui.nav_hover);
                 }
                 // Under the pointer: it can be dragged to another place.
                 if writable && task.subtasks.len() > 1 && (p.lit(hit) || p.lit(Hit::SubTitle(i))) {
@@ -5076,7 +5086,7 @@ impl TasksWindow {
                     self.entry(p, sr, "Subtask", "Add", None);
                 } else {
                     if p.lit(Hit::SubAdd) {
-                        p.fill(sr, 4.0 * s, ui.nav_hover);
+                        p.fill(sr, SMALL * s, ui.nav_hover);
                     }
                     p.icon("isle-plus-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
                     let words = if step_draft.is_empty() {
@@ -5088,7 +5098,7 @@ impl TasksWindow {
                 }
                 if self.edit != Some(Edit::Subtask) {
                     p.hit(sr, Hit::SubAdd);
-                    p.ring_if(Hit::SubAdd, sr, 4.0 * s);
+                    p.ring_if(Hit::SubAdd, sr, SMALL * s);
                 }
                 y += 40.0 * s;
             } else {
@@ -5111,7 +5121,7 @@ impl TasksWindow {
                 let r = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
                 let hit = Hit::FileOpen(i);
                 if p.lit(hit) {
-                    p.fill(r, 4.0 * s, ui.nav_hover);
+                    p.fill(r, SMALL * s, ui.nav_hover);
                 }
                 p.icon(
                     if file.mime.starts_with("image/") {
@@ -5138,7 +5148,7 @@ impl TasksWindow {
                 let right = r[0] + r[2] - if writable { 40.0 } else { 10.0 } * s;
                 p.text_mid(&size, &p.f.small, right - sw, r, ui.secondary, sw + 2.0 * s);
                 p.hit(r, hit);
-                p.ring_if(hit, r, 4.0 * s);
+                p.ring_if(hit, r, SMALL * s);
                 if writable {
                     p.remove_button(
                         [r[0] + r[2] - 34.0 * s, y + 3.0 * s, 28.0 * s, 24.0 * s],
@@ -5150,12 +5160,12 @@ impl TasksWindow {
             if writable && self.board.online {
                 let fr = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
                 if p.lit(Hit::FileAdd) {
-                    p.fill(fr, 4.0 * s, ui.nav_hover);
+                    p.fill(fr, SMALL * s, ui.nav_hover);
                 }
                 p.icon("isle-plus-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
                 p.text_mid("Add file", &p.f.body, x + 26.0 * s, fr, ui.accent, inner);
                 p.hit(fr, Hit::FileAdd);
-                p.ring_if(Hit::FileAdd, fr, 4.0 * s);
+                p.ring_if(Hit::FileAdd, fr, SMALL * s);
                 y += 30.0 * s;
             }
         }
@@ -5237,7 +5247,7 @@ impl TasksWindow {
                     self.entry(p, cr, "Write a comment", "Send", None);
                 } else {
                     if p.lit(Hit::CommentAdd) {
-                        p.fill(cr, 4.0 * s, ui.nav_hover);
+                        p.fill(cr, SMALL * s, ui.nav_hover);
                     }
                     p.icon("isle-text", x, y + 8.0 * s, 16.0 * s, ui.accent);
                     p.text_mid(
@@ -5254,7 +5264,7 @@ impl TasksWindow {
                 }
                 if self.edit != Some(Edit::Comment) {
                     p.hit(cr, Hit::CommentAdd);
-                    p.ring_if(Hit::CommentAdd, cr, 4.0 * s);
+                    p.ring_if(Hit::CommentAdd, cr, SMALL * s);
                 }
                 y += 34.0 * s;
             }
@@ -5764,12 +5774,6 @@ impl TasksWindow {
             }
         }
         let box_ = [x, y, width, height];
-        p.fill(
-            [x + 2.0 * s, y + 4.0 * s, width, height],
-            RADIUS * s,
-            color(0.0, 0.0, 0.0, 0.18),
-        );
-        p.fill(box_, RADIUS * s, ui.background);
         p.fill(box_, RADIUS * s, ui.card);
         p.stroke(box_, RADIUS * s, ui.stroke);
         p.hit(box_, Hit::Scrim.not_scrim());
@@ -5845,9 +5849,8 @@ impl TasksWindow {
         let height = height.min(h - 24.0 * s);
         let y = if at_top { 56.0 * s } else { (h - height) / 2.0 };
         let r = [(w - width) / 2.0, y, width, height];
-        p.fill(r, 8.0 * s, p.ui.background);
-        p.fill(r, 8.0 * s, p.ui.card);
-        p.stroke(r, 8.0 * s, p.ui.stroke);
+        p.fill(r, LARGE * s, p.ui.card);
+        p.stroke(r, LARGE * s, p.ui.stroke);
         p.hit(r, Hit::Scrim.not_scrim());
         r
     }
@@ -6866,7 +6869,7 @@ impl TasksWindow {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
             let hit = Hit::FoundList(list.id);
             if p.lit(hit) {
-                p.fill(row, 4.0 * s, ui.nav_hover);
+                p.fill(row, SMALL * s, ui.nav_hover);
             }
             let board = list.kind == Kind::Board;
             let icon = if board { "isle-board" } else { list.icon };
@@ -6882,14 +6885,14 @@ impl TasksWindow {
             let under = y + 24.0 * s;
             p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.secondary, words);
             p.hit(row, hit);
-            p.ring_if(hit, row, 4.0 * s);
+            p.ring_if(hit, row, SMALL * s);
             y += 48.0 * s;
         }
         for task in found.into_iter().take(8 - lists.len()) {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
             let hit = Hit::Found(task.id);
             if p.lit(hit) {
-                p.fill(row, 4.0 * s, ui.nav_hover);
+                p.fill(row, SMALL * s, ui.nav_hover);
             }
             let list = self.board.list(task.list);
             if let Some(l) = list {
@@ -6926,7 +6929,7 @@ impl TasksWindow {
                 );
             }
             p.hit(row, hit);
-            p.ring_if(hit, row, 4.0 * s);
+            p.ring_if(hit, row, SMALL * s);
             y += 48.0 * s;
         }
     }
@@ -6944,21 +6947,16 @@ impl TasksWindow {
             width,
             92.0 * s + rows * 52.0 * s,
         ];
-        p.fill(
-            [r[0] + 2.0 * s, r[1] + 4.0 * s, r[2], r[3]],
-            RADIUS * s,
-            color(0.0, 0.0, 0.0, 0.18),
-        );
-        p.fill(r, RADIUS * s, ui.background);
         p.fill(r, RADIUS * s, ui.card);
         p.stroke(r, RADIUS * s, ui.stroke);
         p.hit(r, Hit::Scrim.not_scrim());
         let x = r[0] + 16.0 * s;
         let inner = r[2] - 32.0 * s;
         let mut y = r[1] + 14.0 * s;
-        p.text("Notifications", &p.f.head, x, y, ui.text, inner - 90.0 * s);
+        p.text("Notifications", &p.f.head, x, y, ui.text, inner * 0.5);
         if !self.board.feed.is_empty() {
-            let c = [x + inner - 80.0 * s, y - 6.0 * s, 80.0 * s, 28.0 * s];
+            let bw = (p.measure(&tr("Clear all"), &p.f.body) + 24.0 * s).max(80.0 * s);
+            let c = [x + inner - bw, y - 6.0 * s, bw, 28.0 * s];
             p.pill_button(c, "", "Clear all", Hit::FeedClear, false);
         }
         y += 26.0 * s;
@@ -6986,7 +6984,7 @@ impl TasksWindow {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 48.0 * s];
             let hit = Hit::FeedItem(i);
             if p.lit(hit) {
-                p.fill(row, 4.0 * s, ui.nav_hover);
+                p.fill(row, SMALL * s, ui.nav_hover);
             }
             if !note.seen {
                 p.circle(x + 3.0 * s, y + 24.0 * s, 4.0 * s, ui.accent);
@@ -7000,7 +6998,7 @@ impl TasksWindow {
                 ui.text,
             );
             p.hit(row, hit);
-            p.ring_if(hit, row, 4.0 * s);
+            p.ring_if(hit, row, SMALL * s);
             y += 52.0 * s;
         }
     }
@@ -10373,7 +10371,7 @@ impl Painter<'_> {
 
     fn button_icon(&self, r: [f64; 4], icon: &'static str, hit: Hit) {
         if self.lit(hit) {
-            self.fill(r, 4.0 * self.s, self.ui.nav_hover);
+            self.fill(r, SMALL * self.s, self.ui.nav_hover);
         }
         let size = 18.0 * self.s;
         self.icon(
@@ -10384,7 +10382,7 @@ impl Painter<'_> {
             self.ui.text,
         );
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * self.s);
+        self.ring_if(hit, r, SMALL * self.s);
     }
 
     /// A remove control (a subtask, a file, a comment): a bin, red under the pointer.
@@ -10392,7 +10390,7 @@ impl Painter<'_> {
         let s = self.s;
         let lit = self.lit(hit) || self.focus == Some(hit);
         if lit {
-            self.fill(r, 4.0 * s, self.ui.accent_error_soft());
+            self.fill(r, SMALL * s, self.ui.accent_error_soft());
         }
         let size = 16.0 * s;
         self.icon(
@@ -10407,7 +10405,7 @@ impl Painter<'_> {
             },
         );
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     /// A tag's remove control: its ×, red under the pointer.
@@ -10468,7 +10466,7 @@ impl Painter<'_> {
         if self.lit(hit) {
             fill.a *= 0.85;
         }
-        self.fill(r, 9.0 * s, fill);
+        self.fill(r, SMALL * s, fill);
         let label = tr(label);
         let ink = self.ui.on_accent;
         if icon.is_empty() {
@@ -10489,7 +10487,7 @@ impl Painter<'_> {
             r[0] + r[2] - x - 30.0 * s,
         );
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     /// What can't be taken back lightly: the whole button red.
@@ -10499,10 +10497,10 @@ impl Painter<'_> {
         if self.lit(hit) {
             fill.a *= 0.85;
         }
-        self.fill(r, 9.0 * s, fill);
+        self.fill(r, SMALL * s, fill);
         self.text_center(label, &self.f.body, r, self.ui.background);
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     fn pill_button_of(
@@ -10516,11 +10514,11 @@ impl Painter<'_> {
     ) {
         let s = self.s;
         let ui = self.ui;
-        self.fill(r, 9.0 * s, if on { ui.nav_on } else { ui.card });
+        self.fill(r, SMALL * s, if on { ui.nav_on } else { ui.card });
         if self.lit(hit) {
-            self.fill(r, 9.0 * s, ui.card_hover);
+            self.fill(r, SMALL * s, ui.card_hover);
         }
-        self.stroke(r, 9.0 * s, ui.stroke);
+        self.stroke(r, SMALL * s, ui.stroke);
         let ink = if grave {
             ui.accent_error()
         } else if on {
@@ -10555,7 +10553,7 @@ impl Painter<'_> {
             self.text_mid(&label, &self.f.body, x, r, ink, r[0] + r[2] - x - 6.0 * s);
         }
         self.hit(r, hit);
-        self.ring_if(hit, r, 4.0 * s);
+        self.ring_if(hit, r, SMALL * s);
     }
 
     fn symbols(&self, r: [f64; 4]) {
