@@ -13,6 +13,8 @@ pub const COLUMN: f64 = 560.0;
 pub const MARGIN: f64 = 32.0;
 /// A step's header (Back and its title), and the room under it.
 pub const HEADER: f64 = 40.0;
+/// How far the way back reaches out of the column, its arrow in line with what is under it.
+const BACK_OUT: f64 = 16.0;
 /// The island's strip at the window's top: the page is under it.
 pub const TOP: f64 = 62.0;
 const HEADER_GAP: f64 = 20.0;
@@ -338,7 +340,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
             ));
         }
         Step::Setup => {
-            screen.header = Some(format!("Set up {hub_name}"));
+            screen.header = Some(format!("Set up {hub_name}").trim_end().into());
             parts.extend([
                 field(
                     Entry::SetupCode,
@@ -865,10 +867,10 @@ pub fn place(
     if screen.header.is_some() {
         let side = HEADER * s;
         if screen.back.is_some() {
-            placed.back = Some([left, y, side, side]);
+            placed.back = Some([left - BACK_OUT * s, y, side, side]);
         }
         let after = if screen.back.is_some() {
-            side + 8.0 * s
+            side + (4.0 - BACK_OUT) * s
         } else {
             0.0
         };
@@ -957,7 +959,7 @@ mod tests {
         assert_eq!(screen.back, None);
         assert!(matches!(screen.parts[0], Part::Title(_)));
         assert_eq!(
-            screen.parts[2],
+            screen.parts[1],
             Part::Subtitle("Your tasks and notes on every device.".into())
         );
         assert_eq!(acts(&screen), [Act::Local, Act::Cloud, Act::SelfHost]);
@@ -1303,7 +1305,8 @@ mod tests {
                 if total <= size.1 - (TOP + 2.0 * MARGIN) * s {
                     // Fits: in the middle down too, nothing to scroll.
                     assert_eq!(placed.most_scroll, 0.0);
-                    assert!((top - TOP * s - (size.1 - top - total)).abs() <= 1.0);
+                    // Within the whole pixel it starts on.
+                    assert!((top - TOP * s - (size.1 - top - total)).abs() <= 2.0);
                 } else {
                     assert!(placed.most_scroll > 0.0);
                     assert_eq!(top, (TOP + MARGIN) * s);

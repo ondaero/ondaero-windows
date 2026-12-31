@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A new look, "Island": the black island at the window's top holds the places (My day, 7 days, All tasks, Assigned to
+  me, Calendar), search, a new task, notifications and the person; Settings has it too.
+- Settings: sections in the rail at the left, a large title, one block for each group, round buttons, choices and
+  switches, new colours for light and dark, Lucide's icons. Back to Tasks is at the rail's top.
+- First steps and signing in: the same blocks and buttons; the number to compare stands on black.
+- Settings: what a question says will be deleted is always shown whole; ChatGPT's logo is seen in the light theme.
 - Settings and the first steps share one set of buttons, choices, fields and switches, each with its own look under the
   pointer, pressed, in focus and when it can't be used. Buttons that delete or revoke are red.
 - Settings: long subtitles take a second line and the row grows, instead of being cut; a choice is as wide as its words.

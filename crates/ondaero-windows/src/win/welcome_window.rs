@@ -349,6 +349,11 @@ impl WelcomeWindow {
         Ok(())
     }
 
+    /// Whether nothing of the page is at (`x`, `y`) of the window's top: the window is moved by it.
+    pub(super) fn free_at(&self, _x: f64, y: f64) -> bool {
+        y < welcome::TOP * self.scale()
+    }
+
     /// The stop at the window's point (`x`, `y`).
     fn at(&self, x: i32, y: i32) -> Option<Stop> {
         let screen = self.screen.as_ref()?;
@@ -847,7 +852,7 @@ impl Pen<'_> {
         self.icon(
             c,
             "isle-chevron-right-symbolic",
-            r[0] + r[2] - 28.0 * s,
+            r[0] + r[2] - 36.0 * s,
             mid - chevron / 2.0,
             chevron,
             ui.secondary,

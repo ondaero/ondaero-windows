@@ -492,7 +492,7 @@ fn forget_city() {
 }
 
 /// A window colour's tile: its dot, its name under it.
-const COLOR_TILE: (f64, f64) = (84.0, 60.0);
+const COLOR_TILE: (f64, f64) = (84.0, 66.0);
 
 /// A tile's size and the gaps between tiles (across, down) for `tiles`.
 fn tile_size(tiles: Tiles) -> ((f64, f64), (f64, f64)) {
@@ -1162,7 +1162,7 @@ impl SettingsWindow {
                 }
             }
             if let (Some(first), Some(last)) = (layout.about.first(), layout.about.last()) {
-                let top = first.0 - BLOCK_FOOT * s - 4.0 * s;
+                let top = first.0 - BLOCK_FOOT * s;
                 let end = last.0 + (ABOUT_LINE + BLOCK_FOOT - 4.0) * s;
                 ink.block([layout.left, top, layout.right - layout.left, end - top]);
             }
@@ -1254,7 +1254,6 @@ impl SettingsWindow {
     }
 
     /// Whether nothing of the page is at (`x`, `y`) of the window's top: the window is moved by it.
-    #[allow(dead_code)]
     pub(super) fn free_at(&self, x: f64, y: f64) -> bool {
         y < UNDER_ISLAND * self.scale() && self.bar.borrow().hit(x, y).is_none()
     }
@@ -1565,12 +1564,12 @@ impl SettingsWindow {
                         .collect();
                     let now = self
                         .focus
-                        .and_then(|focus| all.iter().position(|&stop| stop == focus))
-                        .unwrap_or(0);
-                    let next = if shift {
-                        (now + all.len() - 1) % all.len()
-                    } else {
-                        (now + 1) % all.len()
+                        .and_then(|focus| all.iter().position(|&stop| stop == focus));
+                    let next = match now {
+                        Some(now) if shift => (now + all.len() - 1) % all.len(),
+                        Some(now) => (now + 1) % all.len(),
+                        None if shift => all.len() - 1,
+                        None => 0,
                     };
                     self.focus = Some(all[next]);
                     Asked::Nothing
@@ -2611,6 +2610,11 @@ fn draw_tile(
             let palette = crate::bot::palette_for(&color_id, &settings.bot_glow, shape);
             let icon = crate::bot::Icon::new(shape, palette);
             let size = 34.0 * s;
+            // Its white bodies would be lost on a light block: there they stand on the island's black.
+            if ui.surface.r > 0.5 && !high_contrast() {
+                let [x, y, w, h] = round;
+                let _ = paint::pill(context, x, y, w, h, nav::RADIUS * s, ui.island);
+            }
             super::bot::draw_icon(
                 cx,
                 Rect::new(x + (w - size) / 2.0, y + (h - size) / 2.0, size, size),
@@ -2831,10 +2835,11 @@ fn row_words(
 ) -> Option<(Text, Text)> {
     let words = width - (words_from(row.key) + ROW_PADDING) * s;
     let most = (words - control_room(graphics, row, value, s, &fonts.control)).max(80.0 * s);
-    let lines = if matches!(row.control, Control::Picker(..)) {
-        1
-    } else {
-        2
+    // What a question says is lost is never cut short.
+    let lines = match row.control {
+        Control::Picker(..) => 1,
+        Control::Asking(_) => 6,
+        _ => 2,
     };
     let title = Text::lines(graphics, row.title, &fonts.row, most, lines).ok()?;
     let sub = hint.unwrap_or(row.subtitle);
@@ -2903,7 +2908,11 @@ fn draw_row(
         if let Some((icon, own)) = row_icon(row.key) {
             let glyph = ROW_ICON * s;
             let (icon_x, icon_y) = (left + ROW_PADDING * s, y + (height - glyph) / 2.0);
-            if own {
+            // OpenAI's logo is one colour, the text's.
+            if icon == "isle-openai" {
+                let ink = [ui.text.r, ui.text.g, ui.text.b].map(f64::from);
+                icons.draw_colored(context, icon, icon_x, icon_y, glyph, 1.0, ink);
+            } else if own {
                 icons.draw(context, icon, icon_x, icon_y, glyph, 1.0);
             } else {
                 icons.draw_colored(
@@ -3371,6 +3380,39 @@ pub(super) mod tests {
                 }
             }
         }
+        // The island's places are pressed, not dragged by; what is beside them moves the window. The keyboard goes from
+        // the island to Tasks, the fold button, the sections and the page.
+        nav::set_dark(Some(true));
+        pictures::display(Some(1.0), false);
+        window.size = (1180, 800);
+        window.show_section(SECTIONS[0]);
+        window.scroll = 200.0;
+        window.focus = None;
+        window.draw(&g, &settings, false).unwrap();
+        let (go, r, _) = window.bar.borrow().items[2];
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        assert!(!window.free_at(x, y) && window.free_at(20.0, 20.0));
+        assert!(!window.free_at(20.0, UNDER_ISLAND + 40.0));
+        assert_eq!(window.spot(x, y, &settings), Some(Spot::Island(go)));
+        assert_eq!(window.spot(400.0, UNDER_ISLAND - 2.0, &settings), None);
+        let mut stops = Vec::new();
+        for _ in 0..5 {
+            window.key(VK_TAB.0, false, &settings, false);
+            stops.push(window.focus.unwrap());
+        }
+        assert_eq!(
+            stops[..4],
+            [
+                Spot::Island(Go::PLACES[0]),
+                Spot::Tasks,
+                Spot::Collapse,
+                Spot::Section(0)
+            ]
+        );
+        assert!(matches!(stops[4], Spot::Row(_)));
+        window.focus = Some(Spot::Island(Go::PLACES[0]));
+        window.key(VK_RIGHT.0, false, &settings, false);
+        assert_eq!(window.focus, Some(Spot::Island(Go::PLACES[1])));
         // The icons the windows draw, beside the shared set's own, at the sizes they are drawn.
         pictures::display(None, false);
         let names = [
