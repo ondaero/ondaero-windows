@@ -904,7 +904,9 @@ fn timer(cx: &Cx, inner: Rect, page: &TimerPage, now_ms: i64) {
         if index == 0 {
             cx.main_button(place, icon, 12.0, Action::Timer(action));
         } else {
-            cx.round_button(place, icon, 12.0, Action::Timer(action));
+            // On a card already: its own surface a step lighter.
+            cx.pill(place, button / 2.0, cx.field(1.0));
+            cx.flat_button(place, icon, 12.0, 1.0, true, Action::Timer(action));
         }
         if let Some(text) = name {
             let _ = text.draw(
