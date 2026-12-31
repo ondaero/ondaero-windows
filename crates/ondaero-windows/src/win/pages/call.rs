@@ -55,27 +55,6 @@ const CONTROLS_SPACING: f64 = 18.0;
 const CONTROL: f64 = 40.0;
 const CONTROL_ICON: f64 = 16.0;
 const CONTROL_SPACING: f64 = 5.0;
-const fn rgb(r: u8, g: u8, b: u8) -> [f64; 3] {
-    [r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0]
-}
-
-/// The call's green (`.isle-call-icon`, `.isle-call-duration`, `.isle-tab-call`): #30d158, #64dc82 on glass.
-pub fn green(glass: bool) -> [f64; 3] {
-    if glass {
-        rgb(0x64, 0xdc, 0x82)
-    } else {
-        crate::look::GREEN
-    }
-}
-
-/// A muted call's microphone (`.isle-call-muted`): #ff453a, #ff968d on glass.
-pub fn red(glass: bool) -> [f64; 3] {
-    if glass {
-        rgb(0xff, 0x96, 0x8d)
-    } else {
-        crate::look::RED
-    }
-}
 
 /// What a click on the page asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]

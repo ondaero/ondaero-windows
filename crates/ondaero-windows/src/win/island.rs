@@ -36,7 +36,7 @@ use super::graphics::Graphics;
 use super::icons::Icons;
 use super::pages::apps::AppsPage;
 use super::pages::calendar::CalendarPage;
-use super::pages::call::{self, CallPage};
+use super::pages::call::CallPage;
 use super::pages::devices::DevicesPage;
 use super::pages::home::{self, HomePage};
 use super::pages::music::{self, Music};
@@ -220,16 +220,8 @@ fn island_cities(settings: &Settings) -> Vec<super::pages::calendar::City> {
 /// A split pill's capsules' signs, each with the middle of its circle.
 type Capsules = [Option<(End, f64)>; 2];
 
-/// An alert's light: its alert's key and id, its colours, whether it waits for an answer, since when it shows,
-/// and where its buttons let it through.
-type Lit = (
-    &'static str,
-    String,
-    [[f64; 3]; 3],
-    bool,
-    Option<Instant>,
-    decision::Holes,
-);
+/// An alert's line: its alert's key and id, its colours, whether it waits for an answer, since when it shows.
+type Lit = (&'static str, String, [[f64; 3]; 3], bool, Option<Instant>);
 
 /// Each view's place among the sizes kept.
 fn slot(view: State) -> usize {
@@ -2415,7 +2407,6 @@ impl Island {
         self.hovers.borrow_mut().begin(now);
         self.header_bars_at.set(None);
         self.music.side_bars_at.set(None);
-        let mut holes = None;
         let mut closed_at = None;
         let around = self.around(&outline);
         let strip = self.tick_only.take().filter(|_| self.drawn == Some(around));
@@ -2492,20 +2483,7 @@ impl Island {
             paint::within(context, &shape, 1.0, || {
                 // The Shelf's light while a file comes in: over the shape, under the page (island.js's `_glow`).
                 if open_shown > 0.0 {
-                    let top = outline.pill.map(|(gap, _)| gap).unwrap_or(0.0);
-                    self.shelf.draw_light(
-                        context,
-                        (
-                            outline.left,
-                            outline.right,
-                            top,
-                            outline.radius,
-                            outline.bottom,
-                        ),
-                        scale,
-                        glass,
-                        open_shown,
-                    );
+                    self.shelf.draw_light(&cx(open_shown, false, 0.0), &outline);
                 }
                 for &(view, alpha, shift, current) in &views {
                     let at = self.view_outline(view);
@@ -2567,16 +2545,13 @@ impl Island {
                                     ),
                                     _ => (self.music.cover(context), None),
                                 };
-                                let drawn = alert::draw(
+                                alert::draw(
                                     &cx(alpha, live, shift),
                                     shown,
                                     body,
                                     cover.as_ref(),
                                     logo.as_ref(),
                                 );
-                                if current {
-                                    holes = Some(drawn);
-                                }
                             }
                         }
                         State::Open => {
@@ -2662,7 +2637,7 @@ impl Island {
         }
         let away = self.state == State::Closed && (self.tucked || self.lift.away(now));
         self.place_bars(graphics, closed_at, closed_height * scale, open_shown, away)?;
-        let lit = self.lit(holes, now);
+        let lit = self.lit(now);
         self.light(graphics, &outline, lit);
         let shift = self.shift_of(&outline);
         self.shift = (shift.0.round() as i32, shift.1.round() as i32);
@@ -2734,13 +2709,12 @@ impl Island {
 
     /// The alert's light as it shows now and how strong: the alert on show's, at full (it comes in by itself);
     /// once it is gone, the one it had, fading out (TINT_FADE's 'aura').
-    fn lit(&mut self, holes: Option<decision::Holes>, now: Instant) -> Option<(Lit, f64)> {
+    fn lit(&mut self, now: Instant) -> Option<(Lit, f64)> {
         if self.views.shown == State::Alert {
             let glass = self.look.translucent();
-            let lit = holes.and_then(|holes| {
-                let alert = self.alerts.shown.as_ref()?;
+            let lit = self.alerts.shown.as_ref().and_then(|alert| {
                 let (colors, waits, since) = decision::light(alert, glass)?;
-                Some((alert.key, alert.id.clone(), colors, waits, since, holes))
+                Some((alert.key, alert.id.clone(), colors, waits, since))
             });
             self.lit_kept = lit.clone();
             return lit.map(|lit| (lit, 1.0));
@@ -2755,17 +2729,14 @@ impl Island {
         self.lit_kept.clone().map(|lit| (lit, shown))
     }
 
-    /// The light along the alert's edges, when it has one (an agent's ask, or done): drawn over the shape, round its
-    /// buttons; one waiting on an answer breathes a few times, by the compositor alone (island.js's `breathing`).
+    /// The line along the alert's edges, when it has one (an agent's ask, or done): drawn over the shape; one waiting on an answer breathes a few times, by the compositor alone (island.js's `breathing`).
     fn light(
         &mut self,
         graphics: &Graphics,
         outline: &crate::shape::Outline,
         lit: Option<(Lit, f64)>,
     ) {
-        let glass = self.look.translucent();
-        let Some(((key, id, colors, waits, since, holes), shown)) =
-            lit.filter(|(_, shown)| *shown > 0.0)
+        let Some(((key, id, colors, waits, since), shown)) = lit.filter(|(_, shown)| *shown > 0.0)
         else {
             if self.aura_for.take().is_some() {
                 let _ = self.aura.StopAnimation(&HSTRING::from("Opacity"));
@@ -2793,38 +2764,13 @@ impl Island {
             }
             self.aura_for = Some((key, id, waits));
         }
-        let body = super::aura::Body {
-            left: outline.left,
-            right: outline.right,
-            top: outline.pill.map(|(gap, _)| gap).unwrap_or(0.0),
-            bottom: outline.bottom,
-            radius: outline.radius,
-        };
-        let motion = crate::aura::Motion {
-            time: crate::aura::ALERT_TIME,
-            level: crate::aura::level(since, !waits),
-            work: 0.0,
-            bloom: 0.0,
-        };
+        let strong = 0.4 + 0.6 * crate::aura::level(since, !waits);
+        let [r, g, b] = colors[0];
+        let ink = color(r, g, b, crate::aura::strength(since) * strong * shown);
+        let body = super::aura::Body::of(outline);
         let scale = self.scale;
         let _ = graphics.draw(&self.aura_surface, |context| {
-            if let Some(shape) = paint::geometry(context, outline)
-                .ok()
-                .and_then(|g| g.cast().ok())
-            {
-                let _ = super::aura::draw(
-                    context,
-                    &shape,
-                    body,
-                    &colors,
-                    motion,
-                    crate::aura::strength(since),
-                    glass,
-                    scale,
-                    &holes,
-                    shown,
-                );
-            }
+            let _ = super::aura::draw(context, body, ink, scale);
         });
     }
 
@@ -3450,7 +3396,20 @@ impl Island {
         }
         match end {
             End::Nothing => {}
-            End::Minutes => rows.push((Row::End, line("0", Style::Countdown), apart)),
+            // The figure over its unit: side by side they are wider than the column.
+            End::Minutes => {
+                let words = self.closed_minutes().unwrap_or_default();
+                let words = crate::win::ru::tr(&words).into_owned();
+                for (at, word) in words.split_whitespace().enumerate() {
+                    let (style, opacity, space) = if at == 0 {
+                        (Style::Countdown, 1.0, apart)
+                    } else {
+                        (Style::ClockSmall, 0.72, 0.0)
+                    };
+                    let row = Row::Words(word.to_owned(), style, opacity);
+                    rows.push((row, line(word, style), space));
+                }
+            }
             _ => rows.push((Row::End, art, apart)),
         }
         if self.dots.any() {
@@ -3514,16 +3473,7 @@ impl Island {
                     self.draw_signs(cx, &at, false, (lead, End::Nothing, None), now_ms, y);
                 }
                 Row::End => {
-                    let width = match end {
-                        End::Minutes => self
-                            .countdown(cx.graphics)
-                            .map_or(0.0, |(words, after)| words.width - after),
-                        _ => side,
-                    };
-                    let at = ends(
-                        outline.left,
-                        middle + width / 2.0 + right + self.dots_room(),
-                    );
+                    let at = ends(outline.left, middle + side / 2.0 + right + self.dots_room());
                     self.draw_signs(cx, &at, false, (Lead::Nothing, end, None), now_ms, y);
                 }
                 Row::Dots => {
@@ -3548,15 +3498,15 @@ impl Island {
                 }
                 Row::Words(words, style, opacity) => {
                     if let Some(text) = cx.line(&words, style) {
+                        let cx = &Cx {
+                            alpha: shown,
+                            ..*cx
+                        };
                         let _ = text.draw(
                             cx.context,
                             (middle - text.width / 2.0).round(),
                             y - text.height / 2.0,
-                            Cx {
-                                alpha: shown,
-                                ..*cx
-                            }
-                            .white(opacity),
+                            if opacity < 1.0 { cx.muted() } else { cx.text() },
                         );
                     }
                 }
@@ -3968,25 +3918,26 @@ impl Island {
             );
         }
         if let Some(date) = &date {
-            let _ = date.draw(cx.context, x, baseline - date.baseline, cx.white(0.7));
+            let _ = date.draw(cx.context, x, baseline - date.baseline, cx.muted());
             x += date.width + spacing;
         }
         let _ = time.draw(
             cx.context,
             x + (slot - time.width) / 2.0,
             baseline - time.baseline,
-            cx.white(1.0),
+            cx.text(),
         );
         x += slot + gap;
         if let Some(meridiem) = &meridiem {
-            let _ = meridiem.draw(cx.context, x, baseline - meridiem.baseline, cx.white(0.72));
+            let _ = meridiem.draw(cx.context, x, baseline - meridiem.baseline, cx.muted());
             x += meridiem.width;
         } else {
             x -= gap;
         }
         for (text, slot, ink, space) in &cities {
             x += space;
-            let _ = text.draw(cx.context, x, baseline - text.baseline, cx.white(*ink));
+            let ink = if *ink < 1.0 { cx.muted() } else { cx.text() };
+            let _ = text.draw(cx.context, x, baseline - text.baseline, ink);
             x += slot;
         }
         Some(())
@@ -4010,6 +3961,11 @@ impl Island {
         let [(left, _), (right, _)] = self.closed_ends(cx.graphics);
         let view = self.timer.view.as_ref();
         let rgb = timer::color(view.map(|v| v.phase).unwrap_or(Phase::Idle));
+        let rgb = if cx.glass {
+            crate::look::on_glass(rgb)
+        } else {
+            rgb
+        };
         let fx = &self.closed_fx;
         // A paused timer's signs dimmed, eased (`_refresh`).
         let resting = fx.timer_dim.value(cx.now);
@@ -4018,6 +3974,13 @@ impl Island {
             .then(|| self.countdown(cx.graphics))
             .flatten();
         let glyph = signs.glyph * scale;
+        let tone = |rgb| {
+            if cx.glass {
+                crate::look::on_glass(rgb)
+            } else {
+                rgb
+            }
+        };
         // A glyph in its color, centred in the sign's square from `x`.
         let sign = |cx: &Cx, name: &'static str, x: f64, rgb: [f64; 3], opacity: f64| {
             cx.icons.draw_colored(
@@ -4052,7 +4015,7 @@ impl Island {
                 }
                 None => {
                     let square = Rect::new(x, y, size, size);
-                    cx.pill(square, radius, cx.rgba([0.17, 0.17, 0.18], 1.0));
+                    cx.pill(square, radius, cx.field(1.0));
                 }
             }
         };
@@ -4070,7 +4033,7 @@ impl Island {
                 lead_cx,
                 "isle-phone-symbolic",
                 outline.left + left,
-                call::green(cx.glass),
+                tone(crate::look::GREEN),
                 1.0,
             ),
             Lead::Cover => cover(lead_cx, outline.left + left, side, signs.art_radius * scale),
@@ -4114,7 +4077,7 @@ impl Island {
                 );
             }
             End::Cover => cover(cx, x, side, signs.art_radius * scale),
-            End::MicOff => sign(cx, "isle-mic-off-symbolic", x, call::red(cx.glass), 1.0),
+            End::MicOff => sign(cx, "isle-mic-off-symbolic", x, tone(crate::look::RED), 1.0),
             End::Bot => super::decision::still_bot(
                 cx,
                 Rect::new(x, middle_y - side / 2.0, side, side),
@@ -4398,7 +4361,7 @@ impl Island {
         let Some(head) = cx.fitted(title, Style::Song, width) else {
             return;
         };
-        let _ = head.draw(cx.context, x, middle_y - head.height / 2.0, cx.white(1.0));
+        let _ = head.draw(cx.context, x, middle_y - head.height / 2.0, cx.text());
         let room = width - head.width;
         if !artist.is_empty()
             && room > cx.px(8.0)
@@ -4409,7 +4372,7 @@ impl Island {
                 cx.context,
                 x + head.width,
                 baseline - tail.baseline,
-                cx.white(0.7),
+                cx.muted(),
             );
         }
     }
