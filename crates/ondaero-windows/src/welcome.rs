@@ -13,6 +13,8 @@ pub const COLUMN: f64 = 560.0;
 pub const MARGIN: f64 = 32.0;
 /// A step's header (Back and its title), and the room under it.
 pub const HEADER: f64 = 40.0;
+/// The island's strip at the window's top: the page is under it.
+pub const TOP: f64 = 62.0;
 const HEADER_GAP: f64 = 20.0;
 /// The buttons at the foot: their height, the room above them, the least width, the room round their words and
 /// between two.
@@ -22,14 +24,14 @@ const BUTTON_LEAST: f64 = 120.0;
 const BUTTON_PAD: f64 = 20.0;
 const BUTTON_GAP: f64 = 8.0;
 /// A button inside a part (a guide's step's "Copy command").
-pub const INLINE: f64 = 32.0;
+pub const INLINE: f64 = 36.0;
 /// The room between two parts, and between two cards.
 const GAP: f64 = 12.0;
-const CARD_GAP: f64 = 8.0;
-/// The parts' heights.
-pub const LOGO: f64 = 72.0;
+/// Cards one after another, and steps, are the rows of one block, which reaches this much past them.
+const CARD_GAP: f64 = 0.0;
+pub const BLOCK_PAD: f64 = 8.0;
 pub const TICK: f64 = 56.0;
-const TITLE: f64 = 32.0;
+const TITLE: f64 = 40.0;
 const SUBTITLE: f64 = 24.0;
 const HEADING: f64 = 24.0;
 pub const CARD: f64 = 76.0;
@@ -38,8 +40,8 @@ const LABEL_GAP: f64 = 6.0;
 pub const BOX: f64 = 36.0;
 pub const LINE: f64 = 18.0;
 const LINE_GAP: f64 = 4.0;
-const GUIDE: f64 = 64.0;
-const NUMBER: f64 = 64.0;
+const GUIDE: f64 = 68.0;
+const NUMBER: f64 = 112.0;
 const LINK: f64 = 32.0;
 /// A line of words wrapped (a note, a problem) is at least this tall.
 const WORDS: f64 = 20.0;
@@ -69,8 +71,6 @@ pub struct Field {
 /// One of a screen's parts, top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
-    /// Ondaero's icon, over Welcome's title.
-    Logo,
     /// A tick in a circle, over Done's title.
     Tick,
     /// A large title and the line under it, in the middle (Welcome, Done).
@@ -197,7 +197,6 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 screen.header = Some(String::new());
             }
             parts.extend([
-                Part::Logo,
                 Part::Title("Welcome to Ondaero".into()),
                 Part::Subtitle("Your tasks and notes on every device.".into()),
                 card(
@@ -771,7 +770,6 @@ impl Placed {
 fn height(part: &Part, width: f64, s: f64, measure: &dyn Fn(Measure) -> f64) -> f64 {
     let words = |text: &str| measure(Measure::Lines(text, width)).max(WORDS * s);
     match part {
-        Part::Logo => LOGO * s,
         Part::Tick => TICK * s,
         Part::Title(_) => TITLE * s,
         Part::Subtitle(_) => SUBTITLE * s,
@@ -799,8 +797,14 @@ fn height(part: &Part, width: f64, s: f64, measure: &dyn Fn(Measure) -> f64) -> 
 fn gap_before(part: &Part, before: Option<&Part>, s: f64) -> f64 {
     match (before, part) {
         (None, _) => 0.0,
-        (Some(Part::Card(_)), Part::Card(_)) => CARD_GAP * s,
-        (Some(Part::Logo | Part::Tick), _) => 16.0 * s,
+        (Some(Part::Card(_)), Part::Card(_)) | (Some(Part::Guide { .. }), Part::Guide { .. }) => {
+            CARD_GAP * s
+        }
+        // The block round them has its own room.
+        (Some(Part::Card(_) | Part::Guide { .. }), _) | (_, Part::Card(_) | Part::Guide { .. }) => {
+            (GAP + 2.0 * BLOCK_PAD) * s
+        }
+        (Some(Part::Tick), _) => 16.0 * s,
         (Some(Part::Title(_)), Part::Subtitle(_)) => 0.0,
         (Some(Part::Subtitle(_)), _) => 28.0 * s,
         (_, Part::Heading(_)) => 20.0 * s,
@@ -845,12 +849,12 @@ pub fn place(
         0.0
     };
     let total = header + parts_height + buttons;
-    let room = height_ - 2.0 * MARGIN * s;
+    let room = height_ - (TOP + 2.0 * MARGIN) * s;
     let (top, most_scroll) = if total <= room {
-        (((height_ - total) / 2.0).floor(), 0.0)
+        (((height_ + TOP * s - total) / 2.0).floor(), 0.0)
     } else {
         let most = total - room;
-        (MARGIN * s - scroll.clamp(0.0, most), most)
+        ((TOP + MARGIN) * s - scroll.clamp(0.0, most), most)
     };
     let mut placed = Placed {
         column: [left, top, column, total],
@@ -951,7 +955,7 @@ mod tests {
         let screen = screen(&note).unwrap();
         assert_eq!(screen.header, None);
         assert_eq!(screen.back, None);
-        assert_eq!(screen.parts[0], Part::Logo);
+        assert!(matches!(screen.parts[0], Part::Title(_)));
         assert_eq!(
             screen.parts[2],
             Part::Subtitle("Your tasks and notes on every device.".into())
@@ -1296,13 +1300,13 @@ mod tests {
                 for pair in placed.parts.windows(2) {
                     assert!(pair[1][1] >= pair[0][1] + pair[0][3]);
                 }
-                if total <= size.1 - 2.0 * MARGIN * s {
+                if total <= size.1 - (TOP + 2.0 * MARGIN) * s {
                     // Fits: in the middle down too, nothing to scroll.
                     assert_eq!(placed.most_scroll, 0.0);
-                    assert!((top - (size.1 - top - total)).abs() <= 1.0);
+                    assert!((top - TOP * s - (size.1 - top - total)).abs() <= 1.0);
                 } else {
                     assert!(placed.most_scroll > 0.0);
-                    assert_eq!(top, MARGIN * s);
+                    assert_eq!(top, (TOP + MARGIN) * s);
                 }
             }
         }

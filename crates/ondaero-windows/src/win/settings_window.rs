@@ -39,17 +39,27 @@ use windows_numerics::Vector2;
 
 use super::graphics::Graphics;
 use super::icons::Icons;
-use super::nav::{self, PAGE_LEFT, PAGE_TOP};
+use super::nav;
+use super::nav::blocks::{self, Go, RAIL, RAIL_LEFT, UNDER_ISLAND};
 use super::pages::{Action, Cx, Rect};
 use super::paint::{self, Text, color};
 use super::text::Texts;
-use crate::onboarding::{Act, Entry};
+use crate::onboarding::Entry;
 use crate::panel::{self, Control, Key, SECTIONS, Section, Tiles, Value};
 use crate::settings::{Look, Settings, Shape};
 
-/// Its measures, in pixels at 96 DPI, compact as GNOME's preferences are: the page's room at its right (the list of
-/// sections, its left and top are the navigation's, `nav.rs`, which Tasks draws too); a group's rows in one card.
-const PAGE_RIGHT: f64 = 24.0;
+/// Its measures, in pixels at 96 DPI: the island over all, the sections in the rail's place (their icons alone in a
+/// narrow window, or folded), the page beside them, one block a group.
+const PAGE_RIGHT: f64 = 32.0;
+const PAGE_GAP: f64 = 12.0;
+/// The page's title and what is under it.
+const TITLE_TOP: f64 = UNDER_ISLAND + 14.0;
+const PAGE_HEAD: f64 = TITLE_TOP + 38.0 + 18.0;
+/// The rail with icons alone: its width, and its items' left.
+const MINI: f64 = 60.0;
+const MINI_LEFT: f64 = 12.0;
+/// A window lower than this has its sections closer together.
+const LOW: f64 = 540.0;
 /// The scroll bar: how wide at rest and under the pointer, how far from the window's edge, how near the edge the
 /// pointer takes it, and how much of the page stays in view when a click beside the thumb turns a page.
 const BAR_THIN: f64 = 2.0;
@@ -65,31 +75,36 @@ struct Bar {
     top: f64,
     travel: f64,
 }
-const MOST_PAGE: f64 = 820.0;
+const MOST_PAGE: f64 = 860.0;
 const ROW: f64 = 60.0;
-const ROW_PADDING: f64 = 18.0;
-const CARD_RADIUS: f64 = nav::CARD_RADIUS;
-/// Below the page's title, the first group's heading; a heading to its card; and the room after a card.
-const TITLE_ROOM: f64 = 44.0;
-const HEADING_ROOM: f64 = 30.0;
-const GROUP_GAP: f64 = 18.0;
+const ROW_PADDING: f64 = 20.0;
+/// What is under the pointer or has the focus, lit within its block: how far in, and its corners.
+const LIT_INSET: f64 = 8.0;
+const LIT_RADIUS: f64 = 14.0;
+/// A block: its heading's top, its rows' (without a heading: `BLOCK_FOOT`), the room under them, and between blocks.
+const HEADING_TOP: f64 = 18.0;
+const HEADING_ROOM: f64 = 48.0;
+const BLOCK_FOOT: f64 = 10.0;
+const GROUP_GAP: f64 = 14.0;
 /// A picker's row: its words over its tiles (PICKER_HEAD), and room under them.
-const PICKER_HEAD: f64 = 52.0;
-const PICKER_FOOT: f64 = 14.0;
-const ISLAND_TILE: (f64, f64) = (132.0, 86.0);
-const ISLAND_GAP: f64 = 8.0;
+const PICKER_HEAD: f64 = 58.0;
+const PICKER_FOOT: f64 = 16.0;
+const ISLAND_TILE: (f64, f64) = (132.0, 84.0);
+const ISLAND_GAP: f64 = 14.0;
+/// The picture in a tile, its name under it.
+const PICTURE: f64 = 60.0;
 const BOT_TILE: f64 = 50.0;
 const BOT_GAP: f64 = 4.0;
 /// A choice's box, as wide at least.
 const CHOICE: f64 = 150.0;
 /// A choice whose words are long ("Automatic (Claude Code)", a model's own name) is as wide as they need, to this.
-const CHOICE_MOST: f64 = 236.0;
+const CHOICE_MOST: f64 = 250.0;
 
 /// How wide the box of a choice showing `name` is: `CHOICE`'s width, more for long words (their length taken from
 /// their letters, so the box, the room it leaves the row's words and where its menu opens agree without measuring).
 fn choice_width(name: &str) -> f64 {
     let letters = super::ru::tr(name).chars().count();
-    (letters as f64 * 8.0 + 48.0).clamp(CHOICE, CHOICE_MOST)
+    (letters as f64 * 8.0 + 58.0).clamp(CHOICE, CHOICE_MOST)
 }
 /// A button is this wide at least.
 const BUTTON: f64 = 110.0;
@@ -97,6 +112,8 @@ const BUTTON: f64 = 110.0;
 const ANSWER_WIDTH: f64 = 80.0;
 const ANSWER_GAP: f64 = 8.0;
 const SLIDER_WIDTH: f64 = 180.0;
+/// The room after a slider for its high end's word.
+const SLIDER_END: f64 = 44.0;
 /// The glass slider moves this much a key press.
 const SLIDER_STEP: u8 = 5;
 /// Ondaero's window no smaller than this while Settings shows (pixels at 96 DPI; it first opens as big as Tasks).
@@ -265,9 +282,11 @@ pub(super) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Palette {
 /// What the pointer or the keyboard is on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spot {
-    /// The navigation's collapse button.
+    /// One of the island's places: Tasks shows it instead.
+    Island(Go),
+    /// The rail's fold button.
     Collapse,
-    /// Ondaero's Tasks, at the navigation's foot: the same window shows them instead.
+    /// Back to Tasks as they were.
     Tasks,
     Section(usize),
     Row(Key),
@@ -289,7 +308,7 @@ pub enum Asked {
     /// The window shows Tasks instead.
     Tasks,
     /// Tasks, at one of the island's places.
-    Go(nav::blocks::Go),
+    Go(#[allow(dead_code)] Go),
     /// The settings as they are to be (saved and shown at once).
     Settings(Settings),
     StartWithWindows(bool),
@@ -340,15 +359,16 @@ pub struct SettingsWindow {
     heights: RefCell<Vec<(Key, f64)>>,
     scroll: f64,
     size: (u32, u32),
-    /// Mica behind it (Windows 11 22H2 on, without high contrast); else the window's own colour.
     /// What the assistant's tiles are drawn with, as the island draws it.
     icons: Icons,
     texts: Texts,
     targets: RefCell<Vec<(Rect, Action)>>,
     hovers: RefCell<crate::motion::Hovers>,
+    /// The island as last drawn.
+    bar: RefCell<blocks::Bar>,
 }
 
-/// Each section's line icon in the navigation, as Tasks' views and lists have theirs (in the accent when chosen).
+/// Each section's icon, for a rail too narrow for words.
 fn section_icon(section: Section) -> &'static str {
     match section {
         Section::Island => "isle-island",
@@ -363,136 +383,20 @@ fn section_icon(section: Section) -> &'static str {
     }
 }
 
-/// A row's icon before its words, as Windows 11's Settings cards have them; an AI's own logo in its colours (the
-/// second: drawn as it is rather than in the text's colour).
-fn row_icon(key: Key) -> (&'static str, bool) {
+/// The picture before a row's words, where it tells something the words don't: an AI's own logo in its colours (the
+/// second: drawn as it is), what kind of device, a tab's icon as the island shows it. The other rows have none.
+fn row_icon(key: Key) -> Option<(&'static str, bool)> {
     use crate::panel::Plan;
     let plan = |plan: Plan| match plan {
         Plan::Claude => "isle-claude",
         Plan::Codex => "isle-openai",
         Plan::Agy => "isle-agy",
     };
-    let symbolic = |name| (name, false);
-    match key {
+    Some(match key {
         Key::UsagePlan(p) | Key::UsageOrder(p) => (plan(p), true),
         Key::AgentClaude => ("isle-claude", true),
         Key::AgentCodex => ("isle-openai", true),
-        Key::Look => symbolic("isle-image"),
-        Key::GlassTint | Key::TopBar => symbolic("isle-sun-symbolic"),
-        Key::Shape
-        | Key::IslandMonitor
-        | Key::ReserveTop
-        | Key::SplitPills
-        | Key::IslandOn
-        | Key::IslandEdge => symbolic("isle-display-symbolic"),
-        Key::UseSelection | Key::Language => symbolic("isle-text"),
-        Key::WindowTheme | Key::WindowColor => symbolic("isle-sun-symbolic"),
-        Key::TasksOpens => symbolic("isle-tasks"),
-        Key::TasksCompleted => symbolic("isle-check-symbolic"),
-        Key::ClockFormat
-        | Key::ClockSeconds
-        | Key::ShowAmPm
-        | Key::IslandClock
-        | Key::HoverDelay
-        | Key::AutoHideDelay
-        | Key::EventAlertMinutes => symbolic("isle-timer-symbolic"),
-        Key::KeepChat => symbolic("isle-chat"),
-        Key::ShowDate | Key::EventAlerts => symbolic("isle-calendar"),
-        Key::OpenOnHover | Key::HoverTabs => symbolic("isle-mouse-symbolic"),
-        Key::HideInFullscreen => symbolic("isle-gamepad-symbolic"),
-        Key::StartWithWindows => symbolic("isle-laptop-symbolic"),
-        Key::SongTitle | Key::TrackPeek | Key::SeekbarWave => symbolic("isle-music"),
-        Key::AutoHide | Key::SmallTab | Key::RevealInFullscreen => {
-            symbolic("isle-chevron-up-symbolic")
-        }
-        Key::AlertsOverFullscreen | Key::CallPreview | Key::HideFromCapture => {
-            symbolic("isle-video-symbolic")
-        }
-        Key::PageShortcut(_) | Key::VoiceShortcut => symbolic("isle-keyboard-symbolic"),
-        Key::CheckUpdates => symbolic("isle-globe"),
-        Key::WorldClocks | Key::City(_) | Key::CityFound(_) => symbolic("isle-globe"),
-        Key::IslandCities => symbolic("isle-timer-symbolic"),
-        Key::CityNone => symbolic("isle-info-symbolic"),
-        Key::PrivacyIndicators => symbolic("isle-mic-symbolic"),
-        Key::AppUsage | Key::UsageLayout => symbolic("isle-apps"),
-        Key::DevicesPage | Key::AlertBluetooth => symbolic("isle-bluetooth-symbolic"),
-        Key::ClearAppUsage => symbolic("isle-trash"),
-        Key::ResetPageOrder | Key::ResetSettings => symbolic("isle-reset"),
-        Key::AlertPower => symbolic("isle-battery-symbolic"),
-        Key::AlertBluetoothBattery => symbolic("isle-battery-low-symbolic"),
-        Key::Lyrics | Key::LyricsNetease => symbolic("isle-lyrics"),
-        Key::UsageEnabled => symbolic("isle-gauge"),
-        Key::UsageWarn | Key::UsageCritical => symbolic("isle-warning-symbolic"),
-        Key::ReplaceOsd => symbolic("isle-speaker-2-symbolic"),
-        Key::AlertNetwork => symbolic("isle-wifi-symbolic"),
-        Key::AlertCapsLock => symbolic("isle-capslock-symbolic"),
-        Key::Chimes | Key::WindowsBanners | Key::NotificationsDirect | Key::ReadNotifications => {
-            symbolic("isle-bell")
-        }
-        Key::FocusDnd => symbolic("isle-moon"),
-        Key::CallActivity => symbolic("isle-phone-symbolic"),
-        Key::ClipboardHistory | Key::IgnoredApp(_) => symbolic("isle-clipboard"),
-        Key::IgnoredKind(kind) => symbolic(match kind {
-            crate::clips::Kind::Passwords => "isle-lock",
-            crate::clips::Kind::Wallets => "isle-wallet",
-            crate::clips::Kind::Remote => "isle-laptop-symbolic",
-            crate::clips::Kind::Messengers => "isle-chat",
-        }),
-        Key::ClearClipboard | Key::ClearLeftOut | Key::ClearChat => symbolic("isle-trash"),
-        Key::AddIgnoredApp => symbolic("isle-plus-symbolic"),
-        Key::AboutAi(_) => symbolic("isle-info-symbolic"),
-        Key::Update => symbolic("isle-update-symbolic"),
-        Key::BugReport => symbolic("isle-text"),
-        Key::SaveSettings | Key::LoadSettings => symbolic("isle-text"),
-        Key::InviteCode => symbolic("isle-link"),
-        Key::HubState => symbolic("isle-wifi-symbolic"),
-        Key::ConnectHub => symbolic("isle-wifi-symbolic"),
-        Key::HubMailStatus => symbolic("isle-mail"),
-        Key::Invite => symbolic("isle-plus-symbolic"),
-        Key::InviteQr | Key::PersonQr => symbolic("isle-smartphone-symbolic"),
-        Key::Do(act) => symbolic(match act {
-            Act::Local | Act::Keep => "isle-laptop-symbolic",
-            Act::NewHub | Act::Guide | Act::SelfHost => "isle-home",
-            Act::ApiGuide | Act::Terms | Act::Privacy => "isle-globe",
-            Act::CreateKey => "isle-plus-symbolic",
-            Act::KeyDone => "isle-check-symbolic",
-            Act::LoadKeys => "isle-link",
-            Act::Cloud => "isle-globe",
-            Act::CopyCommand | Act::CopyLink | Act::CopyKey => "isle-clipboard",
-            Act::Search | Act::Hub(_) | Act::UseAddress | Act::Join => "isle-wifi-symbolic",
-            Act::Move | Act::Finish | Act::Allow | Act::Next | Act::ConfirmEmail => {
-                "isle-check-symbolic"
-            }
-            Act::Deny | Act::DeleteAccount => "isle-trash",
-            Act::InvitePerson | Act::CreateInvite => "isle-invite",
-            Act::WithEmail | Act::SendEmail | Act::EnterEmailCode => "isle-mail",
-            Act::SaveProfile | Act::CreateAccount | Act::HaveAccount => "isle-people",
-            Act::UseLink
-            | Act::SetUp
-            | Act::WithDevice
-            | Act::Invited
-            | Act::SignIn
-            | Act::SignInEmail
-            | Act::Recover
-            | Act::Back
-            | Act::Cancel
-            | Act::ShowQr
-            | Act::AcceptQr
-            | Act::Advanced => "isle-link",
-        }),
-        Key::Entry(Entry::Address) => symbolic("isle-wifi-symbolic"),
-        Key::Entry(
-            Entry::Link
-            | Entry::Code
-            | Entry::SetupCode
-            | Entry::EmailCode
-            | Entry::AccountCode
-            | Entry::NewEmailCode
-            | Entry::DeleteCode,
-        ) => symbolic("isle-link"),
-        Key::Entry(_) | Key::ApproveWho | Key::InviteSpace => symbolic("isle-text"),
-        Key::Say(_) => symbolic("isle-info-symbolic"),
-        Key::HubDevice(place) => symbolic(
+        Key::HubDevice(place) => (
             match crate::panel::hub_note()
                 .devices
                 .get(place)
@@ -502,45 +406,47 @@ fn row_icon(key: Key) -> (&'static str, bool) {
                 Some("tablet") => "isle-tablet-symbolic",
                 _ => "isle-laptop-symbolic",
             },
+            false,
         ),
-        Key::EarlierSignIns => symbolic("isle-reset"),
-        Key::ApiToken(_) => symbolic("isle-link"),
-        Key::ApiAccess => symbolic("isle-text"),
-        Key::ApiDays => symbolic("isle-timer-symbolic"),
-        Key::LeaveHub | Key::SignOut | Key::DeleteAccount | Key::ForgetHub => {
-            symbolic("isle-trash")
-        }
-        Key::VoiceAssistant | Key::VoiceProvider | Key::VoiceModel => {
-            symbolic("isle-sparkle-symbolic")
-        }
-        Key::BotShape => symbolic("isle-image"),
-        Key::BotColor | Key::BotGlow => symbolic("isle-sun-symbolic"),
-        Key::TallNotifications | Key::TallNotificationsFit => symbolic("isle-bell"),
-        Key::CaptureButton => symbolic("isle-capture"),
-        Key::IconOnlyTabs => symbolic("isle-apps"),
-        Key::HomeCardsNote => symbolic("isle-home"),
-        Key::HomeCard(name) => row_icon(panel::tab_key(name)),
-        Key::PageTab(name) => symbolic(match name {
-            "apps" => "isle-apps",
-            "devices" => "isle-headphones",
-            "usage" => "isle-gauge",
-            "home" => "isle-home",
-            "music" => "isle-music",
-            "mixer" => "isle-output",
-            "notifications" => "isle-bell",
-            "focus" => "isle-timer",
-            "reminders" => "isle-tasks",
-            "shelf" => "isle-shelf",
-            _ => "isle-calendar",
-        }),
-    }
+        Key::AppUsage => ("isle-apps", false),
+        Key::DevicesPage => ("isle-headphones", false),
+        Key::UsageEnabled => ("isle-gauge", false),
+        Key::HomeCard(name) => return row_icon(panel::tab_key(name)),
+        Key::PageTab(name) => (
+            match name {
+                "apps" => "isle-apps",
+                "devices" => "isle-headphones",
+                "usage" => "isle-gauge",
+                "home" => "isle-home",
+                "music" => "isle-music",
+                "mixer" => "isle-output",
+                "notifications" => "isle-bell",
+                "focus" => "isle-timer",
+                "reminders" => "isle-tasks",
+                "shelf" => "isle-shelf",
+                _ => "isle-calendar",
+            },
+            false,
+        ),
+        _ => return None,
+    })
+}
+
+/// Where a row's words start in its block (pixels at 96 DPI).
+fn words_from(key: Key) -> f64 {
+    let icon = if row_icon(key).is_some() {
+        ROW_ICON + ROW_ICON_GAP
+    } else {
+        0.0
+    };
+    ROW_PADDING + icon
 }
 
 /// The hot key id Settings tries a recorded shortcut with (on its own window, let go at once).
 const RECORD_TRY: i32 = 0x1700;
 /// A shortcut's keys as Windows 11 shows them: each in its own cap.
-const KEYCAP_HEIGHT: f64 = 26.0;
-const KEYCAP_RADIUS: f64 = 6.0;
+const KEYCAP_HEIGHT: f64 = 28.0;
+const KEYCAP_RADIUS: f64 = 8.0;
 const KEYCAP_PADDING: f64 = 9.0;
 const KEYCAP_GAP: f64 = 4.0;
 
@@ -561,8 +467,8 @@ fn qr_side(modules: usize) -> f64 {
 /// A tab row's arrows (up, then down), each a small button before its switch, the row's middle at `middle`.
 fn arrow_rects(right: f64, middle: f64, room: f64, s: f64) -> [[f64; 4]; 2] {
     let size = nav::CONTROL * s;
-    let down = right - (ROW_PADDING + room + 8.0) * s - size;
-    let up = down - 4.0 * s - size;
+    let down = right - (ROW_PADDING + room + 4.0) * s - size;
+    let up = down - size;
     [
         [up, middle - size / 2.0, size, size],
         [down, middle - size / 2.0, size, size],
@@ -572,7 +478,7 @@ fn arrow_rects(right: f64, middle: f64, room: f64, s: f64) -> [[f64; 4]; 2] {
 /// The room at a row's right end after its arrows, for the controls that have them.
 fn arrows_room(control: &Control) -> Option<f64> {
     match control {
-        Control::Ordered => Some(100.0),
+        Control::Ordered => Some(nav::SWITCH.0 + 8.0),
         Control::Listed(_) => Some(BUTTON + 4.0),
         _ => None,
     }
@@ -586,7 +492,7 @@ fn forget_city() {
 }
 
 /// A window colour's tile: its dot, its name under it.
-const COLOR_TILE: (f64, f64) = (84.0, 68.0);
+const COLOR_TILE: (f64, f64) = (84.0, 60.0);
 
 /// A tile's size and the gaps between tiles (across, down) for `tiles`.
 fn tile_size(tiles: Tiles) -> ((f64, f64), (f64, f64)) {
@@ -597,7 +503,7 @@ fn tile_size(tiles: Tiles) -> ((f64, f64), (f64, f64)) {
         | Tiles::AutoHide
         | Tiles::Space
         | Tiles::Edge => (ISLAND_TILE, (ISLAND_GAP, ISLAND_GAP)),
-        Tiles::WindowColor => (COLOR_TILE, (BOT_GAP, BOT_GAP)),
+        Tiles::WindowColor => (COLOR_TILE, (0.0, 0.0)),
         Tiles::BotShape | Tiles::BotColor => ((BOT_TILE, BOT_TILE), (BOT_GAP, BOT_GAP)),
     }
 }
@@ -605,14 +511,13 @@ fn tile_size(tiles: Tiles) -> ((f64, f64), (f64, f64)) {
 /// Where each of a picker row's `count` tiles goes, its row at `y` in a page from `left` to `right`.
 fn tile_rects(tiles: Tiles, count: usize, left: f64, right: f64, y: f64, s: f64) -> Vec<[f64; 4]> {
     let (tile, gap) = tile_size(tiles);
-    let room = right - left - (2.0 * ROW_PADDING + ROW_ICON + ROW_ICON_GAP) * s;
+    let room = right - left - 2.0 * ROW_PADDING * s;
     let per_line = (((room + gap.0 * s) / ((tile.0 + gap.0) * s)).floor() as usize).max(1);
     (0..count)
         .map(|i| {
             let (line, at) = (i / per_line, i % per_line);
             [
-                left + (ROW_PADDING + ROW_ICON + ROW_ICON_GAP) * s
-                    + at as f64 * (tile.0 + gap.0) * s,
+                left + ROW_PADDING * s + at as f64 * (tile.0 + gap.0) * s,
                 y + PICKER_HEAD * s + line as f64 * (tile.1 + gap.1) * s,
                 tile.0 * s,
                 tile.1 * s,
@@ -659,6 +564,7 @@ impl SettingsWindow {
             texts: Texts::new(1.0),
             targets: RefCell::default(),
             hovers: RefCell::default(),
+            bar: RefCell::default(),
         };
         window.theme();
         window.resize(graphics)?;
@@ -754,7 +660,7 @@ impl SettingsWindow {
             Control::Qr(modules) => ((qr_side(modules) + 24.0) * s).max(words),
             Control::Picker(names, tiles) => {
                 let (tile, gap) = tile_size(tiles);
-                let room = width - (2.0 * ROW_PADDING + ROW_ICON + ROW_ICON_GAP) * s;
+                let room = width - 2.0 * ROW_PADDING * s;
                 let per_line =
                     (((room + gap.0 * s) / ((tile.0 + gap.0) * s)).floor() as usize).max(1);
                 let lines = names.len().div_ceil(per_line);
@@ -780,7 +686,7 @@ impl SettingsWindow {
             let value = panel::value(row.key, settings, starts_with_windows);
             let words = row_words(graphics, row, self.hint(row), &value, width, s, fonts);
             if let Some((title, sub)) = words {
-                let height = title.height + sub.height + 2.0 * ROW_ABOVE * s;
+                let height = title.height + sub.height + (WORDS_GAP + 2.0 * ROW_ABOVE) * s;
                 if height > ROW * s {
                     heights.push((row.key, height.ceil()));
                 }
@@ -807,21 +713,66 @@ impl SettingsWindow {
     fn layout(&self, settings: &Settings) -> Layout {
         let s = self.scale();
         let width = f64::from(self.size.0);
-        let nav_width = nav::width(self.mini(), s);
-        let left = nav_width + PAGE_LEFT * s;
+        let mini = self.mini();
+        let left = if mini { MINI } else { RAIL } * s + PAGE_GAP * s;
         let right = (width - PAGE_RIGHT * s)
             .min(left + MOST_PAGE * s)
             .max(left + 200.0 * s);
-        // The sections down the navigation, as Tasks' views and lists; Tasks at its foot, as Settings at Tasks'.
-        let mut column = nav::Column::new(nav_width, nav::FIRST * s, s);
-        let sections: Vec<[f64; 4]> = SECTIONS.iter().map(|_| column.item()).collect();
-        let (foot_line, tasks) = nav::foot(nav_width, f64::from(self.size.1), s);
+        // Down the rail: back to Tasks with the fold button beside it, then the sections.
+        let (x, wide) = if mini {
+            (MINI_LEFT * s, blocks::ROW * s)
+        } else {
+            (RAIL_LEFT * s, (RAIL - RAIL_LEFT) * s)
+        };
+        let low = f64::from(self.size.1) < LOW * s;
+        let tall = if low { 32.0 } else { blocks::ROW } * s;
+        let gap = if low { 0.0 } else { 2.0 } * s;
+        let mut at = TITLE_TOP * s;
+        let square = tall;
+        let (tasks, fold) = if mini {
+            let tasks = [x, at, wide, tall];
+            at += tall + gap;
+            let fold = [x, at, wide, tall];
+            if !self.narrow() {
+                at += tall + gap;
+            }
+            (tasks, fold)
+        } else {
+            let y = at;
+            at += tall + gap;
+            (
+                [x, y, wide - square - 4.0 * s, tall],
+                [x + wide - square, y, square, tall],
+            )
+        };
+        let label = (!mini && !low).then(|| {
+            at += 8.0 * s;
+            let r = [x, at, wide, 28.0 * s];
+            at += 30.0 * s;
+            r
+        });
+        if label.is_none() {
+            at += 8.0 * s;
+        }
+        let sections: Vec<[f64; 4]> = SECTIONS
+            .iter()
+            .map(|_| {
+                let r = [x, at, wide, tall];
+                at += tall + gap;
+                r
+            })
+            .collect();
+        let rail_end = at;
         let section = SECTIONS[self.section.min(SECTIONS.len() - 1)];
-        let mut y = (PAGE_TOP + TITLE_ROOM) * s - self.scroll;
+        let mut y = PAGE_HEAD * s - self.scroll;
         let mut groups = Vec::new();
         for group in panel::groups(section, settings) {
-            let heading = y;
-            y += HEADING_ROOM * s;
+            let top = y;
+            y += if group.title.is_empty() {
+                BLOCK_FOOT
+            } else {
+                HEADING_ROOM
+            } * s;
             let mut rows = Vec::new();
             for mut row in group.rows {
                 // The row asking its question has its words, and its two buttons for its own.
@@ -836,25 +787,28 @@ impl SettingsWindow {
                 rows.push((row, y));
                 y += height;
             }
-            groups.push((group.title, heading, rows));
+            y += BLOCK_FOOT * s;
+            groups.push((group.title, [left, top, right - left, y - top], rows));
             y += GROUP_GAP * s;
         }
         // The About page's lines after its groups, never over them.
         let mut about = Vec::new();
         if section == Section::About {
-            y += 8.0 * s;
+            y += BLOCK_FOOT * s;
             for (words, link) in ABOUT {
                 about.push((y, words, link));
                 y += ABOUT_LINE * s;
             }
+            y += BLOCK_FOOT * s;
         }
         Layout {
             left,
             right,
-            nav_width,
             tasks,
-            foot_line,
+            fold,
+            label,
             sections,
+            rail_end,
             groups,
             about,
             bottom: y + self.scroll,
@@ -895,9 +849,10 @@ impl SettingsWindow {
         }
         let s = self.scale();
         let height = f64::from(self.size.1);
-        let track = (PAGE_TOP * s, height - 8.0 * s);
+        let track = (UNDER_ISLAND * s + 8.0 * s, height - 8.0 * s);
         let length = track.1 - track.0;
-        let thumb = (length * height / (height + most)).max(24.0 * s);
+        let seen = height - UNDER_ISLAND * s;
+        let thumb = (length * seen / (seen + most)).max(24.0 * s);
         let travel = (length - thumb).max(1.0);
         Some(Bar {
             track: track.0,
@@ -922,9 +877,9 @@ impl SettingsWindow {
     ) -> Result<()> {
         let s = self.scale();
         let text = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
-        let heading_font = text(13.0, 600.0)?;
         let fonts = RowFonts {
-            row: text(14.0, 400.0)?,
+            row: text(14.0, 500.0)?,
+            control: text(14.0, 400.0)?,
             sub: text(12.0, 400.0)?,
         };
         self.measure(graphics, settings, starts_with_windows, &fonts);
@@ -936,10 +891,11 @@ impl SettingsWindow {
         let nav_fonts = nav::Fonts::new(graphics, s)?;
         let mini = self.mini();
         let narrow = self.narrow();
+        let bar_at = &self.bar;
         let pressed = self.pressed;
         let layout = self.layout(settings);
         let section = SECTIONS[self.section.min(SECTIONS.len() - 1)];
-        let (tile_font, tile_clock) = (text(12.0, 400.0)?, text(9.5, 600.0)?);
+        let (tile_font, tile_clock) = ((text(12.0, 400.0)?, text(12.0, 600.0)?), text(9.5, 600.0)?);
         let (icons, texts, targets, hovers) =
             (&self.icons, &self.texts, &self.targets, &self.hovers);
         let hover = self.hover;
@@ -960,8 +916,6 @@ impl SettingsWindow {
                     ui.background,
                 );
             }
-            // The navigation, drawn as Tasks draws its own (`nav.rs`): the header with the collapse button and
-            // the version, the sections, and Tasks at the foot.
             let ink = nav::Ink {
                 c: context,
                 g: graphics,
@@ -977,100 +931,97 @@ impl SettingsWindow {
                 focus: focus == Some(spot),
             };
             let height = f64::from(size.1);
-            ink.rail(layout.nav_width, height, false);
-            if narrow {
-                // Too narrow to open: no button to open it with.
-                ink.header(layout.nav_width, true, "", "", nav::State::default());
-            } else {
-                ink.header(
-                    layout.nav_width,
-                    mini,
-                    "Settings",
-                    concat!("Version ", env!("CARGO_PKG_VERSION")),
-                    state(Spot::Collapse, false),
+            // The rail: back to Tasks, and the sections.
+            if mini {
+                ink.button(
+                    layout.tasks,
+                    "isle-chevron-left-symbolic",
+                    state(Spot::Tasks, false),
                 );
+            } else {
+                let back = state(Spot::Tasks, false);
+                let r = layout.tasks;
+                let lit = ink.capsule_lit(r, back, ui.text);
+                let size = 16.0 * s;
+                let gx = r[0] + 10.0 * s;
+                ink.icon(
+                    "isle-chevron-left-symbolic",
+                    gx,
+                    r[1] + (r[3] - size) / 2.0,
+                    size,
+                    lit,
+                );
+                let x = gx + size + 6.0 * s;
+                ink.words("Tasks", &nav_fonts.body, x, r, lit, r[0] + r[2] - x);
+                if back.focus {
+                    ring(context, r, r[3] / 2.0, &ui, s);
+                }
             }
-            let body = nav::body(layout.nav_width, height, s);
+            if !narrow {
+                ink.button(layout.fold, "isle-panel", state(Spot::Collapse, false));
+            }
+            if let Some(label) = layout.label {
+                ink.rail_label(label, "Settings");
+            }
+            for (i, (r, section)) in layout.sections.iter().zip(SECTIONS).enumerate() {
+                let state = state(Spot::Section(i), i == selected);
+                if mini {
+                    let lit = ink.capsule_lit(*r, state, ui.muted);
+                    let size = blocks::ICON * s;
+                    ink.icon(
+                        section_icon(section),
+                        r[0] + (r[2] - size) / 2.0,
+                        r[1] + (r[3] - size) / 2.0,
+                        size,
+                        lit,
+                    );
+                    if state.focus {
+                        ring(context, *r, r[3] / 2.0, &ui, s);
+                    }
+                } else {
+                    let item = blocks::RailItem {
+                        words: section.name(),
+                        ..Default::default()
+                    };
+                    ink.rail_item(*r, item, state);
+                }
+            }
+            let foot = [
+                RAIL_LEFT * s,
+                height - 44.0 * s,
+                (RAIL - RAIL_LEFT) * s,
+                28.0 * s,
+            ];
+            if !mini && foot[1] > layout.rail_end {
+                let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+                let x = foot[0] + blocks::RAIL_PAD * s;
+                ink.words(version, &fonts.sub, x, foot, ui.muted, foot[2]);
+            }
+            // The page goes under the island as it scrolls.
             unsafe {
                 context.PushAxisAlignedClip(
                     &windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F {
-                        left: body[0] as f32,
-                        top: body[1] as f32,
-                        right: (body[0] + body[2]) as f32,
-                        bottom: (body[1] + body[3]) as f32,
+                        left: 0.0,
+                        top: (UNDER_ISLAND * s).round() as f32,
+                        right: size.0 as f32,
+                        bottom: size.1 as f32,
                     },
                     windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
             }
-            for (i, (r, section)) in layout.sections.iter().zip(SECTIONS).enumerate() {
-                ink.item(
-                    *r,
-                    nav::Item {
-                        icon: section_icon(section),
-                        words: section.name(),
-                        count: None,
-                        menu: false,
-                        depth: 0,
-                    },
-                    mini,
-                    state(Spot::Section(i), i == selected),
-                );
+            if let Ok(title) = Text::new(graphics, section.name(), &nav_fonts.page, -0.64 * s) {
+                let top = TITLE_TOP * s - scroll + (38.0 * s - title.height) / 2.0;
+                let _ = title.draw(context, layout.left, top, ui.text);
             }
-            unsafe { context.PopAxisAlignedClip() };
-            ink.separator(layout.foot_line);
-            ink.item(
-                layout.tasks,
-                nav::Item {
-                    icon: "isle-tasks",
-                    words: "Tasks",
-                    count: None,
-                    menu: false,
-                    depth: 0,
-                },
-                mini,
-                state(Spot::Tasks, false),
-            );
-            // The page: its title as Tasks' pages have theirs, then its groups of rows.
-            ink.title(
-                layout.left,
-                scroll,
-                section.name(),
-                "",
-                layout.right - layout.left,
-            );
-            for (heading, y, rows) in &layout.groups {
-                if let Ok(heading) = Text::new(graphics, heading, &heading_font, 0.0) {
-                    let _ = heading.draw(context, layout.left, *y, ui.text);
-                }
-                // The group's rows in one card, a hairline between each.
-                if let (Some((_, top)), Some((last_row, last))) = (rows.first(), rows.last()) {
-                    let card = [
-                        layout.left,
-                        *top,
-                        layout.right - layout.left,
-                        last + self.row_height(last_row, layout.right - layout.left, s) - top,
-                    ];
-                    let _ = paint::pill(
+            for (heading, block, rows) in &layout.groups {
+                ink.block(*block);
+                if let Ok(heading) = Text::new(graphics, heading, &nav_fonts.block, 0.0) {
+                    let _ = heading.draw(
                         context,
-                        card[0],
-                        card[1],
-                        card[2],
-                        card[3],
-                        CARD_RADIUS * s,
-                        ui.card,
+                        block[0] + ROW_PADDING * s,
+                        block[1] + HEADING_TOP * s,
+                        ui.text,
                     );
-                    let _ = paint::outline_pill(context, card, CARD_RADIUS * s, ui.stroke, s);
-                    for (_, y) in rows.iter().skip(1) {
-                        let _ = paint::pill(
-                            context,
-                            layout.left,
-                            y - s / 2.0,
-                            layout.right - layout.left,
-                            s,
-                            0.0,
-                            ui.separator,
-                        );
-                    }
                 }
                 for (row, y) in rows {
                     let enabled = panel::enabled(row.key, settings);
@@ -1112,12 +1063,12 @@ impl SettingsWindow {
                             (layout.right, y + height / 2.0),
                             s,
                             &ui,
-                            &fonts.row,
+                            &fonts.control,
                             [answer(true), answer(false)],
                         );
                         for (rect, does) in rects.iter().zip([true, false]) {
                             if focus == Some(Spot::Answer(row.key, does)) {
-                                ring(context, *rect, nav::RADIUS * s, &ui, s);
+                                ring(context, *rect, rect[3] / 2.0, &ui, s);
                             }
                         }
                         *self.answers.borrow_mut() = rects;
@@ -1137,9 +1088,9 @@ impl SettingsWindow {
                                 pressed: can && pressed == Some(spot),
                                 ..Default::default()
                             };
-                            let lit = nav::lit(context, rect, nav::RADIUS * s, state, &ui, s);
+                            let lit = ink.capsule_lit(rect, state, ui.muted);
                             let glyph = if can { lit } else { ui.greyed().text };
-                            let size = nav::ICON * s;
+                            let size = 16.0 * s;
                             ink.icon(
                                 icon,
                                 rect[0] + (rect[2] - size) / 2.0,
@@ -1181,33 +1132,45 @@ impl SettingsWindow {
                                 settings,
                                 &ui,
                                 (i == chosen, hover == Some(Spot::Tile(row.key, i))),
-                                &tile_font,
+                                (&tile_font.0, &tile_font.1),
                                 &tile_clock,
                             );
                             if focus == Some(Spot::Row(row.key)) && i == chosen {
-                                ring(context, *rect, nav::RADIUS * s, &ui, s);
+                                ring(
+                                    context,
+                                    picture_of(tiles, *rect, s),
+                                    blocks::FIELD_RADIUS * s,
+                                    &ui,
+                                    s,
+                                );
                             }
                         }
                     } else if focus == Some(Spot::Row(row.key)) {
                         ring(
                             context,
                             [
-                                layout.left + 4.0 * s,
-                                y + 4.0 * s,
-                                layout.right - layout.left - 8.0 * s,
-                                height - 8.0 * s,
+                                layout.left + LIT_INSET * s,
+                                y + 2.0 * s,
+                                layout.right - layout.left - 2.0 * LIT_INSET * s,
+                                height - 4.0 * s,
                             ],
-                            (CARD_RADIUS - 4.0) * s,
+                            LIT_RADIUS * s,
                             &ui,
                             s,
                         );
                     }
                 }
             }
+            if let (Some(first), Some(last)) = (layout.about.first(), layout.about.last()) {
+                let top = first.0 - BLOCK_FOOT * s - 4.0 * s;
+                let end = last.0 + (ABOUT_LINE + BLOCK_FOOT - 4.0) * s;
+                ink.block([layout.left, top, layout.right - layout.left, end - top]);
+            }
             let mut link = 0;
+            let about_left = layout.left + ROW_PADDING * s;
             for &(y, words, target) in &layout.about {
                 let font = if target.is_some() {
-                    &fonts.row
+                    &fonts.control
                 } else {
                     &fonts.sub
                 };
@@ -1220,7 +1183,7 @@ impl SettingsWindow {
                     } else {
                         ui.secondary
                     };
-                    let _ = text.draw(context, layout.left, y, ink);
+                    let _ = text.draw(context, about_left, y + 2.0 * s, ink);
                     if target.is_some() {
                         // Its words' width, the only place a click on it counts.
                         let mut widths = self.link_widths.borrow_mut();
@@ -1233,8 +1196,8 @@ impl SettingsWindow {
                         // A link's underline under the pointer, as Windows' hyperlinks have.
                         let _ = paint::pill(
                             context,
-                            layout.left,
-                            y + text.baseline + 2.0 * s,
+                            about_left,
+                            y + text.baseline + 4.0 * s,
                             text.width,
                             s,
                             0.0,
@@ -1245,8 +1208,8 @@ impl SettingsWindow {
                         ring(
                             context,
                             [
-                                layout.left - 4.0 * s,
-                                y - 2.0 * s,
+                                about_left - 4.0 * s,
+                                y,
                                 text.width + 8.0 * s,
                                 text.height + 4.0 * s,
                             ],
@@ -1271,10 +1234,29 @@ impl SettingsWindow {
                     width,
                     bar.thumb,
                     width / 2.0,
-                    ui.secondary,
+                    ui.muted,
                 );
             }
+            unsafe { context.PopAxisAlignedClip() };
+            // The island over it all, the same one Tasks has: its places lead there.
+            let bar = blocks::bar(
+                f64::from(size.0),
+                s,
+                &Go::PLACES,
+                (None, 0),
+                &|words, bold| ink.bar_words(words, bold),
+            );
+            ink.island(&bar, 0, blocks::unread(), &|go| {
+                state(Spot::Island(go), false)
+            });
+            *bar_at.borrow_mut() = bar;
         })
+    }
+
+    /// Whether nothing of the page is at (`x`, `y`) of the window's top: the window is moved by it.
+    #[allow(dead_code)]
+    pub(super) fn free_at(&self, x: f64, y: f64) -> bool {
+        y < UNDER_ISLAND * self.scale() && self.bar.borrow().hit(x, y).is_none()
     }
 
     /// The pointer moved to (`x`, `y`): what is under it lit; the slider follows it while held.
@@ -1317,7 +1299,7 @@ impl SettingsWindow {
             if (bar.top..bar.top + bar.thumb).contains(&y) {
                 self.bar_held = Some(y - bar.top);
             } else {
-                let page = f64::from(self.size.1) - PAGE_KEPT * self.scale();
+                let page = f64::from(self.size.1) - (UNDER_ISLAND + PAGE_KEPT) * self.scale();
                 let by = if y < bar.top { -page } else { page };
                 self.scroll = (self.scroll + by).clamp(0.0, most);
             }
@@ -1386,6 +1368,7 @@ impl SettingsWindow {
                 Asked::Nothing
             }
             Spot::Tasks => Asked::Tasks,
+            Spot::Island(go) => Asked::Go(go),
             Spot::Collapse => {
                 if !self.narrow() {
                     self.collapsed = !self.collapsed;
@@ -1563,16 +1546,21 @@ impl SettingsWindow {
         let at = self
             .focus
             .and_then(|focus| stops.iter().position(|&stop| stop == focus));
-        let page = f64::from(self.size.1) - 80.0 * self.scale();
+        let page = f64::from(self.size.1) - (UNDER_ISLAND + 60.0) * self.scale();
         let asked =
             match virtual_key {
                 k if k == VK_TAB.0 => {
-                    // The navigation first, as Tasks': its collapse button, the list of sections as one stop (its
-                    // arrows move within it, as Windows' own), and Tasks at its foot; then the page.
+                    // The island as one stop, then back to Tasks, the fold button and the sections as one stop (the
+                    // arrows move within these, as in Windows' own); then the page.
+                    let island = match self.focus {
+                        Some(island @ Spot::Island(_)) => island,
+                        _ => Spot::Island(Go::PLACES[0]),
+                    };
                     let collapse = (!self.narrow()).then_some(Spot::Collapse);
-                    let all: Vec<Spot> = collapse
+                    let all: Vec<Spot> = [island, Spot::Tasks]
                         .into_iter()
-                        .chain([Spot::Section(self.section), Spot::Tasks])
+                        .chain(collapse)
+                        .chain([Spot::Section(self.section)])
                         .chain(stops.iter().copied())
                         .collect();
                     let now = self
@@ -1621,6 +1609,17 @@ impl SettingsWindow {
                     Asked::Nothing
                 }
                 k if k == VK_LEFT.0 || k == VK_RIGHT.0 => match self.focus {
+                    Some(Spot::Island(go)) => {
+                        let all = Go::PLACES;
+                        let at = all.iter().position(|g| *g == go).unwrap_or(0);
+                        let next = if k == VK_RIGHT.0 {
+                            (at + 1).min(all.len() - 1)
+                        } else {
+                            at.saturating_sub(1)
+                        };
+                        self.focus = Some(Spot::Island(all[next]));
+                        Asked::Nothing
+                    }
                     Some(Spot::Row(key)) if self.is_slider(key, settings) => {
                         self.step(key, k == VK_RIGHT.0, settings)
                     }
@@ -1708,7 +1707,7 @@ impl SettingsWindow {
         let Some((y, height)) = place else {
             return;
         };
-        let (top, bottom) = (16.0 * s, f64::from(self.size.1) - 16.0 * s);
+        let (top, bottom) = ((UNDER_ISLAND + 12.0) * s, f64::from(self.size.1) - 16.0 * s);
         let by = if y < top {
             y - top
         } else if y + height > bottom {
@@ -1920,16 +1919,20 @@ impl SettingsWindow {
     fn spot(&self, x: f64, y: f64, settings: &Settings) -> Option<Spot> {
         let s = self.scale();
         let layout = self.layout(settings);
-        if !self.narrow() && nav::hit(&[nav::collapse_button(s)], x, y).is_some() {
+        if let Some(go) = self.bar.borrow().hit(x, y) {
+            return Some(Spot::Island(go));
+        }
+        // The page is out of sight under the island's strip.
+        if y < UNDER_ISLAND * s {
+            return None;
+        }
+        if !self.narrow() && nav::hit(&[layout.fold], x, y).is_some() {
             return Some(Spot::Collapse);
         }
         if nav::hit(&[layout.tasks], x, y).is_some() {
             return Some(Spot::Tasks);
         }
-        let body = nav::body(layout.nav_width, f64::from(self.size.1), s);
-        if nav::hit(&[body], x, y).is_some()
-            && let Some(i) = nav::hit(&layout.sections, x, y)
-        {
+        if let Some(i) = nav::hit(&layout.sections, x, y) {
             return Some(Spot::Section(i));
         }
         for (_, _, rows) in &layout.groups {
@@ -1978,7 +1981,8 @@ impl SettingsWindow {
         let widths = self.link_widths.borrow();
         for (i, &(top, _, _)) in links.enumerate() {
             let width = widths.get(i).copied().unwrap_or(260.0 * s);
-            if x >= layout.left && x <= layout.left + width && y >= top && y <= top + 24.0 * s {
+            let from = layout.left + ROW_PADDING * s;
+            if x >= from && x <= from + width && y >= top && y <= top + 24.0 * s {
                 return Some(Spot::Link(i));
             }
         }
@@ -1989,7 +1993,7 @@ impl SettingsWindow {
     fn slide(&self, x: f64, key: Key, settings: &Settings) -> Option<Settings> {
         let s = self.scale();
         let layout = self.layout(settings);
-        let x1 = layout.right - (ROW_PADDING + 40.0) * s;
+        let x1 = layout.right - (ROW_PADDING + SLIDER_END) * s;
         let x0 = x1 - SLIDER_WIDTH * s;
         let level = (((x - x0) / (x1 - x0)).clamp(0.0, 1.0) * 100.0).round() as u8;
         let next = panel::set(settings, key, Value::Level(level));
@@ -2234,17 +2238,18 @@ pub fn choose(owner: HWND, names: &[&str], now: usize, at: (i32, i32)) -> Option
     }
 }
 
-/// A group placed: its heading, where the heading goes, and its rows with where each goes.
-type GroupAt = (&'static str, f64, Vec<(panel::Row, f64)>);
+/// A group placed: its heading, its block, and its rows with where each goes.
+type GroupAt = (&'static str, [f64; 4], Vec<(panel::Row, f64)>);
 
 struct Layout {
     left: f64,
     right: f64,
-    /// The navigation's width; Tasks' item at its foot and the line over it; each section's item.
-    nav_width: f64,
+    /// The rail: back to Tasks, the fold button, the sections' label and items, and where they end.
     tasks: [f64; 4],
-    foot_line: [f64; 4],
+    fold: [f64; 4],
+    label: Option<[f64; 4]>,
     sections: Vec<[f64; 4]>,
+    rail_end: f64,
     groups: Vec<GroupAt>,
     /// The About page's lines: where each goes, its words, and its link.
     about: Vec<(f64, &'static str, Option<&'static str>)>,
@@ -2272,7 +2277,7 @@ fn destroys(key: Key) -> bool {
 /// How wide a button saying `word` is, `least` at least (pixels at 96 DPI).
 fn button_width(graphics: &Graphics, word: &str, font: &paint::Format, least: f64, s: f64) -> f64 {
     let words = Text::new(graphics, word, font, 0.0).map_or(0.0, |t| t.width);
-    (words + 24.0 * s).max(least * s)
+    (words + 32.0 * s).max(least * s)
 }
 
 /// Words in the middle of `rect`.
@@ -2352,23 +2357,33 @@ fn draw_tile(
     settings: &Settings,
     ui: &Palette,
     (chosen, lit): (bool, bool),
-    label_font: &super::paint::Format,
+    label_fonts: (&super::paint::Format, &super::paint::Format),
     clock_font: &super::paint::Format,
 ) {
     let (context, s) = (cx.context, cx.scale);
     let [x, y, w, h] = rect;
-    let fill = if lit { ui.card_hover } else { ui.control };
-    let _ = paint::pill(context, x, y, w, h, nav::RADIUS * s, fill);
+    // What is chosen: a line round its picture (a colour's dot has its own), its name bold.
+    let round = picture_of(tiles, rect, s);
+    let label_font = if chosen { label_fonts.1 } else { label_fonts.0 };
+    if lit && !chosen {
+        let edge = [
+            round[0] - 3.0 * s,
+            round[1] - 3.0 * s,
+            round[2] + 6.0 * s,
+            round[3] + 6.0 * s,
+        ];
+        let radius = edge[3].min((blocks::FIELD_RADIUS + 3.0) * 2.0 * s) / 2.0;
+        let _ = paint::outline_pill(context, edge, radius, ui.muted, s);
+    }
     if chosen {
-        let tint = D2D1_COLOR_F {
-            a: 0.12,
-            ..ui.accent
-        };
-        let _ = paint::pill(context, x, y, w, h, nav::RADIUS * s, tint);
-        let _ = paint::outline_pill(context, rect, nav::RADIUS * s, ui.accent, 2.0 * s);
-    } else {
-        let edge = if lit { ui.accent } else { ui.stroke };
-        let _ = paint::outline_pill(context, rect, nav::RADIUS * s, edge, s);
+        let edge = [
+            round[0] - 4.0 * s,
+            round[1] - 4.0 * s,
+            round[2] + 8.0 * s,
+            round[3] + 8.0 * s,
+        ];
+        let radius = edge[3].min((blocks::FIELD_RADIUS + 4.0) * 2.0 * s) / 2.0;
+        let _ = paint::outline_pill(context, edge, radius, ui.accent, 2.0 * s);
     }
     match tiles {
         Tiles::Look | Tiles::Shape => {
@@ -2382,48 +2397,32 @@ fn draw_tile(
                 _ => settings.shape == Shape::Pill,
             };
             // The top of a screen (a clear blue sky), the island on it.
-            let screen = [x + 6.0 * s, y + 6.0 * s, w - 12.0 * s, 56.0 * s];
-            let _ = paint::gradient_pill(
-                context,
-                screen,
-                4.0 * s,
-                color(0.16, 0.33, 0.62, 1.0),
-                color(0.36, 0.58, 0.86, 1.0),
-            );
+            let screen = [x, y, w, PICTURE * s];
+            sky(context, screen, s);
             draw_island(cx, screen, (look, pill), clock_font);
             if let Ok(label) = Text::new(cx.graphics, name, label_font, 0.0) {
                 let _ = label.draw(
                     context,
                     x + (w - label.width) / 2.0,
-                    y + h - 6.0 * s - label.height,
+                    y + h - label.height,
                     ui.text,
                 );
             }
         }
         Tiles::Display => {
-            draw_displays(
-                cx,
-                [x + 6.0 * s, y + 6.0 * s, w - 12.0 * s, 56.0 * s],
-                index,
-            );
+            draw_displays(cx, [x, y, w, PICTURE * s], index);
             if let Ok(label) = Text::new(cx.graphics, name, label_font, 0.0) {
                 let _ = label.draw(
                     context,
                     x + (w - label.width) / 2.0,
-                    y + h - 6.0 * s - label.height,
+                    y + h - label.height,
                     ui.text,
                 );
             }
         }
         Tiles::AutoHide => {
-            let screen = [x + 6.0 * s, y + 6.0 * s, w - 12.0 * s, 56.0 * s];
-            let _ = paint::gradient_pill(
-                context,
-                screen,
-                4.0 * s,
-                color(0.16, 0.33, 0.62, 1.0),
-                color(0.36, 0.58, 0.86, 1.0),
-            );
+            let screen = [x, y, w, PICTURE * s];
+            sky(context, screen, s);
             if index == 2 {
                 // A window reaching the top, the island out of its way.
                 let _ = paint::pill(
@@ -2468,20 +2467,14 @@ fn draw_tile(
                 let _ = label.draw(
                     context,
                     x + (w - label.width) / 2.0,
-                    y + h - 6.0 * s - label.height,
+                    y + h - label.height,
                     ui.text,
                 );
             }
         }
         Tiles::Edge => {
-            let screen = [x + 6.0 * s, y + 6.0 * s, w - 12.0 * s, 56.0 * s];
-            let _ = paint::gradient_pill(
-                context,
-                screen,
-                4.0 * s,
-                color(0.16, 0.33, 0.62, 1.0),
-                color(0.36, 0.58, 0.86, 1.0),
-            );
+            let screen = [x, y, w, PICTURE * s];
+            sky(context, screen, s);
             // The closed island at that edge, in the middle of it.
             let (iw, ih, gap) = (24.0 * s, 7.0 * s, 3.0 * s);
             let (across, down) = (
@@ -2507,20 +2500,14 @@ fn draw_tile(
                 let _ = label.draw(
                     context,
                     x + (w - label.width) / 2.0,
-                    y + h - 6.0 * s - label.height,
+                    y + h - label.height,
                     ui.text,
                 );
             }
         }
         Tiles::Space => {
-            let screen = [x + 6.0 * s, y + 6.0 * s, w - 12.0 * s, 56.0 * s];
-            let _ = paint::gradient_pill(
-                context,
-                screen,
-                4.0 * s,
-                color(0.16, 0.33, 0.62, 1.0),
-                color(0.36, 0.58, 0.86, 1.0),
-            );
+            let screen = [x, y, w, PICTURE * s];
+            sky(context, screen, s);
             // A maximised window: from the very top, under the island; or from below the island's strip.
             let band = if index == 1 { 9.0 * s } else { 0.0 };
             let window = [screen[0], screen[1] + band, screen[2], screen[3] - band];
@@ -2530,7 +2517,7 @@ fn draw_tile(
                 window[1],
                 window[2],
                 window[3],
-                if index == 1 { 0.0 } else { 4.0 * s },
+                8.0 * s,
                 color(0.93, 0.95, 0.97, 1.0),
             );
             // Its title bar, and its buttons at the right.
@@ -2540,7 +2527,7 @@ fn draw_tile(
                 window[1],
                 window[2],
                 6.0 * s,
-                0.0,
+                3.0 * s,
                 color(0.8, 0.84, 0.88, 1.0),
             );
             for i in 0..3 {
@@ -2564,7 +2551,7 @@ fn draw_tile(
                 let _ = label.draw(
                     context,
                     x + (w - label.width) / 2.0,
-                    y + h - 6.0 * s - label.height,
+                    y + h - label.height,
                     ui.text,
                 );
             }
@@ -2575,7 +2562,7 @@ fn draw_tile(
             let _ = paint::circle(
                 context,
                 x + w / 2.0,
-                y + 26.0 * s,
+                y + 22.0 * s,
                 13.0 * s,
                 color(dot[0], dot[1], dot[2], 1.0),
             );
@@ -2635,6 +2622,22 @@ fn draw_tile(
     }
 }
 
+/// The picture of a tile in `rect`, which the line of what is chosen goes round.
+fn picture_of(tiles: Tiles, rect: [f64; 4], s: f64) -> [f64; 4] {
+    let [x, y, w, h] = rect;
+    match tiles {
+        Tiles::WindowColor => [x + w / 2.0 - 13.0 * s, y + 9.0 * s, 26.0 * s, 26.0 * s],
+        Tiles::BotShape | Tiles::BotColor => [x + 6.0 * s, y + 6.0 * s, w - 12.0 * s, h - 12.0 * s],
+        _ => [x, y, w, PICTURE * s],
+    }
+}
+
+/// A screen's sky, what a tile's picture stands on.
+fn sky(context: &ID2D1DeviceContext5, [x, y, w, h]: [f64; 4], s: f64) {
+    let blue = color(0.25, 0.44, 0.71, 1.0);
+    let _ = paint::pill(context, x, y, w, h, nav::RADIUS * s, blue);
+}
+
 /// Two displays side by side in `area`, the main one (with the taskbar) on the left and a window in use on the
 /// right, and the island where `choice` puts it: on the main display, on the one with the window in use, or on both.
 fn draw_displays(cx: &Cx, area: [f64; 4], choice: usize) {
@@ -2647,12 +2650,14 @@ fn draw_displays(cx: &Cx, area: [f64; 4], choice: usize) {
     for (i, mx) in [left, left + w + gap].into_iter().enumerate() {
         // The bezel, the screen, the stand.
         let _ = paint::pill(context, mx, top, w, h, 3.0 * s, color(0.55, 0.6, 0.66, 1.0));
-        let _ = paint::gradient_pill(
+        let _ = paint::pill(
             context,
-            [mx + 2.0 * s, top + 2.0 * s, w - 4.0 * s, h - 4.0 * s],
+            mx + 2.0 * s,
+            top + 2.0 * s,
+            w - 4.0 * s,
+            h - 4.0 * s,
             2.0 * s,
-            color(0.16, 0.33, 0.62, 1.0),
-            color(0.36, 0.58, 0.86, 1.0),
+            color(0.25, 0.44, 0.71, 1.0),
         );
         let _ = paint::pill(
             context,
@@ -2768,14 +2773,18 @@ fn draw_island(
     }
 }
 
-/// The fonts of a row's title and subtitle.
+/// The fonts of a row's title, its controls and its subtitle.
 struct RowFonts {
     row: paint::Format,
+    /// What is in a button, a choice, a field.
+    control: paint::Format,
     sub: paint::Format,
 }
 
 /// The room over and under a row's words, when they take more than its usual height.
 const ROW_ABOVE: f64 = 11.0;
+/// Between a row's name and the line under it.
+const WORDS_GAP: f64 = 2.0;
 
 /// The room `row`'s control takes at its right end, in pixels, a gap before it included.
 fn control_room(
@@ -2787,9 +2796,9 @@ fn control_room(
 ) -> f64 {
     let button = |word, least| button_width(graphics, word, font, least, s) + 24.0 * s;
     match row.control {
-        Control::Switch => 100.0 * s,
-        Control::Ordered => 184.0 * s,
-        Control::Listed(_) => (BUTTON + 96.0) * s,
+        Control::Switch => (nav::SWITCH.0 + 24.0) * s,
+        Control::Ordered => (nav::SWITCH.0 + 24.0 + 12.0 + 2.0 * nav::CONTROL) * s,
+        Control::Listed(_) => (BUTTON + 32.0 + 2.0 * nav::CONTROL) * s,
         Control::Choice(names) => {
             let shown = match value {
                 Value::Chosen(i) => names.get(*i).copied().unwrap_or(""),
@@ -2820,8 +2829,8 @@ fn row_words(
     s: f64,
     fonts: &RowFonts,
 ) -> Option<(Text, Text)> {
-    let words = width - (2.0 * ROW_PADDING + ROW_ICON + ROW_ICON_GAP) * s;
-    let most = (words - control_room(graphics, row, value, s, &fonts.row)).max(80.0 * s);
+    let words = width - (words_from(row.key) + ROW_PADDING) * s;
+    let most = (words - control_room(graphics, row, value, s, &fonts.control)).max(80.0 * s);
     let lines = if matches!(row.control, Control::Picker(..)) {
         1
     } else {
@@ -2855,25 +2864,28 @@ fn draw_row(
     recording: Option<&str>,
 ) {
     let (left, right) = (layout.left, layout.right);
-    let (row_font, sub_font) = (&fonts.row, &fonts.sub);
+    let (row_font, sub_font) = (&fonts.control, &fonts.sub);
     let picker = matches!(row.control, Control::Picker(..));
     // Under the pointer, the row lit inside its card (a picker's tiles light themselves; a row that only says
     // something has nothing to press).
-    if state.hover && !picker && !matches!(row.control, Control::Note | Control::Asking(_)) {
-        let _ = paint::pill(
-            context,
-            left + 3.0 * s,
-            y + 3.0 * s,
-            right - left - 6.0 * s,
-            height - 6.0 * s,
-            (CARD_RADIUS - 3.0) * s,
-            ui.card_hover,
-        );
+    if !picker && !matches!(row.control, Control::Note | Control::Asking(_)) && state.hover {
+        let lit = [
+            left + LIT_INSET * s,
+            y + 2.0 * s,
+            right - left - 2.0 * LIT_INSET * s,
+            height - 4.0 * s,
+        ];
+        if high_contrast() {
+            let _ = paint::outline_pill(context, lit, LIT_RADIUS * s, ui.accent, s);
+        } else {
+            let [x, y, w, h] = lit;
+            let _ = paint::pill(context, x, y, w, h, LIT_RADIUS * s, ui.card_hover);
+        }
     }
-    let text_left = left + (ROW_PADDING + ROW_ICON + ROW_ICON_GAP) * s;
+    let text_left = left + words_from(row.key) * s;
     if let Some((title, sub)) = row_words(graphics, row, recording, &value, right - left, s, fonts)
     {
-        let block = title.height + sub.height;
+        let block = title.height + sub.height + if sub.height > 0.0 { WORDS_GAP * s } else { 0.0 };
         // A picker's words over its tiles; else in the row's middle.
         let top = if picker {
             y + 12.0 * s
@@ -2881,31 +2893,33 @@ fn draw_row(
             y + (height - block) / 2.0
         };
         let _ = title.draw(context, text_left, top, ui.text);
-        let _ = sub.draw(context, text_left, top + title.height, ui.secondary);
-        // Its icon before its words: in the middle of the row, or of a picker's title.
-        let (icon, own) = row_icon(row.key);
-        let glyph = ROW_ICON * s;
-        let icon_y = if picker {
-            top + (title.height - glyph) / 2.0
-        } else {
-            y + (height - glyph) / 2.0
-        };
-        let icon_x = left + ROW_PADDING * s;
-        if own {
-            icons.draw(context, icon, icon_x, icon_y, glyph, 1.0);
-        } else {
-            icons.draw_colored(
-                context,
-                icon,
-                icon_x,
-                icon_y,
-                glyph,
-                f64::from(ui.accent.a),
-                [ui.accent.r, ui.accent.g, ui.accent.b].map(f64::from),
-            );
+        let _ = sub.draw(
+            context,
+            text_left,
+            top + title.height + WORDS_GAP * s,
+            ui.secondary,
+        );
+        // Its icon before its words.
+        if let Some((icon, own)) = row_icon(row.key) {
+            let glyph = ROW_ICON * s;
+            let (icon_x, icon_y) = (left + ROW_PADDING * s, y + (height - glyph) / 2.0);
+            if own {
+                icons.draw(context, icon, icon_x, icon_y, glyph, 1.0);
+            } else {
+                icons.draw_colored(
+                    context,
+                    icon,
+                    icon_x,
+                    icon_y,
+                    glyph,
+                    f64::from(ui.muted.a),
+                    [ui.muted.r, ui.muted.g, ui.muted.b].map(f64::from),
+                );
+            }
         }
-        // A picker's choice named at the right of its title (its tiles are pictures).
-        if let (Control::Picker(names, _), Value::Chosen(i)) = (&row.control, &value)
+        // The choice of a picker whose tiles have no names, at the right of its title.
+        if let (Control::Picker(names, Tiles::BotShape | Tiles::BotColor), Value::Chosen(i)) =
+            (&row.control, &value)
             && let Some(name) = names.get(*i)
             && let Ok(name) = Text::new(graphics, name, sub_font, 0.0)
         {
@@ -2930,15 +2944,6 @@ fn draw_row(
     };
     match (&row.control, value) {
         (Control::Switch | Control::Ordered, Value::On(on)) => {
-            let x = edge - nav::SWITCH.0 * s;
-            if let Ok(label) = Text::new(graphics, if on { "On" } else { "Off" }, row_font, 0.0) {
-                let _ = label.draw(
-                    context,
-                    x - 12.0 * s - label.width,
-                    middle - label.height / 2.0,
-                    ui.text,
-                );
-            }
             nav::switch(context, (edge, middle), on, state, ui, s);
         }
         (Control::Choice(names), Value::Chosen(i)) => {
@@ -2946,14 +2951,14 @@ fn draw_row(
             let rect = control(choice_width(name) * s);
             let [x, _, w, _] = rect;
             let ink = nav::push_box(context, rect, nav::Push::Plain, state, ui, s);
-            if let Ok(label) = Text::fitted(graphics, name, row_font, 0.0, w - 44.0 * s) {
-                let _ = label.draw(context, x + 12.0 * s, middle - label.height / 2.0, ink);
+            if let Ok(label) = Text::fitted(graphics, name, row_font, 0.0, w - 50.0 * s) {
+                let _ = label.draw(context, x + 16.0 * s, middle - label.height / 2.0, ink);
             }
             let size = 16.0 * s;
             icons.draw_colored(
                 context,
                 "isle-chevron-down-symbolic",
-                x + w - 10.0 * s - size,
+                x + w - 12.0 * s - size,
                 middle - size / 2.0,
                 size,
                 f64::from(ink.a),
@@ -3001,8 +3006,7 @@ fn draw_row(
                 for cap in caps.iter().rev() {
                     let w = (cap.width + 2.0 * KEYCAP_PADDING * s).max(h);
                     x -= w;
-                    let _ = paint::pill(context, x, top, w, h, KEYCAP_RADIUS * s, ui.control);
-                    let edge = if state.hover { ui.accent } else { ui.stroke };
+                    let edge = if state.hover { ui.muted } else { ui.line };
                     let cap_at = [x, top, w, h];
                     let _ = paint::outline_pill(context, cap_at, KEYCAP_RADIUS * s, edge, s);
                     let _ = cap.draw(
@@ -3016,7 +3020,7 @@ fn draw_row(
             }
         }
         (Control::Slider(low, high), Value::Level(level)) => {
-            let x1 = edge - 40.0 * s;
+            let x1 = edge - SLIDER_END * s;
             let x0 = x1 - SLIDER_WIDTH * s;
             let at = x0 + (x1 - x0) * f64::from(level) / 100.0;
             let _ = paint::pill(
@@ -3026,7 +3030,7 @@ fn draw_row(
                 x1 - x0,
                 4.0 * s,
                 2.0 * s,
-                ui.secondary,
+                ui.line,
             );
             let _ = paint::pill(
                 context,
@@ -3035,42 +3039,16 @@ fn draw_row(
                 at - x0,
                 4.0 * s,
                 2.0 * s,
-                ui.accent,
+                ui.solid,
             );
-            let thumb = 20.0 * s;
-            let _ = paint::pill(
-                context,
-                at - thumb / 2.0,
-                middle - thumb / 2.0,
-                thumb,
-                thumb,
-                thumb / 2.0,
-                ui.control,
-            );
-            let _ = paint::outline_pill(
-                context,
-                [at - thumb / 2.0, middle - thumb / 2.0, thumb, thumb],
-                thumb / 2.0,
-                ui.stroke,
-                s,
-            );
-            // As Windows 11's: larger under the pointer, smaller while held.
-            let inner = if state.pressed {
-                10.0
-            } else if state.hover {
-                14.0
+            // Its thumb, larger under the pointer or held, a ring of the block round it.
+            let thumb = if state.hover || state.pressed {
+                9.0
             } else {
-                12.0
+                8.0
             } * s;
-            let _ = paint::pill(
-                context,
-                at - inner / 2.0,
-                middle - inner / 2.0,
-                inner,
-                inner,
-                inner / 2.0,
-                ui.accent,
-            );
+            let _ = paint::circle(context, at, middle, thumb + 3.0 * s, ui.surface);
+            let _ = paint::circle(context, at, middle, thumb, ui.solid);
             if let (Ok(low), Ok(high)) = (
                 Text::new(graphics, low, sub_font, 0.0),
                 Text::new(graphics, high, sub_font, 0.0),
@@ -3133,7 +3111,7 @@ fn draw_row(
                 b: 0.0,
                 a: 1.0,
             };
-            let _ = paint::pill(context, x, top, side, side, 6.0 * s, white);
+            let _ = paint::pill(context, x, top, side, side, blocks::FIELD_RADIUS * s, white);
             let module = QR_MODULE * s;
             let (left, upper) = (x + QR_QUIET * module, top + QR_QUIET * module);
             for (row, line) in rows.iter().enumerate() {
@@ -3374,12 +3352,16 @@ pub(super) mod tests {
                     window.pressed = rows.get(1).map(|key| Spot::Row(*key));
                 }
                 let percent = (scale * 100.0) as u32;
+                if section == Section::Devices && scale == 1.0 {
+                    window.asking = Some(Key::DeleteAccount);
+                }
                 pictures::next(
                     dir.join(format!("settings-{i}-{shade}-{percent}.bmp")),
                     window.size,
                 );
                 window.draw(&g, &settings, false).unwrap();
                 window.pressed = None;
+                window.asking = None;
                 let most = window.most_scroll(&window.layout(&settings));
                 if most > 0.0 {
                     window.scroll = most;
