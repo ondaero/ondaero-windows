@@ -1163,8 +1163,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Sending files:", "Отправляются файлы:"),
     (
-        "Not connected to the hub yet. Your tasks show here once this computer reaches it.",
-        "Нет связи с хабом. Задачи появятся, когда компьютер до него достучится.",
+        "Your tasks show here once this computer reaches it.",
+        "Задачи появятся здесь, когда компьютер до него достучится.",
     ),
     (
         "Not connected to the hub. Changes made now are sent once it is back.",

@@ -1591,6 +1591,11 @@ impl TasksWindow {
         !self.board.online && !self.board.only_local()
     }
 
+    /// Signed in, and nothing has come from the hub yet.
+    fn waiting(&self) -> bool {
+        self.cut_off() && self.board.lists.is_empty()
+    }
+
     /// What an icon with no words by it is, for the pointer over it.
     fn tip(&self, hit: Hit) -> Option<String> {
         let words = match hit {
@@ -3997,6 +4002,10 @@ impl TasksWindow {
         if self.covered() {
             self.close_side(false);
         }
+        if self.waiting() {
+            self.toast = Some(tr("Your tasks show here once this computer reaches it."));
+            return;
+        }
         let hit = match self.view {
             View::Next7 => Hit::QuickDay(now().day.number()),
             View::Calendar => Hit::CalAdd,
@@ -5916,6 +5925,9 @@ impl TasksWindow {
                 self.cal_start =
                     self.period_start(if n == 7 { self.cal_start.add(3) } else { today });
             }
+            Hit::CalAdd if self.waiting() => {
+                self.toast = Some(tr("Your tasks show here once this computer reaches it."));
+            }
             Hit::CalAdd => {
                 self.dialog = Some(Dialog::NewTask(Due {
                     day: today,
@@ -7349,6 +7361,24 @@ mod layout_tests {
                 pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
                 w.draw(&g, false).unwrap();
             };
+            // Signed in, and nothing has come from the hub yet.
+            let came = std::mem::replace(&mut w.board, Board::empty());
+            w.go(View::MyDay);
+            shot(&mut w, "48-waiting");
+            assert!(w.rect_of(Hit::ConnectHub)[2] > 0.0 && w.rect_of(Hit::Quick)[2] == 0.0);
+            w.go(View::Next7);
+            shot(&mut w, "49-waiting-week");
+            assert!(w.rect_of(Hit::ConnectHub)[2] > 0.0);
+            w.go(View::Calendar);
+            shot(&mut w, "50-waiting-calendar");
+            assert!(w.rect_of(Hit::ConnectHub)[2] > 0.0);
+            // There is no list yet to add to: that is said, and nothing opens.
+            for hit in [Hit::NewTask, Hit::CalAdd] {
+                w.toast = None;
+                w.activate(hit, false);
+                assert!(w.toast.take().is_some() && w.over.is_none() && w.edit.is_none());
+            }
+            w.board = came;
             w.open_space("s", true);
             w.go(View::MyDay);
             shot(&mut w, "01-my-day-none-picked");
@@ -7897,10 +7927,16 @@ mod layout_tests {
         run_for(400);
         window(&mut |w| {
             assert!(w.narrow());
+            // The lists are in the drawer there, and nowhere before it is opened.
+            assert_eq!(w.rect_of(Hit::Nav(View::List(team)))[2], 0.0);
+            w.menu_over = true;
             w.hover = Some(Hit::Nav(View::List(team)));
         });
         shot("c11-narrow");
-        window(&mut |w| w.go(View::All));
+        window(&mut |w| {
+            assert!(w.rect_of(Hit::Nav(View::List(team)))[2] > 0.0);
+            w.go(View::All);
+        });
         shot("c12-narrow-all");
         window(&mut |w| {
             let id = w.board.tasks.iter().find(|t| t.list == team).unwrap().id;
@@ -8983,5 +9019,113 @@ mod layout_tests {
         assert_eq!(w.text, "Not sent");
         w.draw(&g, false)?;
         Ok(())
+    }
+
+    /// GDI objects, windows and menus, handles, and the memory only this process has, in bytes.
+    fn held() -> [u64; 4] {
+        use windows::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        };
+        use windows::Win32::System::Threading::{
+            GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
+            GetProcessHandleCount,
+        };
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+        let mut handles = 0;
+        unsafe {
+            let me = GetCurrentProcess();
+            GetProcessMemoryInfo(
+                me,
+                std::ptr::from_mut(&mut memory).cast::<PROCESS_MEMORY_COUNTERS>(),
+                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            )
+            .unwrap();
+            GetProcessHandleCount(me, &mut handles).unwrap();
+            [
+                u64::from(GetGuiResources(me, GR_GDIOBJECTS)),
+                u64::from(GetGuiResources(me, GR_USEROBJECTS)),
+                u64::from(handles),
+                memory.PrivateUsage as u64,
+            ]
+        }
+    }
+
+    /// Alone in its process: it counts what the whole process holds.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_day_of_switching_pages_leaves_nothing_behind() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
+        let (g, hwnd, _root, _queue) = hidden();
+        // As the program opens it: its own root each time, gone with the window.
+        let open = |board: Board| {
+            let root = g.compositor.CreateContainerVisual().unwrap();
+            let mut w = TasksWindow::new(hwnd, &g, board, &root).unwrap();
+            w.size = (1366, 820);
+            (w, root)
+        };
+        // Windows lets go of what was drawn before as the thread answers its messages.
+        let answer = || unsafe {
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+        };
+        let (mut w, mut root) = open(bakery(now().day));
+        let mut round = |n: usize| {
+            let lists: Vec<u32> = w.board.lists.iter().map(|l| l.id).collect();
+            let mut views = vec![View::MyDay, View::Next7, View::All, View::Calendar];
+            views.extend(lists.iter().map(|id| View::List(*id)));
+            for view in views {
+                w.go(view);
+                w.draw(&g, false).unwrap();
+                answer();
+            }
+            let task = w.board.tasks[n % w.board.tasks.len()].id;
+            w.open_task(task, None);
+            w.draw(&g, false).unwrap();
+            answer();
+            w.activate(Hit::ExpandTask, false);
+            w.draw(&g, false).unwrap();
+            answer();
+            w.close_side(false);
+            w.activate(Hit::Search, false);
+            w.draw(&g, false).unwrap();
+            answer();
+            w.close_over(false);
+            w.theme_dark = Some(n % 2 == 0);
+            w.draw(&g, false).unwrap();
+            answer();
+            // The window closed, and opened again.
+            if n % 10 == 9 {
+                let board = w.take_board();
+                (w, root) = open(board);
+                assert_eq!(root.Children().unwrap().Count().unwrap(), 1);
+            }
+        };
+        // What is made once and kept (fonts, pictures, the drivers' own) is made in the first rounds.
+        (0..60).for_each(&mut round);
+        let before = held();
+        (60..180).for_each(&mut round);
+        let middle = held();
+        (180..300).for_each(&mut round);
+        let after = held();
+        println!("held {before:?}, {middle:?}, {after:?}");
+        for (what, most) in [
+            ("GDI", 4),
+            ("USER", 4),
+            ("handles", 16),
+            ("memory", 8 << 20),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(
+                after[what] <= middle[what] + most.1,
+                "{} grow: {before:?}, {middle:?}, {after:?}",
+                most.0
+            );
+        }
     }
 }

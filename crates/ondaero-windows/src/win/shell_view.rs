@@ -201,17 +201,11 @@ impl TasksWindow {
 
     /// The hub out of reach, said above the lists; and signing in, where this computer has its tasks to itself.
     fn rail_state(&self, p: &Painter, column: &mut Column) {
-        if self.cut_off() {
+        // While nothing has come from it yet, the page says so.
+        if self.cut_off() && !self.waiting() {
             column.y += 6.0 * p.s;
-            self.rail_note(
-                p,
-                column,
-                if self.board.lists.is_empty() {
-                    "Not connected to the hub yet. Your tasks show here once this computer reaches it."
-                } else {
-                    "Not connected to the hub. Changes made now are sent once it is back."
-                },
-            );
+            let words = "Not connected to the hub. Changes made now are sent once it is back.";
+            self.rail_note(p, column, words);
         }
     }
 
