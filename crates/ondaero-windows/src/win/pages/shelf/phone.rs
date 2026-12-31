@@ -302,7 +302,7 @@ impl PhoneView {
             && phones < MAX_ROWS
             && let Some(title) = cx.line("Scan with your phone", Style::Title)
         {
-            let _ = title.draw(cx.context, view.x, y, cx.white(1.0));
+            let _ = title.draw(cx.context, view.x, y, cx.text());
             y += title.height + block;
         }
         let warn = matches!(shown.trust, Trust::Public | Trust::Open);
@@ -317,13 +317,9 @@ impl PhoneView {
                         cx.rgba(ORANGE[glass], 1.0),
                     )
                 } else {
-                    (*step, cx.white(if cx.glass { 0.9 } else { 0.82 }))
+                    (*step, cx.muted())
                 };
-                cx.pill(
-                    Rect::new(view.x, y, disc, disc),
-                    disc / 2.0,
-                    cx.white(if cx.glass { 0.2 } else { 0.14 }),
-                );
+                cx.pill(Rect::new(view.x, y, disc, disc), disc / 2.0, cx.hairline());
                 if let Some(digit) =
                     self.words
                         .line(cx, &(index + 1).to_string(), 10.0, 700, disc, Cut::End)
@@ -332,7 +328,7 @@ impl PhoneView {
                         cx.context,
                         view.x + (disc - digit.width) / 2.0,
                         y + (disc - digit.height) / 2.0 + cx.px(0.5),
-                        cx.white(1.0),
+                        cx.text(),
                     );
                 }
                 let height = match self.words.wrapped(
@@ -470,16 +466,11 @@ impl PhoneView {
         let row = height.max(pill);
         let mut top = y + (row - height) / 2.0;
         if let Some(code) = code {
-            let _ = code.draw(cx.context, view.x, top, cx.white(1.0));
+            let _ = code.draw(cx.context, view.x, top, cx.text());
             top += code.height;
         }
         if let Some(what) = what {
-            let _ = what.draw(
-                cx.context,
-                view.x,
-                top,
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
-            );
+            let _ = what.draw(cx.context, view.x, top, cx.muted());
         }
         let middle = y + row / 2.0;
         let allow_rect = Rect::new(view.right() - allow, middle - pill / 2.0, allow, pill);
@@ -538,19 +529,15 @@ impl PhoneView {
             fill,
         );
         if let Some(text) = text {
-            let ink = if phone.here {
-                cx.white(1.0)
-            } else {
-                cx.white(if cx.glass { 0.7 } else { 0.55 })
-            };
+            let ink = if phone.here { cx.text() } else { cx.muted() };
             let _ = text.draw(cx.context, x, middle - text.height / 2.0, ink);
         }
         let remove = Rect::new(view.right() - size, middle - size / 2.0, size, size);
         let fill = cx.hover_fill(remove, |lit| match (cx.glass, lit) {
             (true, false) => cx.white(0.14),
             (true, true) => cx.white(0.22),
-            (false, false) => cx.rgba([0.173, 0.173, 0.18], 1.0),
-            (false, true) => cx.rgba([0.227, 0.227, 0.235], 1.0),
+            (false, false) => cx.field(0.0),
+            (false, true) => cx.field(1.0),
         });
         cx.pill(remove, size / 2.0, fill);
         let icon = cx.px(REMOVE_ICON);
@@ -602,12 +589,7 @@ impl PhoneView {
         let top = view.bottom() - row;
         let middle = top + row / 2.0;
         if let Some(text) = text {
-            let _ = text.draw(
-                cx.context,
-                view.x,
-                middle - text.height / 2.0,
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
-            );
+            let _ = text.draw(cx.context, view.x, middle - text.height / 2.0, cx.muted());
         }
         let rect = Rect::new(view.right() - width, middle - pill / 2.0, width, pill);
         pill_button(cx, rect, button, false);
@@ -638,10 +620,10 @@ pub(super) fn pill_button(cx: &Cx, rect: Rect, word: &str, white: bool) {
         let fill = cx.hover_fill(rect, |hover| match (cx.glass, hover) {
             (true, false) => cx.white(0.14),
             (true, true) => cx.white(0.2),
-            (false, false) => cx.rgba([0.173, 0.173, 0.18], 1.0),
-            (false, true) => cx.rgba([0.227, 0.227, 0.235], 1.0),
+            (false, false) => cx.field(0.0),
+            (false, true) => cx.field(1.0),
         });
-        (fill, cx.white(1.0))
+        (fill, cx.text())
     };
     cx.pill(rect, rect.h / 2.0, fill);
     if let Some(label) = cx.line(word, Style::Small) {

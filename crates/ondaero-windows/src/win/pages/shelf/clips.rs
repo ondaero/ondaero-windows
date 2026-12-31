@@ -761,7 +761,7 @@ impl ClipsView {
                 cx.context,
                 rect.x + (w - label.width) / 2.0,
                 middle - label.height / 2.0,
-                cx.white(1.0),
+                cx.text(),
             );
             cx.target(rect, Action::Shelf(super::Ask::Clip(ClipAsk::ClearAll)));
             rect.x
@@ -901,7 +901,7 @@ impl ClipsView {
                     cx.context,
                     [rect.x, rect.y, rect.w, rect.h],
                     cx.px(CARD_RADIUS),
-                    cx.white(1.0),
+                    cx.text(),
                     cx.px(BORDER),
                 );
             }
@@ -954,14 +954,9 @@ impl ClipsView {
             if cx.glass { 0.56 } else { 0.35 },
         );
         y += size + 2.0 * spacing;
-        let _ = title.draw(cx.context, mx - title.width / 2.0, y, cx.white(1.0));
+        let _ = title.draw(cx.context, mx - title.width / 2.0, y, cx.text());
         y += title.height + spacing;
-        hint.draw(
-            cx.context,
-            mx - hint.width / 2.0,
-            y,
-            cx.white(if cx.glass { 0.67 } else { 0.5 }),
-        );
+        hint.draw(cx.context, mx - hint.width / 2.0, y, cx.muted());
     }
 
     /// One card: its body, its corner, its buttons, and a flash over it.
@@ -1013,7 +1008,7 @@ impl ClipsView {
         let grey = if cx.glass {
             cx.white(0.1)
         } else {
-            cx.rgba([0.173, 0.173, 0.18], 1.0)
+            cx.field(0.0)
         };
         cx.pill(inner, cx.px(CARD_RADIUS), grey);
         let bitmap = self
@@ -1065,7 +1060,7 @@ impl ClipsView {
                 cx.context,
                 badge.x + cx.px(BADGE_PADDING.1),
                 badge.y + cx.px(BADGE_PADDING.0),
-                cx.white(1.0),
+                cx.text(),
             );
         }
     }
@@ -1103,7 +1098,7 @@ impl ClipsView {
         let name = uris.first().map(|uri| file_name(uri)).unwrap_or_default();
         let mut y = body.y + size + cx.px(BODY_SPACING + 4.0);
         if let Some(name) = self.words.line(cx, &name, 12.0, 600, body.w, Cut::Middle) {
-            let _ = name.draw(cx.context, body.x, y, cx.white(1.0));
+            let _ = name.draw(cx.context, body.x, y, cx.text());
             y += name.height + cx.px(BODY_SPACING);
         }
         if uris.len() > 1
@@ -1113,12 +1108,7 @@ impl ClipsView {
                 body.w,
             )
         {
-            let _ = more.draw(
-                cx.context,
-                body.x,
-                y,
-                cx.white(if cx.glass { 0.67 } else { 0.5 }),
-            );
+            let _ = more.draw(cx.context, body.x, y, cx.muted());
         }
     }
 
@@ -1132,7 +1122,7 @@ impl ClipsView {
         else {
             return;
         };
-        let _ = host.draw(cx.context, body.x, body.y, cx.white(1.0));
+        let _ = host.draw(cx.context, body.x, body.y, cx.text());
         let top = body.y + host.height + cx.px(BODY_SPACING);
         let lines = self.lines_in(cx, 12.0, false, body.bottom() - top);
         if lines > 0
@@ -1140,12 +1130,7 @@ impl ClipsView {
                 self.words
                     .wrapped(cx, without_scheme(link), 12.0, 400, false, body.w, lines)
         {
-            let _ = url.draw(
-                cx.context,
-                body.x,
-                top,
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
-            );
+            let _ = url.draw(cx.context, body.x, top, cx.muted());
         }
     }
 
@@ -1159,7 +1144,7 @@ impl ClipsView {
                 .words
                 .wrapped(cx, &shown, 12.0, 400, code, body.w, lines)
         {
-            let _ = text.draw(cx.context, body.x, body.y, cx.white(1.0));
+            let _ = text.draw(cx.context, body.x, body.y, cx.text());
         }
     }
 
@@ -1239,11 +1224,7 @@ impl ClipsView {
             cx.context,
             x,
             middle - age.height / 2.0,
-            if picture {
-                cx.white(0.8)
-            } else {
-                cx.white(if cx.glass { 0.67 } else { 0.5 })
-            },
+            if picture { cx.text() } else { cx.muted() },
         );
     }
 
@@ -1356,7 +1337,7 @@ impl ClipsView {
                 cx.context,
                 mx - label.width / 2.0,
                 top + size + cx.px(4.0),
-                cx.white(1.0),
+                cx.text(),
             );
         }
     }
@@ -1368,8 +1349,8 @@ fn button_fill(cx: &Cx, rect: Rect, enabled: bool) -> D2D1_COLOR_F {
     cx.hover_fill(rect, |hover| match (cx.glass, hover && enabled) {
         (true, false) => cx.white(0.14),
         (true, true) => cx.white(0.2),
-        (false, false) => cx.rgba([0.173, 0.173, 0.18], 1.0),
-        (false, true) => cx.rgba([0.227, 0.227, 0.235], 1.0),
+        (false, false) => cx.field(0.0),
+        (false, true) => cx.field(1.0),
     })
 }
 

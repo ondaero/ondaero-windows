@@ -1440,11 +1440,7 @@ impl VoiceView {
                         cx.white(0.09 + 0.04 * lit)
                     };
                     cx.pill(chip, chip.h / 2.0, flat);
-                    let ink = if hover {
-                        cx.white(1.0)
-                    } else {
-                        quiet(0.8, 0.86)
-                    };
+                    let ink = if hover { cx.text() } else { quiet(0.8, 0.86) };
                     draw_para(cx.context, &word, chip.x + px(12.0), chip.y + px(5.0), ink);
                     cx.target(chip, Action::Assistant(Ask::Idea(index)));
                     cx_x += chip.w + px(6.0);
@@ -1460,15 +1456,7 @@ impl VoiceView {
                 };
                 let quiet = |black: f64, glass: f64| cx.white(if cx.glass { glass } else { black });
                 let p = &laid.paras[i];
-                let long =
-                    p.h > 0.0 && TEXT_LONG.0 > 0.0 && !dim && self.main_line().1 == TEXT_LONG;
-                let ink = if dim {
-                    quiet(0.6, 0.73)
-                } else if long {
-                    cx.white(0.92)
-                } else {
-                    cx.white(1.0)
-                };
+                let ink = if dim { quiet(0.6, 0.73) } else { cx.text() };
                 self.pickable(cx, laid, i, x, y, Rect::new(x, y, p.w, p.h));
                 draw_code_shading(cx, p, x, y);
                 let glowing = self.answer.as_ref().filter(|_| self.reveal.lit());
@@ -1597,7 +1585,7 @@ impl VoiceView {
             &word,
             button.x + px(12.0) + s,
             middle - word.h / 2.0,
-            cx.white(0.9),
+            cx.text(),
         );
         cx.target(button, Action::Assistant(Ask::Pin));
         button.x
@@ -1609,7 +1597,7 @@ impl VoiceView {
         let flat = if cx.glass {
             cx.white(0.14 + 0.06 * lit)
         } else {
-            cx.control_fill(lit, 1.0)
+            cx.field(lit)
         };
         cx.pill(button, button.h / 2.0, flat);
         draw_para(
@@ -1617,7 +1605,7 @@ impl VoiceView {
             word,
             button.x + (button.w - word.w) / 2.0,
             button.y + (button.h - word.h) / 2.0,
-            cx.white(1.0),
+            cx.text(),
         );
         cx.target(button, Action::Assistant(ask));
     }
@@ -1637,7 +1625,7 @@ impl VoiceView {
                 cx.context,
                 [field.x, field.y, field.w, field.h],
                 field.h / 2.0,
-                cx.white(if cx.glass { 0.22 } else { 0.16 }),
+                cx.hairline(),
                 cx.scale,
             );
         }
@@ -1682,8 +1670,8 @@ impl VoiceView {
                 button,
                 send / 2.0,
                 crate::win::pages::mix(
-                    cx.white(1.0),
-                    cx.white(0.86),
+                    cx.text(),
+                    cx.text(),
                     cx.hover(button, std::time::Duration::from_millis(150)),
                 ),
             );
@@ -1701,7 +1689,7 @@ impl VoiceView {
             cx.target(button, Action::Assistant(Ask::Send));
         } else {
             // Nothing to send yet: the same arrow, quiet.
-            let flat = cx.white(if cx.glass { 0.16 } else { 0.14 });
+            let flat = cx.hairline();
             cx.pill(button, send / 2.0, flat);
             let s = px(SEND_ICON);
             let (mx, my) = button.middle();
@@ -1730,13 +1718,7 @@ impl VoiceView {
         };
         let ty = field.y + (field.h - text.h) / 2.0;
         if self.entry.text.is_empty() {
-            draw_para(
-                cx.context,
-                &text,
-                text_x + px(6.0),
-                ty,
-                cx.white(if cx.glass { 0.72 } else { 0.45 }),
-            );
+            draw_para(cx.context, &text, text_x + px(6.0), ty, cx.muted());
         }
         // Where the caret is, and the words moved left so it stays in sight.
         let caret16 = self.entry.text[..self.entry.caret].encode_utf16().count() as u32;
@@ -1779,7 +1761,7 @@ impl VoiceView {
                             );
                         }
                     }
-                    draw_para(cx.context, &text, text_x - shift, ty, cx.white(1.0));
+                    draw_para(cx.context, &text, text_x - shift, ty, cx.text());
                 },
             );
         }
@@ -1793,7 +1775,7 @@ impl VoiceView {
             cx.pill(
                 Rect::new(x, ty + px(1.0), cx.scale.max(1.0), text.h - px(2.0)),
                 0.0,
-                cx.white(1.0),
+                cx.text(),
             );
         }
     }
@@ -1825,7 +1807,7 @@ impl VoiceView {
                 &title,
                 x,
                 header_y + (px(CHAT_BUTTON) - title.h) / 2.0,
-                cx.white(if cx.glass { 0.64 } else { 0.46 }),
+                cx.muted(),
             );
         }
         let button = px(CHAT_BUTTON);
@@ -1920,13 +1902,7 @@ impl VoiceView {
                 match row {
                     ChatRow::Time(i) => {
                         let p = &laid.paras[i];
-                        draw_para(
-                            cx.context,
-                            p,
-                            area.x + (area.w - p.w) / 2.0,
-                            y,
-                            cx.white(if cx.glass { 0.64 } else { 0.46 }),
-                        );
+                        draw_para(cx.context, p, area.x + (area.w - p.w) / 2.0, y, cx.muted());
                     }
                     ChatRow::User(i, _) => {
                         let p = &laid.paras[i];
@@ -1936,7 +1912,7 @@ impl VoiceView {
                             p.w + px(24.0),
                             p.h + px(12.0),
                         );
-                        let flat = cx.white(if cx.glass { 0.15 } else { 0.12 });
+                        let flat = cx.field(0.0);
                         cx.pill(bubble, px(15.0), flat);
                         self.pickable(
                             cx,
@@ -1951,7 +1927,7 @@ impl VoiceView {
                             p,
                             bubble.x + px(12.0),
                             bubble.y + px(6.0),
-                            cx.white(1.0),
+                            cx.text(),
                         );
                     }
                     ChatRow::Reply(i, face, _) => {
@@ -1968,20 +1944,14 @@ impl VoiceView {
                         let tx = x + px(CHAT_FACE + 8.0);
                         self.pickable(cx, laid, i, tx, y, viewport);
                         draw_code_shading(cx, p, tx, y);
-                        draw_para(cx.context, p, tx, y, cx.white(0.9));
+                        draw_para(cx.context, p, tx, y, cx.text());
                     }
                     ChatRow::Command(i, _) => {
                         let p = &laid.paras[i];
                         let tx = x + px(CHAT_FACE + 8.0);
                         self.pickable(cx, laid, i, tx, y, viewport);
                         draw_code_shading(cx, p, tx, y);
-                        draw_para(
-                            cx.context,
-                            p,
-                            tx,
-                            y,
-                            cx.white(if cx.glass { 0.72 } else { 0.6 }),
-                        );
+                        draw_para(cx.context, p, tx, y, cx.muted());
                     }
                 }
             }

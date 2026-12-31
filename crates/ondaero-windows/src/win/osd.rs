@@ -61,10 +61,10 @@ const STATUS_FILL: f64 = 0.14;
 /// The speaker and its waves (isle-speaker-*), each grown about this point of its square (`set_pivot_point`).
 const SPEAKER: &str = "isle-speaker-0-symbolic";
 const SPEAKER_OFF: &str = "isle-speaker-off-symbolic";
-const WAVES: [&str; 3] = [
+/// (the last third has the second's: the set draws two).
+const WAVES: [&str; 2] = [
     "isle-speaker-wave-1-symbolic",
     "isle-speaker-wave-2-symbolic",
-    "isle-speaker-wave-3-symbolic",
 ];
 const WAVE_PIVOT: (f64, f64) = (0.45, 0.5);
 /// The name of an output as Windows' Sound settings show it ("Speakers"): PKEY_Device_DeviceDesc.
@@ -535,7 +535,7 @@ pub fn draw_trail(cx: &Cx, trail: &Trail, (rgb, neutral): ([f64; 3], bool), x: f
                     cx.context,
                     right - figure.width,
                     middle - figure.height / 2.0,
-                    cx.white(1.0),
+                    cx.text(),
                 );
             }
         }

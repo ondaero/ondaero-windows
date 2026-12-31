@@ -11,7 +11,7 @@ use windows::UI::Composition::{
     CompositionSurfaceBrush, ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_ALIASED, ID2D1Bitmap1, ID2D1DeviceContext5,
 };
@@ -68,8 +68,7 @@ const TAB_HEIGHT: f64 = header::TAB_HEIGHT;
 const TAB_PADDING: f64 = header::TAB_PADDING;
 const TAB_LABEL_GAP: f64 = header::TAB_LABEL_GAP;
 const TAB_SPACING: f64 = header::TAB_SPACING;
-/// A tab's icon: open, under the pointer, otherwise (TAB_OPACITY); its news dot (`.isle-tab-badge`).
-const TAB_OPACITY: [f64; 3] = [1.0, 200.0 / 255.0, 140.0 / 255.0];
+/// A tab's news dot.
 const TAB_BADGE: f64 = 6.0;
 /// Between the header's clock and the gear, and between the day and the time (`.isle-header-clock`).
 const HEADER_SPACING: f64 = header::SPACING;
@@ -708,7 +707,8 @@ impl Island {
     #[cfg(test)]
     pub fn for_pictures(&mut self, graphics: &Graphics) -> (u32, u32) {
         self.animations = false;
-        (self.backdrop, self.held) = (true, false);
+        // The glass as its brush has it: bright things held down.
+        (self.backdrop, self.held) = (true, true);
         self.size_mask(graphics).unwrap();
         (self.room.0 as u32, self.room.1 as u32)
     }
@@ -783,7 +783,6 @@ impl Island {
         self.scale = scale;
         self.room = room;
         self.wanted = (settings.look, settings.glass_tint);
-        self.home.tint = settings.glass_tint;
         self.settle_look();
         self.shape = if self.carried.is_some() {
             Shape::Pill
@@ -4562,35 +4561,47 @@ impl Island {
             };
             let checked = cx.light(spot(0), open, HOVER_TAB, Curve::InOutQuad);
             let under = cx.light(spot(1), hover, HOVER_TAB, Curve::InOutQuad);
-            let lit = if cx.glass { 0.16 } else { 0.09 };
-            let soft = if cx.glass { 0.08 } else { 0.05 };
-            let fill = (lit * checked).max(soft * under);
-            if fill > 0.0 {
-                cx.pill(tab, tab_height / 2.0, cx.white(fill));
+            // The open one a solid capsule, as every island of Ondaero's has it.
+            let seen = |ink: D2D1_COLOR_F, shown: f64| D2D1_COLOR_F {
+                a: ink.a * shown as f32,
+                ..ink
+            };
+            if under > 0.0 {
+                cx.pill(tab, tab_height / 2.0, cx.wash(under));
             }
-            let icon_open = cx.light(spot(2), open, HOVER_TAB, Curve::OutQuad);
-            let icon_hover = cx.light(spot(3), hover, HOVER_TAB, Curve::OutQuad);
-            let resting = TAB_OPACITY[2] + (TAB_OPACITY[1] - TAB_OPACITY[2]) * icon_hover;
-            let opacity = resting + (TAB_OPACITY[0] - resting) * icon_open;
+            // At the side a circle round its icon, under the pointer's wider light.
+            let capsule = if upright {
+                Rect::new(
+                    x + (width - tab_height) / 2.0,
+                    tab.y,
+                    tab_height,
+                    tab_height,
+                )
+            } else {
+                tab
+            };
+            if checked > 0.0 {
+                cx.pill(capsule, tab_height / 2.0, seen(cx.solid(0.0), checked));
+            }
             let icon_x = if upright {
                 x + (width - TAB_ICON * scale) / 2.0
             } else {
                 x + TAB_PADDING * scale
             };
             let icon_y = middle - TAB_ICON * scale / 2.0;
-            if kind == Kind::Call {
-                // The Call tab's phone is green, like the call itself (`.isle-tab-call StIcon`).
-                cx.icons.draw_colored(
-                    cx.context,
-                    kind.icon(open),
-                    icon_x,
-                    icon_y,
-                    TAB_ICON * scale,
-                    cx.alpha * opacity,
-                    call::green(cx.glass),
-                );
+            // The Call tab's phone is green, like the call itself.
+            let resting = if kind == Kind::Call {
+                cx.tone(look::GREEN)
+            } else if hover {
+                cx.text()
             } else {
-                cx.icon(kind.icon(open), icon_x, icon_y, TAB_ICON * scale, opacity);
+                cx.muted()
+            };
+            for (ink, shown) in [(resting, 1.0 - checked), (cx.on_solid(), checked)] {
+                if shown > 0.0 {
+                    let ink = seen(ink, shown);
+                    cx.icon_in(kind.icon(), icon_x, icon_y, TAB_ICON * scale, ink);
+                }
             }
             if !open && self.has_news(kind) {
                 let _ = paint::circle(
@@ -4598,7 +4609,7 @@ impl Island {
                     icon_x + (TAB_ICON - TAB_BADGE / 2.0) * scale,
                     icon_y + TAB_BADGE / 2.0 * scale,
                     TAB_BADGE / 2.0 * scale,
-                    cx.rgba(look::RED, 1.0),
+                    cx.accent(),
                 );
             }
             if let (Some(name), true) = (name, opened > 0.0) {
@@ -4611,7 +4622,7 @@ impl Island {
                             cx.context,
                             label_x,
                             middle - name.height / 2.0,
-                            cx.white(named),
+                            seen(cx.on_solid(), named),
                         );
                     },
                 );
@@ -4623,7 +4634,7 @@ impl Island {
             && fit.name
             && let Some(name) = cx.line(self.page.label(), Style::Title)
         {
-            let _ = name.draw(cx.context, left, middle - name.height / 2.0, cx.white(1.0));
+            let _ = name.draw(cx.context, left, middle - name.height / 2.0, cx.text());
         }
         // The gear's icon ends on the page's edge; its button is 4 px round it.
         let gear_x = right - GEAR_ICON * scale;
@@ -4636,19 +4647,15 @@ impl Island {
         // Its background (`.isle-button`) and its icon (expanded.js, 120 ms each) light under the pointer.
         let lit = cx.hover(gear, HOVER);
         if lit > 0.0 {
-            cx.pill(
-                gear,
-                gear.h / 2.0,
-                cx.white(if cx.glass { 0.16 } else { 0.1 } * lit),
-            );
+            cx.pill(gear, gear.h / 2.0, cx.wash(lit));
         }
-        let bright = cx.light((-2, 0, 0, 0), cx.hovered(gear), HOVER, Curve::OutQuad);
-        cx.icon(
+        let ink = |on: bool| if on { cx.text() } else { cx.muted() };
+        cx.icon_in(
             "isle-settings",
             gear_x,
             middle - GEAR_ICON * scale / 2.0,
             GEAR_ICON * scale,
-            0.6 + 0.4 * bright,
+            ink(cx.hovered(gear)),
         );
         cx.target(gear, Action::Settings);
         let mut x = gear_x - (HEADER_SPACING + 4.0) * scale;
@@ -4664,11 +4671,11 @@ impl Island {
                 _ => middle - meridiem.height / 2.0,
             };
             x -= meridiem.width;
-            let _ = meridiem.draw(cx.context, x, y, cx.white(0.72));
+            let _ = meridiem.draw(cx.context, x, y, cx.muted());
             x -= 3.0 * scale;
         }
         if let (Some(time), Some(ty)) = (time, time_y) {
-            let _ = time.draw(cx.context, x - time.width, ty, cx.white(1.0));
+            let _ = time.draw(cx.context, x - time.width, ty, cx.text());
             // What is before it keeps its place as the digits change: the room of its widest (`header_fit`).
             x -= cx
                 .line(&clock::steady(&time_text), Style::HeaderTime)
@@ -4681,7 +4688,7 @@ impl Island {
         };
         if let Some(date) = day.and_then(|day| cx.line(&day, Style::HeaderDate)) {
             x -= HEADER_SPACING * scale + date.width;
-            let _ = date.draw(cx.context, x, middle - date.height / 2.0, cx.white(0.9));
+            let _ = date.draw(cx.context, x, middle - date.height / 2.0, cx.muted());
         }
         // The timer's ring before the date while a session is on, in its phase's colour.
         if let Some(view) = self
@@ -4701,8 +4708,8 @@ impl Island {
                 size / 2.0 - line / 2.0,
                 line,
                 ring_progress(Some(view), now_ms()),
-                cx.rgba(rgb, 1.0),
-                cx.rgba(rgb, 0.18),
+                cx.tone(rgb),
+                cx.hairline(),
             );
         }
         // Then the status items, right to left: the ✦, the music's bars, the privacy dots.
@@ -4718,24 +4725,17 @@ impl Island {
             );
             x = button.x;
             gap = STATUS_SPACING;
-            let hover = cx.hovered(button);
-            // Its background eases in and out (`.isle-button`); its icon's colour is the stylesheet's, at once.
             let lit = cx.hover(button, HOVER);
             if lit > 0.0 {
-                cx.pill(
-                    button,
-                    size / 2.0,
-                    cx.white(if cx.glass { 0.16 } else { 0.1 } * lit),
-                );
+                cx.pill(button, size / 2.0, cx.wash(lit));
             }
-            let rest = if cx.glass { 0.73 } else { 0.6 };
             let icon = GEAR_ICON * scale;
-            cx.icon(
+            cx.icon_in(
                 "isle-sparkle-symbolic",
                 button.x + 4.0 * scale,
                 middle - icon / 2.0,
                 icon,
-                if hover { 1.0 } else { rest },
+                ink(cx.hovered(button)),
             );
             cx.target(button, Action::Assistant(VoiceAsk::Open));
         }
@@ -4746,25 +4746,15 @@ impl Island {
             let capture = Rect::new(x, middle - size / 2.0, size, size);
             let lit = cx.hover(capture, HOVER);
             if lit > 0.0 {
-                cx.pill(
-                    capture,
-                    size / 2.0,
-                    cx.white(if cx.glass { 0.16 } else { 0.1 } * lit),
-                );
+                cx.pill(capture, size / 2.0, cx.wash(lit));
             }
             let icon = GEAR_ICON * scale;
-            cx.icon(
+            cx.icon_in(
                 "isle-capture",
                 capture.x + 4.0 * scale,
                 middle - icon / 2.0,
                 icon,
-                if cx.hovered(capture) {
-                    1.0
-                } else if cx.glass {
-                    0.73
-                } else {
-                    0.6
-                },
+                ink(cx.hovered(capture)),
             );
             cx.target(capture, Action::Capture);
             gap = STATUS_SPACING;

@@ -146,8 +146,8 @@ const SAME: [(&str, &str); 2] = [
 ];
 
 /// `name`'s SVG as Direct2D draws it.
-fn file(name: &str, window: bool) -> Option<&'static str> {
-    if window && let Some((_, svg)) = lucide::ICONS.iter().find(|(file, _)| *file == name) {
+fn file(name: &str) -> Option<&'static str> {
+    if let Some((_, svg)) = lucide::ICONS.iter().find(|(file, _)| *file == name) {
         return Some(svg);
     }
     let name = SAME
@@ -222,8 +222,6 @@ fn drawable(svg: &str) -> String {
 /// The documents read so far, on the island's device.
 #[derive(Default)]
 pub struct Icons {
-    /// The windows' own set (Lucide's lines) rather than the island's.
-    window: bool,
     read: RefCell<HashMap<&'static str, ID2D1SvgDocument>>,
     /// Those drawn in a colour of their own (a green timer, a red warning), by name and colour.
     colored: RefCell<HashMap<(&'static str, u32), ID2D1SvgDocument>>,
@@ -234,12 +232,9 @@ pub struct Icons {
 const MOST_COLORED: usize = 64;
 
 impl Icons {
-    /// Those of Tasks, Settings and Welcome.
+    /// Those of the windows: one set with the island's.
     pub fn window() -> Self {
-        Self {
-            window: true,
-            ..Self::default()
-        }
+        Self::default()
     }
 
     /// The documents dropped: the device they were read on is gone (graphics.rs's `recover`).
@@ -257,7 +252,7 @@ impl Icons {
         if let Some(document) = self.read.borrow().get(name) {
             return Some(document.clone());
         }
-        let svg = file(name, self.window)?;
+        let svg = file(name)?;
         // Settings' sections' own icons, in colour: as they are, their gradients and all.
         let svg = if name.starts_with("isle-nav-") {
             svg.to_owned()
@@ -311,8 +306,7 @@ impl Icons {
         let key = (name, r << 16 | g << 8 | b);
         let kept = self.colored.borrow().get(&key).cloned();
         let document = kept.or_else(|| {
-            let svg = paint::white_svg(file(name, self.window)?)
-                .replace("#ffffff", &format!("#{:06x}", key.1));
+            let svg = paint::white_svg(file(name)?).replace("#ffffff", &format!("#{:06x}", key.1));
             let document = paint::icon(context, &svg, 16.0).ok()?;
             let mut colored = self.colored.borrow_mut();
             if colored.len() >= MOST_COLORED {
@@ -344,7 +338,7 @@ mod tests {
             "isle-expand",
             "isle-shrink",
         ] {
-            assert!(file(name, false).is_some(), "{name}");
+            assert!(file(name).is_some(), "{name}");
         }
         for (name, svg) in lucide::ICONS {
             assert!(svg.contains(r#"stroke-width="1.75""#) || *name == "isle-mark");

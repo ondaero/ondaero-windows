@@ -407,7 +407,7 @@ pub fn draw(
         + subtitle.as_ref().map(|t| t.height).unwrap_or(0.0);
     let mut ty = middle - height / 2.0;
     if let Some(title) = title {
-        let _ = title.draw(cx.context, texts_x, ty, cx.white(1.0));
+        let _ = title.draw(cx.context, texts_x, ty, cx.text());
         ty += title.height;
     }
     if let Some(subtitle) = subtitle {
@@ -433,15 +433,15 @@ pub fn draw(
             (true, _, true) => cx.rgba(crate::look::accent_hover(), 1.0),
             (false, true, false) => cx.white(0.14),
             (false, true, true) => cx.white(0.2),
-            (false, false, false) => cx.rgba([0.173, 0.173, 0.18], 1.0),
-            (false, false, true) => cx.rgba([0.227, 0.227, 0.235], 1.0),
+            (false, false, false) => cx.field(0.0),
+            (false, false, true) => cx.field(1.0),
         });
         cx.pill(rect, h / 2.0, fill);
         if let Some(word) = cx.line(word, Style::PeekButton) {
             let ink = if accent {
                 cx.rgba(crate::look::on_accent(), 1.0)
             } else {
-                cx.white(1.0)
+                cx.text()
             };
             let _ = word.draw(
                 cx.context,
@@ -461,7 +461,7 @@ pub fn draw(
                 cx.context,
                 body.right() - cx.px(END_PADDING) - whole.width.max(now.width),
                 middle - now.height / 2.0,
-                cx.white(1.0),
+                cx.text(),
             );
         }
     } else if let Some(w) = at.trail {

@@ -424,7 +424,7 @@ pub fn draw(cx: &Cx, alert: &Alert, body: Rect, badge: impl FnOnce(f64, f64)) ->
     let left = x + at.lead + cx.px(ROW_SPACING) + shake;
     let mut ty = y;
     if let Some(title) = &at.title {
-        let _ = title.draw(cx.context, left, ty, cx.white(1.0));
+        let _ = title.draw(cx.context, left, ty, cx.text());
         ty += title.height;
     }
     if let Some(subtitle) = &at.subtitle {
@@ -451,7 +451,7 @@ pub fn draw(cx: &Cx, alert: &Alert, body: Rect, badge: impl FnOnce(f64, f64)) ->
             cx.context,
             left + cx.px(CODE_PADDING.1),
             ty + cx.px(CODE_PADDING.0),
-            cx.white(0.9),
+            cx.text(),
         );
         ty = well.bottom();
     }

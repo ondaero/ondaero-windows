@@ -58,6 +58,12 @@ impl Easel {
             island.draw(&self.g).unwrap();
         };
         file(name.to_owned());
+        // Again once what lights up or comes in by itself is there.
+        let late = ["lyrics", "shelf", "voice"]
+            .iter()
+            .any(|page| name.contains(page));
+        std::thread::sleep(Duration::from_millis(if late { 500 } else { 180 }));
+        file(name.to_owned());
     }
 
     /// `kind`'s page, on made-up data and with `more` done to it.
@@ -153,6 +159,7 @@ fn planned(island: &mut Island) {
         }
     };
     island.calendar.access = calendar::Access::Read;
+    island.calendar.set_week(1, &[0, 6]);
     island.calendar.system = vec![
         event(
             "1",
@@ -173,10 +180,9 @@ fn planned(island: &mut Island) {
         event("3", "Созвон по договору", 200, 45, [0xf2, 0xb4, 0x6a], None),
     ];
     island.music.playing = Some(playing());
-    island.timer.set(
-        running(),
-        ondaero_core::pomodoro::PomodoroConfig::default(),
-    );
+    island
+        .timer
+        .set(running(), ondaero_core::pomodoro::PomodoroConfig::default());
 }
 
 fn running() -> ondaero_core::pomodoro::PomodoroView {
@@ -415,7 +421,7 @@ fn alerts(e: &Easel) {
         "alert-limit",
         Alert {
             lead: Lead::Gauge {
-                icon: "claude",
+                icon: "isle-claude",
                 share: 0.86,
                 value: "86%".into(),
             },
@@ -429,10 +435,10 @@ fn alerts(e: &Easel) {
         "alert-timer",
         Alert {
             lead: Lead::Icon("isle-timer-symbolic"),
-            title: "Focus finished".into(),
-            subtitle: "Time for a break".into(),
+            title: "Focus session done".into(),
+            subtitle: "Take a break when you\u{2019}re ready".into(),
             tone: Some(crate::look::GREEN),
-            action: Some(("Start", Action::Timer(timer::Ask::Begin))),
+            action: Some(("Start break", Action::Timer(timer::Ask::Begin))),
             ..Alert::default()
         },
     );
@@ -516,10 +522,7 @@ fn alerts(e: &Easel) {
         ..Alert::default()
     };
     let command = Some("cargo test --locked -p ondaero-windows -- --test-threads=1 island");
-    e.alert(
-        "alert-ask",
-        ask(Glyph::Ask, command, Glow::Asking, None),
-    );
+    e.alert("alert-ask", ask(Glyph::Ask, command, Glow::Asking, None));
     e.alert(
         "alert-allowed",
         ask(Glyph::Check, command, Glow::Done, Some(true)),
@@ -534,10 +537,8 @@ fn closed(e: &Easel) {
     e.closed("closed-clock", |_| {});
     e.closed("closed-song", |i| i.music.playing = Some(playing()));
     let focus = |i: &mut Island| {
-        i.timer.set(
-            running(),
-            ondaero_core::pomodoro::PomodoroConfig::default(),
-        );
+        i.timer
+            .set(running(), ondaero_core::pomodoro::PomodoroConfig::default());
     };
     e.closed("closed-timer", focus);
     e.closed("closed-song-timer", |i| {
@@ -570,7 +571,9 @@ fn voice(e: &Easel) {
     });
     e.voice("voice-typing", |i| i.voice.start_typing("Напомни завтра"));
     e.voice("voice-typing-empty", |i| i.voice.start_typing(""));
-    e.voice("voice-thinking", |i| i.voice.set_report(report(Phase::Thinking)));
+    e.voice("voice-thinking", |i| {
+        i.voice.set_report(report(Phase::Thinking))
+    });
     e.voice("voice-acting", |i| {
         i.voice.set_report(Report {
             activity: "Reading your calendar".into(),
@@ -631,21 +634,65 @@ fn the_island_is_drawn_to_files() {
         .map(|(g, hwnd, root, queue)| (Some(g), hwnd, root, queue))
         .unwrap();
     for (name, look, edge, shape, scale, contrast) in [
-        ("black-top", Look::Black, Edge::Top, Shape::Notch, 1.5, false),
+        (
+            "black-top",
+            Look::Black,
+            Edge::Top,
+            Shape::Notch,
+            1.5,
+            false,
+        ),
         ("glass-top", Look::Glass, Edge::Top, Shape::Pill, 1.5, false),
-        ("black-side", Look::Black, Edge::Left, Shape::Pill, 1.5, false),
-        ("glass-side", Look::Glass, Edge::Right, Shape::Pill, 1.5, false),
-        ("black-bottom", Look::Black, Edge::Bottom, Shape::Pill, 1.0, false),
-        ("black2-top", Look::Black, Edge::Top, Shape::Pill, 2.0, false),
-        ("contrast-top", Look::Black, Edge::Top, Shape::Notch, 1.5, true),
+        (
+            "black-side",
+            Look::Black,
+            Edge::Left,
+            Shape::Pill,
+            1.5,
+            false,
+        ),
+        (
+            "glass-side",
+            Look::Glass,
+            Edge::Right,
+            Shape::Pill,
+            1.5,
+            false,
+        ),
+        (
+            "black-bottom",
+            Look::Black,
+            Edge::Bottom,
+            Shape::Pill,
+            1.0,
+            false,
+        ),
+        (
+            "black2-top",
+            Look::Black,
+            Edge::Top,
+            Shape::Pill,
+            2.0,
+            false,
+        ),
+        (
+            "contrast-top",
+            Look::Black,
+            Edge::Top,
+            Shape::Notch,
+            1.5,
+            true,
+        ),
     ] {
         if !only.is_empty() && !only.split(',').any(|only| name.starts_with(only)) {
             continue;
         }
         pictures::display(Some(scale), contrast);
-        // Glass over the worst a desktop gives it: white.
-        pictures::ground(if look == Look::Glass {
-            super::paint::color(1.0, 1.0, 1.0, 1.0)
+        // Glass over the worst a desktop gives it: white, as its brush lets it through.
+        let glass = crate::look::paint(look, Settings::default().glass_tint).glass;
+        pictures::ground(if let Some(tone) = glass {
+            let grey = tone.top - tone.lo;
+            super::paint::color(grey, grey, grey, 1.0)
         } else {
             super::paint::color(0.45, 0.47, 0.5, 1.0)
         });

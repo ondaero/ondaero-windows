@@ -843,9 +843,9 @@ impl ShelfPage {
             }
             if let Some(label) = label {
                 let ink = if checked || hover {
-                    cx.white(1.0)
+                    cx.text()
                 } else {
-                    cx.white(if cx.glass { 0.73 } else { 0.6 })
+                    cx.muted()
                 };
                 let _ = label.draw(
                     cx.context,
@@ -927,8 +927,8 @@ impl ShelfPage {
         let fill = cx.hover_fill(rect, |hover| match (cx.glass, hover) {
             (true, false) => cx.white(0.14),
             (true, true) => cx.white(0.2),
-            (false, false) => cx.rgba([0.173, 0.173, 0.18], 1.0),
-            (false, true) => cx.rgba([0.227, 0.227, 0.235], 1.0),
+            (false, false) => cx.field(0.0),
+            (false, true) => cx.field(1.0),
         });
         cx.pill(rect, height / 2.0, fill);
         cx.icon(
@@ -942,7 +942,7 @@ impl ShelfPage {
             cx.context,
             rect.x + cx.px(10.0 + 13.0 + 5.0),
             middle - label.height / 2.0,
-            cx.white(1.0),
+            cx.text(),
         );
         cx.target(rect, Action::Shelf(Ask::Phone(PhoneAsk::Start)));
         rect.x
@@ -972,12 +972,9 @@ impl ShelfPage {
             return;
         }
         let (style, ink) = if lit {
-            (Style::Small, cx.white(1.0))
+            (Style::Small, cx.text())
         } else {
-            (
-                Style::SmallQuiet,
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
-            )
+            (Style::SmallQuiet, cx.muted())
         };
         if let Some(text) = cx.fitted(&words, style, right - left) {
             let _ = text.draw(
@@ -1016,14 +1013,9 @@ impl ShelfPage {
                 if cx.glass { 0.56 } else { 0.35 },
             );
             y += icon + 2.0 * spacing;
-            let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(1.0));
+            let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.text());
             y += title.height + spacing;
-            hint.draw(
-                cx.context,
-                middle_x - hint.width / 2.0,
-                y,
-                cx.white(if cx.glass { 0.67 } else { 0.5 }),
-            );
+            hint.draw(cx.context, middle_x - hint.width / 2.0, y, cx.muted());
             return;
         }
         let pad = cx.px(10.0);
@@ -1095,7 +1087,7 @@ impl ShelfPage {
                     cx.context,
                     card.right() - pad - when_w,
                     disc_rect.y + (disc - when.height) / 2.0,
-                    cx.white(0.5),
+                    cx.muted(),
                 );
             }
             let arrow = if transfer.way == Way::Out {
@@ -1113,13 +1105,13 @@ impl ShelfPage {
                     cx.context,
                     peer_x,
                     disc_rect.y + (disc - peer.height) / 2.0,
-                    cx.white(0.85),
+                    cx.text(),
                 );
             }
             // Its name.
             let name_y = disc_rect.bottom() + cx.px(8.0);
             if let Some(name) = cx.fitted(&transfer.name, Style::RowTitle, card.w - 2.0 * pad) {
-                let _ = name.draw(cx.context, card.x + pad, name_y, cx.white(1.0));
+                let _ = name.draw(cx.context, card.x + pad, name_y, cx.text());
             }
             // How it stands: a bar and its figures while it goes, else its size and end.
             let bottom = card.bottom() - pad;
@@ -1150,7 +1142,7 @@ impl ShelfPage {
                             cx.context,
                             bar.x,
                             bar.y - cx.px(5.0) - text.height,
-                            cx.white(0.7),
+                            cx.muted(),
                         );
                     }
                 }
@@ -1160,7 +1152,7 @@ impl ShelfPage {
                         (State::Failed, Way::In) => {
                             ("Not received", cx.rgba(crate::look::RED, 1.0))
                         }
-                        (_, Way::Out) => ("Sent", cx.white(0.6)),
+                        (_, Way::Out) => ("Sent", cx.muted()),
                         (_, Way::In) => ("Show in folder", cx.rgba(crate::look::GREEN, 1.0)),
                     };
                     let size = cx.line(
@@ -1173,12 +1165,8 @@ impl ShelfPage {
                         card.w - 2.0 * pad - size.as_ref().map_or(0.0, |s| s.width) - cx.px(8.0),
                     );
                     if let Some(size) = &size {
-                        let _ = size.draw(
-                            cx.context,
-                            card.x + pad,
-                            bottom - size.height,
-                            cx.white(0.5),
-                        );
+                        let _ =
+                            size.draw(cx.context, card.x + pad, bottom - size.height, cx.muted());
                     }
                     if let Some(end) = &end {
                         let _ = end.draw(
@@ -1418,7 +1406,7 @@ impl ShelfPage {
                 cx.context,
                 tile.x + cx.px((TILE_WIDTH - NAME_WIDTH) / 2.0),
                 lines_top + (lines - name.height) / 2.0,
-                cx.white(1.0),
+                cx.text(),
             );
         }
     }
@@ -1434,7 +1422,7 @@ impl ShelfPage {
                     let grey = if cx.glass {
                         cx.white(0.1)
                     } else {
-                        cx.rgba([0.173, 0.173, 0.18], 1.0)
+                        cx.field(0.0)
                     };
                     cx.pill(square, cx.px(PREVIEW_RADIUS), grey);
                 }
@@ -1538,14 +1526,9 @@ impl ShelfPage {
             if cx.glass { 0.56 } else { 0.35 },
         );
         y += icon + spacing + spacing;
-        let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.white(1.0));
+        let _ = title.draw(cx.context, middle_x - title.width / 2.0, y, cx.text());
         y += title.height + spacing;
-        hint.draw(
-            cx.context,
-            middle_x - hint.width / 2.0,
-            y,
-            cx.white(if cx.glass { 0.67 } else { 0.5 }),
-        );
+        hint.draw(cx.context, middle_x - hint.width / 2.0, y, cx.muted());
     }
 
     /// The drop zone (files.js's `_paintZone`): a rounded area, its fill and the light rising in it, its dashed
@@ -1707,7 +1690,7 @@ fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aim
             cx.context,
             view.x + (view.w - title.width) / 2.0,
             top,
-            cx.white(1.0),
+            cx.text(),
         );
     }
     let mut y = top + title_h + gap;
@@ -1717,7 +1700,7 @@ fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aim
                 cx.context,
                 view.x + (view.w - words.width) / 2.0,
                 y + (pill_h - words.height) / 2.0,
-                cx.white(0.55),
+                cx.muted(),
             );
         }
         return;
@@ -1753,7 +1736,7 @@ fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aim
                     cx.context,
                     x + pad + icon + inner,
                     y + (pill_h - name.height) / 2.0,
-                    cx.white(1.0),
+                    cx.text(),
                 );
             }
             x += widths[*at] + spacing;
@@ -1765,7 +1748,7 @@ fn draw_names(cx: &Cx, view: Rect, title: &str, peers: &[Peer], page: usize, aim
                     cx.context,
                     x + pad,
                     y + (pill_h - more.height) / 2.0,
-                    cx.white(1.0),
+                    cx.text(),
                 );
             }
         }

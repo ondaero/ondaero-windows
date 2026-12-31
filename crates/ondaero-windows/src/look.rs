@@ -76,15 +76,52 @@ fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-/// The island's colours for what goes well, wrong, needs care, or is calm (palette.js): green, red, orange, blue.
-pub const GREEN: [f64; 3] = [
-    0x30 as f64 / 255.0,
-    0xd1 as f64 / 255.0,
-    0x58 as f64 / 255.0,
+/// The island's own words and surfaces (the Island look's tokens): text, its quieter lines, hairlines and a bar's
+/// track, what groups something; and what is written on the solid white of the chosen and the main button.
+pub const TEXT: [f64; 3] = [
+    0xf4 as f64 / 255.0,
+    0xf4 as f64 / 255.0,
+    0xf6 as f64 / 255.0,
 ];
-pub const RED: [f64; 3] = [1.0, 0x45 as f64 / 255.0, 0x3a as f64 / 255.0];
-#[allow(dead_code)]
-pub const ORANGE: [f64; 3] = [1.0, 0x9f as f64 / 255.0, 0x0a as f64 / 255.0];
+pub const MUTED: [f64; 3] = [
+    0xa6 as f64 / 255.0,
+    0xa8 as f64 / 255.0,
+    0xb3 as f64 / 255.0,
+];
+pub const LINE: [f64; 3] = [
+    0x2a as f64 / 255.0,
+    0x2b as f64 / 255.0,
+    0x31 as f64 / 255.0,
+];
+pub const FIELD: [f64; 3] = [
+    0x1a as f64 / 255.0,
+    0x1b as f64 / 255.0,
+    0x20 as f64 / 255.0,
+];
+pub const ON_SOLID: [f64; 3] = [
+    0x17 as f64 / 255.0,
+    0x18 as f64 / 255.0,
+    0x1d as f64 / 255.0,
+];
+/// The quieter lines on glass: white at this, so they read over a white window too.
+pub const GLASS_MUTED: f64 = 0.84;
+
+/// The island's colours for what goes well, wrong or needs care.
+pub const GREEN: [f64; 3] = [
+    0x45 as f64 / 255.0,
+    0xd1 as f64 / 255.0,
+    0x9f as f64 / 255.0,
+];
+pub const RED: [f64; 3] = [
+    0xff as f64 / 255.0,
+    0x82 as f64 / 255.0,
+    0x7d as f64 / 255.0,
+];
+pub const ORANGE: [f64; 3] = [
+    0xf5 as f64 / 255.0,
+    0xb5 as f64 / 255.0,
+    0x63 as f64 / 255.0,
+];
 
 /// Windows 11's own accent as its dark surfaces show it (its blue's "light 2", #4cc2ff), until Windows tells the
 /// user's; what is written on it is black there.
@@ -117,12 +154,24 @@ pub fn luminance(rgb: [f64; 3]) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+/// Words on glass over a white window (the lightest the glass gets) must be this light to read (4.5:1).
+const LIGHT_ON_GLASS: f64 = 0.62;
+
 /// `rgb` as light as an accent must be on the dark island: as it is when light enough (the "light 2" Windows gives
 /// for most accents is), else lifted towards white by as little as does it, its hue kept.
 pub fn on_dark(rgb: [f64; 3]) -> [f64; 3] {
+    lifted(rgb, LIGHT_ENOUGH)
+}
+
+/// `rgb` as light as words and icons in it must be on glass.
+pub fn on_glass(rgb: [f64; 3]) -> [f64; 3] {
+    lifted(rgb, LIGHT_ON_GLASS)
+}
+
+fn lifted(rgb: [f64; 3], enough: f64) -> [f64; 3] {
     let mut lifted = rgb;
     let mut t = 0.0;
-    while luminance(lifted) < LIGHT_ENOUGH && t < 1.0 {
+    while luminance(lifted) < enough && t < 1.0 {
         t += 0.05;
         lifted = rgb.map(|c| mix(c, 1.0, t));
     }
@@ -325,6 +374,32 @@ mod tests {
         assert!(set_contrast(None));
         assert_eq!(themed([0.3; 3]), [0.3; 3]);
         assert_eq!((contrast(), strength(0.5)), (None, 0.5));
+    }
+
+    #[test]
+    fn every_ink_reads_on_black_and_on_glass_over_white() {
+        let ratio = |a: [f64; 3], b: [f64; 3]| {
+            let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+            a.max(b) / a.min(b)
+        };
+        for ground in [[0.0; 3], FIELD] {
+            for ink in [TEXT, MUTED, GREEN, RED, ORANGE] {
+                assert!(ratio(ink, ground) >= 4.5, "{ink:?} on {ground:?}");
+            }
+        }
+        for tint in (0..=100).step_by(10) {
+            let paint = paint(Look::Glass, tint);
+            let tone = paint.glass.unwrap();
+            let [r, g, b, a] = paint.fill;
+            let over = |light: f64, ink: f64, alpha: f64| light + (ink - light) * alpha;
+            let white: [f64; 3] = [r, g, b].map(|c| over(tone.top, c, a));
+            let quiet = white.map(|c| over(c, 1.0, GLASS_MUTED));
+            assert!(ratio(quiet, white) >= 4.5, "{tint}");
+            for ink in [GREEN, RED, ORANGE, unpack(WINDOWS_ACCENT)] {
+                assert!(ratio(on_glass(ink), white) >= 4.5, "{tint} {ink:?}");
+            }
+        }
+        assert!(ratio(ON_SOLID, TEXT) >= 7.0);
     }
 
     #[test]
