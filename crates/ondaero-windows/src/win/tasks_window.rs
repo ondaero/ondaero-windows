@@ -50,11 +50,20 @@ const PANEL: f64 = 380.0;
 /// are the navigation's (`nav.rs`), which Settings shares.
 const LEAST_MIDDLE: f64 = 420.0;
 const ROW: f64 = 60.0;
-const HEAD: f64 = 60.0;
+const HEAD: f64 = 68.0;
 const TOOLS: f64 = 40.0;
 const QUICK: f64 = 54.0;
-const PAD: f64 = 26.0;
+const PAD: f64 = 24.0;
+/// The open task's and Suggestions' top, under the page's own buttons.
+const PANEL_TOP: f64 = 56.0;
+/// Corners, as `design-tokens.json` of Ondaero Web has them: a button's and a field's own, a card's, a dialog's.
+const SMALL: f64 = 9.0;
 const RADIUS: f64 = 12.0;
+const LARGE: f64 = 16.0;
+/// The line under a field that says what is wrong with what was typed in it.
+const WRONG: f64 = 18.0;
+/// A dialog's foot: its buttons, and the room under them.
+const FOOT: f64 = 52.0;
 
 #[derive(Clone, Copy, Default)]
 struct BoardStrip {
@@ -2725,7 +2734,7 @@ impl TasksWindow {
             && self.board.list(id).is_some_and(|l| l.kind == Kind::Board)
         {
             let mut options = vec![
-                (tr("Everything"), Hit::AllPeople, self.assignee.is_none()),
+                (tr("Everyone"), Hit::AllPeople, self.assignee.is_none()),
                 (
                     tr("Unassigned"),
                     Hit::PersonFilter(usize::MAX),
@@ -3267,16 +3276,17 @@ impl TasksWindow {
         let clear = tasks.is_empty() && self.board.due_unpicked(today) == (0, 0);
         if self.view == View::MyDay && !clear {
             // Today's card: the date big, how many are left.
-            let r = [x, y, width, 78.0 * s];
+            // How far the day has gone, once it has tasks.
+            let r = [x, y, width, if tasks.is_empty() { 68.0 } else { 78.0 } * s];
             p.fill(r, RADIUS * s, ui.card);
             p.stroke(r, RADIUS * s, ui.stroke);
             p.text(
                 &today.day.to_string(),
                 &p.f.big,
-                x + 18.0 * s,
-                y + 14.0 * s,
+                x + 20.0 * s,
+                y + 17.0 * s,
                 ui.accent,
-                60.0 * s,
+                50.0 * s,
             );
             let left = tasks.iter().filter(|t| !t.done).count();
             let words = match (p.lang, left) {
@@ -3305,7 +3315,9 @@ impl TasksWindow {
                 r[2] - 90.0 * s,
             );
             let track = [x + 16. * s, y + 65. * s, width - 32. * s, 4. * s];
-            p.fill(track, 2. * s, ui.control);
+            if !tasks.is_empty() {
+                p.fill(track, 2. * s, ui.control);
+            }
             if tasks.len() > left {
                 p.fill(
                     [
@@ -3322,27 +3334,23 @@ impl TasksWindow {
             // What is due but not picked: said here, or an empty day reads as a free one.
             let (late, due) = self.board.due_unpicked(today);
             if late + due > 0 && self.side != Side::Suggestions {
-                let words = match (due, late) {
-                    (due, 0) => format!("{} {due}", tr("Also due today:")),
-                    (0, late) => format!("{} {late}", tr("Overdue tasks:")),
-                    (due, late) => format!(
-                        "{} {due}  \u{b7}  {} {late}",
-                        tr("Also due today:"),
-                        tr("Overdue tasks:")
-                    ),
-                };
                 let r = [x, y, width, 44.0 * s];
-                p.fill(r, RADIUS * s, ui.accent_error_soft());
-                let show = tr("Show");
-                let bw = p.measure(&show, &p.f.body) + 32.0 * s;
-                p.text_mid(
-                    &words,
-                    &p.f.body,
-                    x + 18.0 * s,
-                    r,
-                    ui.text,
-                    width - bw - 36.0 * s,
-                );
+                p.fill(r, RADIUS * s, ui.card);
+                p.stroke(r, RADIUS * s, ui.stroke);
+                let bw = p.measure(&tr("Show"), &p.f.body) + 32.0 * s;
+                let end = x + width - bw - 20.0 * s;
+                let mut at = x + 20.0 * s;
+                // Only what is overdue is red: being due today is no trouble yet.
+                for (count, words, ink) in [
+                    (due, "Also due today:", ui.text),
+                    (late, "Overdue tasks:", ui.accent_error()),
+                ] {
+                    if count == 0 {
+                        continue;
+                    }
+                    let words = format!("{} {count}", tr(words));
+                    at += p.text_mid(&words, &p.f.body, at, r, ink, end - at) + 20.0 * s;
+                }
                 p.pill_button(
                     [x + width - bw - 8.0 * s, y + 7.0 * s, bw, 30.0 * s],
                     "",
@@ -3386,9 +3394,10 @@ impl TasksWindow {
             return y + used - top;
         }
         let groups = self.board.groups(&tasks, today);
-        let names = ["Today", "Tomorrow", "Upcoming", "No date"];
+        let names = ["Overdue", "Today", "Tomorrow", "Upcoming", "No date"];
         let one_group = groups.iter().filter(|g| !g.is_empty()).count() == 1;
         let zones = [
+            Zone::Overdue,
             Zone::Day(today),
             Zone::Day(today.add(1)),
             Zone::Later,
@@ -3402,14 +3411,18 @@ impl TasksWindow {
             }
             let from = y;
             // A heading over the group's card, its rows in it with a hairline between (as Settings' groups).
-            if !one_group || self.view != View::MyDay {
-                p.ink().heading(
-                    name,
-                    x + 4.0 * s,
-                    y + 4.0 * s,
-                    width - 4.0 * s,
-                    &tasks.len().to_string(),
-                );
+            let late = zone == Zone::Overdue;
+            if !one_group || self.view != View::MyDay || late {
+                let count = tasks.len().to_string();
+                if late {
+                    let line = [x, y + 4.0 * s, width, 20.0 * s];
+                    let red = ui.accent_error();
+                    p.text_mid(name, &p.f.head, x, line, red, width - 40.0 * s);
+                    p.text_right(&count, &p.f.small, x + width, line, red);
+                } else {
+                    p.ink()
+                        .heading(name, x, y + 4.0 * s, width + 4.0 * s, &count);
+                }
                 y += 30.0 * s;
             }
             y += self.rows(p, &tasks, [x, y, width, 0.0]) + 18.0 * s;
@@ -4406,7 +4419,7 @@ impl TasksWindow {
             self.panel_width()
         };
         let left = w - width;
-        let top = if full { 0. } else { HEAD * s - 4.0 * s };
+        let top = if full { 0. } else { PANEL_TOP * s };
         if over && !self.board_dialog() {
             p.fill([0.0, 0.0, left, h], 0.0, color(0.0, 0.0, 0.0, 0.25));
             p.hit([0.0, 0.0, left, h], Hit::Scrim);
@@ -5305,7 +5318,7 @@ impl TasksWindow {
             PANEL * s
         };
         let left = w - width;
-        let top = HEAD * s - 4.0 * s;
+        let top = PANEL_TOP * s;
         if over {
             p.fill([0.0, 0.0, left, h], 0.0, color(0.0, 0.0, 0.0, 0.25));
             p.hit([0.0, 0.0, left, h], Hit::Scrim);

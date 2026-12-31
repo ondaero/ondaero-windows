@@ -1115,15 +1115,16 @@ impl Board {
         tasks
     }
 
-    /// All tasks grouped as "Today" (with the overdue), "Tomorrow", "Upcoming", "No date".
-    pub fn groups(&self, tasks: &[&Task], today: Day) -> [Vec<u32>; 4] {
-        let mut groups: [Vec<u32>; 4] = Default::default();
+    /// All tasks grouped as "Overdue", "Today" (with those done late), "Tomorrow", "Upcoming", "No date".
+    pub fn groups(&self, tasks: &[&Task], today: Day) -> [Vec<u32>; 5] {
+        let mut groups: [Vec<u32>; 5] = Default::default();
         for t in tasks {
             let index = match t.due.map(|d| d.day) {
-                Some(day) if day <= today => 0,
-                Some(day) if day == today.add(1) => 1,
-                Some(_) => 2,
-                None => 3,
+                Some(day) if day < today && !t.done => 0,
+                Some(day) if day <= today => 1,
+                Some(day) if day == today.add(1) => 2,
+                Some(_) => 3,
+                None => 4,
             };
             groups[index].push(t.id);
         }
@@ -1344,7 +1345,7 @@ impl Board {
             List {
                 id,
                 name: name.to_owned(),
-                icon: "isle-tasks",
+                icon: "isle-list",
                 kind,
                 depth: 0,
                 columns: Vec::new(),
@@ -2585,7 +2586,7 @@ impl Board {
                 let list = List {
                     id,
                     name: String::new(),
-                    icon: if mine { "isle-tasks" } else { "isle-people" },
+                    icon: if mine { "isle-list" } else { "isle-people" },
                     kind: if mine { Kind::Personal } else { Kind::Board },
                     depth: 0,
                     columns: Vec::new(),
@@ -2608,7 +2609,7 @@ impl Board {
             // Its whole space is this person's own: its lists are My lists.
             for list in self.lists.iter_mut().filter(|l| l.space == space) {
                 list.kind = Kind::Personal;
-                list.icon = "isle-tasks";
+                list.icon = "isle-list";
             }
         }
         if let Some(list) = self.lists.iter_mut().find(|l| l.id == id) {
@@ -3641,7 +3642,7 @@ impl Board {
                 List {
                     id: list,
                     name: saved.name,
-                    icon: "isle-tasks",
+                    icon: "isle-list",
                     kind: Kind::Personal,
                     depth: 0,
                     columns: Vec::new(),
@@ -4396,6 +4397,34 @@ mod tests {
         assert_eq!(board.due_unpicked(today()), (1, 2));
         board.task_mut(late).unwrap().done = true;
         assert_eq!(board.due_unpicked(today()), (0, 2));
+    }
+
+    #[test]
+    fn the_overdue_stand_apart_from_today_s() {
+        let mut board = Board::demo(today());
+        board.tasks.clear();
+        let mut add = |ahead: Option<i64>| {
+            let due = ahead.map(|n| Due {
+                day: today().add(n),
+                minute: Some(0),
+            });
+            board.add("Task", WORK, 0, due, false).unwrap()
+        };
+        let [late, done, now, next, later, never] =
+            [Some(-1), Some(-2), Some(0), Some(1), Some(2), None].map(&mut add);
+        board.task_mut(done).unwrap().done = true;
+        let tasks: Vec<&Task> = board.tasks.iter().collect();
+        assert_eq!(
+            board.groups(&tasks, today()),
+            // One due today is not late, even past its hour; one done late is nobody's trouble any more.
+            [
+                vec![late],
+                vec![done, now],
+                vec![next],
+                vec![later],
+                vec![never]
+            ]
+        );
     }
 
     #[test]

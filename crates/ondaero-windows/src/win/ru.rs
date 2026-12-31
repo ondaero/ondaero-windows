@@ -1298,9 +1298,11 @@ const LINES: &[(&str, &str)] = &[
     ("No writable boards", "Нет доступных для записи досок"),
     ("Add to", "Добавить в"),
     ("Everything", "Всё"),
-    ("Not done", "Не выполненные"),
+    // Of people, not of things.
+    ("Everyone", "Все"),
+    ("Not done", "Активные"),
     ("Completed only", "Выполненные"),
-    ("Overdue", "Просроченные"),
+    ("Overdue", "Просрочено"),
     ("Set a time", "Указать время"),
     ("Remind me on", "Напомнить"),
     ("Due on", "Срок:"),

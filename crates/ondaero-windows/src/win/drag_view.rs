@@ -39,8 +39,10 @@ pub(super) enum Held {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Zone {
     Column(usize),
-    /// A day's block, or a group of a list seen by date (today's takes the overdue).
+    /// A day's block, or a group of a list seen by date (today's block takes the overdue).
     Day(Day),
+    /// "Overdue": nothing is put there, what is there can be taken away.
+    Overdue,
     /// "Upcoming": no one day.
     Later,
     NoDate,
@@ -330,9 +332,11 @@ impl TasksWindow {
                 })
             }
             Zone::Day(day) => {
+                // Next 7 days has the overdue in today's block; a list has them apart, and lets go of them there.
+                let kept = self.view == View::Next7 || task.done;
                 let same = task
                     .due
-                    .is_some_and(|d| d.day == day || (day == today && d.day < today));
+                    .is_some_and(|d| d.day == day || (kept && day == today && d.day < today));
                 if same {
                     sorted()
                 } else {
@@ -362,7 +366,8 @@ impl TasksWindow {
                     .then(|| area(Landing::Due(Some(due)), half))
                     .flatten()
             }
-            Zone::Column(_) | Zone::NoDate | Zone::Later => sorted(),
+            Zone::Overdue if !task.due.is_some_and(|d| d.day < today && !task.done) => None,
+            Zone::Column(_) | Zone::NoDate | Zone::Later | Zone::Overdue => sorted(),
             Zone::Pinned => None,
         }
     }
