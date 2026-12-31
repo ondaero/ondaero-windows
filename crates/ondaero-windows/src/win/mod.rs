@@ -299,6 +299,9 @@ struct App {
     /// This computer's own tasks as last written to `tasks-local.json` (none: no file), and whether moving them to
     /// the hub was asked for and waits for the hub's lists.
     local_saved: Option<crate::local_tasks::LocalFile>,
+    /// Whether each of the two files may be written: not one that is there and couldn't be read as the app started.
+    local_writable: bool,
+    unsent_writable: bool,
     /// What the file of changes the hub hasn't taken yet holds now.
     unsent_saved: Option<crate::unsent::Unsent>,
     local_move: bool,
@@ -553,20 +556,24 @@ unsafe fn start() -> windows::core::Result<App> {
     let phonecall = phonecall::Service::start(hwnd);
     let sync = sync::Service::start(hwnd, &dir);
     // This computer's own tasks (with no hub, at least an empty list to write in), and what its file holds now.
-    let (planner, local_saved, unsent_saved) = {
+    let (planner, local_saved, unsent_saved, local_writable, unsent_writable) = {
         let today = tasks_hub::today();
         let mut board = crate::planner::Board::empty();
+        let local = crate::local_tasks::load(&dir);
+        let local_writable = local.is_ok();
         board.take_local(
-            crate::local_tasks::load(&dir).as_ref(),
+            local.unwrap_or_default().as_ref(),
             crate::line::Hub::load(&dir).is_none(),
             today,
         );
         let saved = board.local_file(today);
         let unsent = crate::unsent::load(&dir);
+        let unsent_writable = unsent.is_ok();
+        let unsent = unsent.unwrap_or_default();
         if crate::line::Hub::load(&dir).is_some() {
             board.keep_unsent(unsent.clone());
         }
-        (board, saved, unsent)
+        (board, saved, unsent, local_writable, unsent_writable)
     };
     let apps = apps::Service::start(hwnd, &dir);
     let devices = devices::Service::start(hwnd, &dir);
@@ -624,6 +631,8 @@ unsafe fn start() -> windows::core::Result<App> {
         planner: Some(planner),
         local_saved,
         unsent_saved,
+        local_writable,
+        unsent_writable,
         local_move: false,
         shortcuts_paused: false,
         session_locked: false,

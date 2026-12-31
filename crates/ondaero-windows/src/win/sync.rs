@@ -1616,7 +1616,7 @@ mod tests {
         // The app closed and started again meanwhile.
         crate::unsent::save(&dir, board.unsent(&clock).as_ref()).unwrap();
         let mut board = Board::empty();
-        board.keep_unsent(crate::unsent::load(&dir));
+        board.keep_unsent(crate::unsent::load(&dir).unwrap());
 
         // Taken by the hub, its answers lost.
         stay(

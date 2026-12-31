@@ -421,6 +421,9 @@ impl App {
             if dropped {
                 self.reminders_saved();
             }
+            // My day is another day's now, with a hub or without one.
+            self.tasks_tell();
+            self.draw_tasks();
         }
         self.reminders_alerts(now);
         self.reminders_wake(now);
