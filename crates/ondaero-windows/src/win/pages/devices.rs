@@ -122,7 +122,7 @@ impl DevicesPage {
                 "No devices connected"
             };
             if let Some(text) = cx.lines(words, Style::DeviceStatus, area.w) {
-                let _ = text.draw(
+                text.draw(
                     cx.context,
                     area.x + (area.w - text.width) / 2.0,
                     top + below + (area.bottom() - top - below - text.height) / 2.0,
