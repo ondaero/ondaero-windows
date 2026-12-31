@@ -3494,7 +3494,8 @@ impl App {
                 self.draw_settings();
             }
             Asked::Nothing => self.draw_settings(),
-            Asked::Tasks => {
+            // Tasks opens as it was; the place asked for is Tasks' own to go to.
+            Asked::Tasks | Asked::Go(_) => {
                 self.show_mode(Mode::Tasks);
             }
             later => return Some(later),

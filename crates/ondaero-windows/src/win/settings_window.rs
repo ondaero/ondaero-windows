@@ -104,10 +104,29 @@ pub const LEAST: (f64, f64) = (600.0, 440.0);
 /// The About page's lines, each this tall.
 const ABOUT_LINE: f64 = 32.0;
 
-/// The colours of Windows 11's Settings in its dark or light mode, or high contrast's.
+/// The windows' colours: the Island look's (`nav::window_colors`), or high contrast's.
+// What Tasks and Settings don't both take yet.
+#[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
-    /// The window's own colour, where Mica can't be behind it (high contrast, Windows before 11 22H2).
+    /// A block's ground (a column, a list, a group of settings); what lies over the page (a menu, a dialog).
+    pub(super) surface: D2D1_COLOR_F,
+    pub(super) raised: D2D1_COLOR_F,
+    pub(super) muted: D2D1_COLOR_F,
+    /// A hairline, a field's and a button's outline.
+    pub(super) line: D2D1_COLOR_F,
+    pub(super) success: D2D1_COLOR_F,
+    /// The main button and what is chosen, and the words on them.
+    pub(super) solid: D2D1_COLOR_F,
+    pub(super) on_solid: D2D1_COLOR_F,
+    /// The island's black and what stands on it, in both themes (`on_island` for a whole palette of it).
+    pub(super) island: D2D1_COLOR_F,
+    pub(super) island_text: D2D1_COLOR_F,
+    pub(super) island_muted: D2D1_COLOR_F,
+    pub(super) island_line: D2D1_COLOR_F,
+    pub(super) island_field: D2D1_COLOR_F,
+    // The names below are the older ones; `card` is `surface`, `secondary` is `muted`, `stroke` and `separator` `line`.
+    /// The window's own colour.
     pub(super) background: D2D1_COLOR_F,
     pub(super) text: D2D1_COLOR_F,
     pub(super) secondary: D2D1_COLOR_F,
@@ -141,6 +160,9 @@ impl Palette {
                 on_accent: self.background,
                 danger: self.secondary,
                 stroke: self.secondary,
+                line: self.secondary,
+                solid: self.secondary,
+                on_solid: self.background,
                 ..self
             };
         }
@@ -151,6 +173,8 @@ impl Palette {
             accent: faded(self.accent),
             on_accent: faded(self.on_accent),
             danger: faded(self.danger),
+            muted: faded(self.muted),
+            solid: faded(self.solid),
             ..self
         }
     }
@@ -170,6 +194,18 @@ pub(super) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Palette {
         };
         let (window, text) = (system(COLOR_WINDOW), system(COLOR_WINDOWTEXT));
         return Palette {
+            surface: window,
+            raised: window,
+            muted: text,
+            line: text,
+            success: text,
+            solid: system(COLOR_HIGHLIGHT),
+            on_solid: system(COLOR_HIGHLIGHTTEXT),
+            island: window,
+            island_text: text,
+            island_muted: text,
+            island_line: text,
+            island_field: window,
             background: window,
             text,
             secondary: system(COLOR_GRAYTEXT),
@@ -188,44 +224,41 @@ pub(super) fn palette(dark: bool, accent: D2D1_COLOR_F) -> Palette {
             focus_inner: window,
         };
     }
-    if dark {
-        Palette {
-            background: color(0.125, 0.125, 0.125, 1.0),
-            text: color(1.0, 1.0, 1.0, 1.0),
-            secondary: color(1.0, 1.0, 1.0, 0.786),
-            card: color(1.0, 1.0, 1.0, 0.051),
-            card_hover: color(1.0, 1.0, 1.0, 0.04),
-            separator: color(1.0, 1.0, 1.0, 0.07),
-            stroke: color(0.0, 0.0, 0.0, 0.1),
-            nav_on: color(1.0, 1.0, 1.0, 0.061),
-            nav_hover: color(1.0, 1.0, 1.0, 0.041),
-            control: color(1.0, 1.0, 1.0, 0.061),
-            on_nav: accent,
-            accent,
-            on_accent: color(0.0, 0.0, 0.0, 1.0),
-            danger: color(1.0, 0.475, 0.475, 1.0),
-            focus: color(1.0, 1.0, 1.0, 1.0),
-            focus_inner: color(0.0, 0.0, 0.0, 0.7),
-        }
+    // The rest is `nav::window_colors`'.
+    let (paper, ink) = if dark {
+        (color(0.0, 0.0, 0.0, 1.0), color(1.0, 1.0, 1.0, 1.0))
     } else {
-        Palette {
-            background: color(0.953, 0.953, 0.953, 1.0),
-            text: color(0.0, 0.0, 0.0, 0.896),
-            secondary: color(0.0, 0.0, 0.0, 0.606),
-            card: color(1.0, 1.0, 1.0, 0.7),
-            card_hover: color(0.0, 0.0, 0.0, 0.03),
-            separator: color(0.0, 0.0, 0.0, 0.07),
-            stroke: color(0.0, 0.0, 0.0, 0.058),
-            nav_on: color(0.0, 0.0, 0.0, 0.037),
-            nav_hover: color(0.0, 0.0, 0.0, 0.024),
-            control: color(1.0, 1.0, 1.0, 0.7),
-            on_nav: accent,
-            accent,
-            on_accent: color(1.0, 1.0, 1.0, 1.0),
-            danger: color(0.796, 0.165, 0.118, 1.0),
-            focus: color(0.0, 0.0, 0.0, 0.896),
-            focus_inner: color(1.0, 1.0, 1.0, 1.0),
-        }
+        (color(1.0, 1.0, 1.0, 1.0), color(0.0, 0.0, 0.0, 1.0))
+    };
+    Palette {
+        surface: paper,
+        raised: paper,
+        muted: ink,
+        line: ink,
+        success: ink,
+        solid: ink,
+        on_solid: paper,
+        island: paper,
+        island_text: ink,
+        island_muted: ink,
+        island_line: ink,
+        island_field: paper,
+        background: paper,
+        text: ink,
+        secondary: ink,
+        card: paper,
+        card_hover: paper,
+        separator: ink,
+        stroke: ink,
+        nav_on: paper,
+        nav_hover: paper,
+        on_nav: accent,
+        control: paper,
+        accent,
+        on_accent: paper,
+        danger: ink,
+        focus: ink,
+        focus_inner: paper,
     }
 }
 
@@ -255,6 +288,8 @@ pub enum Asked {
     Nothing,
     /// The window shows Tasks instead.
     Tasks,
+    /// Tasks, at one of the island's places.
+    Go(nav::blocks::Go),
     /// The settings as they are to be (saved and shown at once).
     Settings(Settings),
     StartWithWindows(bool),
@@ -620,7 +655,7 @@ impl SettingsWindow {
             heights: RefCell::default(),
             scroll: 0.0,
             size: (1, 1),
-            icons: Icons::default(),
+            icons: Icons::window(),
             texts: Texts::new(1.0),
             targets: RefCell::default(),
             hovers: RefCell::default(),
@@ -3382,7 +3417,7 @@ pub(super) mod tests {
             "isle-settings",
             "isle-link",
         ];
-        let icons = Icons::default();
+        let icons = Icons::window();
         for (dark, name) in [(true, "icons-dark.bmp"), (false, "icons-light.bmp")] {
             let ui = nav::window_colors(dark);
             pictures::next(dir.join(name), (24 * 48, 240));

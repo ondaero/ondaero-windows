@@ -879,6 +879,31 @@ pub fn circle(
     Ok(())
 }
 
+/// A circle's line `width` wide, its middle `radius` from (`cx`, `cy`), in `ink`.
+pub fn circle_edge(
+    context: &ID2D1DeviceContext5,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    ink: D2D1_COLOR_F,
+    width: f64,
+) -> Result<()> {
+    use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
+    unsafe {
+        let brush = solid(context, ink)?;
+        let circle = D2D1_ELLIPSE {
+            point: Vector2 {
+                x: cx as f32,
+                y: cy as f32,
+            },
+            radiusX: radius as f32,
+            radiusY: radius as f32,
+        };
+        context.DrawEllipse(&circle, &brush, width as f32, None);
+    }
+    Ok(())
+}
+
 /// The gradients' brushes made so far, on the Direct2D device they were made on: one for each pair of colours (at full
 /// strength, rounded to 8 bits), each moved and faded to where it is used.
 struct Gradients {

@@ -317,6 +317,23 @@ impl Graphics {
         }
     }
 
+    /// A page's title: the same type's display cut.
+    pub fn display_text(&self, size: f32, weight: f32) -> Result<IDWriteTextFormat3> {
+        let axes = [DWRITE_FONT_AXIS_VALUE {
+            axisTag: DWRITE_FONT_AXIS_TAG_WEIGHT,
+            value: weight,
+        }];
+        unsafe {
+            self.write.CreateTextFormat(
+                w!("Segoe UI Variable Display"),
+                None,
+                &axes,
+                size,
+                self.locale(),
+            )
+        }
+    }
+
     /// The island's text at `size` pixels and `weight` (300 to 700; 600 is its semibold): Windows 11's own type, Segoe
     /// UI Variable, as the taskbar's clock and Settings are set, so the island reads as part of Windows.
     pub fn text(&self, size: f32, weight: f32) -> Result<IDWriteTextFormat3> {

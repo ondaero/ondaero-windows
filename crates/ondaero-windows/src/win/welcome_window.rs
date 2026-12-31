@@ -115,7 +115,7 @@ impl WelcomeWindow {
             error_at: None,
             screen: None,
             placed: Placed::default(),
-            icons: Icons::default(),
+            icons: Icons::window(),
             logo: RefCell::default(),
         };
         window.theme();

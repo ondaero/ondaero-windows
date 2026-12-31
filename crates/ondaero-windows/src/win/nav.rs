@@ -19,6 +19,8 @@ use super::icons::Icons;
 use super::paint::{self, Format, Text};
 use super::settings_window::{Palette, dark_mode, high_contrast, ring};
 
+pub mod blocks;
+
 /// The window's colour as chosen (`set_color`), one of `settings::WINDOW_COLORS` by its place there.
 static COLOR: AtomicU8 = AtomicU8::new(0);
 
@@ -36,7 +38,7 @@ pub fn chosen_color() -> WindowColor {
 /// `color` as the window shows it, light or dark: dark or light enough to read as words on its cards.
 pub fn shown_color(color: WindowColor, dark: bool) -> [f64; 3] {
     let given = match color {
-        WindowColor::Ondaero => return rgb(if dark { 0x89_93_ff } else { 0x50_5a_ca }),
+        WindowColor::Ondaero => return rgb(if dark { 0x98_a1_ff } else { 0x46_50_c4 }),
         WindowColor::Windows => {
             let c = super::settings_window::accent_for(dark);
             [c.r, c.g, c.b].map(f64::from)
@@ -74,14 +76,45 @@ fn readable(color: [f64; 3], dark: bool) -> [f64; 3] {
     }
 }
 
+/// The ground a colour is hardest to read on: a block in the dark, the window itself in the light.
 fn ground(dark: bool) -> [f64; 3] {
-    rgb(if dark { 0x101116 } else { 0xf7f8fa })
+    rgb(if dark { 0x212329 } else { 0xf3f3f1 })
 }
 
 /// How much of the colour is in what is chosen, over the window's own.
 const TINT: f64 = 0.14;
 
-/// Ondaero Web surfaces, shared by Tasks and Settings. System high contrast takes priority.
+/// What is drawn on black, whatever the theme: `ui`'s accent as the dark window has it.
+fn island_colors(ui: &Palette) -> Palette {
+    let ink = |c: [f64; 3]| paint::color(c[0], c[1], c[2], 1.0);
+    let hex = |hex: u32| ink(rgb(hex));
+    let night = window_colors(true);
+    Palette {
+        background: ui.island,
+        surface: ui.island,
+        card: ui.island,
+        raised: night.raised,
+        control: ui.island_field,
+        text: ui.island_text,
+        muted: ui.island_muted,
+        secondary: ui.island_muted,
+        line: ui.island_line,
+        stroke: ui.island_line,
+        separator: ui.island_line,
+        solid: ui.island_text,
+        on_solid: hex(0x000000),
+        accent: night.accent,
+        on_nav: night.accent,
+        on_accent: night.on_accent,
+        success: hex(0x45d19f),
+        danger: hex(0xff827d),
+        focus: ui.island_text,
+        focus_inner: ui.island,
+        ..night
+    }
+}
+
+/// The Island look's surfaces, shared by Tasks, Settings and Welcome. System high contrast takes priority.
 pub fn window_colors(dark: bool) -> Palette {
     let mut ui = super::settings_window::palette(dark, super::settings_window::accent());
     if high_contrast() {
@@ -96,40 +129,48 @@ pub fn window_colors(dark: bool) -> Palette {
         )
     };
     let pair = |night, day| ink(if dark { night } else { day });
-    ui.background = pair(0x101116, 0xf7f8fa);
-    ui.card = pair(0x17181e, 0xffffff);
-    ui.control = pair(0x20212a, 0xf0f2f8);
-    ui.text = pair(0xf5f5f7, 0x1b1b1b);
-    ui.secondary = pair(0xa1a3b1, 0x616161);
-    ui.accent = pair(0x8993ff, 0x505aca);
-    ui.on_accent = pair(0x101116, 0xffffff);
+    let breath = |a: f32| D2D1_COLOR_F {
+        a,
+        ..pair(0xf4f4f6, 0x141414)
+    };
+    ui.background = pair(0x17181d, 0xf3f3f1);
+    ui.surface = pair(0x212329, 0xffffff);
+    ui.raised = pair(0x2b2d35, 0xffffff);
+    ui.text = pair(0xf4f4f6, 0x141414);
+    ui.muted = pair(0xa6a8b3, 0x605f5b);
+    ui.line = pair(0x30323a, 0xdddcd7);
+    ui.success = pair(0x45d19f, 0x147956);
+    ui.danger = pair(0xff827d, 0xc4281c);
+    ui.solid = ui.text;
+    ui.on_solid = pair(0x17181d, 0xffffff);
+    ui.island = ink(0x000000);
+    ui.island_text = ink(0xf4f4f6);
+    ui.island_muted = ink(0xb9bac4);
+    ui.island_line = ink(0x2a2b31);
+    ui.island_field = ink(0x1a1b20);
+    ui.card = ui.surface;
+    ui.secondary = ui.muted;
+    ui.stroke = ui.line;
+    ui.separator = ui.line;
+    ui.control = pair(0x2b2d35, 0xf3f3f1);
+    ui.nav_hover = breath(0.06);
+    ui.card_hover = breath(0.06);
+    ui.focus = ui.text;
+    ui.focus_inner = ui.background;
+    let accent = shown_color(chosen_color(), dark);
+    let color = |c: [f64; 3]| paint::color(c[0], c[1], c[2], 1.0);
+    ui.accent = color(accent);
     ui.on_nav = ui.accent;
-    ui.danger = pair(0xff7979, 0xcb2a1e);
-    ui.stroke = pair(0x30313a, 0xdfe1ea);
-    ui.separator = ui.stroke;
-    ui.nav_on = pair(0x25283e, 0xe2e6fa);
-    ui.nav_hover = pair(0x1d1e27, 0xe9ebf4);
-    ui.card_hover = pair(0x262832, 0xeef1fb);
-    let chosen = chosen_color();
-    if chosen != WindowColor::Ondaero {
-        let accent = shown_color(chosen, dark);
-        let ink = |c: [f64; 3]| paint::color(c[0], c[1], c[2], 1.0);
-        ui.accent = ink(accent);
-        ui.on_nav = ui.accent;
-        let night = rgb(0x101116);
-        ui.on_accent = ink(if contrast(accent, [1.0; 3]) >= contrast(accent, night) {
-            [1.0; 3]
-        } else {
-            night
-        });
-        ui.nav_on = ink(mixed(ground(dark), accent, TINT));
-        ui.nav_hover = ink(mixed(ground(dark), accent, 0.07));
-        ui.card_hover = ink(mixed(
-            rgb(if dark { 0x17_18_1e } else { 0xff_ff_ff }),
-            accent,
-            0.08,
-        ));
-    }
+    ui.nav_on = D2D1_COLOR_F {
+        a: TINT as f32,
+        ..ui.accent
+    };
+    let night = rgb(0x141414);
+    ui.on_accent = color(if contrast(accent, [1.0; 3]) >= contrast(accent, night) {
+        [1.0; 3]
+    } else {
+        night
+    });
     ui
 }
 
@@ -144,13 +185,13 @@ pub const ITEM: f64 = 34.0;
 pub const GAP: f64 = 2.0;
 pub const INSET: f64 = 8.0;
 pub const ICON: f64 = 18.0;
-pub const RADIUS: f64 = 9.0;
+pub const RADIUS: f64 = blocks::FIELD_RADIUS;
 /// Where an item's icon and its words start, from its left: every icon's middle is under the collapse button's (28 from
 /// the window's edge, collapsed or not), and all words, the header's too, start 50 from it.
 const GLYPH: f64 = 11.0;
 const WORDS: f64 = 42.0;
 /// A button's, a choice's and a field's height in a row or a card.
-pub const CONTROL: f64 = 32.0;
+pub const CONTROL: f64 = blocks::ROW;
 /// The header: the collapse button's top, and where the items start under it.
 pub const TOP: f64 = 12.0;
 pub const FIRST: f64 = 56.0;
@@ -165,7 +206,7 @@ pub const FOOT: f64 = ITEM + 17.0;
 pub const PAGE_LEFT: f64 = 24.0;
 pub const PAGE_TOP: f64 = 16.0;
 pub const SUBTITLE_AT: f64 = 48.0;
-pub const CARD_RADIUS: f64 = 12.0;
+pub const CARD_RADIUS: f64 = blocks::BLOCK_RADIUS;
 
 /// The theme both halves draw in: 0 as Windows has it, 1 light, 2 dark (Tasks' own Theme preference).
 static THEME: AtomicU8 = AtomicU8::new(0);
@@ -283,6 +324,12 @@ pub struct Fonts {
     pub body: Format,
     /// A count, a subtitle.
     pub small: Format,
+    /// The Island look's page title, a block's heading, what is chosen, a label of the rail, a person's letters.
+    pub page: Format,
+    pub block: Format,
+    pub strong: Format,
+    pub label: Format,
+    pub initials: Format,
 }
 
 impl Fonts {
@@ -300,6 +347,11 @@ impl Fonts {
             head: font(13.0, 600.0)?,
             body: font(14.0, 400.0)?,
             small: font(12.0, 400.0)?,
+            page: graphics.display_text((32.0 * s) as f32, 600.0)?,
+            block: font(16.0, 600.0)?,
+            strong: font(14.0, 600.0)?,
+            label: font(12.0, 600.0)?,
+            initials: font(9.0, 600.0)?,
         })
     }
 }
@@ -481,12 +533,12 @@ impl Ink<'_> {
         }
     }
 
-    /// A square button with an icon (the collapse button, a page's tools).
+    /// A round button with an icon (the collapse button, a page's tools).
     pub fn button(&self, r: [f64; 4], icon: &'static str, state: State) {
         let s = self.s;
         let ink = self.lit(
             r,
-            RADIUS * s,
+            r[3] / 2.0,
             State {
                 selected: false,
                 ..state
@@ -500,7 +552,7 @@ impl Ink<'_> {
             size,
             ink,
         );
-        self.ring_if(r, RADIUS * s, state);
+        self.ring_if(r, r[3] / 2.0, state);
     }
 
     /// A "more" button (three dots) that opens what something's menu offers.
@@ -710,15 +762,17 @@ pub(super) fn lit(
 /// What a button is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Push {
-    /// The one thing a screen is for: the accent's.
+    /// The one thing a screen is for: solid.
     Primary,
-    /// Another way on, or back.
+    /// Another way on, or a choice: outlined.
     Plain,
+    /// One among others, or back: nothing at rest.
+    Quiet,
     /// The last step before something is gone, after its question.
     Danger,
 }
 
-/// A button's box in `r`, or a choice's (its words are the caller's); the ink of its words. Not one that waits:
+/// A button's capsule in `r`, or a choice's (its words are the caller's); the ink of its words. Not one that waits:
 /// give it the palette `greyed` and no state.
 pub(super) fn push_box(
     c: &ID2D1DeviceContext5,
@@ -728,7 +782,7 @@ pub(super) fn push_box(
     ui: &Palette,
     s: f64,
 ) -> D2D1_COLOR_F {
-    let radius = RADIUS * s;
+    let radius = r[3] / 2.0;
     let fill = |ink| {
         let _ = paint::pill(c, r[0], r[1], r[2], r[3], radius, ink);
     };
@@ -736,36 +790,32 @@ pub(super) fn push_box(
         let _ = paint::outline_pill(c, r, radius, ink, width);
     };
     let contrast = high_contrast();
+    let lit = state.hover || state.pressed;
     let (filled, words) = match kind {
-        Push::Primary => (ui.accent, ui.on_accent),
+        Push::Primary => (ui.solid, ui.on_solid),
         Push::Danger => (ui.danger, ui.background),
-        Push::Plain => {
-            if state.pressed {
-                fill(ui.nav_on);
-                edge(ui.accent, s);
-                return if contrast { ui.on_nav } else { ui.text };
+        Push::Plain | Push::Quiet => {
+            if lit && !contrast {
+                let a = if state.pressed { 0.12 } else { 0.06 };
+                fill(D2D1_COLOR_F { a, ..ui.text });
             }
-            fill(if state.hover {
-                ui.nav_hover
-            } else {
-                ui.control
-            });
-            edge(if state.hover { ui.accent } else { ui.stroke }, s);
+            if contrast && lit {
+                edge(ui.accent, 2.0 * s);
+            } else if kind == Push::Plain {
+                edge(ui.line, s);
+            }
             return ui.text;
         }
     };
     fill(filled);
     if contrast {
-        if state.hover || state.pressed {
+        if lit {
             edge(ui.text, 2.0 * s);
         }
-    } else if state.hover || state.pressed {
-        // Away from its words' colour, further when pressed: they only get clearer.
-        let share = if state.pressed { 0.24 } else { 0.12 };
-        fill(D2D1_COLOR_F {
-            a: share,
-            ..ui.text
-        });
+    } else if lit {
+        // Towards the words' colour a little: they stay clear.
+        let a = if state.pressed { 0.24 } else { 0.12 };
+        fill(D2D1_COLOR_F { a, ..words });
     }
     words
 }
@@ -779,21 +829,20 @@ pub(super) fn field_box(
     s: f64,
 ) {
     let radius = RADIUS * s;
-    let _ = paint::pill(c, r[0], r[1], r[2], r[3], radius, ui.control);
+    let _ = paint::pill(c, r[0], r[1], r[2], r[3], radius, ui.surface);
     let (ink, width) = if wrong {
         (ui.danger, 2.0 * s)
     } else if typing {
         (ui.accent, 2.0 * s)
     } else if hover {
-        (ui.accent, s)
+        (ui.muted, s)
     } else {
-        (ui.stroke, s)
+        (ui.line, s)
     };
     let _ = paint::outline_pill(c, r, radius, ink, width);
 }
 
-/// A switch, 40 by 20, its right end at `right` and its middle at `middle`: its knob grows under the pointer and
-/// stretches while pressed, as Windows 11's.
+/// A switch, its right end at `right` and its middle at `middle`: solid when on; its knob stretches while pressed.
 pub(super) fn switch(
     c: &ID2D1DeviceContext5,
     (right, middle): (f64, f64),
@@ -804,20 +853,15 @@ pub(super) fn switch(
 ) {
     let (w, h) = (SWITCH.0 * s, SWITCH.1 * s);
     let (x, top) = (right - w, middle - h / 2.0);
-    let tall = if state.hover || state.pressed {
-        14.0
-    } else {
-        12.0
-    } * s;
-    let long = if state.pressed { 18.0 * s } else { tall };
+    let tall = 16.0 * s;
+    let long = if state.pressed { 20.0 * s } else { tall };
     let inset = (h - tall) / 2.0;
     let ink = if on {
-        let _ = paint::pill(c, x, top, w, h, h / 2.0, ui.accent);
-        ui.on_accent
+        let _ = paint::pill(c, x, top, w, h, h / 2.0, ui.solid);
+        ui.on_solid
     } else {
-        let edge = if state.hover { ui.text } else { ui.secondary };
-        let _ = paint::pill(c, x, top, w, h, h / 2.0, ui.control);
-        let _ = paint::outline_pill(c, [x, top, w, h], h / 2.0, edge, s);
+        let edge = if state.hover { ui.text } else { ui.muted };
+        let _ = paint::outline_pill(c, [x, top, w, h], h / 2.0, edge, 1.5 * s);
         edge
     };
     let at = if on { x + w - inset - long } else { x + inset };
@@ -825,7 +869,7 @@ pub(super) fn switch(
 }
 
 /// A switch's width and height.
-pub const SWITCH: (f64, f64) = (40.0, 20.0);
+pub const SWITCH: (f64, f64) = (44.0, 24.0);
 
 #[cfg(test)]
 mod tests {
@@ -854,12 +898,24 @@ mod tests {
     }
 
     #[test]
-    fn red_reads_on_the_window_and_the_window_s_colour_on_red() {
+    fn every_ink_reads_on_every_surface_and_on_black() {
         for dark in [false, true] {
             let ui = window_colors(dark);
             let of = |c: D2D1_COLOR_F| [c.r, c.g, c.b].map(f64::from);
-            for ground in [ui.background, ui.card] {
-                assert!(contrast(of(ui.danger), of(ground)) >= 4.5, "{dark}");
+            for ui in [ui, ui.on_island()] {
+                for ground in [ui.background, ui.surface, ui.raised] {
+                    // As it is, and lit under the pointer.
+                    for ground in [of(ground), mixed(of(ground), of(ui.text), 0.06)] {
+                        for ink in [ui.text, ui.muted, ui.accent, ui.danger] {
+                            let now = contrast(of(ink), ground);
+                            assert!(now >= 4.5, "{dark} {:?} {ground:?} {now}", of(ink));
+                        }
+                    }
+                }
+                for ground in [ui.background, ui.surface, ui.raised] {
+                    assert!(contrast(of(ui.success), of(ground)) >= 4.5, "{dark}");
+                }
+                assert!(contrast(of(ui.on_solid), of(ui.solid)) >= 7.0);
             }
         }
     }
