@@ -731,6 +731,21 @@ fn lang() -> Lang {
     if super::ru::on() { Lang::Ru } else { Lang::En }
 }
 
+/// How tall a dialog is: its title, its words under it, what it asks for, and its buttons.
+fn dialog_height(title: f64, words: f64, content: f64, s: f64) -> f64 {
+    let gap = if content > 0.0 { 12.0 + 14.0 } else { 22.0 };
+    20.0 * s + title + 8.0 * s + words + gap * s + content + FOOT * s
+}
+
+/// Where a message `wide` pixels wide goes: in the middle of the page (`left` to `right`), at least 16 from either
+/// edge of the window (`window` wide), and no wider than that leaves. Its left, and its width.
+fn toast_place(left: f64, right: f64, window: f64, wide: f64, s: f64) -> (f64, f64) {
+    let edge = 16.0 * s;
+    let wide = wide.min(window - 2.0 * edge);
+    let x = left + (right - left - wide) / 2.0;
+    (x.clamp(edge, (window - edge - wide).max(edge)), wide)
+}
+
 fn inside(r: [f64; 4], x: f64, y: f64) -> bool {
     x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
 }
@@ -2600,13 +2615,7 @@ impl TasksWindow {
         {
             let b = [r[0] + i as f64 * (half + 8.0 * s), r[1], half, r[3]];
             if hit == Hit::EditSave {
-                p.fill(b, RADIUS * s, p.ui.accent);
-                if p.lit(hit) {
-                    p.stroke_width(b, RADIUS * s, p.ui.text, 1.5 * s);
-                }
-                p.text_center(&tr(words), &p.f.body, b, p.ui.on_accent);
-                p.hit(b, hit);
-                p.ring_if(hit, b, RADIUS * s);
+                p.main_button(b, "", words, hit);
             } else {
                 p.pill_button(b, "", words, hit, false);
             }
@@ -3177,8 +3186,13 @@ impl TasksWindow {
             _ => false,
         };
         let quick = quick && !closed;
+        // What is wrong with what is typed goes on its own line under the field.
+        let wrong = match self.error {
+            Some((Edit::Quick, words)) if !self.text.is_empty() => Some(words),
+            _ => None,
+        };
         if quick {
-            top += (QUICK + 10.0) * s;
+            top += (QUICK + 10.0 + if wrong.is_some() { WRONG } else { 0.0 }) * s;
         }
         if let Some(id) = self.board_shown()
             && self.look(id) == BoardLook::Columns
@@ -3247,19 +3261,8 @@ impl TasksWindow {
                 self.entry(p, r, hint, "Add", None);
             }
             p.ring_if(Hit::Quick, r, RADIUS * s);
-            if let Some((Edit::Quick, words)) = self.error
-                && !self.text.is_empty()
-            {
-                let words = tr(words);
-                let wide = p.measure(&words, &p.f.small) + 16.0 * s;
-                let e = [
-                    r[0] + r[2] - wide - 228.0 * s,
-                    r[1] + (r[3] - 22.0 * s) / 2.0,
-                    wide,
-                    22.0 * s,
-                ];
-                p.fill(e, 11.0 * s, ui.accent_error_soft());
-                p.text_center(&words, &p.f.small, e, ui.accent_error());
+            if let Some(words) = wrong {
+                p.wrong(words, [r[0], r[1] + r[3], r[2], WRONG * s]);
             }
         }
     }
@@ -3652,7 +3655,17 @@ impl TasksWindow {
             } else {
                 tasks.len() as f64 * ROW * s + 4.0 * s
             };
-            let height = 38.0 * s + rows + (ROW + 8.0) * s;
+            let number = day.number();
+            let wrong = match self.error {
+                Some((edit @ Edit::QuickDay(_), words))
+                    if edit == Edit::QuickDay(number) && !self.text.is_empty() =>
+                {
+                    Some(words)
+                }
+                _ => None,
+            };
+            let under = if wrong.is_some() { WRONG * s } else { 0.0 };
+            let height = 38.0 * s + rows + (ROW + 8.0) * s + under;
             let card = [x, y, width, height];
             p.fill(card, RADIUS * s, ui.card);
             p.stroke(card, RADIUS * s, ui.stroke);
@@ -3677,21 +3690,12 @@ impl TasksWindow {
                 ry += self.rows(p, &tasks, [x + 8.0 * s, ry, width - 16.0 * s, 0.0]) + 4.0 * s;
             }
             let add = [x + 8.0 * s, ry, width - 16.0 * s, ROW * s];
-            let number = day.number();
             let hit = Hit::QuickDay(number);
             if self.edit == Some(Edit::QuickDay(number)) {
                 p.hit(add, hit);
                 self.entry(p, add, "Task title", "Add", None);
-                if let Some((Edit::QuickDay(_), words)) = self.error
-                    && !self.text.is_empty()
-                {
-                    p.text_right(
-                        words,
-                        &p.f.small,
-                        add[0] + add[2] - 10.0 * s,
-                        add,
-                        ui.accent_error(),
-                    );
+                if let Some(words) = wrong {
+                    p.wrong(words, [add[0], add[1] + add[3], add[2], WRONG * s]);
                 }
             } else {
                 if p.lit(hit) {
@@ -5446,14 +5450,10 @@ impl TasksWindow {
         let words = tr(words);
         let tw = p.measure(&words, &p.f.body);
         let u = p.measure(&tr("Undo"), &p.f.head) + 28.0 * s;
-        let width = tw + if undo { u + 32.0 * s } else { 32.0 * s };
-        let h = f64::from(self.size.1);
-        let r = [
-            left + (right - left - width) / 2.0,
-            h - QUICK * s - 64.0 * s,
-            width,
-            38.0 * s,
-        ];
+        let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
+        let around = if undo { u + 32.0 * s } else { 32.0 * s };
+        let (x, width) = toast_place(left, right, w, tw + around, s);
+        let r = [x, h - QUICK * s - 64.0 * s, width, 38.0 * s];
         p.fill(r, 19.0 * s, ui.text);
         p.text_mid(
             &words,
@@ -5461,7 +5461,7 @@ impl TasksWindow {
             r[0] + 16.0 * s,
             r,
             ui.background,
-            tw + 2.0 * s,
+            width - around + 2.0 * s,
         );
         if undo {
             let u = [r[0] + r[2] - u - 5.0 * s, r[1] + 5.0 * s, u, 28.0 * s];
@@ -6326,12 +6326,11 @@ impl TasksWindow {
             Hit::PickCancel,
             false,
         );
-        p.pill_button(
+        p.main_button(
             [x + inner - bw, foot, bw, 34.0 * s],
             "",
             "Save",
             Hit::PickSave,
-            true,
         );
     }
 
@@ -6499,25 +6498,45 @@ impl TasksWindow {
                 "Add",
             ),
         };
-        let height = match dialog {
-            Dialog::DeleteSpace => 290.0,
-            Dialog::ManageSpace => 300.0,
-            Dialog::EmptyList => 245.0,
-            Dialog::CreateView => 330.0,
-            Dialog::NewTask(_) => 230.0,
-            Dialog::NewColumn(_) => 270.0,
-            Dialog::Give(_) => 520.0,
-            Dialog::DeleteList(_) | Dialog::ClearDone(_) => 212.0,
-            _ => 190.0,
+        let wide = if matches!(dialog, Dialog::Give(_)) {
+            540.0
+        } else {
+            440.0
         } * s;
-        let wide = matches!(dialog, Dialog::Give(_));
-        let r = self.modal(p, if wide { 540.0 } else { 440.0 } * s, height, false);
+        // As tall as its words (a translation's take more lines), what it asks for and its buttons.
+        let inner = wide.min(f64::from(self.size.0) - 24.0 * s) - 44.0 * s;
+        let lines = |words: &str, font: &Format| p.wrapped_height(words, font, inner);
+        let wrong = match self.error {
+            Some((Edit::Dialog, words)) => Some(words),
+            _ => None,
+        };
+        // Its line is kept free while nothing is wrong, so that the dialog stays where it is.
+        let wrong_h = wrong
+            .map_or(0.0, |words| lines(words, &p.f.small) + 4.0 * s)
+            .max(WRONG * s);
+        let title_h = lines(&title, &p.f.title);
+        let line_h = lines(&line, &p.f.body);
+        let content = match dialog {
+            Dialog::DeleteSpace => 42.0 * s + wrong_h,
+            Dialog::ManageSpace => 118.0 * s + wrong_h,
+            Dialog::EmptyList => 80.0 * s + wrong_h,
+            Dialog::CreateView => 3.0 * 52.0 * s,
+            Dialog::NewTask(_) => 60.0 * s + wrong_h,
+            Dialog::NewColumn(_) => 76.0 * s + wrong_h,
+            Dialog::Give(_) => 370.0 * s,
+            Dialog::DeleteList(_) | Dialog::ClearDone(_) | Dialog::DeleteColumn(..) => 0.0,
+        };
+        let height = dialog_height(title_h, line_h, content, s);
+        let r = self.modal(p, wide, height, false);
         let x = r[0] + 22.0 * s;
-        let inner = r[2] - 44.0 * s;
         let mut y = r[1] + 20.0 * s;
-        p.text(&title, &p.f.title, x, y, ui.text, inner);
-        y += 36.0 * s;
+        y += p.wrapped(&title, &p.f.title, x, y, inner, ui.text) + 8.0 * s;
         y += p.wrapped(&line, &p.f.body, x, y, inner, ui.secondary) + 12.0 * s;
+        let say = |y: f64| {
+            if let Some(words) = wrong {
+                p.wrapped(words, &p.f.small, x, y, inner, ui.accent_error());
+            }
+        };
         match dialog {
             Dialog::CreateView => {
                 for (i, (name, about)) in [
@@ -6565,9 +6584,7 @@ impl TasksWindow {
                 let f = [x, y, inner, 36.0 * s];
                 p.field(f, &self.text, "Task title", self.edit == Some(Edit::Dialog));
                 p.hit(f, Hit::DialogField);
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y + 40.0 * s, ui.accent_error(), inner);
-                }
+                say(y + 40.0 * s);
                 let list = self
                     .board
                     .first_list()
@@ -6578,13 +6595,13 @@ impl TasksWindow {
                     &format!("{} \u{ab}{}\u{bb}", tr("Goes to"), list),
                     &p.f.small,
                     x,
-                    y + 58.0 * s,
+                    y + 40.0 * s + wrong_h,
                     ui.secondary,
                     inner,
                 );
             }
             Dialog::Give(id) => {
-                self.draw_give(p, id, x, y, inner, r[1] + r[3] - 52.0 * s);
+                self.draw_give(p, id, x, y, inner, r[1] + r[3] - FOOT * s);
             }
             Dialog::DeleteSpace => {
                 let r = [x, y, inner, 36. * s];
@@ -6615,9 +6632,7 @@ impl TasksWindow {
                 );
                 p.hit(r, Hit::DialogSure);
                 p.ring_if(Hit::DialogSure, r, RADIUS * s);
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y + 42. * s, ui.accent_error(), inner);
-                }
+                say(y + 42. * s);
             }
             Dialog::ManageSpace | Dialog::EmptyList => {
                 let f = [x, y, inner, 36. * s];
@@ -6636,9 +6651,7 @@ impl TasksWindow {
                     );
                     y += 38. * s;
                 }
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y, ui.accent_error(), inner);
-                }
+                say(y);
             }
             Dialog::NewColumn(_) => {
                 let f = [x, y, inner, 36.0 * s];
@@ -6648,15 +6661,13 @@ impl TasksWindow {
                     "Column name",
                     self.edit == Some(Edit::Dialog),
                 );
-                p.symbols([x, y + 64. * s, inner, 34. * s]);
+                p.symbols([x, y + 40. * s + wrong_h, inner, 34. * s]);
                 p.hit(f, Hit::DialogField);
-                if let Some((Edit::Dialog, words)) = self.error {
-                    p.text(words, &p.f.small, x, y + 40.0 * s, ui.accent_error(), inner);
-                }
+                say(y + 40.0 * s);
             }
             _ => {}
         }
-        let foot = r[1] + r[3] - 52.0 * s;
+        let foot = r[1] + r[3] - FOOT * s;
         let bw = (p.measure(&tr(yes), &p.f.body) + 32.0 * s).max(110.0 * s);
         let no = 110.0 * s;
         p.pill_button(
@@ -6666,19 +6677,18 @@ impl TasksWindow {
             Hit::DialogNo,
             false,
         );
-        let deleting = dialog == Dialog::DeleteSpace;
-        if matches!(dialog, Dialog::DeleteList(_) | Dialog::ClearDone(_)) {
-            p.grave_button([x + inner - bw, foot, bw, 34.0 * s], yes, Hit::DialogYes);
-            return;
+        let b = [x + inner - bw, foot, bw, 34.0 * s];
+        match dialog {
+            // Not sure yet: the button is there, and says what is to be ticked first.
+            Dialog::DeleteSpace if !self.dialog_sure => {
+                p.pill_button(b, "", yes, Hit::DialogYes, false);
+            }
+            Dialog::DeleteSpace
+            | Dialog::DeleteList(_)
+            | Dialog::DeleteColumn(..)
+            | Dialog::ClearDone(_) => p.grave_button(b, yes, Hit::DialogYes),
+            _ => p.main_button(b, "", yes, Hit::DialogYes),
         }
-        p.pill_button_of(
-            [x + inner - bw, foot, bw, 34.0 * s],
-            "",
-            yes,
-            Hit::DialogYes,
-            !deleting || self.dialog_sure,
-            deleting && self.dialog_sure,
-        );
     }
 
     fn draw_hub_chat(&self, p: &Painter) {
@@ -6744,7 +6754,8 @@ impl TasksWindow {
             );
         }
         if self.hub_chat.configured && !self.hub_chat.waiting() && !self.hub_chat.timed_out() {
-            let f = [x, foot, inner - 86.0 * s, 36.0 * s];
+            let bw = (p.measure(&tr("Send"), &p.f.body) + 32.0 * s).max(80.0 * s);
+            let f = [x, foot, inner - bw - 6.0 * s, 36.0 * s];
             p.field(
                 f,
                 &self.text,
@@ -6752,12 +6763,11 @@ impl TasksWindow {
                 self.edit == Some(Edit::HubChat),
             );
             p.hit(f, Hit::HubChatField);
-            p.pill_button(
-                [x + inner - 80.0 * s, foot, 80.0 * s, 36.0 * s],
+            p.main_button(
+                [x + inner - bw, foot, bw, 36.0 * s],
                 "",
                 "Send",
                 Hit::HubChatSend,
-                true,
             );
         }
     }
@@ -10283,6 +10293,11 @@ impl Painter<'_> {
         }
     }
 
+    /// How tall `words` are, wrapped at `width`.
+    fn wrapped_height(&self, words: &str, font: &Format, width: f64) -> f64 {
+        Text::wrapped(self.g, words, font, 0.0, width.max(10.0)).map_or(0.0, |t| t.height)
+    }
+
     fn lit(&self, hit: Hit) -> bool {
         self.hover == Some(hit)
     }
@@ -10341,6 +10356,19 @@ impl Painter<'_> {
     fn unclip(&self) {
         unsafe { self.c.PopAxisAlignedClip() };
         self.clip.set(None);
+    }
+
+    /// What is wrong with what was typed, on its line `r` under the field.
+    fn wrong(&self, words: &str, r: [f64; 4]) {
+        let x = r[0] + 12.0 * self.s;
+        self.text_mid(
+            words,
+            &self.f.small,
+            x,
+            r,
+            self.ui.accent_error(),
+            r[2] - 24.0 * self.s,
+        );
     }
 
     fn button_icon(&self, r: [f64; 4], icon: &'static str, hit: Hit) {
@@ -10433,7 +10461,7 @@ impl Painter<'_> {
     }
 
     /// The same, `grave` (red) for one that deletes.
-    /// The one thing to do here: the whole button in the accent.
+    /// The one thing to do here: the whole button in the accent, without an icon where `icon` is empty.
     fn main_button(&self, r: [f64; 4], icon: &'static str, label: &str, hit: Hit) {
         let s = self.s;
         let mut fill = self.ui.accent;
@@ -10442,9 +10470,15 @@ impl Painter<'_> {
         }
         self.fill(r, 9.0 * s, fill);
         let label = tr(label);
+        let ink = self.ui.on_accent;
+        if icon.is_empty() {
+            self.text_center(&label, &self.f.body, r, ink);
+            self.hit(r, hit);
+            self.ring_if(hit, r, SMALL * s);
+            return;
+        }
         let wide = self.measure(&label, &self.f.body) + 24.0 * s;
         let x = r[0] + ((r[2] - wide) / 2.0).max(8.0 * s);
-        let ink = self.ui.on_accent;
         self.icon(icon, x, r[1] + (r[3] - 16.0 * s) / 2.0, 16.0 * s, ink);
         self.text_mid(
             &label,
@@ -12082,6 +12116,28 @@ mod layout_tests {
             windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd)?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_message_stays_in_the_window_and_a_dialog_s_words_clear_its_buttons() {
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            let window = 520.0 * s;
+            // Longer than the window, beside the menu.
+            let (x, wide) = toast_place(56.0 * s, window, window, 900.0 * s, s);
+            assert_eq!((x, wide), (16.0 * s, window - 32.0 * s));
+            // A short one is in the middle of the page.
+            let (x, wide) = toast_place(240.0 * s, 1180.0 * s, 1180.0 * s, 200.0 * s, s);
+            assert_eq!((x, wide), (610.0 * s, 200.0 * s));
+            for lines in 1..6 {
+                let words = f64::from(lines) * 19.0 * s;
+                for content in [0.0, 156.0 * s] {
+                    let height = dialog_height(23.0 * s, words, content, s);
+                    let gap = if content > 0.0 { 12.0 * s } else { 0.0 };
+                    let end = (20.0 + 23.0 + 8.0) * s + words + gap + content;
+                    assert!(end + 13.9 * s <= height - FOOT * s);
+                }
+            }
+        }
     }
 
     #[test]
