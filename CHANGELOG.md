@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0
 
 - A new look, "Island": the black island at the window's top holds the places (My day, 7 days, All tasks, Assigned to
   me, Calendar), search, a new task, notifications and the person; Settings has it too.
