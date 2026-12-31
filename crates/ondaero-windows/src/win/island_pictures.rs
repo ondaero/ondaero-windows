@@ -633,6 +633,15 @@ fn the_island_is_drawn_to_files() {
     let (mut g, hwnd, _root, _queue) = Some(super::settings_window::tests::hidden())
         .map(|(g, hwnd, root, queue)| (Some(g), hwnd, root, queue))
         .unwrap();
+    if let Some(g) = &g {
+        // Figures hold still as they change.
+        let texts = super::text::Texts::new(1.0);
+        let wide = |words: &str| {
+            let style = super::text::Style::TimerTime;
+            texts.line(g, words, style).unwrap().width
+        };
+        assert!((wide("11:11") - wide("00:00")).abs() < 0.01);
+    }
     for (name, look, edge, shape, scale, contrast) in [
         (
             "black-top",

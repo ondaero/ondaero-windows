@@ -326,6 +326,32 @@ pub struct Text {
     pub baseline: f64,
 }
 
+/// Every figure in `words` as wide as the others (Segoe UI Variable's 1 is narrower on its own), so a time or a share
+/// holds still as it changes and columns of them line up.
+unsafe fn tabular(graphics: &Graphics, layout: &IDWriteTextLayout1, words: &[u16]) -> Result<()> {
+    use windows::Win32::Graphics::DirectWrite::{
+        DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+    };
+    let figure = |c: &u16| (u16::from(b'0')..=u16::from(b'9')).contains(c);
+    if !words.iter().any(figure) {
+        return Ok(());
+    }
+    unsafe {
+        let typography = graphics.write.CreateTypography()?;
+        typography.AddFontFeature(DWRITE_FONT_FEATURE {
+            nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+            parameter: 1,
+        })?;
+        layout.SetTypography(
+            &typography,
+            DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: words.len() as u32,
+            },
+        )
+    }
+}
+
 impl Text {
     /// The room its last letter leaves after its ink, in pixels (DirectWrite's overhang past the layout's box,
     /// which starts at the line's left and is as wide as its most).
@@ -351,6 +377,7 @@ impl Text {
                 .write
                 .CreateTextLayout(&wide, format, 1e5, 1e5)?
                 .cast()?;
+            tabular(graphics, &layout, &wide)?;
             if spacing != 0.0 {
                 // Split between both sides of each letter, as the browser and St do.
                 let half = (spacing / 2.0) as f32;
