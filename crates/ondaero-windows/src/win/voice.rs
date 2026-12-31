@@ -1142,6 +1142,8 @@ impl VoiceView {
         let hears = self.phase == Phase::Listening;
         let strong = if hears {
             0.5 + 0.5 * self.level.clamp(0.0, 1.0)
+        } else if self.phase.working() {
+            0.8
         } else {
             ((self.level - REST) / (0.3 - REST)).clamp(0.0, 1.0) * 0.8
         };
