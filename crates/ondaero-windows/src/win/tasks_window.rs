@@ -731,6 +731,43 @@ fn lang() -> Lang {
     if super::ru::on() { Lang::Ru } else { Lang::En }
 }
 
+/// A board's card: the room above its title, and between two of them.
+const CARD_TOP: f64 = 10.0;
+const CARD_GAP: f64 = 8.0;
+
+/// Where a board's card has what is under its title, from the card's own top, and how tall it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Card {
+    /// Its due date, reminder, tags and people; as `actions` where it has none.
+    details: f64,
+    actions: f64,
+    height: f64,
+}
+
+impl Card {
+    fn new(title: f64, details: bool, s: f64) -> Self {
+        let under = CARD_TOP * s + title + 4.0 * s;
+        let actions = under + if details { 26.0 * s } else { 0.0 };
+        Self {
+            details: under,
+            actions,
+            height: actions + 36.0 * s,
+        }
+    }
+}
+
+fn has_details(task: &planner::Task) -> bool {
+    task.due.is_some()
+        || task.remind.is_some()
+        || !task.tags.is_empty()
+        || !task.assignees.is_empty()
+}
+
+/// What cards this tall take in a column, one under another.
+fn column_height(cards: impl Iterator<Item = f64>, s: f64) -> f64 {
+    cards.map(|card| card + CARD_GAP * s).sum::<f64>() + 4.0 * s
+}
+
 /// How tall a dialog is: its title, its words under it, what it asks for, and its buttons.
 fn dialog_height(title: f64, words: f64, content: f64, s: f64) -> f64 {
     let gap = if content > 0.0 { 12.0 + 14.0 } else { 22.0 };
@@ -3776,8 +3813,6 @@ impl TasksWindow {
         let strip = self.strip.get();
         self.strip_top.set(top);
         let column_width = strip.pitch - 16. * s;
-        let card_h = 104. * s;
-
         let mut most: f64 = 0.;
         // A single display column keeps the list usable without writing to the hub.
         let preview = [planner::Column {
@@ -3839,7 +3874,16 @@ impl TasksWindow {
             } else {
                 44. * s
             };
-            let height = header + add_h + cards.len() as f64 * (card_h + 8. * s) + 4. * s;
+            // Each as tall as what it holds: two lines of its title at most, its details where it has any.
+            let laid: Vec<(Option<Text>, Card)> = cards
+                .iter()
+                .map(|task| {
+                    let title = p.two_lines(&task.title, &p.f.body, column_width - 72. * s);
+                    let tall = title.as_ref().map_or(20. * s, |t| t.height);
+                    (title, Card::new(tall, has_details(task), s))
+                })
+                .collect();
+            let height = header + add_h + column_height(laid.iter().map(|(_, c)| c.height), s);
             // Short columns stay at the top when their taller neighbour scrolls.
             let top = top - self.scroll.min((height + 16. * s - (bottom - top)).max(0.));
             let col = [cx, top, column_width, height];
@@ -3984,8 +4028,13 @@ impl TasksWindow {
             p.hit(add, hit);
             p.ring_if(hit, add, RADIUS * s);
             y += add_h;
-            for &task in cards.iter() {
-                let r = [cx + 12.0 * s, y, column_width - 24.0 * s, card_h];
+            for (&task, (title, card)) in cards.iter().zip(&laid) {
+                let r = [cx + 12.0 * s, y, column_width - 24.0 * s, card.height];
+                y += card.height + CARD_GAP * s;
+                // Out of sight: nothing to draw, and nothing to press.
+                if p.in_clip(r).is_none() {
+                    continue;
+                }
                 let hit = Hit::Row(task.id);
                 let open = self.side == Side::Task(task.id);
                 p.fill(r, RADIUS * s, if open { ui.nav_on } else { ui.control });
@@ -4005,14 +4054,11 @@ impl TasksWindow {
                 p.ring_if(hit, r, RADIUS * s);
                 self.check(p, task.id, task.done, r[0] + 10.0 * s, r[1] + 10.0 * s);
                 let ink = if task.done { ui.secondary } else { ui.text };
-                p.text(
-                    &task.title,
-                    &p.f.body,
-                    r[0] + 38.0 * s,
-                    r[1] + 10.0 * s,
-                    ink,
-                    r[2] - 48.0 * s,
-                );
+                if let Some(title) = title {
+                    let _ = title.draw(p.c, r[0] + 38.0 * s, r[1] + CARD_TOP * s, ink);
+                }
+                let details = r[1] + card.details;
+                let actions = r[1] + card.actions;
                 let mut limit = r[0] + r[2] - 8. * s;
                 for person in task.assignees.iter().take(2) {
                     if limit < r[0] + 128. * s {
@@ -4021,11 +4067,11 @@ impl TasksWindow {
                     limit -= 24. * s;
                     p.avatar(
                         &self.board.person_name(person),
-                        [limit, r[1] + 40. * s, 22. * s, 22. * s],
+                        [limit, details, 22. * s, 22. * s],
                     );
                 }
                 let mut bx = r[0] + 38.0 * s;
-                let by = r[1] + 44.0 * s;
+                let by = details + 3.0 * s;
                 if let Some(due) = task.due {
                     let words = planner::due_words(due, today, p.lang, p.twelve);
                     let late = !task.done && due.day < today;
@@ -4082,7 +4128,7 @@ impl TasksWindow {
                     if !available {
                         continue;
                     }
-                    let b = [x, r[1] + 68. * s, 32. * s, 30. * s];
+                    let b = [x, actions, 32. * s, 30. * s];
                     if active || p.lit(action) {
                         p.fill(b, 7. * s, ui.nav_on);
                     }
@@ -4104,7 +4150,7 @@ impl TasksWindow {
                 let held = self.holder_words(task);
                 let mut words = self.mark_words(task);
                 if let Some((_, icon)) = &held {
-                    p.icon(icon, x + 2. * s, r[1] + 76. * s, 14. * s, ui.accent);
+                    p.icon(icon, x + 2. * s, actions + 8. * s, 14. * s, ui.accent);
                     x += 18. * s;
                 }
                 words.extend(held.map(|(words, _)| words));
@@ -4114,20 +4160,19 @@ impl TasksWindow {
                         &words.join("  ·  "),
                         &p.f.tiny,
                         x + 2. * s,
-                        r[1] + 76. * s,
+                        actions + 8. * s,
                         ui.secondary,
                         (end - x - 2. * s).max(0.),
                     );
                 }
                 let more = Hit::RowMenu(task.id);
-                let b = [r[0] + r[2] - 40. * s, r[1] + 68. * s, 32. * s, 30. * s];
+                let b = [r[0] + r[2] - 40. * s, actions, 32. * s, 30. * s];
                 if p.lit(more) {
                     p.fill(b, 7. * s, ui.nav_on);
                 }
                 p.text_center("\u{22EF}", &p.f.body, b, ui.secondary);
                 p.hit(b, more);
                 p.ring_if(more, b, 7. * s);
-                y += card_h + 8.0 * s;
             }
             most = most.max(height);
         }
@@ -10291,6 +10336,30 @@ impl Painter<'_> {
         }
     }
 
+    /// `words` wrapped at `width`, two lines at most: what is left of them is cut short with "…".
+    fn two_lines(&self, words: &str, font: &Format, width: f64) -> Option<Text> {
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        };
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = Text::new(self.g, &words, font, 0.0).ok()?.height;
+        let text = Text::wrapped(self.g, &words, font, 0.0, width.max(10.0)).ok()?;
+        if text.height <= 2.5 * line {
+            return Some(text);
+        }
+        let height = 2.0 * line;
+        unsafe {
+            let trimming = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                ..Default::default()
+            };
+            let sign = self.g.write.CreateEllipsisTrimmingSign(font).ok()?;
+            text.layout.SetMaxHeight(height as f32).ok()?;
+            text.layout.SetTrimming(&trimming, &sign).ok()?;
+        }
+        Some(Text { height, ..text })
+    }
+
     /// How tall `words` are, wrapped at `width`.
     fn wrapped_height(&self, words: &str, font: &Format, width: f64) -> f64 {
         Text::wrapped(self.g, words, font, 0.0, width.max(10.0)).map_or(0.0, |t| t.height)
@@ -10747,7 +10816,7 @@ mod layout_tests {
         menu["subtasks"] = json!([{"id": "s1", "title": "Собрать цены", "done": true},
             {"id": "s2", "title": "Подписать фото", "done": false}]);
         menu["tags"] = json!(["сайт"]);
-        menu["assignees"] = json!(["olga"]);
+        menu["assignee_ids"] = json!(["olga"]);
         let mut done = task("t6", "b", "Заказать вывеску", "c3", None, 9);
         done["done"] = json!(true);
         let mut late = task(
@@ -10758,7 +10827,7 @@ mod layout_tests {
             Some(day(-2)),
             5,
         );
-        late["assignees"] = json!(["anna", "olga"]);
+        late["assignee_ids"] = json!(["anna", "olga"]);
         let mut timed = task("p5", "p", "Встреча с пекарем", "", Some(day(0)), 12);
         timed["due_time"] = json!("11:30");
         let mut board = Board::empty();
@@ -12114,6 +12183,114 @@ mod layout_tests {
             windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd)?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_card_is_as_tall_as_what_it_holds() {
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            let line = 19.0 * s;
+            let bare = Card::new(line, false, s);
+            let full = Card::new(line, true, s);
+            let long = Card::new(2.0 * line, true, s);
+            assert!((full.height - bare.height - 26.0 * s).abs() < 0.01);
+            assert!((long.height - full.height - line).abs() < 0.01);
+            assert_eq!(bare.details, bare.actions);
+            for card in [bare, full, long] {
+                // The title and the 30 px buttons, none over another, room under the last.
+                assert!(card.details >= CARD_TOP * s + line);
+                assert!((card.height - card.actions - 36.0 * s).abs() < 0.01);
+            }
+            assert!(full.actions - full.details >= 22.0 * s);
+            let all = column_height([bare, full, long].iter().map(|c| c.height), s);
+            let each = bare.height + full.height + long.height;
+            assert!((all - each - 28.0 * s).abs() < 0.01);
+            assert_eq!(column_height(std::iter::empty(), s), 4.0 * s);
+        }
+        let mut board = Board::empty();
+        board.take_local(None, true, now().day);
+        let list = board.lists[0].id;
+        let id = board.add("Task", list, 0, None, false).unwrap();
+        assert!(!has_details(board.task(id).unwrap()));
+        board.task_mut(id).unwrap().tags.push("home".into());
+        assert!(has_details(board.task(id).unwrap()));
+    }
+
+    // Cards of several heights drawn, pressed and dropped between where they are, reached by the wheel and the keys.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn cards_of_every_height_are_pressed_and_dropped_where_they_are() {
+        let (g, hwnd, root, _queue) = hidden();
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        let of = |w: &TasksWindow, hub: &str| w.board.task_by_hub(hub).unwrap();
+        let board = w.board.lists.iter().find(|l| l.hub == "b").unwrap().id;
+        for scale in [1.0, 1.5] {
+            super::super::graphics::pictures::display(Some(scale), false);
+            w.size = ((1180.0 * scale) as u32, (760.0 * scale) as u32);
+            w.go(View::List(board));
+            w.draw(&g, false).unwrap();
+            let [tall, bare, last] = ["t1", "t2", "t3"].map(|hub| w.rect_of(Hit::Row(of(&w, hub))));
+            assert!(tall[3] > bare[3] + 40.0 * scale);
+            assert!((bare[1] - tall[1] - tall[3] - 8.0 * scale).abs() < 0.01);
+            assert!((last[1] - bare[1] - bare[3] - 8.0 * scale).abs() < 0.01);
+            let foot = w.rect_of(Hit::Column(0));
+            assert!((foot[1] + foot[3] - last[1] - last[3] - 12.0 * scale).abs() < 0.01);
+            // Its first and last pixels are the card's own; the gap under it is the column's.
+            for (hub, r) in [("t1", tall), ("t2", bare)] {
+                for y in [r[1] + 2.0, r[1] + r[3] - 2.0] {
+                    let hit = Hit::Row(of(&w, hub));
+                    assert_eq!(w.hit_at(r[0] + r[2] / 2.0, y), Some(hit));
+                }
+                let under = w.hit_at(r[0] + r[2] / 2.0, r[1] + r[3] + 4.0 * scale);
+                assert_eq!(under, Some(Hit::Column(0)));
+                let day = w.rect_of(Hit::CardDay(of(&w, hub)));
+                assert!(day[1] + day[3] < r[1] + r[3] && day[3] == 30.0 * scale);
+            }
+        }
+        let order = |w: &TasksWindow| -> Vec<String> {
+            let tasks = w.board.tasks_in(View::List(board), now().day);
+            let first = tasks.iter().filter(|t| t.column == 0);
+            first.map(|t| t.hub.clone()).collect()
+        };
+        // A card let go above, then below, the middle of the tall one.
+        let drop = |w: &mut TasksWindow, hub: &str, part: f64| {
+            let tall = w.rect_of(Hit::Row(of(w, "t1")));
+            let r = w.rect_of(Hit::Row(of(w, hub)));
+            let (x, y) = (
+                (r[0] + r[2] / 2.0) as i32,
+                (tall[1] + tall[3] * part) as i32,
+            );
+            w.press(x, (r[1] + 4.0) as i32);
+            w.pointer(x, y, true);
+            w.draw(&g, false).unwrap();
+            w.release(x, y);
+            w.draw(&g, false).unwrap();
+        };
+        let was = order(&w);
+        assert_eq!(was.len(), 3);
+        drop(&mut w, "t3", 0.45);
+        assert_eq!(order(&w), ["t3", "t1", "t2"]);
+        drop(&mut w, "t3", 0.55);
+        assert_eq!(order(&w), ["t1", "t3", "t2"]);
+        // The keys take them in the order they are seen in.
+        w.focus = Some(Hit::Row(of(&w, "t1")));
+        for hub in ["t3", "t2"] {
+            w.row_step(true);
+            assert_eq!(w.focus, Some(Hit::Row(of(&w, hub))));
+        }
+        // More than fit: the wheel goes as far as the last one's foot, and no further.
+        for i in 0..20 {
+            let id = w.board.add(&format!("Card {i}"), board, 0, None, false);
+            w.board.task_mut(id.unwrap()).unwrap().tags = vec!["x".into(); i % 2];
+        }
+        w.draw(&g, false).unwrap();
+        while w.wheel(-120, false, false) {
+            w.draw(&g, false).unwrap();
+        }
+        w.draw(&g, false).unwrap();
+        let foot = w.rect_of(Hit::Column(0));
+        let gap = f64::from(w.size.1) - foot[1] - foot[3];
+        assert!((gap - 16.0 * w.scale()).abs() < 0.01, "{gap}");
+        super::super::graphics::pictures::display(None, false);
     }
 
     #[test]
