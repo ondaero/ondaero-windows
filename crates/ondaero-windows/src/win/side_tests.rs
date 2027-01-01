@@ -1027,7 +1027,7 @@ fn apps_come_to_the_mixer_and_go() {
 #[test]
 #[ignore = "opens the island on this computer"]
 fn the_notifications_page_keeps_its_place() {
-    for edge in ["top", "left"] {
+    for edge in ["top", "left", "right", "bottom"] {
         super::notifications::tests::the_page(edge, started);
     }
 }

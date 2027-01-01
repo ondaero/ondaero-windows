@@ -47,7 +47,8 @@
 - The mixer follows the volume and the output at once. Headphones connected while a sound slider is held no longer get the
   level meant for the speakers: the slider is let go of. An app is no longer shown under the name of one closed before it.
 - The island's notifications stay where they are while you read further down: one that comes meanwhile no longer pushes them
-  away, and counts as unread until you are back at the top. The page opens from the newest again.
+  away, and counts as unread until you are back at the top. The page opens from the newest again, and keeps its height
+  while you read, so that nothing moves at the screen's bottom either.
 - The island's tabs can be pressed one right after another: a quick press is no longer lost while the names move, and the
   pages slide on from where they are instead of jumping.
 - A priority or a hot mark the server could not take just then is sent again by itself; if that takes long, the task says

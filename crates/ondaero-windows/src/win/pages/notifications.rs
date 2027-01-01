@@ -136,6 +136,8 @@ pub struct NotificationsPage {
     first: Cell<Option<(u32, f64)>>,
     /// The apps whose notifications are all shown.
     open: RefCell<HashSet<String>>,
+    /// The height last fitted, and for what width, scale and bounds: kept while the list is scrolled.
+    fitted: Cell<Option<([f64; 4], f64)>>,
 }
 
 impl NotificationsPage {
@@ -210,6 +212,7 @@ impl NotificationsPage {
         let Some(item) = list.get(id) else {
             return;
         };
+        self.fitted.set(None);
         let mut open = self.open.borrow_mut();
         if !open.remove(&item.app) {
             open.insert(item.app.clone());
@@ -378,6 +381,14 @@ impl NotificationsPage {
         if self.reach != Reach::Reading || !list.read() || list.items().is_empty() {
             return normal;
         }
+        // Scrolled, it stays as tall as it was: at the screen's bottom another height would move what is read.
+        let of = [width, scale, normal, most];
+        if !self.at_top()
+            && let Some((was, height)) = self.fitted.get()
+            && was == of
+        {
+            return height;
+        }
         let m = Measure {
             graphics,
             texts,
@@ -395,14 +406,16 @@ impl NotificationsPage {
         let cards = notifications::rows(items, &self.open.borrow())
             .into_iter()
             .map(|row| card(m, &items[row.at], row, width, now).height / scale);
-        notifications::fitted_page(
+        let height = notifications::fitted_page(
             cards,
             above + SCROLL_PADDING,
             LIST_SPACING,
             LIST_BELOW + SCROLL_PADDING,
             normal,
             most,
-        )
+        );
+        self.fitted.set(Some((of, height)));
+        height
     }
 
     /// Do Not Disturb's line under the heading; where the list starts after it.

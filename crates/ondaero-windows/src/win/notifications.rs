@@ -1390,7 +1390,12 @@ pub(super) mod tests {
             // (The island takes its new height first.)
             run_for(900);
             assert_eq!(card(6).is_some(), shown, "{edge}");
-            assert_eq!(any(more), Some(at), "{edge}: the button went away");
+            // (At the bottom the island grows upwards, its button with it.)
+            if edge == "bottom" {
+                assert!(any(more).is_some());
+            } else {
+                assert_eq!(any(more), Some(at), "{edge}: the button went away");
+            }
             if shown {
                 shot("group-open");
                 show();
@@ -1414,6 +1419,8 @@ pub(super) mod tests {
         shot("quiet");
         show();
         with_app(|app| app.notifications_ask(Ask::DoNotDisturb));
+        // (Its words gone, the island is less tall: where Clear is once it has settled.)
+        run_for(900);
         // Cleared (the page's own list: nothing listens to Windows' here).
         let clear = any(|ask| matches!(ask, Ask::Clear)).unwrap();
         press((clear.0 + 4, clear.1 + 4));
