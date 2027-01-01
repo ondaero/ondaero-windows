@@ -3975,6 +3975,14 @@ impl App {
                 let (x, y) = point(lparam);
                 window.context(x, y)
             }
+            // Windows draws what is being composed: where the caret is, not in the window's corner.
+            windows::Win32::UI::WindowsAndMessaging::WM_IME_STARTCOMPOSITION
+            | windows::Win32::UI::WindowsAndMessaging::WM_IME_COMPOSITION => {
+                if let Some(area) = window.caret_area() {
+                    field::ime_at(window.hwnd, area);
+                }
+                return None;
+            }
             WM_CHAR => {
                 if window.swallow() {
                     return done;

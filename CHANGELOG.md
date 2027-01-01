@@ -14,6 +14,10 @@
 - The owner of a shared space opens somebody in its list of members to let them edit or only look, or to take them out,
   their unfinished tasks handed to somebody else if wanted. Invitations mailed and not answered are listed there and can
   be taken back. Everyone else reads there what they may do.
+- Fields take as much as the hub keeps: 500 characters in a title, 10,000 in a comment, 32 in a tag. What does not fit
+  is said instead of being cut in silence. A tag, a new list's or column's name typed and not added waits in its field,
+  and a new name given to a list or a column is kept by a click elsewhere. Chinese, Japanese and Korean words are made
+  at the caret.
 - "Move to" offers only the lists you may change and says which space each is in; before, a task could seem moved where it
   was not. A menu opens on what is chosen, letters, Home and End go to an item, and people and tags are ticked one after
   another without opening it again.

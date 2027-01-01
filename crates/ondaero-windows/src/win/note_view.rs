@@ -207,7 +207,7 @@ impl Shown {
     }
 
     /// The caret's line at byte `at`: its left, its top and how tall it is.
-    fn caret(&self, at: usize) -> Option<(f64, f64, f64)> {
+    pub(super) fn caret(&self, at: usize) -> Option<(f64, f64, f64)> {
         let rows = self.rows.borrow();
         let row = rows
             .iter()

@@ -818,6 +818,41 @@ pub(super) fn press_in(
     Some(pressed.changed)
 }
 
+/// An input method's own window (Chinese, Japanese and Korean words are made there) put at the caret, `area` in
+/// `hwnd`'s pixels, with what it offers under it.
+pub(super) fn ime_at(hwnd: HWND, area: RECT) {
+    unsafe {
+        let context = ImmGetContext(hwnd);
+        if context.is_invalid() {
+            return;
+        }
+        let _ = ImmSetCompositionWindow(
+            context,
+            &COMPOSITIONFORM {
+                dwStyle: CFS_POINT,
+                ptCurrentPos: POINT {
+                    x: area.left,
+                    y: area.top,
+                },
+                rcArea: area,
+            },
+        );
+        let _ = ImmSetCandidateWindow(
+            context,
+            &CANDIDATEFORM {
+                dwIndex: 0,
+                dwStyle: CFS_EXCLUDE,
+                ptCurrentPos: POINT {
+                    x: area.left,
+                    y: area.bottom,
+                },
+                rcArea: area,
+            },
+        );
+        let _ = ImmReleaseContext(hwnd, context);
+    }
+}
+
 /// What an input method composed, once it is done.
 fn composed(hwnd: HWND) -> Option<String> {
     unsafe {
@@ -1511,32 +1546,6 @@ impl App {
             right: end.x,
             bottom: end.y,
         };
-        unsafe {
-            let context = ImmGetContext(hwnd);
-            if context.is_invalid() {
-                return;
-            }
-            let _ = ImmSetCompositionWindow(
-                context,
-                &COMPOSITIONFORM {
-                    dwStyle: CFS_POINT,
-                    ptCurrentPos: at,
-                    rcArea: area,
-                },
-            );
-            let _ = ImmSetCandidateWindow(
-                context,
-                &CANDIDATEFORM {
-                    dwIndex: 0,
-                    dwStyle: CFS_EXCLUDE,
-                    ptCurrentPos: POINT {
-                        x: at.x,
-                        y: area.bottom,
-                    },
-                    rcArea: area,
-                },
-            );
-            let _ = ImmReleaseContext(hwnd, context);
-        }
+        ime_at(hwnd, area);
     }
 }

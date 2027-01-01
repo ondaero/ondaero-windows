@@ -778,6 +778,10 @@ pub struct TasksWindow {
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
     toast: Option<String>,
+    /// The toast says that what was typed does not fit: it goes once the words get shorter.
+    cut: bool,
+    /// Where the caret was drawn, for an input method's window.
+    caret_at: Cell<Option<[f64; 4]>>,
     /// Deletes that can be undone a while (the newest shows with its Undo).
     undos: planner::Undos,
 
@@ -1263,6 +1267,8 @@ impl TasksWindow {
             most_pop: Cell::new(0.0),
             pop_at: Cell::new(0.0),
             pop_typed: None,
+            cut: false,
+            caret_at: Cell::new(None),
             visual,
             surface: RefCell::new(surface),
             ghost,
@@ -2237,6 +2243,7 @@ impl TasksWindow {
         self.zones.borrow_mut().clear();
         self.panel_rect.set([0.0; 4]);
         self.talk_rect.set([0.0; 4]);
+        self.caret_at.set(None);
         self.noted.start();
         self.modal_from.set(0);
         let now = now();
@@ -2273,6 +2280,7 @@ impl TasksWindow {
                 twelve,
                 now,
                 typing: self.caret.shown(&self.text),
+                caret_at: &self.caret_at,
             };
             let (w, h) = (f64::from(size.0), f64::from(size.1));
             p.fill([0.0, 0.0, w, h], 0.0, ui.background);
@@ -5305,10 +5313,14 @@ impl TasksWindow {
                     format!("list {} column {column}", list.id)
                 })
             }
-            Edit::Subtask => match self.side {
+            Edit::Subtask | Edit::Tag => match self.side {
+                Side::Task(id) if edit == Edit::Tag => Some(format!("tag of {id}")),
                 Side::Task(id) => Some(format!("step of {id}")),
                 _ => None,
             },
+            Edit::Column => Some(format!("column of {}", self.board_shown()?)),
+            Edit::NewList => Some("new list".into()),
+            Edit::NewTeamList(_) | Edit::NewWorkspace => Some(format!("{edit:?}")),
             _ => None,
         }
     }
@@ -5343,8 +5355,14 @@ impl TasksWindow {
             _ => None,
         };
         // Nothing typed: what came from the hub meanwhile stays.
-        if matches!(edit, Edit::Title | Edit::HeadName(_) | Edit::RenameStep(_))
-            && text == self.edit_from
+        if matches!(
+            edit,
+            Edit::Title
+                | Edit::HeadName(_)
+                | Edit::RenameList(_)
+                | Edit::RenameColumn(_)
+                | Edit::RenameStep(_)
+        ) && text == self.edit_from
         {
             return;
         }
@@ -5352,8 +5370,13 @@ impl TasksWindow {
             return;
         }
         match edit {
-            // A click elsewhere keeps a name typed in the title, as one in a task's does.
-            Edit::HeadName(id) => {
+            // A click elsewhere keeps a name typed in the title, the menu or a column's head, as one in a task's does.
+            Edit::RenameColumn(column) => {
+                if let Some(list) = self.board_shown() {
+                    self.board.rename_column(list, column, &text);
+                }
+            }
+            Edit::HeadName(id) | Edit::RenameList(id) => {
                 if self.board.list_renamable(id)
                     && !text.trim().is_empty()
                     && let Some(list) = self.board.lists.iter_mut().find(|l| l.id == id)
@@ -5384,8 +5407,17 @@ impl TasksWindow {
                     }
                 }
             }
-            // Only Enter or Add adds a task or a step. A click elsewhere keeps its words in the field.
-            Edit::Quick | Edit::QuickDay(_) | Edit::QuickColumn(_) | Edit::Subtask => {
+            // Only Enter or Add adds a task, a step, a tag, a column or a list. A click elsewhere keeps its words in
+            // the field.
+            Edit::Quick
+            | Edit::QuickDay(_)
+            | Edit::QuickColumn(_)
+            | Edit::Subtask
+            | Edit::Tag
+            | Edit::Column
+            | Edit::NewList
+            | Edit::NewTeamList(_)
+            | Edit::NewWorkspace => {
                 if let Some(place) = self.draft_place(edit)
                     && !text.trim().is_empty()
                 {
@@ -5885,11 +5917,16 @@ impl TasksWindow {
                 self.focus = Some(Hit::SubTitle(i));
             }
             Edit::Subtask => {
-                if !task.is_some_and(|id| {
-                    self.board.task_writable(id)
-                        && self.board.task(id).is_some_and(|t| t.subtasks.len() < 100)
-                }) {
+                if !task.is_some_and(|id| self.board.task_writable(id)) {
                     self.finish_edit(false);
+                    return;
+                }
+                // Filled up meanwhile, on another device: what is typed stays.
+                if task
+                    .and_then(|id| self.board.task(id))
+                    .is_some_and(|t| t.subtasks.len() >= planner::MOST_STEPS)
+                {
+                    self.toast = Some(tr("A task takes 100 subtasks at most"));
                     return;
                 }
                 let title = self.text.trim().to_owned();
@@ -5905,12 +5942,12 @@ impl TasksWindow {
                 }
             }
             Edit::Tag => {
-                let tag = self.text.trim().to_owned();
-                if !tag.is_empty()
-                    && let Some(t) = task.and_then(|id| self.board.task_mut(id))
-                    && !t.tags.contains(&tag)
+                let tag = self.text.clone();
+                if let Some(t) = task.and_then(|id| self.board.task_mut(id))
+                    && t.add_tag(&tag) == planner::Tagged::Full
                 {
-                    t.tags.push(tag);
+                    self.toast = Some(tr("A task takes 20 tags at most"));
+                    return;
                 }
                 self.edit = None;
                 self.text.clear();
@@ -7625,6 +7662,47 @@ impl TasksWindow {
         ) {
             self.retyped();
         }
+        self.say_cut();
+    }
+
+    /// Words that did not fit in their field are told of; no longer once the field takes them.
+    fn say_cut(&mut self) {
+        let short = matches!(self.edit, None | Some(Edit::PickTime | Edit::Search));
+        if self.caret.cut && !short {
+            let words = tr("It did not all fit. The most characters here:");
+            let words = format!("{words} {}", self.most());
+            self.cut = true;
+            if self.edit == Some(Edit::Dialog) {
+                // A dialog covers the toast.
+                self.error = Some((
+                    Edit::Dialog,
+                    "It did not all fit: this is as long as it can be",
+                ));
+            } else {
+                self.toast = Some(words);
+            }
+        } else if std::mem::take(&mut self.cut) {
+            self.toast = None;
+        }
+    }
+
+    /// Where the caret is, in the window's pixels: an input method shows there what it composes.
+    pub(super) fn caret_area(&self) -> Option<windows::Win32::Foundation::RECT> {
+        self.edit?;
+        let noted = match &self.pad {
+            Some(pad) if self.edit == Some(Edit::Note) && !self.note_link => self
+                .noted
+                .caret(pad.caret)
+                .map(|(x, y, tall)| [x, y, 1.0, tall]),
+            _ => None,
+        };
+        let [x, y, w, h] = noted.or(self.caret_at.get())?;
+        Some(windows::Win32::Foundation::RECT {
+            left: x.round() as i32,
+            top: y.round() as i32,
+            right: (x + w).ceil() as i32,
+            bottom: (y + h).ceil() as i32,
+        })
     }
 
     /// The words typed changed.
@@ -7652,8 +7730,28 @@ impl TasksWindow {
         match self.edit {
             // An address for the note's words.
             Some(Edit::Note) => 2000,
-            Some(Edit::RenameStep(_) | Edit::Subtask | Edit::Title) => 500,
-            Some(Edit::Comment) => 1000,
+            Some(
+                Edit::RenameStep(_)
+                | Edit::Subtask
+                | Edit::Title
+                | Edit::Quick
+                | Edit::QuickDay(_)
+                | Edit::QuickColumn(_),
+            ) => planner::TITLE,
+            Some(Edit::Dialog) if matches!(self.dialog, Some(Dialog::NewTask(_))) => planner::TITLE,
+            Some(Edit::Comment) => planner::COMMENT,
+            Some(Edit::HubChat) => 4000,
+            Some(Edit::ClaimEmailInvite) => 400,
+            Some(Edit::Tag) => planner::TAG,
+            Some(Edit::Column | Edit::RenameColumn(_)) => planner::COLUMN_NAME,
+            Some(
+                Edit::NewList
+                | Edit::NewTeamList(_)
+                | Edit::RenameList(_)
+                | Edit::HeadName(_)
+                | Edit::NewWorkspace
+                | Edit::Dialog,
+            ) => planner::LIST_NAME,
             Some(Edit::InviteEmail(_)) => 254,
             Some(Edit::PickTime) => 8,
             _ => 200,
@@ -7672,7 +7770,13 @@ impl TasksWindow {
             && planner::step_lines(&words).nth(1).is_some()
         {
             let count = self.board.add_steps(id, &words);
+            let left = planner::step_lines(&words).count() - count;
             self.toast = Some(format!("{} {count}", tr("Subtasks added:")));
+            if left > 0
+                && let Some(said) = &mut self.toast
+            {
+                said.push_str(&format!(". {} {left}", tr("Did not fit, 100 at most:")));
+            }
             return true;
         }
         let (lines, most) = (false, self.most());
@@ -7681,6 +7785,7 @@ impl TasksWindow {
                 if changed {
                     self.retyped();
                 }
+                self.say_cut();
                 true
             }
             None => false,
@@ -8150,6 +8255,7 @@ struct Painter<'a> {
     now: At,
     /// The caret and the other end of what is selected in the words typed (`TasksWindow::text`).
     typing: (usize, usize),
+    caret_at: &'a Cell<Option<[f64; 4]>>,
 }
 
 impl Painter<'_> {
@@ -8550,11 +8656,9 @@ impl Painter<'_> {
                 r[2] - (x - r[0]) - 10.0 * s,
             );
             if active {
-                self.fill(
-                    [x - 1.0 * s, r[1] + 8.0 * s, 1.5 * s, r[3] - 16.0 * s],
-                    0.0,
-                    ui.text,
-                );
+                let line = [x - 1.0 * s, r[1] + 8.0 * s, 1.5 * s, r[3] - 16.0 * s];
+                self.fill(line, 0.0, ui.text);
+                self.caret_at.set(Some(line));
             }
         } else if let Ok(t) = Text::new(self.g, &super::ru::own(text), &self.f.body, 0.0) {
             let (caret, anchor) = self.typing_in(text, active);
@@ -8569,7 +8673,9 @@ impl Painter<'_> {
             });
             if active {
                 let cx = x - shift + at + 0.5 * s;
-                self.fill([cx, r[1] + 8.0 * s, 1.5 * s, r[3] - 16.0 * s], 0.0, ui.text);
+                let line = [cx, r[1] + 8.0 * s, 1.5 * s, r[3] - 16.0 * s];
+                self.fill(line, 0.0, ui.text);
+                self.caret_at.set(Some(line));
             }
         }
     }
@@ -9725,6 +9831,24 @@ mod layout_tests {
             w.finish_edit(false);
             w.activate(Hit::SubAdd, false);
             shot(&mut w, "33-card-step");
+            // A title as long as it can be, and a task with as many steps as it takes.
+            if let Side::Task(id) = w.side {
+                let scroll = w.panel_scroll;
+                let before = w.board.task(id).unwrap().subtasks.clone();
+                w.board.add_steps(id, &"Шаг\n".repeat(planner::MOST_STEPS));
+                w.start_edit(
+                    Edit::Title,
+                    "Название ".repeat(56).chars().take(500).collect(),
+                );
+                w.typed('ж');
+                shot(&mut w, "33-card-long");
+                w.panel_scroll = w.most_panel.get();
+                shot(&mut w, "33-card-full");
+                w.finish_edit(false);
+                w.toast = None;
+                w.board.task_mut(id).unwrap().subtasks = before;
+                w.panel_scroll = scroll;
+            }
             w.finish_edit(false);
             w.activate(Hit::ExpandTask, false);
             shot(&mut w, "34-card-whole");
@@ -11604,6 +11728,62 @@ mod layout_tests {
         assert!(w.board.task(task).unwrap().subtasks.is_empty());
         w.activate(Hit::SubAdd, false);
         assert_eq!(w.text, "First step");
+        // A tag, a list's and a column's name wait as well; Esc lets them go.
+        w.start_edit(Edit::Tag, "#Дом".into());
+        w.finish_edit(true);
+        assert!(w.board.task(task).unwrap().tags.is_empty());
+        w.start_edit(Edit::Tag, String::new());
+        assert_eq!(w.text, "#Дом");
+        w.commit();
+        assert_eq!(w.board.task(task).unwrap().tags, ["Дом"]);
+        w.start_edit(Edit::Tag, "дом".into());
+        w.commit();
+        assert_eq!(w.board.task(task).unwrap().tags.len(), 1);
+        for i in 1..planner::MOST_TAGS {
+            w.start_edit(Edit::Tag, format!("t{i}"));
+            w.commit();
+        }
+        w.start_edit(Edit::Tag, "one more".into());
+        w.commit();
+        assert_eq!((w.text.as_str(), w.toast.is_some()), ("one more", true));
+        assert_eq!(w.board.task(task).unwrap().tags.len(), planner::MOST_TAGS);
+        w.finish_edit(false);
+        w.start_edit(Edit::NewList, "Dacha".into());
+        w.finish_edit(true);
+        w.start_edit(Edit::NewList, String::new());
+        assert_eq!(w.text, "Dacha");
+        w.key(VK_ESCAPE.0, false, false);
+        w.start_edit(Edit::NewList, String::new());
+        assert_eq!(w.text, "");
+        // A new name is kept by a click elsewhere, in the menu as in the page's title.
+        w.start_edit(Edit::RenameList(list), "Renamed".into());
+        w.edit_from = "Before".into();
+        w.activate(Hit::Quick, false);
+        assert_eq!(w.board.list(list).unwrap().name, "Renamed");
+        let board = w.board.lists.iter_mut().find(|l| l.id == list).unwrap();
+        board.kind = Kind::Board;
+        board.columns = vec![planner::Column {
+            hub: "c1".into(),
+            name: "First".into(),
+        }];
+        w.start_edit(Edit::RenameColumn(0), "Later".into());
+        w.edit_from = "Before".into();
+        w.activate(Hit::Search, false);
+        assert_eq!(w.board.list(list).unwrap().columns[0].name, "Later");
+        w.over = None;
+        // Words over the limit: the start stays, and it is said until they get shorter.
+        w.open_task(task, None);
+        w.start_edit(Edit::Title, "a".repeat(planner::TITLE));
+        w.toast = None;
+        w.typed('b');
+        assert_eq!(w.text.len(), planner::TITLE);
+        assert!(w.toast.as_ref().is_some_and(|said| said.contains("500")));
+        w.draw(&g, false)?;
+        assert!(w.caret_area().is_some());
+        w.key(0x08, false, false);
+        assert!(w.toast.is_none() && w.text.len() < planner::TITLE);
+        w.finish_edit(false);
+        assert!(w.caret_area().is_none());
         // A comment too, also as the window closes.
         w.start_edit(Edit::Comment, "Not sent".into());
         let b = w.take_board();

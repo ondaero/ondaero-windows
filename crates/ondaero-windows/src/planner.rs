@@ -250,12 +250,27 @@ impl Task {
         self.tags
             .retain(|t| t != "ondaero-pc" && t != "ondaero-phone");
         if !remove {
-            if self.tags.len() >= 20 {
+            if self.tags.len() >= MOST_TAGS {
                 return false;
             }
             self.tags.push(tag.to_owned());
         }
         true
+    }
+
+    /// A tag as the hub keeps it: without its #, once whatever its case.
+    pub fn add_tag(&mut self, typed: &str) -> Tagged {
+        let tag: String = typed.trim_start().trim_start_matches('#').trim().into();
+        let tag: String = tag.chars().take(TAG).collect();
+        let low = tag.to_lowercase();
+        if tag.is_empty() || self.tags.iter().any(|t| t.to_lowercase() == low) {
+            return Tagged::Same;
+        }
+        if self.tags.len() >= MOST_TAGS {
+            return Tagged::Full;
+        }
+        self.tags.push(tag);
+        Tagged::Added
     }
 
     fn new(id: u32, title: &str, list: u32) -> Self {
@@ -337,6 +352,25 @@ impl Column {
 /// How many columns a board has at most, and how long a column's name is (as the hub keeps them).
 pub const MOST_COLUMNS: usize = 12;
 pub const COLUMN_NAME: usize = 40;
+
+/// The most characters the hub keeps of a task's or a step's title, a tag, a list's or a workspace's name and a
+/// comment; and the most tags and steps on a task.
+pub const TITLE: usize = 500;
+pub const TAG: usize = 32;
+pub const LIST_NAME: usize = 100;
+pub const COMMENT: usize = 10_000;
+pub const MOST_TAGS: usize = 20;
+pub const MOST_STEPS: usize = 100;
+
+/// What came of a tag typed for a task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tagged {
+    Added,
+    /// Nothing typed, or the task has it.
+    Same,
+    /// The task has as many as it takes.
+    Full,
+}
 
 /// A column's name as the hub keeps it: trimmed and cut; none if nothing is left.
 fn column_name(name: &str) -> Option<String> {
@@ -1314,7 +1348,7 @@ impl Board {
         let Some(task) = self.task_mut(id) else {
             return 0;
         };
-        let room = 100usize.saturating_sub(task.subtasks.len());
+        let room = MOST_STEPS.saturating_sub(task.subtasks.len());
         let steps: Vec<Subtask> = step_lines(words)
             .take(room)
             .map(|title| Subtask {
@@ -4142,7 +4176,7 @@ impl Board {
         let hub = self.task(task)?.hub.clone();
         let comment = Comment {
             id: id.clone(),
-            text: words.chars().take(10_000).collect(),
+            text: words.chars().take(COMMENT).collect(),
             by: self.me.0.clone(),
             by_name: self.me.1.clone(),
             agent: None,
@@ -4527,7 +4561,7 @@ pub fn step_lines(words: &str) -> impl Iterator<Item = String> + '_ {
         {
             line = rest.trim_start();
         }
-        (!line.is_empty()).then(|| line.chars().take(500).collect())
+        (!line.is_empty()).then(|| line.chars().take(TITLE).collect())
     })
 }
 

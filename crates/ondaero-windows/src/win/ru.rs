@@ -1654,6 +1654,23 @@ const LINES: &[(&str, &str)] = &[
     ("Next picture", "Следующее фото"),
     ("Picture", "Снимок"),
     ("Subtasks added:", "Добавлено подзадач:"),
+    ("Did not fit, 100 at most:", "Не поместилось, предел 100:"),
+    (
+        "A task takes 100 subtasks at most",
+        "В задаче может быть не больше 100 подзадач",
+    ),
+    (
+        "A task takes 20 tags at most",
+        "В задаче может быть не больше 20 тегов",
+    ),
+    (
+        "It did not all fit. The most characters here:",
+        "Поместилось не всё. Предел знаков здесь:",
+    ),
+    (
+        "It did not all fit: this is as long as it can be",
+        "Поместилось не всё: длиннее здесь нельзя",
+    ),
     (
         "Drop the files to add them to the task",
         "Отпустите, чтобы добавить к задаче",

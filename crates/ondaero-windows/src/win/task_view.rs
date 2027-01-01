@@ -572,7 +572,12 @@ impl TasksWindow {
             self.task_step(p, i, sub, writable, [x, y, inner]);
             y += STEP * s;
         }
-        if writable && all < 100 {
+        if writable && all >= planner::MOST_STEPS {
+            let r = [x, y, inner, STEP * s];
+            let words = "A task takes 100 subtasks at most";
+            p.text_mid(words, &p.f.small, x, r, ui.muted, inner);
+            y += STEP * s;
+        } else if writable {
             if self.edit == Some(Edit::Subtask) {
                 let r = [x - 8.0 * s, y + 2.0 * s, inner + 16.0 * s, 38.0 * s];
                 p.hit(r, Hit::SubAdd);
