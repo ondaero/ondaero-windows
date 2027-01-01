@@ -119,6 +119,7 @@ impl TasksWindow {
             .tasks_in(self.view, p.now.day)
             .iter()
             .filter(|t| !t.done && (!mine || t.assignees.contains(&self.board.me.0)))
+            .filter(|t| self.view != View::All || mine || self.board.in_all(t.list))
             .count()
     }
 
@@ -256,7 +257,7 @@ impl TasksWindow {
             words: &words,
             count,
             icon,
-            fresh: true,
+            fresh: hit != Hit::HiddenMenu,
             ..Default::default()
         };
         let on = matches!(hit, Hit::Nav(view) if view == self.view);
@@ -310,6 +311,8 @@ impl TasksWindow {
             count: open.iter().filter(|t| !t.done).count(),
             depth: list.depth,
             more: lit.then(|| p.state(menu)),
+            // Its space says it for all of its lists.
+            mark: (!self.board.list_in_all(list)).then_some("isle-list-x"),
             ..Default::default()
         };
         let state = nav::State {
@@ -448,12 +451,16 @@ impl TasksWindow {
     fn rail_spaces(&self, p: &Painter, column: &mut Column) {
         let teams = self.board.teams();
         for (i, space) in self.board.shared_spaces().into_iter().enumerate() {
+            if self.board.space_hidden(&space.id) {
+                continue;
+            }
             let open = self.space_open_now(&space.id);
             let boards = || {
                 self.board
                     .lists
                     .iter()
                     .filter(|l| l.space == space.id && l.kind == Kind::Board)
+                    .filter(|l| !self.board.list_hidden(l))
             };
             // Folded, it says how much is open in its lists, and that one of them is in sight.
             let left = if open {
@@ -467,6 +474,8 @@ impl TasksWindow {
             };
             let here = !open && self.space_here(&space.id);
             let pin = self.board.space_pinned(&space.id).then_some("isle-pin");
+            let out = !self.board.space_in_all(&space.id);
+            let pin = if out { Some("isle-list-x") } else { pin };
             self.rail_label(
                 p,
                 column,
@@ -541,7 +550,8 @@ impl TasksWindow {
         if !self.lists_open {
             return;
         }
-        for list in self.board.lists.iter().filter(|l| l.kind == Kind::Personal) {
+        let own = self.board.lists.iter().filter(|l| l.kind == Kind::Personal);
+        for list in own.filter(|l| !self.board.list_hidden(l)) {
             self.rail_list(p, column, list, &crate::win::ru::list_name(&list.name));
         }
         if self.edit == Some(Edit::NewList) {
@@ -567,6 +577,11 @@ impl TasksWindow {
     /// What is at the menu's foot: the hub's chat, people's files and shared spaces' own menu.
     fn rail_foot(&self) -> Vec<(&'static str, &'static str, Hit, usize)> {
         let mut lines = Vec::new();
+        let (spaces, lists) = self.board.hidden_ones();
+        let hidden = spaces.len() + lists.len();
+        if hidden > 0 {
+            lines.push(("Hidden", "isle-eye-off", Hit::HiddenMenu, hidden));
+        }
         if self.board.hub_chat() {
             lines.push(("Hub chat", "isle-chat", Hit::HubChat, 0));
         }

@@ -129,6 +129,7 @@ mod updating;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod usage;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod visibility;
 mod voice;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod welcome;

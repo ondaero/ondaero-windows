@@ -293,6 +293,7 @@ impl TasksWindow {
                 _ => tr("My lists"),
             },
             View::All if self.mine() => tr("From every list you can see"),
+            View::All if self.left_out() > 0 => tr("From the lists you chose"),
             View::All => tr("From every list you can see"),
             View::Custom(_) => tr("Views"),
         }
@@ -536,6 +537,13 @@ impl TasksWindow {
                     (tr("My lists"), "", Hit::Scope(1), own),
                 ];
                 for (i, space) in spaces.iter().enumerate() {
+                    // All tasks has nothing of a space that is left out of it.
+                    if self.view == View::All
+                        && (self.board.space_hidden(&space.id)
+                            || !self.board.space_in_all(&space.id))
+                    {
+                        continue;
+                    }
                     let on = self.scope.as_ref() == Some(&space.id);
                     tabs.push((space.name.clone(), "", Hit::Scope(i + 2), on));
                 }
@@ -588,6 +596,11 @@ impl TasksWindow {
                 }
             }
             View::All => {
+                let out = self.left_out();
+                if out > 0 {
+                    let words = format!("{} {out}", tr("Not shown:"));
+                    tools.push((words, "isle-list-x", Hit::InAllMenu, false));
+                }
                 for (pc, label, icon, tag) in [
                     (true, "PC only", "isle-laptop-symbolic", "ondaero-pc"),
                     (

@@ -214,6 +214,12 @@ enum Hit {
     CardAssign(u32),
     /// A list's ⋯ in the menu, under the pointer: its menu.
     ListMenu(u32),
+    /// What the person hid, to be brought back; and what All tasks is made of.
+    HiddenMenu,
+    InAllMenu,
+    /// A shared space hidden; in All tasks, or left out of it.
+    HideSpace(usize),
+    SpaceInAll(usize),
     /// A row's own delete, beside its ⋯ under the pointer.
     RowDelete(u32),
     Suggest,
@@ -381,6 +387,9 @@ enum PopKind {
     Row(u32),
     /// A list's own menu (a right click on it in the menu).
     ListMenu(u32),
+    Hidden,
+    /// The spaces and lists All tasks is made of.
+    InAll,
     /// A board's column's menu (its header's ⋯, or a right click on it).
     ColumnMenu(usize),
     Filter,
@@ -401,6 +410,10 @@ enum ListAction {
     Unpin,
     Up,
     Down,
+    Hide,
+    BringBack,
+    LeaveOut,
+    ShowInAll,
     Delete,
 }
 
@@ -413,6 +426,7 @@ enum PageAction {
     Suggestions,
     Period(u8),
     Filter,
+    InAll,
     ClearDone,
     List(ListAction),
 }
@@ -427,6 +441,10 @@ impl ListAction {
             Self::Unpin => "Unpin",
             Self::Up => "Move up",
             Self::Down => "Move down",
+            Self::Hide => "Hide from me",
+            Self::BringBack => "Bring back to the menu",
+            Self::LeaveOut => "Leave out of All tasks",
+            Self::ShowInAll => "Show in All tasks",
             Self::Delete => "Delete list\u{2026}",
         }
     }
@@ -1523,12 +1541,17 @@ impl TasksWindow {
             .lists
             .iter()
             .find(|l| l.space == id && l.kind == Kind::Board);
+        let shown = self
+            .board
+            .lists
+            .iter()
+            .find(|l| l.space == id && l.kind == Kind::Board && !self.board.list_hidden(l));
         let mut actions = Vec::new();
         let writable = self.board.teams() && !id.starts_with("board:");
         if writable && matches!(space.role.as_str(), "owner" | "editor") {
             actions.push((
                 "New list",
-                anchor.map_or(Hit::EmptyList(i), |l| Hit::NewTeamList(l.id)),
+                shown.map_or(Hit::EmptyList(i), |l| Hit::NewTeamList(l.id)),
             ));
         }
         actions.push(("Members", Hit::People(i)));
@@ -1549,6 +1572,18 @@ impl TasksWindow {
             if group.last().is_some_and(|last| last != id) {
                 actions.push(("Move down", Hit::MoveSpace(i, false)));
             }
+        }
+        // A guest's board is hidden by its own menu.
+        if self.board.seen.is_some() && id != planner::LOCAL_SPACE && !id.starts_with("board:") {
+            actions.push((
+                if self.board.space_in_all(id) {
+                    "Leave out of All tasks"
+                } else {
+                    "Show in All tasks"
+                },
+                Hit::SpaceInAll(i),
+            ));
+            actions.push(("Hide from me", Hit::HideSpace(i)));
         }
         let managed = self.board.team.is_some_and(|v| v.space_manage);
         if managed && writable && space.role == "owner" {
@@ -1607,6 +1642,24 @@ impl TasksWindow {
                 }
             }
         }
+        if let Some(l) = self.board.list(list).filter(|l| self.board.may_turn(l)) {
+            if self.board.list_hidden(l) {
+                actions.push(ListAction::BringBack);
+            } else {
+                // With its whole space left out, its own switch changes nothing.
+                if self.board.space_in_all(&l.space) {
+                    actions.push(if self.board.list_in_all(l) {
+                        ListAction::LeaveOut
+                    } else {
+                        ListAction::ShowInAll
+                    });
+                }
+                // New tasks go to the default one: hidden, they would seem lost.
+                if !l.default {
+                    actions.push(ListAction::Hide);
+                }
+            }
+        }
         if self.board.list_deletable(list) {
             actions.push(ListAction::Delete);
         }
@@ -1644,6 +1697,9 @@ impl TasksWindow {
         if !matches!(self.view, View::MyDay | View::Calendar | View::Next7) {
             actions.push(("Filter\u{2026}", PageAction::Filter, self.filtered()));
         }
+        if self.view == View::All && !self.mine() && self.board.seen.is_some() {
+            actions.push(("What to show\u{2026}", PageAction::InAll, false));
+        }
         if let View::List(id) = self.view {
             actions.extend(
                 self.list_actions(id)
@@ -1651,7 +1707,7 @@ impl TasksWindow {
                     .map(|action| (action.words(), PageAction::List(action), false)),
             );
         } else if matches!(self.view, View::MyDay | View::All | View::Custom(_))
-            && !self.board.completed_in(self.view, now().day).is_empty()
+            && !self.done_shown(self.view).is_empty()
         {
             actions.push(("Clear completed\u{2026}", PageAction::ClearDone, false));
         }
@@ -1831,6 +1887,7 @@ impl TasksWindow {
             Hit::Look(BoardLook::Columns) => "Board",
             Hit::Look(BoardLook::Calendar) => "Calendar",
             Hit::FilterButton => "Filter",
+            Hit::InAllMenu => "What to show",
             Hit::OwnOrder => "Own order",
             Hit::Suggest => "Suggestions",
             Hit::AddColumn => "Add column",
@@ -1868,6 +1925,9 @@ impl TasksWindow {
                 "On: drag tasks into any order. Press to sort by date again"
             }
             Hit::OwnOrder => "Arrange the tasks yourself by dragging them",
+            Hit::HiddenMenu => "Hidden from you only. Press to bring something back",
+            Hit::InAllMenu => "Lists left out of All tasks. Press to choose",
+            Hit::Nav(View::List(id)) if !self.board.in_all(id) => "Not shown in All tasks",
             Hit::Suggest => "Overdue and upcoming tasks to choose for today",
             Hit::DeviceFilter(true) => "Tasks shown when you unlock a PC",
             Hit::DeviceFilter(false) => "Tasks shown when you unlock a phone",
@@ -2091,12 +2151,61 @@ impl TasksWindow {
         planner::passes(&self.filter, t, today) && self.matches_scope(t)
     }
 
+    /// How many lists All tasks leaves out.
+    fn left_out(&self) -> usize {
+        let lists = self.board.lists.iter();
+        lists.filter(|l| !self.board.in_all(l.id)).count()
+    }
+
+    /// What All tasks is made of, to be ticked: each space in sight with its lists under it. This computer's own
+    /// lists are always there.
+    fn in_all_rows(&self) -> Vec<(crate::visibility::Kind, String, String, bool)> {
+        use crate::visibility::Kind as What;
+        let own = self.board.own_space();
+        let own = own.filter(|id| id != planner::LOCAL_SPACE);
+        let mut rows = Vec::new();
+        let shared = self.board.shared_spaces();
+        let spaces = own
+            .iter()
+            .map(|id| (id.clone(), tr("My lists")))
+            .chain(shared.iter().map(|s| (s.id.clone(), s.name.clone())));
+        for (id, name) in spaces.filter(|(id, _)| !self.board.space_hidden(id)) {
+            let whole = self.board.space_in_all(&id);
+            // A board someone is a guest of is one row.
+            let guest = id.starts_with("board:");
+            if !guest {
+                rows.push((What::Space, id.clone(), name, whole));
+            }
+            let lists = self.board.lists.iter().filter(|l| l.space == id);
+            // With the whole space left out, its lists' ticks change nothing.
+            for l in lists.filter(|l| (whole || guest) && !self.board.list_hidden(l)) {
+                let gap = if guest { "" } else { "      " };
+                let name = format!("{gap}{}", super::ru::list_name(&l.name));
+                let on = self.board.list_in_all(l);
+                rows.push((What::List, l.hub.clone(), name, on));
+            }
+        }
+        rows
+    }
+
+    /// Hidden at once; the words say where it went.
+    fn hide(&mut self, kind: crate::visibility::Kind, id: &str, name: &str) {
+        self.board
+            .turn_seen(kind, id, crate::visibility::Switch::Hidden, true);
+        let where_to = tr("is hidden from you. To bring it back: Hidden, in the menu on the left");
+        self.toast = Some(format!("\u{201C}{name}\u{201D} {where_to}"));
+    }
+
     fn filtered(&self) -> bool {
         self.filter != Filter::Everything || self.tag.is_some()
     }
 
     fn matches_scope(&self, t: &planner::Task) -> bool {
         if self.tag.as_ref().is_some_and(|tag| !t.tags.contains(tag)) {
+            return false;
+        }
+        // What is assigned to the person is shown from every list.
+        if self.view == View::All && !self.mine() && !self.board.in_all(t.list) {
             return false;
         }
         if self.scoped() && self.scope.is_some() {
@@ -2425,6 +2534,26 @@ impl TasksWindow {
                 .into_iter()
                 .map(|action| (tr(action.words()), String::new(), false))
                 .collect(),
+            PopKind::Hidden => {
+                let (spaces, lists) = self.board.hidden_ones();
+                let spaces = spaces
+                    .into_iter()
+                    .map(|s| (s.name.clone(), tr("the whole space"), false));
+                let lists = lists.into_iter().map(|l| {
+                    let of = if l.kind == Kind::Board {
+                        self.board.space_name(&l.space)
+                    } else {
+                        tr("My lists")
+                    };
+                    (super::ru::list_name(&l.name), of, false)
+                });
+                spaces.chain(lists).collect()
+            }
+            PopKind::InAll => self
+                .in_all_rows()
+                .into_iter()
+                .map(|(_, _, name, on)| (name, String::new(), on))
+                .collect(),
             PopKind::Page => self
                 .page_actions()
                 .into_iter()
@@ -2496,6 +2625,8 @@ impl TasksWindow {
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter of this page"),
             PopKind::Page => Some("This page"),
+            PopKind::Hidden => Some("Press to bring back"),
+            PopKind::InAll => Some("Show in All tasks"),
             PopKind::Stage => Some("Column"),
             PopKind::Assign => Some("Assigned to"),
             PopKind::Spaces
@@ -2511,7 +2642,9 @@ impl TasksWindow {
             Vec::new()
         };
         // Marks stand before the words only in a menu that has any.
-        let marked = !space_actions.is_empty() || items.iter().any(|(_, _, on)| *on);
+        let marked = !space_actions.is_empty()
+            || matches!(pop.kind, PopKind::InAll)
+            || items.iter().any(|(_, _, on)| *on);
         let indent = if marked { 38.0 } else { 14.0 } * s;
         let width = items
             .iter()
@@ -2550,7 +2683,7 @@ impl TasksWindow {
         let over = self.menu_over && self.narrow();
         let rail = self.rail_width(over);
         let sidebar = match pop.kind {
-            PopKind::Spaces | PopKind::Workspace(_) => true,
+            PopKind::Spaces | PopKind::Workspace(_) | PopKind::Hidden => true,
             // A list's opens from its page too.
             PopKind::ListMenu(_) => pop.under[0] < rail,
             _ => false,
@@ -5555,6 +5688,34 @@ impl TasksWindow {
             ListAction::Up | ListAction::Down => {
                 self.board.move_pinned_list(id, action == ListAction::Up);
             }
+            ListAction::Hide
+            | ListAction::BringBack
+            | ListAction::LeaveOut
+            | ListAction::ShowInAll => {
+                use crate::visibility::{Kind as What, Switch};
+                let Some((hub, space, name)) = self.board.list(id).map(|l| {
+                    let name = super::ru::list_name(&l.name);
+                    (l.hub.clone(), l.space.clone(), name)
+                }) else {
+                    return;
+                };
+                match action {
+                    ListAction::Hide => self.hide(What::List, &hub, &name),
+                    ListAction::BringBack => {
+                        // Hidden with its space, it comes back with it.
+                        if self.board.space_hidden(&space) {
+                            self.board
+                                .turn_seen(What::Space, &space, Switch::Hidden, false);
+                        }
+                        self.board
+                            .turn_seen(What::List, &hub, Switch::Hidden, false);
+                    }
+                    _ => {
+                        let on = action == ListAction::ShowInAll;
+                        self.board.turn_seen(What::List, &hub, Switch::InAll, on);
+                    }
+                }
+            }
             ListAction::Delete => {
                 self.dialog = Some(Dialog::DeleteList(id));
                 self.over = Some(Over::Dialog);
@@ -5575,6 +5736,7 @@ impl TasksWindow {
         };
         let items = self.pop_items(&pop.kind, lang(), true).len();
         let keyboard = self.ringed;
+        let scrolled = self.pop_scroll;
         self.close_over(false);
         self.focus = pop.from;
         match pop.kind {
@@ -5722,6 +5884,28 @@ impl TasksWindow {
                     self.list_action(id, *action, keyboard);
                 }
             }
+            PopKind::Hidden => {
+                use crate::visibility::{Kind as What, Switch};
+                let (spaces, lists) = self.board.hidden_ones();
+                let all: Vec<(What, String)> = spaces
+                    .iter()
+                    .map(|s| (What::Space, s.id.clone()))
+                    .chain(lists.iter().map(|l| (What::List, l.hub.clone())))
+                    .collect();
+                if let Some((kind, id)) = all.get(index) {
+                    self.board.turn_seen(*kind, id, Switch::Hidden, false);
+                }
+            }
+            PopKind::InAll => {
+                if let Some((kind, id, _, on)) = self.in_all_rows().into_iter().nth(index) {
+                    self.board
+                        .turn_seen(kind, &id, crate::visibility::Switch::InAll, !on);
+                    // Several are ticked one after another: it stays, where it was.
+                    self.open_pop(PopKind::InAll, pop.under, pop.from);
+                    self.pop_scroll = scrolled;
+                    self.focus = Some(Hit::Pop(index));
+                }
+            }
             PopKind::Person => self.own_action(index, keyboard),
             PopKind::Page => match self.page_actions().get(index).map(|(_, action, _)| *action) {
                 Some(PageAction::ShowDone) => self.set_page_done(!self.board.shows_done()),
@@ -5729,6 +5913,7 @@ impl TasksWindow {
                 Some(PageAction::Suggestions) => self.activate(Hit::Suggest, keyboard),
                 Some(PageAction::Period(n)) => self.activate(Hit::CalPeriod(n), keyboard),
                 Some(PageAction::Filter) => self.open_pop(PopKind::Filter, pop.under, pop.from),
+                Some(PageAction::InAll) => self.open_pop(PopKind::InAll, pop.under, pop.from),
                 Some(PageAction::ClearDone) => self.ask_clear_done(self.view),
                 Some(PageAction::List(action)) => {
                     if let View::List(id) = self.view {
@@ -5967,6 +6152,29 @@ impl TasksWindow {
             Hit::ListMenu(id) => {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::ListMenu(id), under, Some(hit));
+            }
+            Hit::HiddenMenu | Hit::InAllMenu => {
+                let under = self.rect_of(hit);
+                let kind = if hit == Hit::HiddenMenu {
+                    PopKind::Hidden
+                } else {
+                    PopKind::InAll
+                };
+                self.open_pop(kind, under, Some(hit));
+            }
+            Hit::HideSpace(i) | Hit::SpaceInAll(i) => {
+                use crate::visibility::{Kind as What, Switch};
+                let space = self.board.shared_spaces().get(i).copied().cloned();
+                if let Some(space) = space {
+                    if matches!(hit, Hit::HideSpace(_)) {
+                        self.hide(What::Space, &space.id, &space.name);
+                        self.focus = Some(Hit::HiddenMenu);
+                    } else {
+                        let on = !self.board.space_in_all(&space.id);
+                        self.board
+                            .turn_seen(What::Space, &space.id, Switch::InAll, on);
+                    }
+                }
             }
             Hit::CreateView => {
                 self.dialog = Some(Dialog::CreateView);
@@ -8389,6 +8597,142 @@ mod layout_tests {
         assert!(!pictures::contrast());
         nav::set_dark(None);
         super::super::ru::choose(crate::settings::Language::System);
+    }
+
+    // What is hidden leaves the menu and All tasks, and comes back. Its pictures are looked at.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn what_is_hidden_goes_and_comes_back() {
+        use crate::win::shelf::tests::{picture, run_for};
+        use crate::win::{App, with_app};
+        use serde_json::json;
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        with_app(App::open_tasks);
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let shot = |name: &str| {
+            with_app(App::draw_tasks);
+            run_for(500);
+            picture(name, hwnd);
+        };
+        let mut lists =
+            vec![json!({"id": "p", "name": "Дом", "space_id": "home", "default": true})];
+        let mut spaces = vec![json!({"id": "home", "name": "Личное", "role": "owner"})];
+        for (id, name, role) in [
+            ("a", "Пекарня", "owner"),
+            ("b", "PIXEL", "editor"),
+            ("c", "По кайфу", "editor"),
+            ("d", "Поставщик муки и дрожжей для пекарни", "viewer"),
+        ] {
+            spaces.push(json!({"id": id, "name": name, "role": role}));
+            for (n, list) in ["IT", "Склад", "Реклама"].iter().enumerate() {
+                lists.push(json!({"id": format!("{id}{n}"), "name": list, "space_id": id}));
+            }
+        }
+        let welcome = json!({
+            "t": "welcome",
+            "me": {"person_id": "anna", "name": "Анна"},
+            "team_capabilities": {"team": true, "navigation": true, "space_manage": true, "visibility": true},
+            "navigation": {"spaces": [], "pinned_spaces": [], "pinned_lists": [], "remember_open": false},
+            "spaces": spaces, "lists": lists, "members": [],
+            "tasks": [{"id": "t", "title": "Настроить принтер", "done": false, "list_id": "c0", "updated_ms": 5},
+                {"id": "u", "title": "Заказать муку", "done": false, "list_id": "a0", "updated_ms": 5},
+                {"id": "v", "title": "Купить лампу", "done": false, "list_id": "p", "updated_ms": 5}]
+        });
+        with_app(|app| app.tasks_heard(&welcome));
+        let choose = |w: &mut TasksWindow, words: &str| {
+            let kind = w.pop.clone().unwrap().kind;
+            let items = w.pop_items(&kind, lang(), true);
+            let at = items.iter().position(|i| i.0.trim() == tr(words)).unwrap();
+            w.pick(at);
+        };
+        let seen = |w: &TasksWindow| -> Vec<String> {
+            let today = now().day;
+            let all = w.board.tasks_in(View::All, today).into_iter();
+            let mut all: Vec<String> = all
+                .filter(|t| w.visible_task(t, today))
+                .map(|t| t.title.clone())
+                .collect();
+            all.sort();
+            all
+        };
+        let in_menu = |w: &TasksWindow, hit: Hit| w.targets.borrow().iter().any(|t| t.1 == hit);
+        let mut it = 0;
+        window(&mut |w| {
+            it = w.board.lists.iter().find(|l| l.hub == "c0").unwrap().id;
+            w.activate(Hit::Nav(View::All), false);
+            w.activate(Hit::Workspace(2), false);
+            assert_eq!(seen(w).len(), 3);
+        });
+        shot("v1-all");
+        window(&mut |w| {
+            assert!(!in_menu(w, Hit::HiddenMenu));
+            w.activate(Hit::WorkspaceMenu(2), false);
+        });
+        shot("v2-space-menu");
+        window(&mut |w| {
+            w.close_over(false);
+            w.open_pop(PopKind::ListMenu(it), [60.0, 400.0, 0.0, 0.0], None);
+        });
+        shot("v3-list-menu");
+        window(&mut |w| {
+            choose(w, "Leave out of All tasks");
+            assert_eq!(seen(w), ["Заказать муку", "Купить лампу"]);
+        });
+        shot("v4-left-out");
+        window(&mut |w| {
+            assert!(in_menu(w, Hit::Nav(View::List(it))));
+            w.activate(Hit::InAllMenu, false);
+        });
+        shot("v5-what-to-show");
+        window(&mut |w| {
+            choose(w, "Пекарня");
+            assert_eq!(seen(w), ["Купить лампу"]);
+            assert!(matches!(w.pop.as_ref().unwrap().kind, PopKind::InAll));
+            choose(w, "Пекарня");
+            w.close_over(false);
+            w.open_pop(PopKind::ListMenu(it), [60.0, 400.0, 0.0, 0.0], None);
+            choose(w, "Hide from me");
+        });
+        shot("v6-list-hidden");
+        window(&mut |w| {
+            assert!(!in_menu(w, Hit::Nav(View::List(it))));
+            assert!(in_menu(w, Hit::HiddenMenu));
+            let at = w.board.shared_spaces().iter().position(|s| s.id == "a");
+            w.activate(Hit::WorkspaceMenu(at.unwrap()), false);
+            choose(w, "Hide from me");
+            assert_eq!(seen(w), ["Купить лампу"]);
+            w.activate(Hit::HiddenMenu, false);
+        });
+        shot("v7-hidden-menu");
+        window(&mut |w| {
+            w.pick(0);
+            assert_eq!(seen(w), ["Заказать муку", "Купить лампу"]);
+            w.activate(Hit::HiddenMenu, false);
+            w.pick(0);
+            // Left out of All tasks before it was hidden: so it is still.
+            assert!(!w.board.in_all(it));
+            assert_eq!(w.board.hidden_ones().1.len(), 0);
+        });
+        shot("v8-back");
+        window(&mut |w| assert!(!in_menu(w, Hit::HiddenMenu)));
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
     }
 
     // Spaces pinned, moved and folded, a board pinned at the top and found by its space. Its pictures are looked at.

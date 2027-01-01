@@ -1204,6 +1204,9 @@ mod tests {
             if std::env::var_os("ONDAERO_TEST_AGENTS").is_some() {
                 super::super::tasks_window::TasksWindow::three_write_in_one_task(&home);
             }
+            if std::env::var_os("ONDAERO_TEST_HIDING").is_some() {
+                super::super::tasks_window::TasksWindow::what_the_web_hides_is_hidden(&home);
+            }
         }
         super::super::tasks_window::TasksWindow::a_photo_goes_in_a_note(&home);
         super::super::tasks_window::TasksWindow::a_card_is_done_by_its_column(&email);

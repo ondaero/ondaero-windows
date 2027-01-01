@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use crate::calendar::Day;
 use crate::own_menu::{OwnMenu, Part};
 use crate::unsent::{Deleted, Unsent, UnsentList, UnsentTask};
+use crate::visibility::{self, Switch, Turn, Visibility};
 
 /// A moment on the wall clock: a day and the minutes into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -495,6 +496,11 @@ pub struct Board {
     /// Both as sent and not answered yet, by the request: sent again if the line drops first.
     sent_layouts: HashMap<String, (u32, BoardLook)>,
     sent_menus: HashMap<String, Vec<Part>>,
+    /// What the person hides from themselves (visibility.rs); none where the hub does not keep it.
+    pub seen: Option<Visibility>,
+    /// Its switches turned here that the hub has yet to hear of, and those it was told of, by their request.
+    seen_turns: Vec<Turn>,
+    sent_seen: HashMap<String, Turn>,
     /// The views this person sees in the order made by hand: lists by the hub's id, and `MY_DAY`.
     by_hand: HashSet<String>,
     /// Their own places in My day, by the task's hub id.
@@ -603,6 +609,8 @@ pub struct TeamCapabilities {
     pub list_layouts: bool,
     /// The hub keeps the person's own menu (own_menu.rs).
     pub navigation: bool,
+    /// The hub keeps what the person hides from themselves (visibility.rs).
+    pub visibility: bool,
     pub invite_email: bool,
     pub assistant_chat: bool,
     /// The hub deletes a whole list (`t:"list"`, `op:"delete"`) and answers with `list_result`.
@@ -631,6 +639,7 @@ impl TeamCapabilities {
             personal_plan: on("personal_plan"),
             list_layouts: on("list_layouts"),
             navigation: on("navigation"),
+            visibility: on("visibility"),
             invite_email: on("invite_email"),
             assistant_chat: on("assistant_chat"),
             list_delete: on("list_delete"),
@@ -972,7 +981,12 @@ impl Board {
 
     /// The tags of a page's own tasks, by name.
     pub fn tags_in(&self, view: View, today: Day) -> Vec<String> {
+        // All tasks is "Assigned to me" too, which has every list's.
+        let shown = |t: &&Task| {
+            view != View::All || self.in_all(t.list) || t.assignees.contains(&self.me.0)
+        };
         let here = self.tasks.iter().filter(|t| Self::in_view(t, view, today));
+        let here = here.filter(shown);
         let mut tags: Vec<String> = here.flat_map(|t| t.tags.iter().cloned()).collect();
         tags.sort_by_key(|tag| tag.to_lowercase());
         tags.dedup();
@@ -1946,6 +1960,9 @@ impl Board {
             menu_changes: Vec::new(),
             sent_layouts: HashMap::new(),
             sent_menus: HashMap::new(),
+            seen: None,
+            seen_turns: Vec::new(),
+            sent_seen: HashMap::new(),
             by_hand: HashSet::new(),
             day_ranks: HashMap::new(),
             private_plans: HashMap::new(),
@@ -2070,7 +2087,132 @@ impl Board {
     pub fn pinned_lists(&self) -> Vec<&List> {
         let ids = self.menu.iter().flat_map(|menu| &menu.pinned_lists);
         ids.filter_map(|id| self.lists.iter().find(|l| l.hub == *id))
+            .filter(|l| !self.list_hidden(l))
             .collect()
+    }
+
+    /// `ids` put in order among those in sight, with the hidden ones of `all` kept after them: once brought back they
+    /// are still pinned.
+    fn with_hidden(&self, mut ids: Vec<String>, all: &[String]) -> Vec<String> {
+        let hidden = |id: &String| {
+            self.space_hidden(id)
+                || self
+                    .lists
+                    .iter()
+                    .any(|l| l.hub == *id && self.list_hidden(l))
+        };
+        let more = all.iter().filter(|id| !ids.contains(id) && hidden(id));
+        let more: Vec<String> = more.cloned().collect();
+        ids.extend(more);
+        ids
+    }
+
+    // What the person hides from themselves (visibility.rs)
+
+    /// Whether the person hid it from their menu, itself or with its whole space.
+    pub fn list_hidden(&self, list: &List) -> bool {
+        self.seen
+            .as_ref()
+            .is_some_and(|seen| seen.hidden(&list.hub, &list.space))
+    }
+
+    /// Hidden whole. A board someone is a guest of has no space of its own: it goes with its list.
+    pub fn space_hidden(&self, id: &str) -> bool {
+        let Some(seen) = &self.seen else {
+            return false;
+        };
+        let mut boards = self.lists.iter().filter(|l| l.space == id).peekable();
+        seen.space_hidden(id)
+            || (id.starts_with("board:")
+                && boards.peek().is_some()
+                && boards.all(|l| self.list_hidden(l)))
+    }
+
+    /// Whether All tasks has the tasks of the list.
+    pub fn in_all(&self, list: u32) -> bool {
+        self.seen.as_ref().is_none_or(|seen| {
+            self.list(list)
+                .is_none_or(|l| seen.in_all(&l.hub, &l.space))
+        })
+    }
+
+    /// Whether the space's own switch has it in All tasks.
+    pub fn space_in_all(&self, id: &str) -> bool {
+        self.seen
+            .as_ref()
+            .is_none_or(|seen| seen.choice(visibility::Kind::Space, id).in_all)
+    }
+
+    /// Whether the list's own switch has it there, whatever its space's says.
+    pub fn list_in_all(&self, list: &List) -> bool {
+        self.seen
+            .as_ref()
+            .is_none_or(|seen| seen.choice(visibility::Kind::List, &list.hub).in_all)
+    }
+
+    /// Whether the person may hide or leave out the list: one the hub knows, with a hub that keeps it.
+    pub fn may_turn(&self, list: &List) -> bool {
+        self.seen.is_some() && list.space != LOCAL_SPACE && !list.hub.is_empty()
+    }
+
+    /// What is hidden, to be brought back. A list of a hidden space comes back with it.
+    pub fn hidden_ones(&self) -> (Vec<&Space>, Vec<&List>) {
+        let Some(seen) = &self.seen else {
+            return Default::default();
+        };
+        (
+            self.spaces
+                .iter()
+                .filter(|s| seen.space_hidden(&s.id))
+                .collect(),
+            self.lists
+                .iter()
+                .filter(|l| !seen.space_hidden(&l.space) && self.list_hidden(l))
+                .collect(),
+        )
+    }
+
+    /// A switch turned: here at once, and to the hub with the next changes.
+    pub fn turn_seen(&mut self, kind: visibility::Kind, id: &str, switch: Switch, on: bool) {
+        let turn = Turn {
+            kind,
+            id: id.to_owned(),
+            switch,
+            on,
+        };
+        if let Some(seen) = &mut self.seen {
+            seen.take(&turn);
+            self.seen_turns.retain(|one| !one.same_switch(&turn));
+            self.seen_turns.push(turn);
+        }
+    }
+
+    /// The switches the hub has not said it has: a newer turn of one stands for the older.
+    fn seen_untold(&self) -> Vec<Turn> {
+        let newer = |turn: &Turn| self.seen_turns.iter().any(|one| one.same_switch(turn));
+        let mut turns: Vec<Turn> = self
+            .sent_seen
+            .values()
+            .filter(|turn| !newer(turn))
+            .cloned()
+            .collect();
+        turns.sort_by(|a, b| a.id.cmp(&b.id));
+        turns.extend(self.seen_turns.iter().cloned());
+        turns
+    }
+
+    #[cfg(test)]
+    pub fn seen_told(&self) -> bool {
+        self.seen_untold().is_empty()
+    }
+
+    /// A choice changed, on this or another of their devices. What was turned here since stays.
+    pub fn seen_changed(&mut self, message: &Value) {
+        let turns = self.seen_untold();
+        if let Some(seen) = &mut self.seen {
+            seen.heard(message);
+            turns.iter().for_each(|turn| seen.take(turn));
+        }
     }
 
     /// The spaces `id` moves among: the pinned ones, or the others.
@@ -2079,6 +2221,7 @@ impl Board {
         self.shared_spaces()
             .iter()
             .filter(|s| s.id != LOCAL_SPACE && self.space_pinned(&s.id) == pinned)
+            .filter(|s| !self.space_hidden(&s.id))
             .map(|s| s.id.clone())
             .collect()
     }
@@ -2136,11 +2279,20 @@ impl Board {
         let mut ids: Vec<String> = self.pinned_lists().iter().map(|l| l.hub.clone()).collect();
         ids.retain(|one| *one != hub);
         ids.insert(to.min(ids.len()), hub);
+        let all = self.menu.as_ref().map(|menu| menu.pinned_lists.clone());
+        let ids = self.with_hidden(ids, &all.unwrap_or_default());
         self.change_menu(Part::PinnedLists(ids));
     }
 
     pub fn move_space(&mut self, id: &str, up: bool) {
+        let all: Vec<String> = self
+            .shared_spaces()
+            .iter()
+            .filter(|s| self.space_pinned(&s.id) == self.space_pinned(id))
+            .map(|s| s.id.clone())
+            .collect();
         let ids = crate::own_menu::moved(&self.space_group(id), id, up);
+        let ids = self.with_hidden(ids, &all);
         self.change_menu(if self.space_pinned(id) {
             Part::PinnedSpaces(ids)
         } else {
@@ -2151,7 +2303,10 @@ impl Board {
     pub fn move_pinned_list(&mut self, id: u32, up: bool) {
         let ids: Vec<String> = self.pinned_lists().iter().map(|l| l.hub.clone()).collect();
         if let Some(hub) = self.list(id).map(|l| l.hub.clone()) {
-            self.change_menu(Part::PinnedLists(crate::own_menu::moved(&ids, &hub, up)));
+            let all = self.menu.as_ref().map(|menu| menu.pinned_lists.clone());
+            let ids = crate::own_menu::moved(&ids, &hub, up);
+            let ids = self.with_hidden(ids, &all.unwrap_or_default());
+            self.change_menu(Part::PinnedLists(ids));
         }
     }
 
@@ -2281,6 +2436,19 @@ impl Board {
                 menu.take(part.clone());
             }
         }
+        // An older hub keeps none of it: what was turned for it is let go.
+        self.sent_seen.clear();
+        self.seen = self
+            .team
+            .is_some_and(|team| team.visibility)
+            .then(|| Visibility::of(&message["visibility"]));
+        self.seen_turns = match &mut self.seen {
+            Some(seen) => {
+                unsent.seen.iter().for_each(|turn| seen.take(turn));
+                unsent.seen.clone()
+            }
+            None => Vec::new(),
+        };
         self.me = (
             text(&message["me"], "person_id"),
             text(&message["me"], "name"),
@@ -2624,6 +2792,7 @@ impl Board {
                 at_ms: Some(list.updated_ms),
             })
             .collect();
+        unsent.seen = self.seen_untold();
         (!unsent.is_empty()).then_some(unsent)
     }
 
@@ -3316,6 +3485,15 @@ impl Board {
         let ok = message["ok"] == true;
         self.sent_layouts.remove(&id);
         self.sent_menus.remove(&id);
+        // One the hub did not take is as it was, unless it was turned again since.
+        if let Some(mut turn) = self.sent_seen.remove(&id)
+            && !ok
+            && !self.seen_untold().iter().any(|one| one.same_switch(&turn))
+            && let Some(seen) = &mut self.seen
+        {
+            turn.on = !turn.on;
+            seen.take(&turn);
+        }
         if message["op"] == "plan_list" && self.private_plan_query.as_deref() == Some(&id) {
             self.private_plan_query = None;
             if ok && let Some(plans) = message["result"].as_array() {
@@ -3460,6 +3638,13 @@ impl Board {
                 json!({"t":"team","op":"navigation_set","request_id":request,"navigation":menu}),
             );
             self.sent_menus.insert(request, parts);
+        }
+        if self.team.is_some_and(|team| team.visibility) {
+            for turn in std::mem::take(&mut self.seen_turns) {
+                let request = new_id();
+                out.push(turn.message(&request));
+                self.sent_seen.insert(request, turn);
+            }
         }
         // This computer's own lists and tasks never go to the hub (they move there only when asked: `move_local`).
         let local = self.local_lists();
@@ -5033,6 +5218,66 @@ mod tests {
         assert_eq!(ids(&board)[..2], ["x", "y"]);
         board.pin_space("x");
         assert_eq!(ids(&board)[0], "y");
+    }
+
+    #[test]
+    fn what_is_hidden_is_kept_over_a_lost_line_and_a_restart() {
+        use crate::visibility::Kind as What;
+        let mut board = Board::empty();
+        let mut welcome = team_welcome();
+        // An older hub: nothing is offered, nothing is sent.
+        board.hub_welcome(&welcome, &clock());
+        assert!(board.seen.is_none());
+        board.turn_seen(What::List, "l2", Switch::Hidden, true);
+        assert!(board.changes(1, &clock(), &mut fresh_ids()).is_empty());
+        welcome["team_capabilities"]["visibility"] = json!(true);
+        welcome["visibility"] = json!({"spaces": {}, "lists": {}});
+        board.hub_welcome(&welcome, &clock());
+        let list = list_of(&board, "l2");
+        let hidden = |b: &Board| b.list_hidden(b.list(list_of(b, "l2")).unwrap());
+        assert!(board.in_all(list) && !hidden(&board));
+        // Turned with the line down, closed, started again: still so, and told once the hub is back.
+        board.hub_gone();
+        board.turn_seen(What::List, "l2", Switch::Hidden, true);
+        assert!(hidden(&board) && !board.in_all(list));
+        let kept = serde_json::to_string(&board.unsent(&clock()).unwrap()).unwrap();
+        let mut board = Board::empty();
+        board.keep_unsent(Some(serde_json::from_str(&kept).unwrap()));
+        board.hub_welcome(&welcome, &clock());
+        assert!(hidden(&board));
+        let sent = board.changes(2, &clock(), &mut || "one".into());
+        assert_eq!(
+            sent,
+            [
+                json!({"t": "team", "op": "visibility_set", "request_id": "one",
+                    "kind": "list", "id": "l2", "hidden": true})
+            ]
+        );
+        assert!(board.changes(3, &clock(), &mut fresh_ids()).is_empty());
+        // Not answered before the line dropped: told again.
+        board.hub_gone();
+        board.hub_welcome(&welcome, &clock());
+        assert!(hidden(&board));
+        let sent = board.changes(4, &clock(), &mut || "two".into());
+        assert_eq!(sent.len(), 1);
+        let reply = |id: &str, ok: bool| json!({"t": "team_result", "op": "visibility_set", "request_id": id, "ok": ok});
+        board.private_plan_reply(&reply("two", true), today());
+        assert_eq!(board.unsent(&clock()), None);
+        // The tasks themselves are all still here, and found.
+        assert!(board.task_by_hub("t1").is_some());
+        // Another device brings it back; then one the hub refuses is as it was.
+        board.seen_changed(&json!({"kind": "list", "id": "l2", "hidden": false, "in_all": true}));
+        assert!(!hidden(&board));
+        board.turn_seen(What::List, "l2", Switch::InAll, false);
+        assert!(!board.in_all(list_of(&board, "l2")));
+        board.changes(5, &clock(), &mut || "three".into());
+        board.private_plan_reply(&reply("three", false), today());
+        assert!(board.in_all(list_of(&board, "l2")));
+        // A whole space hidden is one thing to bring back, not each of its lists.
+        let space = board.list(list_of(&board, "l2")).unwrap().space.clone();
+        board.turn_seen(What::Space, &space, Switch::Hidden, true);
+        let (spaces, lists) = board.hidden_ones();
+        assert_eq!((spaces.len(), lists.len()), (1, 0));
     }
 
     /// A hub announcing every team feature.

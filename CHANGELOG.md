@@ -6,6 +6,9 @@
 - Settings → General can put a shortcut on the desktop and take it away.
 - Settings → General → Zoom makes the words and buttons of Tasks and Settings larger or smaller, from 80 to 150%; so do
   Ctrl + and Ctrl −, and Ctrl 0 puts it back.
+- A list or a shared space can be hidden from the menu, or only left out of All tasks, as on the web: the choice is the
+  person's own and goes to all of their devices. "Hidden", at the foot of the menu, brings things back; "Not shown" on
+  All tasks says what it is made of. Reminders and tasks assigned to you come as before.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
 - A note changed here and on another device at once keeps both changes.
 - Words being typed are kept when Search, Suggestions, the calendar or another look of the board is opened, and a title

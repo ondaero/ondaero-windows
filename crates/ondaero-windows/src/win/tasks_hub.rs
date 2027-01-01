@@ -165,6 +165,13 @@ impl App {
             "removed" => board.hub_left(clock.today),
             "team_result" => {
                 board.private_plan_reply(message, clock.today);
+                if op == "visibility_set" && message["ok"] != true {
+                    board.note(
+                        super::ru::tr("Couldn\u{2019}t change what is shown. Try again.")
+                            .into_owned(),
+                        None,
+                    );
+                }
                 answered = board.invites.heard(message);
             }
             OFFERS => {
@@ -173,6 +180,7 @@ impl App {
                 board.invites.offers_heard(number, &message["offers"], &me);
             }
             "team_navigation_changed" => board.menu_changed(message),
+            "team_visibility_changed" => board.seen_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_order_changed" => board.order_changed(message),

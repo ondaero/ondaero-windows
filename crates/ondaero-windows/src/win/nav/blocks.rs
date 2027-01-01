@@ -259,6 +259,8 @@ pub struct RailItem<'a> {
     pub icon: Option<&'static str>,
     /// Its ⋯ in the count's place (under the pointer, or with the focus): how it is itself.
     pub more: Option<State>,
+    /// A mark at its end, before the count.
+    pub mark: Option<&'static str>,
 }
 
 /// Where a rail item's ⋯ goes.
@@ -439,6 +441,13 @@ impl Ink<'_> {
             };
             end -= t.width;
             let _ = t.draw(self.c, end, r[1] + (r[3] - t.height) / 2.0, quiet);
+            end -= 8.0 * s;
+        }
+        if let Some(mark) = item.mark {
+            let size = 14.0 * s;
+            end -= size;
+            let ink = if state.selected { ink } else { ui.muted };
+            self.icon(mark, end, r[1] + (r[3] - size) / 2.0, size, ink);
             end -= 8.0 * s;
         }
         let font = if state.selected {

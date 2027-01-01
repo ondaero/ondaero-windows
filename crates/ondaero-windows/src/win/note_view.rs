@@ -1961,6 +1961,69 @@ impl TasksWindow {
         picture("8-second-in", hwnd);
     }
 
+    /// A space the same person hides on the web leaves this window; brought back and left out of All tasks here, it is
+    /// so there. Its task keeps its reminder and who has it all along.
+    pub fn what_the_web_hides_is_hidden(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        use crate::visibility::{Kind as What, Switch};
+        const SPACE: &str = "Склад на Подоле";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, is: &dyn Fn(&mut TasksWindow) -> bool| {
+            let came = (0..250).any(|_| {
+                run_for(100);
+                let mut so = false;
+                window(&mut |w| so = is(w));
+                so
+            });
+            assert!(came, "{what}");
+        };
+        let space = |w: &TasksWindow| {
+            let space = w.board.spaces.iter().find(|s| s.name == SPACE);
+            space.map(|s| s.id.clone())
+        };
+        let task = |w: &TasksWindow| {
+            let task = w.board.tasks.iter().find(|t| t.title == "Сверить остатки");
+            task.cloned()
+        };
+        std::fs::write(home.join("hiding"), "go").unwrap();
+        wait("no space came", &|w| {
+            space(w).is_some() && task(w).is_some_and(|t| t.remind.is_some())
+        });
+        let mut before = None;
+        window(&mut |w| {
+            assert!(w.board.seen.is_some());
+            w.go(View::All);
+            before = task(w);
+            assert!(w.visible_task(before.as_ref().unwrap(), now().day));
+        });
+        std::fs::write(home.join("hide"), "go").unwrap();
+        wait("still in sight", &|w| {
+            space(w).is_some_and(|id| w.board.space_hidden(&id))
+        });
+        with_app(App::draw_tasks);
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        run_for(600);
+        picture("vis-hidden", hwnd);
+        window(&mut |w| {
+            assert!(!w.visible_task(before.as_ref().unwrap(), now().day));
+            // Whoever it is assigned to still finds it among their own.
+            assert_eq!(task(w), before);
+            let id = space(w).unwrap();
+            w.board.turn_seen(What::Space, &id, Switch::Hidden, false);
+            w.board.turn_seen(What::Space, &id, Switch::InAll, false);
+        });
+        with_app(App::tasks_tell);
+        std::fs::write(home.join("back"), "go").unwrap();
+        wait("the hub did not answer", &|w| {
+            w.board.seen_told() && !w.board.space_hidden(&space(w).unwrap())
+        });
+        wait("the web did not see it", &|_| home.join("seen").exists());
+        window(&mut |w| assert_eq!(task(w), before));
+    }
+
     /// This person, Claude and Codex write under one task, all with this account (the two from outside, once the files
     /// ask them to): three writers are seen, whoever has the task then.
     pub fn three_write_in_one_task(home: &std::path::Path) {
