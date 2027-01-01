@@ -1317,6 +1317,121 @@ const LINES: &[(&str, &str)] = &[
         "You are invited to the board \u{201C}{place}\u{201D}",
         "Вас приглашают на доску \u{ab}{place}\u{bb}",
     ),
+    ("Acceptance criteria", "Критерии приёмки"),
+    ("Add a comment", "Добавить комментарий"),
+    ("Approve", "Подтвердить"),
+    ("Approved: it is done", "Подтверждено и выполнено"),
+    ("Assignee", "Исполнитель"),
+    ("Assignees", "Исполнители"),
+    (
+        "Assistants wait for your decision: {count}",
+        "Ассистенты ждут вашего решения: {count}",
+    ),
+    ("At the same time: {names}", "В это же время: {names}"),
+    ("Change My day", "Изменить «Мой день»"),
+    ("Change a board", "Изменить доску"),
+    ("Change a status", "Изменить статус"),
+    ("Change events", "Изменить события"),
+    ("Change my plan", "Изменить мой план"),
+    ("Change something else", "Другое изменение"),
+    ("Change tasks", "Изменить задачи"),
+    ("Change work details", "Изменить сведения о работе"),
+    ("Columns", "Колонки"),
+    ("Complete a task", "Завершить задачу"),
+    ("Decided", "Решённые"),
+    ("Delete a task", "Удалить задачу"),
+    ("Delete events", "Удалить события"),
+    ("Due date", "Дата"),
+    ("Holds it, minutes", "На сколько минут"),
+    ("It was not done.", "Не выполнено."),
+    ("Kind", "Вид"),
+    ("New board", "Новая доска"),
+    ("New boards", "Новые доски"),
+    ("New events", "Новые события"),
+    ("New space", "Новое пространство"),
+    ("New tasks", "Новые задачи"),
+    (
+        "Nothing is waiting for you.",
+        "Ничего не ждёт вашего решения.",
+    ),
+    ("Outcome", "Результат"),
+    ("People", "Участники"),
+    ("Reason", "Причина"),
+    ("Reject", "Отклонить"),
+    (
+        "Rejected: nothing was changed",
+        "Отклонено, ничего не изменилось",
+    ),
+    ("Release a task", "Освободить задачу"),
+    ("Reopen a task", "Вернуть задачу в работу"),
+    ("Requests from assistants", "Просьбы ассистентов"),
+    ("Role", "Роль"),
+    ("Set a reminder", "Поставить напоминание"),
+    ("Status", "Статус"),
+    ("Summary", "Итог"),
+    ("Take a task", "Взять задачу"),
+    (
+        "The hub could not be reached. Requests are shown again once it can be.",
+        "Нет связи с хабом. Просьбы появятся снова, когда она вернётся.",
+    ),
+    (
+        "This request was answered already, withdrawn or ran out.",
+        "На эту просьбу уже ответили, её отозвали или её срок вышел.",
+    ),
+    ("Time zone", "Часовой пояс"),
+    (
+        "What your assistants ask to do. Nothing happens until you approve it here.",
+        "Что просят сделать ваши ассистенты. Ничего не произойдёт, пока вы не подтвердите это здесь.",
+    ),
+    ("When", "Когда"),
+    ("Will be notified: {names}", "Получат уведомление: {names}"),
+    ("in progress", "выполняется"),
+    ("not done", "не выполнено"),
+    ("ran out", "истекло"),
+    ("rejected", "отклонено"),
+    ("waits until {when}", "ждёт до {when}"),
+    ("withdrawn", "отозвано"),
+    ("yes", "да"),
+    (
+        "{name} asks for your approval",
+        "{name} просит вашего согласия",
+    ),
+    ("not done yet", "не сделано"),
+    ("Backlog", "Бэклог"),
+    ("In review", "На проверке"),
+    ("Testing", "Тестирование"),
+    ("passed", "успешно"),
+    ("failed", "неуспешно"),
+    ("passed in part", "успешно частично"),
+    ("Place in the list", "Место в списке"),
+    ("another place", "другое место"),
+    ("Start time", "Начало"),
+    ("End time", "Окончание"),
+    ("Priority level", "Приоритет"),
+    ("done", "выполнено"),
+    ("none", "нет"),
+    ("Assistant\u{2019}s work", "Работа ассистента"),
+    ("Take it back", "Забрать"),
+    ("In the way: {why}", "Что мешает: {why}"),
+    (
+        "What it is about was changed after the assistant asked. Let it ask again.",
+        "С тех пор как ассистент попросил, это изменили. Пусть попросит ещё раз.",
+    ),
+    ("When it counts as done", "Когда считается готовой"),
+    ("Last check: passed", "Последняя проверка: успешно"),
+    ("Last check: failed", "Последняя проверка: неуспешно"),
+    (
+        "Last check: passed in part",
+        "Последняя проверка: успешно частично",
+    ),
+    (
+        "Only those who may change this task take it back.",
+        "Забрать задачу может только тот, кто может её менять.",
+    ),
+    (
+        "The hub could not be reached: the assistant still has the task.",
+        "Нет связи с хабом: задача пока остаётся у ассистента.",
+    ),
     (
         "Accept or decline it in Tasks",
         "Принять или отклонить можно в Задачах",
@@ -4744,6 +4859,46 @@ mod tests {
                     assert!(translated(&words), "\"{words}\" has no Russian");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn what_assistants_ask_is_in_russian() {
+        let said = |line: &str| {
+            line.split('"')
+                .nth(1)
+                .map(|w| w.replace("\\u{2026}", "\u{2026}"))
+        };
+        let model = include_str!("../approvals.rs");
+        let model = model.split("#[cfg(test)]").next().unwrap();
+        let fields = model
+            .lines()
+            .filter(|l| l.contains("=> \""))
+            .filter_map(|l| {
+                let words = l.split("=> ").nth(1)?;
+                said(words)
+            });
+        // Every line the window's own code draws.
+        let drawn = include_str!("approvals_view.rs").split("#[cfg(test)]");
+        let drawn = drawn.take(1).flat_map(str::lines).map(str::trim);
+        let drawn = drawn
+            .filter(|l| l.starts_with('"') && l.contains(' '))
+            .filter(|l| !l.starts_with("\"{}") && !l.contains("=>"))
+            .filter_map(said);
+        let work = include_str!("work_view.rs").lines();
+        let work =
+            work.filter(|l| l.contains("tr(\"") || l.contains("=> \"") || l.contains("part(\""));
+        let work = work.filter_map(|l| {
+            said(
+                &l.replace("\\u{2019}", "\u{2019}")
+                    .replace("\"passed\" =>", "")
+                    .replace("\"failed\" =>", ""),
+            )
+        });
+        let all: Vec<String> = fields.chain(drawn).chain(work).collect();
+        assert!(all.len() > 60);
+        for words in all {
+            assert!(translated(&words), "\"{words}\" has no Russian");
         }
     }
 

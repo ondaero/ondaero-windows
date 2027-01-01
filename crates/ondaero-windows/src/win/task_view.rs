@@ -162,6 +162,11 @@ impl TasksWindow {
         y = after(
             y,
             gap,
+            sheet(p, [x, y, inner], |p, at| self.draw_work(p, task, at)),
+        );
+        y = after(
+            y,
+            gap,
             sheet(p, [x, y, inner], |p, [x, y, inner]| {
                 self.draw_given(p, id, x, y, inner)
             }),

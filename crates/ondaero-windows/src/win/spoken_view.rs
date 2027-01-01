@@ -75,6 +75,13 @@ impl TasksWindow {
                 files_view::Press::Decline(_) => "Decline",
                 _ => "Send",
             }),
+            Hit::Approval(press) => tr(match press {
+                approvals_view::Press::Open => "Show",
+                approvals_view::Press::Close => "Close",
+                approvals_view::Press::Again => "Try again",
+                approvals_view::Press::Yes(_) => "Approve",
+                approvals_view::Press::No(_) => "Reject",
+            }),
             _ => return None,
         })
     }
@@ -119,6 +126,7 @@ impl TasksWindow {
                 let one = self.board.comments.get(&self.open_one()?.id)?.get(i);
                 one.map(|c| c.text.clone())
             }
+            Hit::Approval(press) => self.approval_named(press),
             Hit::UploadStop(number) | Hit::UploadAgain(number) => {
                 self.board.uploads.get(number).map(|one| one.name())
             }

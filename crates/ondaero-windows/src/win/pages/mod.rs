@@ -190,6 +190,8 @@ pub enum Action {
     PeopleFiles,
     /// The invitations under the bell in Tasks.
     Invites,
+    /// What the assistants ask to do, in Tasks.
+    Approvals,
     /// Words someone offers, by `people_files::key`: taken onto the clipboard.
     PeopleText(u64),
     Capture,

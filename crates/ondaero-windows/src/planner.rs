@@ -508,6 +508,9 @@ pub struct Board {
     pub feed: Vec<Note>,
     /// Invitations that wait for this person's answer.
     pub invites: crate::invites::Invites,
+    pub approvals: crate::approvals::Approvals,
+    /// The assistant's work on the open task.
+    pub work: crate::task_work::Shown,
     pub prefs: Prefs,
     /// Whether the page in sight shows its done tasks, where that was chosen for it; else `prefs` say.
     pub page_done: Option<bool>,
@@ -2168,7 +2171,9 @@ impl Board {
     }
 
     pub fn unseen(&self) -> usize {
-        self.feed.iter().filter(|n| !n.seen).count() + self.invites.items.len()
+        self.feed.iter().filter(|n| !n.seen).count()
+            + self.invites.items.len()
+            + self.approvals.waiting.len()
     }
 }
 
@@ -2184,6 +2189,24 @@ pub struct Clock<'a> {
 pub enum Ask {
     /// The offers of spaces to and from this person; the question's number.
     Offers(u64),
+    /// What the assistants ask to do; the question's number.
+    Approvals(u64),
+    /// An assistant's work on a task (by its hub id); the question's number.
+    Work {
+        number: u64,
+        task: String,
+    },
+    /// A task taken from the assistant that has it.
+    Free {
+        task: String,
+    },
+    /// A page of the web, in the browser.
+    Web(String),
+    /// The person's yes or no to one of it.
+    Decide {
+        id: String,
+        yes: bool,
+    },
     /// A file put on a task (by its hub id).
     Upload {
         number: u64,
@@ -2303,6 +2326,8 @@ impl Board {
             tasks: Vec::new(),
             feed: Vec::new(),
             invites: crate::invites::Invites::default(),
+            approvals: crate::approvals::Approvals::default(),
+            work: crate::task_work::Shown::default(),
             prefs: Prefs::default(),
             page_done: None,
             day_of_ms: |ms| Some(Day::from_number(ms.div_euclid(86_400_000))),
@@ -3993,6 +4018,11 @@ impl Board {
         self.online && self.team.is_some_and(|team| team.team)
     }
 
+    /// Whether the hub is there to ask.
+    pub fn on_hub(&self) -> bool {
+        self.online
+    }
+
     /// Whether the hub offers its own chat (`assistant_chat`).
     pub fn hub_chat(&self) -> bool {
         self.online && self.team.is_some_and(|team| team.assistant_chat)
@@ -4022,6 +4052,23 @@ impl Board {
             if self.team.is_some_and(|team| team.owner_offers) {
                 self.asks.push(Ask::Offers(self.invites.ask_offers()));
             }
+        }
+    }
+
+    /// Asks the hub what the assistants want to do and wait for this person with.
+    pub fn query_approvals(&mut self) {
+        if self.on_hub() {
+            let number = self.approvals.ask();
+            self.asks.push(Ask::Approvals(number));
+        }
+    }
+
+    /// Asks the hub for an assistant's work on a task, if it keeps such.
+    pub fn query_work(&mut self, id: u32) {
+        let hub = self.task(id).map(|task| task.hub.clone());
+        if let Some(task) = hub.filter(|hub| !hub.is_empty() && self.on_hub() && self.marks_kept) {
+            let number = self.work.ask(&task);
+            self.asks.push(Ask::Work { number, task });
         }
     }
 
@@ -4176,6 +4223,7 @@ impl Board {
         }
         self.team = None;
         self.invites.gone();
+        self.approvals.gone();
         self.private_plan_ready = false;
         self.private_plan_query = None;
         self.private_plan_pending.clear();

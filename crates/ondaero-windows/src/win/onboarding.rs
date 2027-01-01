@@ -1210,6 +1210,9 @@ mod tests {
         }
         super::super::tasks_window::TasksWindow::a_photo_goes_in_a_note(&home);
         super::super::tasks_window::TasksWindow::a_card_is_done_by_its_column(&email);
+        if std::env::var_os("ONDAERO_TEST_ASKS").is_some() {
+            super::super::tasks_window::TasksWindow::an_assistant_asks();
+        }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
             super::super::tasks_window::TasksWindow::a_space_changes_hands(&home);

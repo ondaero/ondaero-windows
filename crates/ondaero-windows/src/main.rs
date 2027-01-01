@@ -9,6 +9,8 @@ mod agents;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ai;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod approvals;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod apps;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod aura;
@@ -112,6 +114,8 @@ mod spring;
 mod swipe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sync;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod task_work;
 #[cfg(test)]
 mod testing;
 #[cfg_attr(not(windows), allow(dead_code))]

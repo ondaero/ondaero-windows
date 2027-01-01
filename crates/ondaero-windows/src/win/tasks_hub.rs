@@ -37,6 +37,10 @@ pub const PEOPLE_FILE: &str = "people_file";
 
 /// The offers of spaces read from the hub, told to the app's own thread.
 const OFFERS: &str = "owner_offers_read";
+const APPROVALS: &str = "approvals_read";
+const WORK: &str = "task_work_read";
+const NOT_FREED: &str = "task_not_freed";
+const DECIDED: &str = "approval_decided";
 
 pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -51,7 +55,7 @@ fn blocks(dir: &std::path::Path) {
     }
 }
 
-fn at_of(ms: i64) -> Option<At> {
+pub(super) fn at_of(ms: i64) -> Option<At> {
     let wall = super::calendar::wall_at_ms(ms)?;
     let (day, hour, minute, ..) = calendar::civil(wall);
     Some(At::new(day, hour, minute))
@@ -170,6 +174,7 @@ impl App {
         let mut offered = None;
         let mut came = None;
         let mut answered = None;
+        let mut decided = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -178,6 +183,7 @@ impl App {
                     board.query_private_plans(new_id());
                 }
                 board.query_invites(new_id());
+                board.query_approvals();
             }
             "offline" => board.hub_gone(),
             // Left (or taken off) the hub: only this computer's own tasks stay.
@@ -205,6 +211,20 @@ impl App {
                 let number = message["number"].as_u64().unwrap_or_default();
                 board.invites.offers_heard(number, &message["offers"], &me);
             }
+            APPROVALS => {
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.approvals.heard(number, &message["all"]);
+            }
+            DECIDED => {
+                let result = match message["status"].as_u64() {
+                    Some(status) => Err(u16::try_from(status).unwrap_or(0)),
+                    None => Ok(&message["done"]),
+                };
+                let yes = message["yes"] == true;
+                decided = board.approvals.answered(&text("id"), yes, result);
+                board.query_approvals();
+            }
+            "approvals_changed" => board.query_approvals(),
             "team_navigation_changed" => board.menu_changed(message),
             "team_visibility_changed" => board.seen_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
@@ -228,7 +248,26 @@ impl App {
             "member" => board.hub_member(&message["member"]),
             "comment" if op == "delete" => board.hub_comment_gone(&text("task_id"), &text("id")),
             "comment" => board.hub_comment(&message["comment"]),
-            "task_work" => board.hub_holder(message),
+            "task_work" => {
+                board.hub_holder(message);
+                let task = text("task_id");
+                if board.work.about(&task)
+                    && let Some(id) = board.task_by_hub(&task)
+                {
+                    board.query_work(id);
+                }
+            }
+            WORK => {
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.work.heard(number, &message["work"]);
+            }
+            NOT_FREED => {
+                let words = match message["status"].as_u64() {
+                    Some(403) => "Only those who may change this task take it back.",
+                    _ => "The hub could not be reached: the assistant still has the task.",
+                };
+                board.note(super::ru::tr(words).into_owned(), None);
+            }
             "comments" => board.hub_comments(&text("task_id"), &message["items"]),
             "people_transfer" => board.files.put(&message["transfer"]),
             PEOPLE_FILE => {
@@ -321,6 +360,14 @@ impl App {
         for invite in self.planner_mut().invites.news() {
             self.invite_came(&invite);
         }
+        for asked in self.planner_mut().approvals.news() {
+            self.approval_came(&asked);
+        }
+        if let Some(said) = decided
+            && let Some(window) = &mut self.tasks_window
+        {
+            window.approval_said(&said);
+        }
         if let (Some(said), Some(window)) = (answered, &mut self.tasks_window) {
             window.invite_said(&said);
         }
@@ -355,6 +402,34 @@ impl App {
             millis: 15_000,
             ..Default::default()
         });
+    }
+
+    /// An assistant asks for a yes: said on the island; what it wants to change is read, and answered, in Tasks.
+    fn approval_came(&mut self, asked: &crate::approvals::Approval) {
+        let title = super::ru::tr(asked.title()).into_owned();
+        self.post(super::alert::Alert {
+            key: "approval",
+            id: asked.id.clone(),
+            lead: super::alert::Lead::Icon("isle-bot"),
+            title: super::ru::tr("{name} asks for your approval").replace("{name}", &asked.who),
+            subtitle: match asked.about() {
+                Some(about) => format!("{title}: {about}"),
+                None => title,
+            },
+            action: Some(("Show", super::pages::Action::Approvals)),
+            millis: 15_000,
+            ..Default::default()
+        });
+    }
+
+    /// Tasks with what the assistants ask to do.
+    pub(super) fn open_approvals(&mut self) {
+        self.open_tasks();
+        if let Some(window) = &mut self.tasks_window {
+            window.open_approvals();
+        }
+        self.tasks_tell();
+        self.draw_tasks();
     }
 
     /// Whether an offered space has a new owner: said on the island and kept under the bell.
@@ -736,6 +811,34 @@ pub(super) fn sent_and_gone(path: &std::path::Path) {
     }
 }
 
+/// For the tests that play an assistant: one request with a body, by this device or with a token of its own.
+#[cfg(test)]
+pub(super) fn ask_hub(method: &str, path: &str, token: Option<&str>, body: &Value) -> Value {
+    let dir = super::sync::dir().unwrap();
+    with_hub(&dir, |host, port, pin, own| {
+        let (token, wait) = (token.unwrap_or(own), std::time::Duration::from_secs(20));
+        crate::line::request(host, port, pin, method, path, Some(token), Some(body), wait).ok()
+    })
+    .map(|(status, answer)| {
+        assert!((200..300).contains(&status), "{path} {status} {answer}");
+        answer
+    })
+    .unwrap()
+}
+
+/// Changes the work on a task; the hub's status, 0 if it was not reached.
+fn change_work(dir: &std::path::Path, task: &str, body: &Value) -> u16 {
+    let path = format!("/api/v1/tasks/{task}/work");
+    let wait = std::time::Duration::from_secs(20);
+    with_hub(dir, |host, port, pin, token| {
+        let (token, body) = (Some(token), Some(body));
+        crate::line::request(host, port, pin, "PATCH", &path, token, body, wait)
+            .ok()
+            .map(|(status, _)| status)
+    })
+    .unwrap_or(0)
+}
+
 /// A file put on a task, opened or taken off, or one between people, on a thread of its own.
 pub(super) fn files(ask: Ask) {
     let Some(dir) = super::sync::dir() else {
@@ -750,6 +853,40 @@ pub(super) fn files(ask: Ask) {
                         json!({"t": OFFERS, "number": number, "offers": team["owner_offers"]}),
                     );
                 }
+            }
+            Ask::Approvals(number) => {
+                let all = match people_request(&dir, "GET", "/api/v1/approvals") {
+                    Ok(all) => all,
+                    // An older hub, where assistants never ask.
+                    Err(404) => json!({}),
+                    Err(_) => Value::Null,
+                };
+                super::sync::tell(json!({"t": APPROVALS, "number": number, "all": all}));
+            }
+            Ask::Work { number, task } => {
+                let path = format!("/api/v1/tasks/{task}");
+                if let Ok(task) = people_request(&dir, "GET", &path) {
+                    let work = &task["work"];
+                    super::sync::tell(json!({"t": WORK, "number": number, "work": work}));
+                }
+            }
+            Ask::Free { task } => {
+                let status = change_work(&dir, &task, &json!({"agent_id": null}));
+                // The hub tells every device once it is so.
+                if !(200..300).contains(&status) {
+                    super::sync::tell(json!({"t": NOT_FREED, "status": status}));
+                }
+            }
+            Ask::Web(url) => super::remote::open(&url),
+            Ask::Decide { id, yes } => {
+                let what = if yes { "approve" } else { "reject" };
+                let path = format!("/api/v1/approvals/{id}/{what}");
+                let mut told = json!({"t": DECIDED, "id": id, "yes": yes});
+                match people_request(&dir, "POST", &path) {
+                    Ok(done) => told["done"] = done,
+                    Err(status) => told["status"] = json!(status),
+                }
+                super::sync::tell(told);
             }
             Ask::Upload {
                 number,
@@ -907,16 +1044,8 @@ pub(super) fn files(ask: Ask) {
                 priority,
                 was,
             } => {
-                let path = format!("/api/v1/tasks/{task}/work");
                 let body = json!({"priority": priority.map(|p| format!("P{p}"))});
-                let wait = std::time::Duration::from_secs(20);
-                let status = with_hub(&dir, |host, port, pin, token| {
-                    let (token, body) = (Some(token), Some(&body));
-                    crate::line::request(host, port, pin, "PATCH", &path, token, body, wait)
-                        .ok()
-                        .map(|(status, _)| status)
-                })
-                .unwrap_or(0);
+                let status = change_work(&dir, &task, &body);
                 // The hub tells every device once it has it.
                 if !(200..300).contains(&status) {
                     super::sync::tell(

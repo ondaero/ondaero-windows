@@ -2161,6 +2161,10 @@ impl App {
                 self.alert_done();
                 self.open_invites();
             }
+            Action::Approvals => {
+                self.alert_done();
+                self.open_approvals();
+            }
             Action::Capture => {
                 self.escape_pressed();
                 if unsafe { SetTimer(Some(self.island.hwnd), CAPTURE_TIMER, 450, None) } == 0 {

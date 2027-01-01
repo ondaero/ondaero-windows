@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- What an assistant asks your approval for is shown here too: the island says so, and "Requests from assistants" under the
+  bell lists what was and what will be, with "Approve" and "Reject". Nothing is done before a yes.
+- The open task says what an assistant does on it: who has it, what is in the way, its last check and its links, and
+  "Take it back" frees the task.
 - Narrator and other screen readers read Tasks and Settings: every button, field, tick and task has a name, notices are
   said, and what is in the window can be pressed and written in from there. Before, the window was silent to them.
 - After a task is done by keyboard and leaves the page, Tab and the arrows go on from where it was, not from the top.

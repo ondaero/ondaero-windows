@@ -137,6 +137,8 @@ enum Hit {
     /// Files to and from people: the menu's line, and what its window offers.
     Files,
     FilesPress(files_view::Press),
+    /// What an assistant asks to do: seen, and answered.
+    Approval(approvals_view::Press),
     HubChatField,
     HubChatSend,
     HubChatCopy,
@@ -297,6 +299,9 @@ enum Hit {
     StageButton,
     FileAdd,
     FileOpen(usize),
+    /// A page an assistant tied to the open task, and the task taken back from it.
+    WorkLink(usize),
+    WorkFree,
     FileRemove(usize),
     /// A change the hub did not take: sent again, or the task as it is there.
     SendAgain,
@@ -612,6 +617,7 @@ enum Dialog {
 enum Over {
     Team(u32),
     Files,
+    Approvals,
     HubChat,
     Pop,
     Picker,
@@ -632,6 +638,11 @@ enum Side {
 
 #[path = "hub_chat.rs"]
 mod hosted_chat;
+
+#[path = "approvals_view.rs"]
+mod approvals_view;
+#[path = "work_view.rs"]
+mod work_view;
 
 #[path = "files_view.rs"]
 mod files_view;
@@ -713,6 +724,7 @@ pub struct TasksWindow {
     hub_chat_scroll: f64,
     hub_chat_limit: Cell<f64>,
     files: files_view::State,
+    asked: approvals_view::State,
     give: give_view::State,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
@@ -1298,6 +1310,7 @@ impl TasksWindow {
             hub_chat_scroll: 0.0,
             hub_chat_limit: Cell::new(0.0),
             files: files_view::State::default(),
+            asked: approvals_view::State::default(),
             hwnd,
             wants_settings: false,
             wants_pick: None,
@@ -2483,6 +2496,7 @@ impl TasksWindow {
                     Over::HubChat => self.draw_hub_chat(&p),
                     Over::Feed => self.draw_feed(&p),
                     Over::Files => self.draw_files(&p),
+                    Over::Approvals => self.draw_approvals(&p),
                     Over::Viewer => self.draw_viewer(&p),
                 }
             }
@@ -4341,7 +4355,9 @@ impl TasksWindow {
     /// What waits for the person and what happened, under the bell.
     pub(super) fn show_feed(&mut self) {
         self.over = Some(Over::Feed);
-        self.focus = Some(if self.board.invites.items.is_empty() {
+        self.focus = Some(if !self.board.approvals.waiting.is_empty() {
+            Hit::Approval(approvals_view::Press::Open)
+        } else if self.board.invites.items.is_empty() {
             Hit::FeedClear
         } else {
             Hit::AcceptInvite(0)
@@ -4389,7 +4405,9 @@ impl TasksWindow {
         let width = (380.0 * s).min(w - 16.0 * s);
         let (line, card) = (52.0 * s, 126.0 * s);
         // Invitations first: they wait for an answer. As many of both as the window has room for.
-        let room = h - BAR * s - 86.0 * s;
+        let waits = self.board.approvals.waiting.len();
+        let first = if waits > 0 { 92.0 * s } else { 0.0 };
+        let room = h - BAR * s - 86.0 * s - first;
         let invites = &self.board.invites.items;
         let asked = invites.len().min((room / card).floor().max(1.0) as usize);
         let left = room - asked as f64 * card;
@@ -4399,8 +4417,9 @@ impl TasksWindow {
             .len()
             .min(8)
             .min((left / line).max(0.0) as usize);
-        let empty = asked + notes == 0;
-        let body = asked as f64 * card + notes as f64 * line + if empty { 44.0 * s } else { 0.0 };
+        let empty = asked + notes + waits == 0;
+        let body =
+            first + asked as f64 * card + notes as f64 * line + if empty { 44.0 * s } else { 0.0 };
         // Under its bell in the island.
         let bell = self.rect_of(Hit::Bell);
         let x = (bell[0] + bell[2] / 2.0 - width / 2.0).clamp(8.0 * s, w - width - 8.0 * s);
@@ -4420,6 +4439,21 @@ impl TasksWindow {
         if empty {
             p.text("Nothing new", &p.f.body, x, y + 6.0 * s, ui.muted, inner);
             return;
+        }
+        if waits > 0 {
+            let sheet = [x - 6.0 * s, y, inner + 12.0 * s, first - 8.0 * s];
+            p.fill(sheet, RADIUS * s, ui.surface);
+            let at = x + 6.0 * s;
+            p.icon("isle-bot", at, y + 13.0 * s, 16.0 * s, ui.accent);
+            let (words, wide) = (at + 26.0 * s, inner - 32.0 * s);
+            let count = tr("Assistants wait for your decision: {count}")
+                .replace("{count}", &waits.to_string());
+            p.text(&count, &p.f.nav.strong, words, y + 10.0 * s, ui.text, wide);
+            let hit = Hit::Approval(approvals_view::Press::Open);
+            let show = p.ink().capsule_width(false, &tr("Show"));
+            let c = [words, y + 41.0 * s, show, 32.0 * s];
+            p.pill_button(c, "", "Show", hit, true);
+            y += first;
         }
         for (i, invite) in invites.iter().take(asked).enumerate() {
             let sheet = [x - 6.0 * s, y, inner + 12.0 * s, card - 8.0 * s];
@@ -4967,6 +5001,9 @@ impl TasksWindow {
         if self.over == Some(Over::Files) {
             return self.files_wheel(step);
         }
+        if self.over == Some(Over::Approvals) {
+            return self.approvals_wheel(step);
+        }
         if self.over == Some(Over::Dialog) && matches!(self.dialog, Some(Dialog::Give(_))) {
             return self.give_wheel(step);
         }
@@ -5389,6 +5426,7 @@ impl TasksWindow {
         self.expanded = false;
         self.side = Side::Task(id);
         self.opened_from = from;
+        self.ask_work();
     }
 
     /// The right closed; the focus back where the task was opened from.
@@ -5555,7 +5593,7 @@ impl TasksWindow {
             // From the rail's line while something waits, else from the person's menu.
             Some(Over::Files) if self.rect_of(Hit::Files)[2] > 0.0 => Some(Hit::Files),
             Some(Over::Files) => Some(Hit::Person),
-            Some(Over::Feed) => Some(Hit::Bell),
+            Some(Over::Feed | Over::Approvals) => Some(Hit::Bell),
             Some(Over::Dialog | Over::Viewer) => self.over_from.take(),
             None => self.focus,
         };
@@ -7519,6 +7557,7 @@ impl TasksWindow {
             }
             Hit::Files => self.open_files(),
             Hit::FilesPress(press) => self.files_press(press, keyboard),
+            Hit::Approval(press) => self.approval_press(press, keyboard),
             Hit::Bell => self.show_feed(),
             Hit::AppSettings => self.wants_settings = true,
             // What can be set of the page in sight; the app's own settings are at the menu's foot.
@@ -7884,6 +7923,8 @@ impl TasksWindow {
                     self.wants_pick = Some(Pick::Attach(id, false));
                 }
             }
+            Hit::WorkLink(i) => self.work_link(i),
+            Hit::WorkFree => self.work_free(),
             Hit::FileOpen(i) => {
                 if let Side::Task(id) = self.side
                     && let Some(file) = self.board.task(id).and_then(|t| t.attachments.get(i))
@@ -8341,6 +8382,10 @@ impl TasksWindow {
         if self.over == Some(Over::Files) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
             return self.files_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Approvals) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.approvals_wheel(if key == VK_UP.0 { step } else { -step });
         }
         // Files copied in Explorer go onto the open task.
         if self.over.is_none()
@@ -11092,7 +11137,94 @@ mod layout_tests {
             w.board.invites.may_decline = true;
             w.show_feed();
             shot(&mut w, "24-invites");
+            // What assistants ask to do: under the bell, in a window of its own, and with nothing left.
+            let on = w.board.lists[0].hub.clone();
+            let at = "2027-02-05T18:30:00.000Z";
+            let asked = json!({"waiting": [
+                {"id": "p1", "integration": {"name": "Claude Code"}, "tool": "update_task_preview", "state": "waiting",
+                 "expires_at": at, "changes": [
+                    {"title": "Ответить поставщику муки", "task_id": "t",
+                     "before": {"due": null, "list_id": on, "status": "open", "assignee_ids": [],
+                                "subtasks": [{"title": "Позвонить", "done": false}]},
+                     "after": {"due": {"date": "2027-02-05", "time": "09:30"}, "list_id": on, "status": "done",
+                               "assignee_ids": [w.board.me.0.clone()],
+                               "subtasks": [{"title": "Позвонить", "done": true}]}},
+                    {"title": "Проверить, что все счета за декабрь оплачены и разнесены по папкам поставщиков",
+                     "before": {"note": "Коротко"}, "after": {"note": "Сверить с банком каждую строку, \
+                      а расхождения записать в таблицу и сказать Ольге до конца недели"}}]},
+                {"id": "p2", "integration": {"name": "Codex"}, "tool": "delete_task", "state": "waiting",
+                 "expires_at": at, "changes": [{"title": "Старая витрина", "list": "Пекарня"}]}],
+                "decided": [
+                {"id": "p3", "integration": {"name": "Codex"}, "tool": "create_list", "state": "failed",
+                 "expires_at": at, "changes": [{"title": "Склад"}], "error": {"message": "the space is gone"}}]});
+            let number = w.board.approvals.ask();
+            w.board.approvals.heard(number, &asked);
+            w.show_feed();
+            shot(&mut w, "24-asked-feed");
+            w.activate(Hit::Approval(approvals_view::Press::Open), false);
+            let number = w.board.approvals.ask();
+            w.board.approvals.heard(number, &asked);
+            shot(&mut w, "24-asked");
+            w.scroll_by(-2000.0, false, false);
+            shot(&mut w, "24-asked-end");
+            w.scroll_by(2000.0, false, false);
+            let no = Hit::Approval(approvals_view::Press::No(crate::people_files::key("p2")));
+            w.activate(no, false);
+            assert!(
+                w.board.asks.iter().any(
+                    |ask| matches!(ask, planner::Ask::Decide { id, yes: false } if id == "p2")
+                )
+            );
+            let said = w.board.approvals.answered("p2", false, Err(0)).unwrap();
+            w.approval_said(&said);
+            shot(&mut w, "24-asked-failed");
+            let number = w.board.approvals.ask();
+            w.board.approvals.heard(number, &json!({}));
+            w.asked.trouble = None;
+            shot(&mut w, "24-asked-none");
+            w.close_over(false);
             w.board.invites.items.clear();
+            // An assistant's work in the open task: who has it, what it is stuck on, its checks and pages.
+            let at = w
+                .board
+                .tasks
+                .iter()
+                .position(|t| !t.done && w.board.task_writable(t.id) && !t.hub.is_empty());
+            let (id, hub) = (
+                w.board.tasks[at.unwrap()].id,
+                w.board.tasks[at.unwrap()].hub.clone(),
+            );
+            let (held, online) = (
+                json!({"task_id": hub, "agent": {"id": "i", "name": "Claude Code"}, "blocked": true}),
+                w.board.online,
+            );
+            w.board.hub_holder(&held);
+            w.board.online = true;
+            w.open_task(id, None);
+            let number = w.board.work.ask(&hub);
+            w.board.work.heard(number, &json!({
+                "blocked": "нет доступа к почте поставщика", "acceptance": "Ответ отправлен, цена на муку записана в таблицу",
+                "reports": [{"outcome": "partial", "agent": "Claude Code",
+                             "summary": "Письмо написано и проверено. Отправить его без доступа к почте нельзя."}],
+                "links": [{"url": "https://github.com/bakery/site/pull/12", "title": "Новые цены на сайте"}]}));
+            shot(&mut w, "24-work");
+            w.scroll_by(-700.0, false, false);
+            w.panel_scroll = w.most_panel.get();
+            shot(&mut w, "24-work-end");
+            w.activate(Hit::WorkFree, false);
+            w.activate(Hit::WorkLink(0), false);
+            let asks = &w.board.asks;
+            assert!(
+                asks.iter()
+                    .any(|ask| matches!(ask, planner::Ask::Free { task } if *task == hub))
+            );
+            assert!(
+                asks.iter()
+                    .any(|ask| matches!(ask, planner::Ask::Web(url) if url.ends_with("/12")))
+            );
+            w.close_side(false);
+            w.board.hub_holder(&json!({"task_id": hub}));
+            w.board.online = online;
             // A space offered to this person, then one of theirs handed over.
             w.board.team.as_mut().unwrap().owner_offers = true;
             let me = w.board.me.0.clone();
