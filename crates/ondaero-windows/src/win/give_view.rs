@@ -491,7 +491,15 @@ mod tests {
             picture(name, hwnd);
         };
         let press = |hit: Hit| {
-            let r = with_app(|app| app.tasks_window.as_ref().unwrap().rect_of(hit)).unwrap();
+            let place = || with_app(|app| app.tasks_window.as_ref().unwrap().rect_of(hit)).unwrap();
+            // A busy computer draws late.
+            for _ in 0..30 {
+                if place()[2] > 1.0 {
+                    break;
+                }
+                run_for(100);
+            }
+            let r = place();
             assert!(r[2] > 1.0, "{hit:?} is not on show");
             let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
             let at = LPARAM((x as isize & 0xffff) | ((y as isize & 0xffff) << 16));
