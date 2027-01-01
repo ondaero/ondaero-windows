@@ -155,15 +155,24 @@ impl App {
             .monitor;
         // Open (or the assistant) on another display: it comes once closed.
         if matches!(self.island.state, State::Open | State::Voice) {
-            return Some(LRESULT(0));
+            // But the pinned assistant no one is at would keep it away for good: pressed here, the island comes, and
+            // the assistant returns after it, on this display.
+            if message != WM_LBUTTONDOWN || !self.assistant_left() {
+                return Some(LRESULT(0));
+            }
+            self.assistant_covered();
+            self.island
+                .go(&self.graphics, State::Closed, &self.settings);
         }
         self.island.monitor = Some(monitor);
         // There until it has been used and closed again (`follow_monitor`).
         self.pointed = true;
-        self.replace();
         if message == WM_LBUTTONDOWN {
+            // Open before it is placed: closed with no pointer on it (a touch) it would go straight back.
             self.open();
+            self.replace();
         } else {
+            self.replace();
             // Under the pointer now, where the copy was: the island hears it there, as a pointer come onto it.
             let mut at = POINT::default();
             unsafe {

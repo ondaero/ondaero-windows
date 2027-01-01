@@ -1503,6 +1503,106 @@ mod tests {
         with_app(|app| app.island.state).unwrap()
     }
 
+    /// With the island on every display and the assistant pinned on one: a press on another display's island opens it
+    /// there, the draft kept, and the assistant comes back on that display; the pointer alone moves nothing.
+    #[test]
+    #[ignore = "needs a desktop of two displays and an AI installed: ONDAERO_TEST_HOME"]
+    fn pinned_on_one_display_the_island_opens_on_another() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SendMessageW, WA_INACTIVE, WM_ACTIVATE, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+        };
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "clipboard_history": false, "devices_page": false,
+                "voice_shortcut": "", "hide_in_fullscreen": false, "agent_alerts_claude": false,
+                "agent_alerts_codex": false, "island_monitor": "all"}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let island = with_app(|app| app.island.hwnd).unwrap();
+        for _ in 0..30 {
+            if with_app(|app| app.assistant_usable()).unwrap() {
+                break;
+            }
+            run_for(100);
+        }
+        with_app(|app| {
+            app.island.voice.pinned = true;
+            app.island.voice.entry = Entry::with("А завтра");
+            app.assistant_show();
+        });
+        run_for(600);
+        let draft = || with_app(|app| app.island.voice.entry.text.clone()).unwrap();
+        let place = || with_app(|app| app.island.display).unwrap();
+        let first = place();
+        let (copy, there) = with_app(|app| {
+            let other = app.copies.iter().find(|copy| !copy.island.hidden);
+            other.map(|copy| (copy.island.hwnd, copy.island.display))
+        })
+        .flatten()
+        .expect("a second display");
+        assert_ne!(first, there);
+
+        // Windows' own word that another window has the keys.
+        let tell = |window, message, wparam| unsafe {
+            SendMessageW(window, message, Some(WPARAM(wparam)), Some(LPARAM(0)));
+        };
+        tell(island, WM_ACTIVATE, WA_INACTIVE as usize);
+        assert!(state() == State::Voice && draft() == "А завтра");
+        tell(copy, WM_MOUSEMOVE, 0);
+        assert!(
+            state() == State::Voice && place() == first,
+            "only passed over"
+        );
+        with_app(|app| app.island.voice.focused = true);
+        tell(copy, WM_LBUTTONDOWN, 0);
+        assert!(
+            state() == State::Voice && place() == first,
+            "someone is at it"
+        );
+        with_app(|app| app.island.voice.focused = false);
+        tell(copy, WM_LBUTTONDOWN, 0);
+        assert!(
+            state() == State::Open && place() == there,
+            "it opens where pressed"
+        );
+        run_for(600);
+        with_app(|app| {
+            app.island.go(&app.graphics, State::Closed, &app.settings);
+            app.follow_ticks();
+        });
+        assert!(
+            state() == State::Voice && draft() == "А завтра",
+            "it comes back"
+        );
+        assert_eq!(place(), there);
+        // That display gone: on the main one, still open with the draft.
+        with_app(|app| {
+            app.island.monitor = Some(windows::Win32::Graphics::Gdi::HMONITOR(
+                std::ptr::dangling_mut(),
+            ));
+            app.replace();
+        });
+        assert!(
+            state() == State::Voice && draft() == "А завтра",
+            "a display gone"
+        );
+        assert_eq!((place().left, place().top), (0, 0));
+        picture("m1-back", island);
+        // Its windows go before the thread does, as in the program.
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
     /// The pinned assistant stays through another window, an alert, a page and a full-screen app, with what was
     /// typed; let go, it closes as before. No keys are taken: the desktop's window in front stays there.
     #[test]

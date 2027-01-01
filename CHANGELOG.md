@@ -12,6 +12,8 @@
   only looked at no longer undoes a rename made elsewhere.
 - Picking a file no longer stops the island, its reminders and its alerts while Windows' dialog is open.
 - Pasting with nothing to paste leaves the chosen words.
+- With the island on every display and the assistant pinned on one, a click on another display's island opens it there;
+  it did nothing before.
 - The calendar shows the events of your calendars among the hours, and things at the same hour stand side by side
   instead of covering each other. A week across two months names both.
 - Buttons whose name is not enough say what they do once the pointer rests on them: Own order, Suggestions, My day, Pin,
