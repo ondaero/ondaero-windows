@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
 };
+use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, DVASPECT_CONTENT, FORMATETC, IDataObject,
@@ -402,6 +403,7 @@ pub type Saved = std::result::Result<PathBuf, String>;
 const GONE: &str = "It is no longer on the Shelf";
 /// Names tried before giving up: "Photo.jpg", "Photo (2).jpg"… (MAX_NAMES).
 const MAX_NAMES: usize = 999;
+const TOO_MANY: &str = "Too many files of that name in Downloads";
 
 /// The user's Downloads folder, wherever Windows keeps it.
 fn downloads() -> Option<PathBuf> {
@@ -421,6 +423,13 @@ pub fn save_to_downloads(path: &str, done: impl FnOnce(Saved) + Send + 'static) 
 }
 
 fn save(source: &Path) -> Saved {
+    let dir = downloads().ok_or_else(|| "Downloads can\u{2019}t be written to".to_owned())?;
+    save_in(source, &dir)
+}
+
+/// Copies `source` into `dir`. Under a name of its own until it is whole: a large file cut short (Ondaero closed
+/// meanwhile) never looks like the file itself.
+fn save_in(source: &Path, dir: &Path) -> Saved {
     let mut input = std::fs::File::open(source).map_err(|err| {
         if err.kind() == io::ErrorKind::NotFound {
             GONE.to_owned()
@@ -428,41 +437,56 @@ fn save(source: &Path) -> Saved {
             "It can\u{2019}t be read".to_owned()
         }
     })?;
-    let dir = downloads().ok_or_else(|| "Downloads can\u{2019}t be written to".to_owned())?;
-    std::fs::create_dir_all(&dir).map_err(|err| write_reason(&err))?;
+    std::fs::create_dir_all(dir).map_err(|err| write_reason(&err))?;
     let name = source
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "File".into());
-    for n in 1..=MAX_NAMES {
-        let target = dir.join(numbered(&name, n));
-        // Made new, or not at all: a name in use is skipped, and only a file this save made is ever deleted.
-        let mut output = match std::fs::OpenOptions::new()
+    // Made new, or not at all: a name in use is skipped, and only a file this save made is ever deleted.
+    let part = (1..=MAX_NAMES).find_map(|n| {
+        let part = dir.join(numbered(&format!("{name}.part"), n));
+        let made = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&target)
-        {
-            Ok(output) => output,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(write_reason(&err)),
-        };
-        return match io::copy(&mut input, &mut output) {
-            Ok(_) => {
-                keep_zone(source, &target);
-                Ok(target)
-            }
-            Err(err) => {
-                drop(output);
-                let _ = std::fs::remove_file(&target);
-                Err(if err.kind() == io::ErrorKind::NotFound {
-                    GONE.to_owned()
-                } else {
-                    write_reason(&err)
-                })
-            }
-        };
+            .open(&part);
+        match made {
+            Ok(output) => Some(Ok((part, output))),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => None,
+            Err(err) => Some(Err(write_reason(&err))),
+        }
+    });
+    let (part, mut output) = part.unwrap_or_else(|| Err(TOO_MANY.into()))?;
+    let copied = io::copy(&mut input, &mut output);
+    drop(output);
+    let failed = |why: String| {
+        let _ = std::fs::remove_file(&part);
+        Err(why)
+    };
+    if let Err(err) = copied {
+        return failed(if err.kind() == io::ErrorKind::NotFound {
+            GONE.to_owned()
+        } else {
+            write_reason(&err)
+        });
     }
-    Err("Too many files of that name in Downloads".into())
+    keep_zone(source, &part);
+    for n in 1..=MAX_NAMES {
+        let target = dir.join(numbered(&name, n));
+        // Never over a file there (`std::fs::rename` would put it in its place).
+        let moved = unsafe {
+            MoveFileExW(
+                &HSTRING::from(part.as_os_str()),
+                &HSTRING::from(target.as_os_str()),
+                MOVE_FILE_FLAGS(0),
+            )
+        };
+        match moved {
+            Ok(()) => return Ok(target),
+            Err(_) if target.exists() => {}
+            Err(err) => return failed(write_reason(&err.into())),
+        }
+    }
+    failed(TOO_MANY.into())
 }
 
 /// The mark of a file come from elsewhere (its `Zone.Identifier` stream, as a phone's files have), kept on its copy:
@@ -489,5 +513,36 @@ fn write_reason(err: &io::Error) -> String {
         "Downloads can\u{2019}t be written to".into()
     } else {
         err.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_file_is_whole_and_never_over_another() {
+        let dir = std::env::temp_dir().join(format!("ondaero-save-{}", std::process::id()));
+        let to = dir.join("to");
+        std::fs::create_dir_all(&to).unwrap();
+        let source = dir.join("Отчёт.txt");
+        std::fs::write(&source, "новый").unwrap();
+        std::fs::write(source.with_extension("txt:Zone.Identifier"), "ZoneId=3").unwrap();
+        std::fs::write(to.join("Отчёт.txt"), "старый").unwrap();
+        // Cut short once before.
+        std::fs::write(to.join("Отчёт.txt.part"), "нов").unwrap();
+
+        let saved = save_in(&source, &to).unwrap();
+        assert_eq!(saved, to.join("Отчёт (2).txt"));
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&saved), "новый");
+        assert_eq!(read(&to.join("Отчёт (2).txt:Zone.Identifier")), "ZoneId=3");
+        assert_eq!(read(&to.join("Отчёт.txt")), "старый");
+        assert_eq!(read(&source), "новый");
+        // No part of its own left, and the one there before is not its to delete.
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3);
+        assert_eq!(save_in(&dir.join("нет.txt"), &to), Err(GONE.to_owned()));
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

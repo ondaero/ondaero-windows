@@ -785,3 +785,12 @@ fn a_reminder_is_answered_on_the_island() {
     super::APP.with(|slot| slot.borrow_mut().take());
     run_for(600);
 }
+
+/// Files on the Shelf as Explorer brings and takes them: several at once, once each, and none when they do not all
+/// fit; a drag given up leaves nothing; they are there after a restart; taken into a folder they are copies, whatever
+/// key is held, and the files themselves stay where they were. Real files and a real folder, in the test's own home.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_shelf_takes_and_gives_files() {
+    super::shelf::tests::files_come_and_go(started);
+}

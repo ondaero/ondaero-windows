@@ -42,6 +42,8 @@
 - "Filter" can narrow by priority, and views made on the site by person, priority or when it was done show here the same.
 - With "Switch tabs on hover" on, the island keeps its page under a resting pointer: resting on a card of Home no longer
   leaves Home (a click opens it), and a page just opened no longer turns on to the next one as its tab opens out.
+- A file from a phone is saved to Downloads under its own name only once it is whole: Ondaero closed halfway leaves a file
+  that ends in ".part", not one that looks complete. The Shelf's hint is no longer cut short in Russian.
 
 ## 0.13.0
 

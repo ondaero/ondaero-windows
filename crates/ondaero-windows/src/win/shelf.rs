@@ -1184,6 +1184,7 @@ fn saved_alert(result: Saved) -> Alert {
 pub(super) mod tests {
     use windows::Win32::Foundation::POINTL;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
@@ -1212,7 +1213,7 @@ pub(super) mod tests {
     }
 
     /// Where on the screen the open island asks for what `wanted` picks.
-    pub(in crate::win) fn find(wanted: impl Fn(&Action) -> bool) -> Option<POINTL> {
+    pub(in crate::win) fn find(mut wanted: impl FnMut(&Action) -> bool) -> Option<POINTL> {
         with_app(|app| {
             let shape = app.island.shape_box()?;
             for y in (shape.top..shape.bottom).step_by(4) {
@@ -1271,6 +1272,249 @@ pub(super) mod tests {
         }
         run_for(1500);
         effect
+    }
+
+    /// Explorer's own data for several files at once, as a selection dragged out of a folder.
+    fn many(paths: &[PathBuf]) -> IDataObject {
+        use windows::Win32::UI::Shell::{
+            BHID_DataObject, ILFree, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
+        };
+        unsafe {
+            let mut all = Vec::new();
+            for path in paths {
+                let mut id = std::ptr::null_mut();
+                let name = windows::core::HSTRING::from(path.as_os_str());
+                SHParseDisplayName(&name, None, &mut id, 0, None).unwrap();
+                all.push(id.cast_const());
+            }
+            let items = SHCreateShellItemArrayFromIDLists(&all).unwrap();
+            for id in all {
+                ILFree(Some(id));
+            }
+            items.BindToHandler(None, &BHID_DataObject).unwrap()
+        }
+    }
+
+    /// The body of `side_tests::the_shelf_takes_and_gives_files`.
+    pub(in crate::win) fn files_come_and_go(started: fn(&str) -> PathBuf) {
+        use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
+        const NONE: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);
+
+        let files = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap())
+            .join("files")
+            .components()
+            .collect::<PathBuf>();
+        let _ = std::fs::remove_dir_all(&files);
+        std::fs::create_dir_all(files.join("out")).unwrap();
+        let make = |name: &str| {
+            let path = files.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        let long = format!("{}.txt", "Длинное имя ".repeat(6).trim());
+        let first = [
+            make("Договор № 5 — копия.txt"),
+            make(&long),
+            make("100% #1 [x] 🎧.txt"),
+        ];
+        let more: Vec<_> = (1..=4).map(|n| make(&format!("ещё {n}.txt"))).collect();
+        // Larger than 4 GB, and no room taken for it on the disk.
+        let big = make("большой.bin");
+        let sparse = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&big)
+            .output()
+            .unwrap();
+        assert!(sparse.status.success());
+        let file = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+        file.set_len(5 << 30).unwrap();
+        drop(file);
+        let _ = std::fs::remove_file(super::super::paths::roaming().join("shelf.json"));
+
+        started("top");
+        run_for(800);
+        let target = || with_app(|app| app.shelf._target.clone().unwrap()).unwrap();
+        // The top of the island's middle, wherever it is now.
+        let over = || {
+            with_app(|app| {
+                let shape = app.island.shape_box().unwrap();
+                let (x, y) = ((shape.left + shape.right) / 2, shape.top + 2);
+                let mut at = app.island.outer(POINT { x, y });
+                unsafe {
+                    let _ = ClientToScreen(app.island.hwnd, &mut at);
+                }
+                POINTL { x: at.x, y: at.y }
+            })
+            .unwrap()
+        };
+        let enter = |data: &IDataObject, ms: u64| {
+            let mut effect = DROPEFFECT_COPY;
+            unsafe { target().DragEnter(data, NONE, over(), &mut effect) }.unwrap();
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                run_for(40);
+                effect = DROPEFFECT_COPY;
+                unsafe { target().DragOver(NONE, over(), &mut effect) }.unwrap();
+            }
+            effect
+        };
+        let let_go = |data: &IDataObject| {
+            let mut effect = DROPEFFECT_COPY;
+            unsafe { target().Drop(data, NONE, over(), &mut effect) }.unwrap();
+            run_for(300);
+            effect
+        };
+        let state = || with_app(|app| (app.island.state, app.island.page())).unwrap();
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+        let three_names = sorted(first.iter().map(name).collect());
+
+        // Given up: nothing kept, and the island is let go of.
+        let three = many(&first);
+        assert_eq!(enter(&three, 900), DROPEFFECT_COPY);
+        assert_eq!(state(), (State::Open, Kind::Shelf));
+        unsafe { target().DragLeave() }.unwrap();
+        run_for(1500);
+        assert!(kept().is_empty(), "{:?}", kept());
+        assert!(!with_app(|app| app.island.shelf.dropping()).unwrap());
+
+        // From another page: it turns to the Shelf and stays there, an alert or not, as long as they are held.
+        with_app(|app| app.open_on(Kind::Mixer));
+        run_for(900);
+        assert_eq!(enter(&three, 700), DROPEFFECT_COPY);
+        with_app(|app| {
+            app.post(Alert {
+                key: "test",
+                title: "Проба".into(),
+                millis: 1_000,
+                ..Default::default()
+            });
+        });
+        run_for(600);
+        assert_eq!(state(), (State::Open, Kind::Shelf), "while held");
+        assert_eq!(let_go(&three), DROPEFFECT_COPY);
+        assert_eq!(sorted(kept()), three_names);
+        // The same again: no second of any.
+        enter(&three, 300);
+        assert_eq!(let_go(&three), DROPEFFECT_COPY);
+        assert_eq!(sorted(kept()), three_names);
+        let before = kept();
+        // More than there is room for: none of them, and Windows is told so.
+        let four = many(&more);
+        assert_eq!(enter(&four, 500), DROPEFFECT_NONE);
+        assert_eq!(let_go(&four), DROPEFFECT_NONE);
+        assert_eq!(kept(), before);
+        // A large one at once.
+        let large = many(std::slice::from_ref(&big));
+        enter(&large, 300);
+        let began = Instant::now();
+        assert_eq!(let_go(&large), DROPEFFECT_COPY);
+        assert!(began.elapsed() < Duration::from_millis(1500));
+        assert_eq!(kept()[0], "большой.bin");
+        picture("shelf-added", with_app(|app| app.island.hwnd).unwrap());
+
+        // Pressed and pulled: the one under the pointer is what goes. (Once it has closed after the drop, this
+        // computer's own pointer being elsewhere.)
+        run_for(1500);
+        with_app(|app| app.open_on(Kind::Shelf));
+        run_for(900);
+        let uri = uri_from_path(&first[0].to_string_lossy());
+        let tile = with_app(|app| {
+            let shape = app.island.shape_box().unwrap();
+            let wanted = Some(Action::Shelf(Ask::Copy(uri.clone())));
+            (shape.top..shape.bottom)
+                .step_by(4)
+                .flat_map(|y| (shape.left..shape.right).step_by(4).map(move |x| (x, y)))
+                .find(|&(x, y)| app.island.hit(x, y) == wanted)
+        });
+        let (x, y) = tile.unwrap().unwrap_or_else(|| {
+            let mut all = Vec::new();
+            find(|action| {
+                let words = format!("{action:?}");
+                if !all.contains(&words) {
+                    all.push(words);
+                }
+                false
+            });
+            panic!("no tile, {:?} {all:?}", state())
+        });
+        let pulled = with_app(|app| {
+            app.shelf_press(x, y);
+            assert!(!app.shelf_drags(x + 1, y), "a click's own tremble");
+            assert!(app.shelf_drags(x + 40, y));
+            app.shelf.drag_path.take()
+        });
+        let pulled = pulled.flatten().expect("its path");
+        assert_eq!(Path::new(&pulled), first[0]);
+
+        picture("shelf-files", with_app(|app| app.island.hwnd).unwrap());
+        // Into a folder as Explorer's own takes it, and with Ctrl held, it is a copy; with Shift, which asks
+        // to move it, Explorer takes nothing, a copy alone being offered.
+        let folder: IShellItem = unsafe {
+            let name = windows::core::HSTRING::from(files.join("out").as_os_str());
+            SHCreateItemFromParsingName(&name, None).unwrap()
+        };
+        let folder: IDropTarget = unsafe { folder.BindToHandler(None, &BHID_SFUIObject) }.unwrap();
+        for (path, held) in [(&first[0], 0x1), (&first[2], 0x5), (&first[2], 0x9)] {
+            let data = os::shell_data(&path.to_string_lossy()).unwrap();
+            let (at, held) = (POINTL::default(), MODIFIERKEYS_FLAGS(held));
+            let mut effect = DROPEFFECT_COPY;
+            unsafe {
+                folder.DragEnter(&data, held, at, &mut effect).unwrap();
+                effect = DROPEFFECT_COPY;
+                folder.DragOver(held, at, &mut effect).unwrap();
+                // As Windows' own drag ends then.
+                if effect == DROPEFFECT_NONE {
+                    assert_eq!(held, MODIFIERKEYS_FLAGS(0x5));
+                    folder.DragLeave().unwrap();
+                    assert!(path.exists());
+                    continue;
+                }
+                assert_eq!(effect, DROPEFFECT_COPY);
+                folder.Drop(&data, held, at, &mut effect).unwrap();
+            }
+            let copy = files.join("out").join(path.file_name().unwrap());
+            for _ in 0..40 {
+                if copy.exists() {
+                    break;
+                }
+                run_for(100);
+            }
+            run_for(300);
+            let words = Some(name(path));
+            assert_eq!(std::fs::read_to_string(&copy).ok(), words);
+            assert_eq!(std::fs::read_to_string(path).ok(), words, "moved");
+        }
+
+        // Started again: as it was. One deleted meanwhile is gone from it, the others stay.
+        let before = kept();
+        let again = || {
+            with_app(App::finish);
+            super::super::APP.with(|slot| slot.borrow_mut().take());
+            run_for(600);
+            started("top");
+            run_for(800);
+        };
+        again();
+        assert_eq!(kept(), before);
+        std::fs::remove_file(&first[1]).unwrap();
+        again();
+        with_app(|app| app.open_on(Kind::Shelf));
+        run_for(1500);
+        let left: Vec<_> = before.into_iter().filter(|name| *name != long).collect();
+        assert_eq!(kept(), left);
+        // Taken off the Shelf, a file is still where it was.
+        with_app(|app| app.shelf_ask(Ask::Remove(uri)));
+        assert_eq!(kept().len(), left.len() - 1);
+        assert!(first[0].exists() && big.exists());
+
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+        std::fs::remove_dir_all(&files).unwrap();
     }
 
     fn offered() -> Vec<String> {
