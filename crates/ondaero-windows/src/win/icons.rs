@@ -130,6 +130,12 @@ static WINDOW_ICONS: &[(&str, &str)] = &[
         symbol!("M8 20V4 M4 8l4-4 4 4 M16 4v16 M12 16l4 4 4-4"),
     ),
     (
+        "isle-group",
+        symbol!(
+            "M3 7V5q0-2 2-2h2 M17 3h2q2 0 2 2v2 M21 17v2q0 2-2 2h-2 M7 21H5q-2 0-2-2v-2 M7 7h7v5H7Z M10 12h7v5h-7Z"
+        ),
+    ),
+    (
         "isle-devices",
         symbol!("M11 16H3V4h15v3 M1 20h10 M15 10h7v11h-7Z M18 18h1"),
     ),

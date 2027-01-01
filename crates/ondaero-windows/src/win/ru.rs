@@ -1930,6 +1930,16 @@ const LINES: &[(&str, &str)] = &[
     ("Task title", "Название задачи"),
     ("Goes to", "Попадёт в"),
     ("By due date", "По сроку"),
+    ("Groups", "Группы"),
+    ("No groups", "Без групп"),
+    ("By column", "По колонкам"),
+    ("By person", "По людям"),
+    ("By priority", "По приоритету"),
+    ("Former member", "Бывший участник"),
+    (
+        "What the tasks are put together by",
+        "По чему задачи собраны вместе",
+    ),
     (
         "Today, tomorrow, later and no date, from every list",
         "Сегодня, завтра, позже и без срока — из всех списков",

@@ -258,6 +258,8 @@ pub struct Settings {
     /// How large its words and controls are, in hundredths of Windows' own size.
     pub window_zoom: u32,
     pub window_panels: Panels,
+    /// What the rows of a list are grouped by, where it is not when they are due: by the list's id.
+    pub window_groups: std::collections::BTreeMap<String, crate::planner::GroupBy>,
     pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
@@ -440,6 +442,7 @@ impl Default for Settings {
             window_color: WindowColor::Ondaero,
             window_zoom: 100,
             window_panels: Panels::default(),
+            window_groups: Default::default(),
             tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,

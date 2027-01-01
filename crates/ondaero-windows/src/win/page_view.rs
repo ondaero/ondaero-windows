@@ -593,6 +593,19 @@ impl TasksWindow {
                         (tr("Add column"), plus, Hit::AddColumn, on)
                     });
                 }
+                if look == BoardLook::Rows && self.board.groupings(id).len() > 1 {
+                    let by = self.grouping();
+                    let name = match by {
+                        GroupBy::Due => tr("Groups"),
+                        _ => format!(
+                            "{}: {}",
+                            tr("Groups"),
+                            grouping_name(by, false).to_lowercase()
+                        ),
+                    };
+                    let on = by != GroupBy::Due;
+                    tools.push((name, "isle-group", Hit::GroupButton, on));
+                }
                 if look != BoardLook::Calendar && self.board.may_order(View::List(id)) {
                     let on = self.board.by_hand(View::List(id));
                     tools.push((tr("Own order"), "isle-order", Hit::OwnOrder, on));
@@ -952,6 +965,31 @@ impl TasksWindow {
             let (head, line) = self.empty_words(late + due > 0, today);
             return y - top + self.empty(p, [x, y, width], head, line);
         }
+        let by = self.grouping();
+        if let View::List(list) = self.view
+            && by != GroupBy::Due
+        {
+            let whole = self.filter == Filter::Completed;
+            let (done, open): (Vec<_>, Vec<_>) = tasks.into_iter().partition(|t| t.done && !whole);
+            let parts = self.board.parts(&open, by).into_iter().map(|part| {
+                let zone = match by {
+                    GroupBy::Column => Zone::Column(part.key.0),
+                    _ => Zone::Group,
+                };
+                (self.part_title(list, by, &part.key), part.tasks, Some(zone))
+            });
+            let done = (!done.is_empty()).then(|| (tr("Completed"), done, None));
+            for (name, tasks, zone) in parts.chain(done) {
+                let start = y;
+                self.group_heading(p, &name, tasks.len(), [from, y, inner], ui.text);
+                y += HEADING * s;
+                y += self.rows(p, &tasks, [x, y, width], places, true);
+                if let Some(zone) = zone {
+                    self.zone(p, [x, start, width, y - start], zone);
+                }
+            }
+            return y - top;
+        }
         if self.board.by_hand(self.view) {
             // In the order made by hand, dates do not part them.
             let used = self.rows(p, &tasks, [x, y, width], places, true);
@@ -993,6 +1031,25 @@ impl TasksWindow {
             }
         }
         y - top
+    }
+
+    fn part_title(&self, list: u32, by: GroupBy, (at, names): &planner::PartKey) -> String {
+        match by {
+            GroupBy::Due => String::new(),
+            GroupBy::Column => {
+                let column = self.board.list(list).and_then(|l| l.columns.get(*at));
+                column.map_or_else(String::new, |c| own(&c.name))
+            }
+            GroupBy::Priority => tr(PRIORITIES.get(*at).map_or("", |one| one.1)),
+            GroupBy::Person if *at == 1 => tr("Unassigned"),
+            GroupBy::Person => {
+                let said = |name: &String| match name.as_str() {
+                    "" => tr("Former member"),
+                    name => own(name),
+                };
+                names.iter().map(said).collect::<Vec<_>>().join(", ")
+            }
+        }
     }
 
     fn empty_words(&self, due: bool, today: Day) -> (&'static str, &'static str) {

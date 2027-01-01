@@ -5,7 +5,7 @@
 //! as it comes (`hub_*`); what is changed here goes out as the hub's own messages (`changes`), compared with what
 //! the hub last had, so no edit has to remember to tell it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -425,6 +425,27 @@ pub enum Filter {
     NoDate,
     Open,
     Completed,
+}
+
+/// What parts a list's rows: when they are due (in an order made by hand, nothing), or something else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GroupBy {
+    #[default]
+    Due,
+    Column,
+    Person,
+    Priority,
+}
+
+/// Where a group stands among the others (a column's place, a priority, 4 for none; 1 for nobody's), and the names
+/// of its people (an empty one: someone who is gone).
+pub type PartKey = (usize, Vec<String>);
+
+/// A group of a list's rows.
+pub struct RowGroup<'a> {
+    pub key: PartKey,
+    pub tasks: Vec<&'a Task>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1400,6 +1421,64 @@ impl Board {
             groups[index].push(t.id);
         }
         groups
+    }
+
+    /// What a list's rows may be grouped by, other than when they are due.
+    pub fn groupings(&self, list: u32) -> Vec<GroupBy> {
+        let Some(l) = self.list(list) else {
+            return Vec::new();
+        };
+        let mut all = vec![GroupBy::Due];
+        if !l.columns.is_empty() {
+            all.push(GroupBy::Column);
+        }
+        if l.kind == Kind::Board {
+            all.push(GroupBy::Person);
+        }
+        if self.marks_kept && !l.hub.is_empty() {
+            all.push(GroupBy::Priority);
+        }
+        all
+    }
+
+    /// What a list is known by where its choices are kept; a list of this computer's own has only its name.
+    pub fn list_key(&self, list: u32) -> String {
+        self.list(list).map_or_else(String::new, |l| {
+            if l.hub.is_empty() {
+                format!("local:{}", l.name)
+            } else {
+                l.hub.clone()
+            }
+        })
+    }
+
+    /// Which group a task belongs to, each to one: that of several people stands under all their names. The groups
+    /// stand in this order.
+    pub fn part_of(&self, task: &Task, by: GroupBy) -> PartKey {
+        match by {
+            GroupBy::Due => (0, Vec::new()),
+            GroupBy::Column => (task.column, Vec::new()),
+            GroupBy::Priority => (self.marks(task).0.map_or(4, usize::from), Vec::new()),
+            GroupBy::Person if task.assignees.is_empty() => (1, Vec::new()),
+            GroupBy::Person => {
+                let people = task.assignees.iter();
+                let mut names: Vec<String> = people.map(|id| self.person_name(id)).collect();
+                names.sort_by_key(|name| name.to_lowercase());
+                (0, names)
+            }
+        }
+    }
+
+    /// A list's tasks parted by `by`, as they come within each.
+    pub fn parts<'a>(&self, tasks: &[&'a Task], by: GroupBy) -> Vec<RowGroup<'a>> {
+        let mut parts: BTreeMap<PartKey, Vec<&'a Task>> = BTreeMap::new();
+        for task in tasks {
+            parts.entry(self.part_of(task, by)).or_default().push(task);
+        }
+        parts
+            .into_iter()
+            .map(|(key, tasks)| RowGroup { key, tasks })
+            .collect()
     }
 
     /// Open tasks that could go into My day: overdue, due today or within two days. Shown, never added on their own.
@@ -6016,6 +6095,74 @@ mod tests {
         assert_eq!(names(&b), ["waits", "worked", "given"]);
         b.tasks[2].done = true;
         assert_eq!(names(&b), ["worked", "given"]);
+    }
+
+    #[test]
+    fn rows_are_grouped_by_column_person_and_priority() {
+        let mut welcome = welcome();
+        welcome["team_capabilities"] = json!({"team": true, "board_columns": true});
+        welcome["lists"] = json!([{"id": "b", "space_id": "s2", "name": "Site",
+            "columns": [{"id": "c1", "name": "To do"}, {"id": "c2", "name": "Done"}]}]);
+        welcome["tasks"] = [
+            ("a", "c2", json!(["p2", "p1"])),
+            ("b", "c1", json!([])),
+            ("c", "c1", json!(["p1", "p2"])),
+            ("d", "c1", json!(["p1"])),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(n, (id, column, people))| {
+            json!({"id": id, "list_id": "b", "title": id, "column_id": column, "assignee_ids": people,
+                "created_ms": n, "updated_ms": n, "due_date": null})
+        })
+        .collect();
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome, &clock());
+        board.marks_kept = true;
+        board.mark_priority("d", Some(0));
+        board.mark_priority("a", Some(3));
+        let list = board.list_by_hub("b").unwrap();
+        assert_eq!(
+            board.groupings(list),
+            [
+                GroupBy::Due,
+                GroupBy::Column,
+                GroupBy::Person,
+                GroupBy::Priority
+            ]
+        );
+        assert_eq!(board.list_key(list), "b");
+        let seen = |by| -> Vec<(usize, String, String)> {
+            let tasks = board.tasks_in(View::List(list), today());
+            (board.parts(&tasks, by).into_iter())
+                .map(|part| {
+                    let ids: Vec<&str> = part.tasks.iter().map(|t| t.hub.as_str()).collect();
+                    (part.key.0, part.key.1.join("+"), ids.join(""))
+                })
+                .collect()
+        };
+        let group = |at: usize, names: &str, ids: &str| (at, names.to_owned(), ids.to_owned());
+        assert_eq!(
+            seen(GroupBy::Column),
+            [group(0, "", "bcd"), group(1, "", "a")]
+        );
+        // Each task once; whose it is in whatever order is one group, nobody's the last.
+        assert_eq!(
+            seen(GroupBy::Person),
+            [
+                group(0, "Anna+Den", "ac"),
+                group(0, "Den", "d"),
+                group(1, "", "b")
+            ]
+        );
+        assert_eq!(
+            seen(GroupBy::Priority),
+            [group(0, "", "d"), group(3, "", "a"), group(4, "", "bc")]
+        );
+        // A list of this computer's own has nothing else to be grouped by.
+        let mut board = local_board();
+        let own = board.add_list("Own").unwrap();
+        assert_eq!(board.groupings(own), [GroupBy::Due]);
     }
 
     #[test]

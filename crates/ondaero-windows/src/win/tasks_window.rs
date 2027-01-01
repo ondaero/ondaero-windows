@@ -38,8 +38,8 @@ use super::paint::{self, Format, Text, color};
 use super::settings_window::{Palette, high_contrast, ring};
 use crate::calendar::{self, Day};
 use crate::planner::{
-    self, Ask, At, Board, BoardLook, Due, Filter, Kind, Lang, REPEATS, Remind, Repeat, Subtask,
-    Theme, View,
+    self, Ask, At, Board, BoardLook, Due, Filter, GroupBy, Kind, Lang, REPEATS, Remind, Repeat,
+    Subtask, Theme, View,
 };
 
 /// The window as it first opens, and no smaller (pixels at 96 DPI).
@@ -271,6 +271,7 @@ enum Hit {
     PinButton,
     /// The view in the order made by hand, or by date.
     OwnOrder,
+    GroupButton,
     /// The all-day tasks of a day that did not fit in the calendar.
     CalMore(i64),
     /// An address in the open note.
@@ -412,6 +413,8 @@ enum PopKind {
     /// A board's column's menu (its header's ⋯, or a right click on it).
     ColumnMenu(usize),
     Filter,
+    /// What the rows are grouped by.
+    Groups,
     /// What can be set of the page in sight (the gear).
     Page,
     Stage,
@@ -793,6 +796,8 @@ pub struct TasksWindow {
     tag: Option<String>,
     /// How the other pages were left: each has a filter of its own, while the program runs.
     sifts: HashMap<View, Sift>,
+    /// What the rows of a list are grouped by, where it is not when they are due (`Board::list_key`).
+    pub groupings: std::collections::BTreeMap<String, GroupBy>,
     /// Which pages were told to show their done tasks or not, and whose choice it is.
     pages_done: HashMap<String, bool>,
     pages_of: Option<String>,
@@ -1329,6 +1334,7 @@ impl TasksWindow {
             filter: Filter::Everything,
             tag: None,
             sifts: HashMap::new(),
+            groupings: Default::default(),
             pages_done: HashMap::new(),
             pages_of: None,
             behind: Vec::new(),
@@ -2075,6 +2081,7 @@ impl TasksWindow {
             Hit::FilterButton => "Filter",
             Hit::InAllMenu => "What to show",
             Hit::OwnOrder => "Own order",
+            Hit::GroupButton => "Groups",
             Hit::Suggest => "Suggestions",
             Hit::AddColumn => "Add column",
             Hit::MakeBoard => "Set up columns",
@@ -2112,6 +2119,7 @@ impl TasksWindow {
                 "On: drag tasks into any order. Press to sort by date again"
             }
             Hit::OwnOrder => "Arrange the tasks yourself by dragging them",
+            Hit::GroupButton => "What the tasks are put together by",
             Hit::HiddenMenu => "Hidden from you only. Press to bring something back",
             Hit::InAllMenu => "Lists left out of All tasks. Press to choose",
             Hit::Nav(View::List(id)) if !self.board.in_all(id) => "Not shown in All tasks",
@@ -2770,6 +2778,17 @@ impl TasksWindow {
                     .collect(),
                 None => Vec::new(),
             },
+            PopKind::Groups => {
+                let hand = self.board.by_hand(self.view);
+                let of = |by| {
+                    (
+                        grouping_name(by, hand),
+                        String::new(),
+                        by == self.grouping(),
+                    )
+                };
+                self.grouping_options().into_iter().map(of).collect()
+            }
             PopKind::Filter => self
                 .filter_options()
                 .into_iter()
@@ -2803,6 +2822,7 @@ impl TasksWindow {
             PopKind::Repeat => Some("Repeat"),
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter of this page"),
+            PopKind::Groups => Some("Groups"),
             PopKind::Page => Some("This page"),
             PopKind::Hidden => Some("Press to bring back"),
             PopKind::InAll => Some("Show in All tasks"),
@@ -2852,7 +2872,8 @@ impl TasksWindow {
         self.most_pop.set(most);
         let mut x = (pop.under[0] + pop.under[2] - width).max(8.0 * s);
         // Under the pointer, or a value at the left: from its left on.
-        if (pop.under[2] == 0.0 || matches!(pop.kind, PopKind::Filter | PopKind::List))
+        if (pop.under[2] == 0.0
+            || matches!(pop.kind, PopKind::Filter | PopKind::Groups | PopKind::List))
             && pop.under[0] + width < w - 8.0 * s
         {
             x = pop.under[0];
@@ -4989,6 +5010,23 @@ impl TasksWindow {
         self.show_page_done();
     }
 
+    fn grouping_options(&self) -> Vec<GroupBy> {
+        match self.view {
+            View::List(id) => self.board.groupings(id),
+            _ => Vec::new(),
+        }
+    }
+
+    /// What the rows of the list in sight are grouped by: as chosen, while the list still has that.
+    fn grouping(&self) -> GroupBy {
+        let View::List(id) = self.view else {
+            return GroupBy::Due;
+        };
+        let by = self.groupings.get(&self.board.list_key(id)).copied();
+        by.filter(|by| self.look(id) == BoardLook::Rows && self.board.groupings(id).contains(by))
+            .unwrap_or_default()
+    }
+
     /// Every task of the page in sight again.
     fn clear_filters(&mut self) {
         if self.scoped() {
@@ -5078,6 +5116,7 @@ impl TasksWindow {
                 | PopKind::Stage
                 | PopKind::Repeat
                 | PopKind::Filter
+                | PopKind::Groups
                 | PopKind::Priority(_)
         );
         let items = one.then(|| self.pop_items(kind, lang(), true))?;
@@ -6348,6 +6387,19 @@ impl TasksWindow {
                 }
                 self.scroll = 0.0;
             }
+            PopKind::Groups => {
+                if let View::List(id) = self.view
+                    && let Some(by) = self.grouping_options().get(index)
+                {
+                    let key = self.board.list_key(id);
+                    if *by == GroupBy::Due {
+                        self.groupings.remove(&key);
+                    } else {
+                        self.groupings.insert(key, *by);
+                    }
+                    self.scroll = 0.0;
+                }
+            }
             PopKind::PickDue => self.pick_due(index),
             PopKind::PickMove => self.pick_move(index),
             PopKind::Priority(id) => {
@@ -7292,6 +7344,10 @@ impl TasksWindow {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::Filter, under, Some(hit));
             }
+            Hit::GroupButton => {
+                let under = self.rect_of(hit);
+                self.open_pop(PopKind::Groups, under, Some(hit));
+            }
             Hit::CalToday => self.cal_start = self.period_start(today),
             Hit::CalStep(forward) => {
                 let step = i64::from(self.period);
@@ -8196,6 +8252,17 @@ fn tag_label(tag: &str) -> String {
         "ondaero-phone" => tr("Phone"),
         _ => format!("#{tag}"),
     }
+}
+
+/// `hand`: in an order made by hand, where dates part nothing.
+fn grouping_name(by: GroupBy, hand: bool) -> String {
+    tr(match by {
+        GroupBy::Due if hand => "No groups",
+        GroupBy::Due => "By due date",
+        GroupBy::Column => "By column",
+        GroupBy::Person => "By person",
+        GroupBy::Priority => "By priority",
+    })
 }
 
 /// What one page was narrowed to.
@@ -9984,6 +10051,36 @@ mod layout_tests {
             }
             shot(&mut w, "23-filtered");
             w.clear_filters();
+            {
+                let id = list(&w, "b");
+                let was = w.view;
+                w.go(View::List(id));
+                let look = w.look(id);
+                w.activate(Hit::Look(BoardLook::Rows), false);
+                let ids: Vec<String> = (w.board.tasks.iter().filter(|t| t.list == id && !t.done))
+                    .map(|t| t.hub.clone())
+                    .collect();
+                for (n, hub) in ids.iter().enumerate().take(3) {
+                    w.board.mark_priority(hub, Some(n as u8 % 2));
+                }
+                w.draw(&g, false).unwrap();
+                w.activate(Hit::GroupButton, false);
+                shot(&mut w, "48-groups");
+                for (index, name) in [
+                    (1, "48-by-column"),
+                    (2, "48-by-person"),
+                    (3, "48-by-priority"),
+                ] {
+                    w.activate(Hit::GroupButton, false);
+                    w.activate(Hit::Pop(index), false);
+                    shot(&mut w, name);
+                }
+                w.activate(Hit::GroupButton, false);
+                w.activate(Hit::Pop(0), false);
+                assert!(w.groupings.is_empty());
+                w.activate(Hit::Look(look), false);
+                w.go(was);
+            }
             w.board.feed = vec![planner::Note {
                 text: "Ольга поручила вам задачу \u{ab}Ответить поставщику муки\u{bb}".into(),
                 task: None,

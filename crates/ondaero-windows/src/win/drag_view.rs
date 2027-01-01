@@ -46,6 +46,8 @@ pub(super) enum Zone {
     NoDate,
     /// A list in the order made by hand.
     Order,
+    /// A person's or a priority's group of a list: an order is made within it, and a drag takes nothing into it.
+    Group,
     /// The calendar: an hour of a day, or the day without a time.
     Slot(Day, Option<u32>),
     /// The pinned lists (for those alone).
@@ -210,6 +212,12 @@ impl TasksWindow {
         changed
     }
 
+    /// Whether the row of `id` is in sight in `r`.
+    fn within(&self, r: [f64; 4], id: u32) -> bool {
+        let own = self.rect_of(Hit::Row(id));
+        inside(r, own[0] + own[2] / 2.0, own[1] + own[3] / 2.0)
+    }
+
     /// Between which two of the tasks drawn in `r` the pointer is, and where the line goes; none where the task is.
     fn gap(&self, r: [f64; 4], id: u32) -> Option<(Gap, Option<[f64; 4]>)> {
         let (_, y) = self.pointer;
@@ -329,7 +337,9 @@ impl TasksWindow {
                 })
             }
             Zone::Column(i) if i != task.column => area(Landing::Column(i, None), r),
-            Zone::Order => {
+            Zone::Group if !self.within(r, id) => None,
+            Zone::Group if !self.board.by_hand(self.view) => sorted(),
+            Zone::Order | Zone::Group => {
                 let (gap, line) = self.gap(r, id)?;
                 Some(Mark {
                     landing: Landing::Order(gap),
@@ -655,6 +665,11 @@ impl TasksWindow {
                     return false;
                 };
                 rows.retain(|(r, _)| (r[0] - own[0]).abs() < 1.0);
+                // Among its own group's.
+                let by = self.grouping();
+                let part = |id| self.board.task(id).map(|t| self.board.part_of(t, by));
+                let mine = part(id);
+                rows.retain(|(_, t)| part(*t) == mine);
                 rows.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
                 let at = rows.iter().position(|(_, t)| *t == id).unwrap_or(0);
                 let beside = if down {
@@ -1192,6 +1207,52 @@ mod tests {
                 assert_eq!(w.view, View::List(list(w, "b")));
             });
         }
+        // As a list grouped by column: over another group's rows it goes to that column, at that place.
+        window(&mut |w| {
+            w.activate(Hit::Look(crate::planner::BoardLook::Rows), false);
+            w.groupings.insert("b".into(), GroupBy::Column);
+        });
+        with_app(App::draw_tasks);
+        drag("d03-group-column", &row("t1", 0.3), &row("t3", 0.2));
+        window(&mut |w| {
+            assert_eq!(titles(w, 0), ["t1", "t3", "t2"]);
+            // The keyboard's order stays within the group.
+            w.focus = Some(Hit::Row(task(w, "t4")));
+            assert!(w.key(VK_UP.0, false, true));
+            assert_eq!(titles(w, 1), ["t4"]);
+        });
+        drag("d03-group-back", &row("t1", 0.3), &row("t4", 0.9));
+        window(&mut |w| {
+            assert_eq!(
+                (titles(w, 0), titles(w, 1)),
+                (
+                    vec!["t3".into(), "t2".into()],
+                    vec!["t4".to_owned(), "t1".into()]
+                )
+            );
+            // By person, another's group takes nothing; its own is put in order.
+            let id = task(w, "t4");
+            w.board.task_mut(id).unwrap().assignees = vec!["olga".into()];
+            w.groupings.insert("b".into(), GroupBy::Person);
+        });
+        with_app(App::draw_tasks);
+        drag("d03-group-person", &row("t1", 0.3), &row("t4", 0.8));
+        drag("d03-group-own", &row("t2", 0.3), &row("t3", 0.2));
+        window(&mut |w| {
+            assert_eq!(
+                (titles(w, 0), titles(w, 1)),
+                (
+                    vec!["t2".into(), "t3".into()],
+                    vec!["t4".to_owned(), "t1".into()]
+                )
+            );
+        });
+        drag("d03-group-own", &row("t3", 0.3), &row("t2", 0.2));
+        window(&mut |w| {
+            w.groupings.clear();
+            w.activate(Hit::Look(crate::planner::BoardLook::Columns), false);
+        });
+        with_app(App::draw_tasks);
         // Onto a list in the menu.
         window(&mut |w| {
             for id in ["s", "z"] {
