@@ -65,6 +65,10 @@ mod media;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod motion;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod note;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod note_edit;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod notifications;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod onboarding;

@@ -91,6 +91,19 @@ pub struct Attachment {
     pub by: String,
 }
 
+impl Attachment {
+    /// As the hub says it.
+    pub fn of(value: &Value) -> Self {
+        Self {
+            id: text(value, "id"),
+            name: text(value, "name"),
+            size: value["size"].as_u64().unwrap_or(0),
+            mime: text(value, "mime"),
+            by: text(value, "by"),
+        }
+    }
+}
+
 /// A comment on a task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comment {
@@ -1666,7 +1679,7 @@ impl Board {
             .iter()
             .filter(|t| {
                 has(&t.title)
-                    || has(&t.note)
+                    || has(&crate::note::words_of(&t.note))
                     || t.subtasks.iter().any(|s| has(&s.title))
                     || t.tags.iter().any(|tag| has(tag))
             })
@@ -1717,6 +1730,18 @@ pub enum Ask {
     Upload {
         task: String,
         path: std::path::PathBuf,
+        /// It is put in the note's words too, once it is there.
+        note: bool,
+    },
+    /// A picture of a task fetched to be shown in Tasks.
+    Picture {
+        id: String,
+        name: String,
+    },
+    /// A file of a task saved to Downloads.
+    Save {
+        id: String,
+        name: String,
     },
     /// A file of a task fetched and opened.
     Open {
@@ -2826,13 +2851,7 @@ impl Board {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|a| Attachment {
-                id: text(a, "id"),
-                name: text(a, "name"),
-                size: a["size"].as_u64().unwrap_or(0),
-                mime: text(a, "mime"),
-                by: text(a, "by"),
-            })
+            .map(Attachment::of)
             .collect();
         let Some(task) = self.task(id) else {
             return;
@@ -3924,27 +3943,6 @@ pub fn step_lines(words: &str) -> impl Iterator<Item = String> + '_ {
         }
         (!line.is_empty()).then(|| line.chars().take(500).collect())
     })
-}
-
-/// The web addresses in `words`, by where they are.
-pub fn links_in(words: &str) -> Vec<std::ops::Range<usize>> {
-    let mut found = Vec::new();
-    let mut from = 0;
-    while let Some(at) = words[from..].find("http").map(|at| from + at) {
-        let rest = &words[at..];
-        let end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\u{ab}' | '\u{bb}'))
-            .unwrap_or(rest.len());
-        let link = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
-        let host = link
-            .strip_prefix("https://")
-            .or_else(|| link.strip_prefix("http://"));
-        if host.is_some_and(|host| !host.is_empty()) {
-            found.push(at..at + link.len());
-        }
-        from = at + end.max(4);
-    }
-    found
 }
 
 /// Whether `filter` lets `task` through, today being `today`.
@@ -5241,13 +5239,10 @@ mod tests {
     }
 
     #[test]
-    fn pasted_lines_become_steps_and_addresses_are_found() {
+    fn pasted_lines_become_steps() {
         let lines: Vec<String> =
             step_lines("- Milk\n\n\u{2022} Bread\r\n[ ] Eggs\n2. Salt\n3.5 kg flour\n  ").collect();
         assert_eq!(lines, ["Milk", "Bread", "Eggs", "Salt", "3.5 kg flour"]);
-        let words = "Смотри https://a.example/x?y=1, и (http://b.example). httpd https://";
-        let links: Vec<&str> = links_in(words).into_iter().map(|r| &words[r]).collect();
-        assert_eq!(links, ["https://a.example/x?y=1", "http://b.example"]);
     }
 
     #[test]

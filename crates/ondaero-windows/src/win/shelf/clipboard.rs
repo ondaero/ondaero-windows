@@ -308,6 +308,51 @@ pub fn copied_files(hwnd: HWND) -> Option<Vec<String>> {
     }
 }
 
+/// Where a picture pasted into a note is written to be sent.
+pub fn pasted_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("Ondaero").join("Pasted")
+}
+
+/// A picture on the clipboard for `hwnd` to paste (a screenshot), as a file of its own. Words copied with a picture
+/// of them, as Word and Excel do, are words.
+pub fn copied_picture(hwnd: HWND) -> Option<std::path::PathBuf> {
+    let png = format(w!("PNG"));
+    if available(u32::from(CF_UNICODETEXT.0))
+        || !(available(png) || available(u32::from(CF_BITMAP.0)))
+    {
+        return None;
+    }
+    let bytes = {
+        let _open = Open::clipboard(Some(hwnd))?;
+        match bytes(png, 25 << 20) {
+            Some(bytes) => bytes,
+            None => {
+                let (data, width, height) = bitmap()?;
+                let factory: IWICImagingFactory = unsafe {
+                    CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?
+                };
+                encode(&factory, &data, width, height)?
+            }
+        }
+    };
+    let folder = pasted_dir();
+    std::fs::create_dir_all(&folder).ok()?;
+    let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let name = format!(
+        "{} {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png",
+        crate::win::ru::tr("Picture"),
+        time.wYear,
+        time.wMonth,
+        time.wDay,
+        time.wHour,
+        time.wMinute,
+        time.wSecond
+    );
+    let path = folder.join(name);
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
 /// The files on the clipboard, by path.
 fn files() -> Option<Vec<String>> {
     if !available(u32::from(CF_HDROP.0)) {

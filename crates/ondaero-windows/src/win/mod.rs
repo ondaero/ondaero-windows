@@ -41,6 +41,7 @@ mod lyrics;
 mod media;
 mod mixer;
 mod nav;
+mod note_pictures;
 mod notifications;
 mod onboarding;
 mod osd;
@@ -3808,6 +3809,13 @@ impl App {
                 .collect();
             window.set_agenda(days);
             let _ = window.draw(&self.graphics, twelve);
+            // The caret out of sight, or a part shorter than it was scrolled: known only once it is drawn.
+            if window.settle_sight() {
+                let _ = window.draw(&self.graphics, twelve);
+            }
+            for (id, name) in window.pictures_wanted() {
+                tasks_hub::files(crate::planner::Ask::Picture { id, name });
+            }
         }
     }
 

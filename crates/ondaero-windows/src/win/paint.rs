@@ -470,6 +470,38 @@ impl Text {
         }
     }
 
+    /// A person's own words, which no dictionary touches, wrapped at `width` pixels once `dress` has set how parts of
+    /// them look.
+    pub fn dressed(
+        graphics: &Graphics,
+        words: &str,
+        format: &IDWriteTextFormat3,
+        width: f64,
+        dress: impl FnOnce(&IDWriteTextLayout1) -> Result<()>,
+    ) -> Result<Self> {
+        use windows::Win32::Graphics::DirectWrite::DWRITE_WORD_WRAPPING_EMERGENCY_BREAK;
+        let wide: Vec<u16> = words.encode_utf16().collect();
+        unsafe {
+            let layout: IDWriteTextLayout1 = graphics
+                .write
+                .CreateTextLayout(&wide, format, width.max(1.0) as f32, 1e5)?
+                .cast()?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK)?;
+            dress(&layout)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
+            let mut lines = [Default::default(); 1];
+            let mut count = 0;
+            let _ = layout.GetLineMetrics(Some(&mut lines), &mut count);
+            Ok(Self {
+                layout,
+                width: f64::from(metrics.widthIncludingTrailingWhitespace),
+                height: f64::from(metrics.height),
+                baseline: f64::from(lines[0].baseline),
+            })
+        }
+    }
+
     /// As `wrapped`, on `most` lines at most, the last cut short with "…" when there is more.
     pub fn lines(
         graphics: &Graphics,

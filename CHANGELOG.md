@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Notes are written as in a word processor: headings, bold, italic, underlined, struck through and highlighted words,
+  lists with dots, numbers and boxes to tick, quotes, code, links, tables and dividing lines, from the tools over the
+  note or the usual keys (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+K). The web app shows the same.
+- Photos are seen in the note itself, in the size chosen for them; a press opens one on the whole window, to be made
+  larger and gone through with the arrows. Any file can stand in the note too: from the paperclip, dropped on the note
+  or pasted, a screenshot as well.
+- The open task's parts lie on sheets of their own. On the whole window the note and what is set of the task go by
+  separately.
+- One page of Tasks comes in softly after another, unless Windows' animations are off.
+- Search finds the words of a note, not its signs.
 - Fixed: closing Ondaero left an error in Windows' log (nothing was lost).
 
 ## 0.10.0
