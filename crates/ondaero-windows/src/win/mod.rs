@@ -1582,7 +1582,8 @@ impl App {
                 done
             }
             WM_KEYDOWN | WM_CHAR => {
-                if (message == WM_KEYDOWN && self.island_key(wparam.0 as u16))
+                if (message == WM_KEYDOWN
+                    && self.island_key(wparam.0 as u16, lparam.0 & 1 << 30 != 0))
                     || self.assistant_key(message, wparam)
                 {
                     done

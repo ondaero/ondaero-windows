@@ -82,7 +82,7 @@ impl App {
 
     /// A key while the island, opened from the keyboard, has it: Esc closes it; Ctrl+Tab (Shift back) or
     /// Ctrl+PageDown/Up turns the tabs, Ctrl+1…9 picks one (controller.js's `_pageKey`). Whether it was one.
-    pub(super) fn island_key(&mut self, key: u16) -> bool {
+    pub(super) fn island_key(&mut self, key: u16, held_down: bool) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             GetKeyState, VK_CONTROL, VK_MENU, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
         };
@@ -96,6 +96,9 @@ impl App {
         let held = |k: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe {
             GetKeyState(i32::from(k.0)) < 0
         };
+        if !held(VK_CONTROL) && !held(VK_MENU) {
+            return self.devices_key(key, held(VK_SHIFT), held_down);
+        }
         if !held(VK_CONTROL) || held(VK_MENU) {
             return false;
         }
@@ -117,6 +120,7 @@ impl App {
             _ => return false,
         };
         if pages[next] != self.island.page() {
+            self.island.devices.unchoose();
             self.island.show_page(pages[next]);
             // Wider or narrower for the page now on (the lyrics, Home), as a tab's click does.
             self.island
@@ -124,6 +128,38 @@ impl App {
             self.follow_ticks();
             let _ = self.island.draw(&self.graphics);
         }
+        true
+    }
+
+    /// A key of the Devices page's: its switches, and the devices under them.
+    fn devices_key(&mut self, key: u16, shift: bool, held_down: bool) -> bool {
+        use crate::win::pages::devices::Key;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+        };
+        if self.island.page() != Kind::Devices {
+            return false;
+        }
+        let key = match key {
+            k if k == VK_TAB.0 && shift => Key::Before,
+            k if k == VK_TAB.0 || k == VK_RIGHT.0 => Key::Next,
+            k if k == VK_LEFT.0 => Key::Before,
+            k if k == VK_RETURN.0 || k == VK_SPACE.0 => Key::Press,
+            k if k == VK_UP.0 => Key::Up,
+            k if k == VK_DOWN.0 => Key::Down,
+            _ => return false,
+        };
+        // Held down, it goes on over the list, but presses a switch once.
+        if key == Key::Press && held_down {
+            return true;
+        }
+        let Some(asked) = self.island.devices.key(key) else {
+            return false;
+        };
+        if let Some(ask) = asked {
+            self.devices_ask(ask);
+        }
+        let _ = self.island.draw(&self.graphics);
         true
     }
 
@@ -141,6 +177,7 @@ impl App {
             return;
         }
         self.keys_open = false;
+        self.island.devices.unchoose();
         self.give_keys(false);
         if self.island.state == State::Open && !self.pointer_on_island() {
             self.island
@@ -186,6 +223,7 @@ impl App {
     pub(super) fn follow_keys(&mut self) {
         if self.keys_open && matches!(self.island.state, State::Closed | State::Alert) {
             self.keys_open = false;
+            self.island.devices.unchoose();
             self.give_keys(true);
         }
     }

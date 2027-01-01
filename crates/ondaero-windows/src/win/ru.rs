@@ -2380,6 +2380,11 @@ const LINES: &[(&str, &str)] = &[
     ("Receiver only", "Только приёмник"),
     ("Receiver can\u{2019}t be read", "Приёмник недоступен"),
     ("No devices connected", "Устройства не подключены"),
+    ("Looking for devices\u{2026}", "Ищем устройства\u{2026}"),
+    (
+        "No devices. Bluetooth can\u{2019}t be used: this PC has none, or Windows has its service stopped",
+        "Устройств нет. Bluetooth недоступен: его нет в этом ПК или его служба в Windows остановлена",
+    ),
     (
         "Bluetooth is off. Turn it on above to see your devices",
         "Bluetooth выключен. Включите его выше, чтобы увидеть устройства",

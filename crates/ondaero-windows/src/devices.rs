@@ -214,14 +214,98 @@ pub struct Device {
     pub via: Via,
 }
 
-/// Devices of one name told apart by a number after it: "Mouse", "Mouse (2)".
-pub fn tell_apart(devices: &mut [Device]) {
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for device in devices {
-        let count = seen.entry(device.name.clone()).or_default();
-        *count += 1;
-        if *count > 1 {
-            device.name = format!("{} ({count})", device.name);
+/// Which of `devices` are one and the same, each group by their places in the list: a phone or a computer that is here
+/// over Bluetooth and tells of itself over the network too. Two of one name that are here in the same way are two.
+fn same(devices: &[Device]) -> Vec<Vec<usize>> {
+    let key = |device: &Device| {
+        let moves = [device_icon("phone"), device_icon("computer")].contains(&device.icon);
+        moves.then(|| (device.name.trim().to_lowercase(), device.icon))
+    };
+    let keys: Vec<_> = devices.iter().map(key).collect();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for at in 0..devices.len() {
+        let mates = keys[at].as_ref().map(|own| {
+            (0..devices.len())
+                .filter(|&other| keys[other].as_ref() == Some(own))
+                .collect::<Vec<_>>()
+        });
+        let one = mates.filter(|mates| {
+            let ways: Vec<Via> = mates.iter().map(|&at| devices[at].via).collect();
+            ways.iter()
+                .all(|way| ways.iter().filter(|other| *other == way).count() == 1)
+        });
+        match one {
+            Some(mates) if mates[0] == at => groups.push(mates),
+            Some(_) => {}
+            None => groups.push(vec![at]),
+        }
+    }
+    groups
+}
+
+/// One card for each device, where it came first: of one told of in several ways the one that knows its level now.
+pub fn cards(devices: &[Device]) -> Vec<Device> {
+    same(devices)
+        .into_iter()
+        .map(|group| {
+            let exact = |device: &Device| match device.via {
+                // Asked itself, by its cable; told by itself; as its headset profile rounds it.
+                Via::Unknown | Via::Receiver => 2,
+                Via::Network => 1,
+                Via::Bluetooth => 0,
+            };
+            let best = group
+                .iter()
+                .map(|&at| &devices[at])
+                .max_by_key(|device| {
+                    let known = device.battery.is_some();
+                    (known && device.age.is_none(), known, exact(device))
+                })
+                .expect("a group has one");
+            Device {
+                charging: group.iter().any(|&at| devices[at].charging),
+                ..best.clone()
+            }
+        })
+        .collect()
+}
+
+/// The numbers devices of one name are told apart by: "Mouse", "Mouse (2)". Each keeps its own while the program runs,
+/// so what was the second stays it when the first is back.
+#[derive(Debug, Default)]
+pub struct Numbers(std::collections::HashMap<String, usize>);
+
+impl Numbers {
+    pub fn tell_apart(&mut self, devices: &mut [Device]) {
+        let groups = same(devices);
+        let named = |group: &[usize], devices: &[Device]| devices[group[0]].name.clone();
+        let names: Vec<String> = groups.iter().map(|group| named(group, devices)).collect();
+        for (at, group) in groups.iter().enumerate() {
+            let twins = |other: &usize| names[*other] == names[at];
+            let alone = (0..groups.len()).filter(twins).count() == 1;
+            let key = |place: &usize| format!("{}\n{}", names[at], devices[*place].id);
+            let had = group
+                .iter()
+                .find_map(|place| self.0.get(&key(place)).copied());
+            let number = had.unwrap_or_else(|| {
+                let own = format!("{}\n", names[at]);
+                let taken: Vec<usize> = self
+                    .0
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&own))
+                    .map(|(_, number)| *number)
+                    .collect();
+                (1..).find(|number| !taken.contains(number)).unwrap_or(1)
+            });
+            for place in group {
+                let key = key(place);
+                self.0.insert(key, number);
+            }
+            if number > 1 && !alone {
+                for &place in group {
+                    devices[place].name = format!("{} ({number})", names[at]);
+                }
+            }
         }
     }
 }
@@ -692,12 +776,62 @@ mod tests {
     }
 
     #[test]
-    fn two_of_one_name_are_told_apart() {
+    fn two_of_one_name_keep_their_numbers() {
         let mut devices = [device("a", None), device("b", None), device("c", None)];
         devices[2].name = devices[0].name.clone();
-        tell_apart(&mut devices);
-        let names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Device a", "Device b", "Device a (2)"]);
+        let fresh = devices.clone();
+        let mut numbers = Numbers::default();
+        let mut named = |devices: &[Device]| {
+            let mut devices = devices.to_vec();
+            numbers.tell_apart(&mut devices);
+            devices.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        assert_eq!(named(&devices), ["Device a", "Device b", "Device a (2)"]);
+        // Alone it needs no number; the first back, in whatever order, each has its own again.
+        assert_eq!(named(&fresh[2..]), ["Device a"]);
+        devices.reverse();
+        assert_eq!(named(&devices), ["Device a (2)", "Device b", "Device a"]);
+    }
+
+    #[test]
+    fn a_phone_here_in_two_ways_has_one_card() {
+        let phone = |id: &str, via, battery| Device {
+            id: id.into(),
+            name: "S23 Ultra".into(),
+            icon: device_icon("phone"),
+            battery,
+            via,
+            ..Default::default()
+        };
+        let air = phone("bt", Via::Bluetooth, Some(40));
+        let net = Device {
+            charging: true,
+            ..phone("hub", Via::Network, Some(43))
+        };
+        let one = cards(&[air.clone(), device("m", Some(5)), net.clone()]);
+        assert_eq!(one.len(), 2);
+        assert_eq!((one[0].id.as_str(), one[0].battery), ("hub", Some(43)));
+        assert!(one[0].charging);
+        // The level now is better than an old one, whoever knows it.
+        let old = Device {
+            age: Some(60),
+            charging: false,
+            ..net.clone()
+        };
+        assert_eq!(cards(&[air.clone(), old])[0].id, "bt");
+        // Two phones of one name on the network are two, and then nobody knows which is the one over Bluetooth.
+        let other = phone("hub2", Via::Network, None);
+        let mut three = vec![air, net, other];
+        assert_eq!(cards(&three).len(), 3);
+        Numbers::default().tell_apart(&mut three);
+        assert_eq!(three[2].name, "S23 Ultra (3)");
+        // Two mice of one name are two, by whatever they are connected.
+        let mouse = |id: &str, via| Device {
+            icon: device_icon("input-mouse"),
+            ..phone(id, via, None)
+        };
+        let mice = [mouse("x", Via::Bluetooth), mouse("y", Via::Receiver)];
+        assert_eq!(cards(&mice).len(), 2);
     }
 
     #[test]

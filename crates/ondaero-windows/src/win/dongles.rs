@@ -235,6 +235,8 @@ pub struct Dongles {
     devices: Arc<Mutex<Vec<Device>>>,
     phone: Arc<Mutex<Option<Phone>>>,
     radios: Arc<Mutex<Radios>>,
+    /// What is here has been looked at once since it is polled.
+    looked: Arc<AtomicBool>,
     tell: Arc<dyn Fn() + Send + Sync>,
     /// The hub's addresses (`hub.txt`) and Isle's token: what asks the phone to decline a call.
     hub_file: PathBuf,
@@ -249,6 +251,8 @@ impl Dongles {
         let devices = Arc::new(Mutex::new(Vec::new()));
         let phone: Arc<Mutex<Option<Phone>>> = Arc::new(Mutex::new(None));
         let radios: Arc<Mutex<Radios>> = Arc::default();
+        let looked: Arc<AtomicBool> = Arc::default();
+        let thread_looked = looked.clone();
         let (thread_on, thread_devices, thread_radios, poll_tell) =
             (on.clone(), devices.clone(), radios.clone(), tell.clone());
         let thread_phone = phone.clone();
@@ -263,6 +267,7 @@ impl Dongles {
                     &thread_devices,
                     &thread_radios,
                     &thread_phone,
+                    &thread_looked,
                     &*poll_tell,
                 )
             });
@@ -297,6 +302,7 @@ impl Dongles {
             devices,
             phone,
             radios,
+            looked,
             tell,
             hub_file: dir.join("hub.txt"),
             token: own_token,
@@ -327,6 +333,10 @@ impl Dongles {
     /// Wi-Fi's and Bluetooth's state, as last read.
     pub fn radios(&self) -> Radios {
         self.radios.lock().map(|r| *r).unwrap_or_default()
+    }
+
+    pub fn looked(&self) -> bool {
+        self.looked.load(Ordering::Relaxed)
     }
 
     /// Turns `which` the other way, off the island's thread; the page is told once it is read again.
@@ -431,6 +441,7 @@ fn poll(
     shown: &Mutex<Vec<Device>>,
     radios: &Mutex<Radios>,
     phone: &Mutex<Option<Phone>>,
+    looked: &AtomicBool,
     tell: &dyn Fn(),
 ) {
     let mut api: Option<HidApi> = None;
@@ -500,6 +511,7 @@ fn poll(
             told = telling;
             let changed = radios_changed
                 | told_changed
+                | !looked.swap(true, Ordering::Relaxed)
                 | shown.lock().is_ok_and(|mut shown| {
                     on.load(Ordering::Relaxed) && *shown != now && {
                         *shown = now;

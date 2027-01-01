@@ -30,8 +30,8 @@ use super::pages::Kind;
 use super::pages::devices::Ask;
 use super::privacy::Privacy;
 use crate::devices::{
-    Battery, Bluetooth, Device, Event, Power, Told, Tone, Via, appearance_icon, class_icon,
-    device_icon, device_told, power_told, tell_apart,
+    Battery, Bluetooth, Device, Event, Numbers, Power, Told, Tone, Via, appearance_icon, cards,
+    class_icon, device_icon, device_told, power_told,
 };
 use crate::look;
 
@@ -66,6 +66,7 @@ pub struct Service {
     /// The lists of paired devices (classic, Bluetooth LE), while they are watched.
     watchers: Vec<DeviceWatcher>,
     bluetooth: Bluetooth,
+    numbers: Numbers,
     power: Power,
     notices: Vec<HPOWERNOTIFY>,
     /// The camera's and the microphone's record, watched while the privacy dots are on.
@@ -114,6 +115,7 @@ impl Service {
             seen: Arc::default(),
             watchers: Vec::new(),
             bluetooth: Bluetooth::default(),
+            numbers: Numbers::default(),
             power,
             notices,
             privacy: None,
@@ -229,7 +231,6 @@ impl Service {
             });
         }
         devices.extend(self.dongles.devices());
-        tell_apart(&mut devices);
         (devices, seen.complete.iter().all(|done| *done))
     }
 }
@@ -667,6 +668,7 @@ impl App {
         self.devices.watch_privacy(self.settings.privacy_indicators);
         if !wanted {
             self.island.devices.devices.clear();
+            self.island.devices.looking = true;
         }
         if was != self.island.devices.available() {
             self.island.changed(&self.graphics, &self.settings);
@@ -730,7 +732,9 @@ impl App {
             return;
         }
         let now = now_ms();
-        let (connected, complete) = self.devices.connected();
+        let (mut connected, complete) = self.devices.connected();
+        self.devices.numbers.tell_apart(&mut connected);
+        let one_each = cards(&connected);
         let events = self.devices.bluetooth.update(now, &connected, complete);
         for event in &events {
             let wanted = match event {
@@ -738,7 +742,11 @@ impl App {
                 Event::Connected(_) | Event::Disconnected(_) => {
                     self.settings.alert_bluetooth && !self.quiet()
                 }
-                Event::Low(_) => self.settings.alert_bluetooth_battery,
+                // Told once of a device here in two ways, and not while either says it charges.
+                Event::Low(device) => {
+                    self.settings.alert_bluetooth_battery
+                        && one_each.iter().any(|one| one.id == device.id && one.low())
+                }
             };
             if wanted {
                 self.post(alert(device_told(event)));
@@ -757,11 +765,16 @@ impl App {
                 let _ = KillTimer(Some(self.island.hwnd), TIMERS[0]);
             },
         }
-        let devices = self.devices.bluetooth.devices().to_vec();
+        let devices = cards(self.devices.bluetooth.devices());
         let radios = self.devices.dongles.radios();
-        if devices == self.island.devices.devices && radios == self.island.devices.radios {
+        let looking = !complete || !self.devices.dongles.looked();
+        if devices == self.island.devices.devices
+            && radios == self.island.devices.radios
+            && looking == self.island.devices.looking
+        {
             return;
         }
+        self.island.devices.looking = looking;
         self.island.devices.radios = radios;
         let was = self.island.devices.available();
         self.island.devices.devices = devices;

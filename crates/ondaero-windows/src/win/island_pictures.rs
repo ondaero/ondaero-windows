@@ -340,6 +340,19 @@ fn pages(e: &Easel) {
     e.page("page-devices-empty", Kind::Devices, |i| {
         i.devices.devices.clear();
     });
+    e.page("page-devices-looking", Kind::Devices, |i| {
+        i.devices.devices.clear();
+        i.devices.looking = true;
+    });
+    e.page("page-devices-none", Kind::Devices, |i| {
+        i.devices.devices.clear();
+        i.devices.radios = [Some(true), None];
+    });
+    e.page("page-devices-keys", Kind::Devices, |i| {
+        i.devices.radios = [Some(true), Some(false)];
+        i.devices.key(super::pages::devices::Key::Next);
+        i.devices.key(super::pages::devices::Key::Next);
+    });
     e.page("page-usage", Kind::Usage, |_| {});
     for (name, look) in [
         ("rows", UsageLayout::Rows),
