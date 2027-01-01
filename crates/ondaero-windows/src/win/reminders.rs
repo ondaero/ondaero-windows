@@ -67,6 +67,9 @@ const AWAY_LOOK_MS: u32 = 1_000;
 /// FILETIME counts from 1601, in tenths of a microsecond; the Unix epoch is this far in.
 const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 
+/// The task of each timed reminder that is one's, by the reminder's id: its id on the hub, else here.
+type Later = std::collections::HashMap<u64, (String, u32)>;
+
 pub struct Service {
     first_snapshot: bool,
     /// The Reminders page's list (todo.json), and the timed reminders (reminders.json), beside Settings.
@@ -81,7 +84,7 @@ pub struct Service {
     /// Due reminders handed to the island as alerts and not yet seen on it.
     posted: Vec<u64>,
     /// The timed reminders that are a task's, put off: the task by its id on the hub, else here.
-    later: std::collections::HashMap<u64, (String, u32)>,
+    later: Kept<Later>,
     /// The day it is: its first millisecond.
     today: i64,
     /// A reminder's alert waited on screen while no one was there.
@@ -135,7 +138,13 @@ impl Service {
     pub fn start(hwnd: HWND, dir: &Path) -> Self {
         let today = start_of_day(now_ms());
         let (mut todo, mut shared) = crate::reminders::load_todo(dir);
-        let timed = Kept::load(dir.join("reminders.json"));
+        let timed: Kept<Reminders> = Kept::load(dir.join("reminders.json"));
+        let mut later: Kept<Later> = Kept::load(dir.join("reminders-tasks.json"));
+        // A task of this computer alone may have another number after a start: its reminder is then its words.
+        let kept = timed.value.items();
+        later
+            .value
+            .retain(|id, (hub, _)| !hub.is_empty() && kept.iter().any(|one| one.id == *id));
         let sent = &mut crate::sync::SentTasks::new();
         if crate::sync::drop_done_before(&mut todo.value, &mut shared.value, sent, today) {
             let _ = todo.save();
@@ -153,7 +162,7 @@ impl Service {
             dir: dir.to_owned(),
             timed,
             posted: Vec::new(),
-            later: std::collections::HashMap::new(),
+            later,
             today,
             waited: false,
             clock: ClockTimer::new(hwnd),
@@ -486,12 +495,11 @@ impl App {
             })
             .collect();
         for (id, text) in due {
-            let target = self.reminders.later.get(&id).cloned();
+            let target = self.reminders.later.value.get(&id).cloned();
             // Ticked off or deleted since: nothing to tell of.
             if let (Some((hub, task)), Some(_)) = (&target, self.planner_now())
                 && self.reminded(hub, *task).is_none_or(|(_, done, _)| done)
             {
-                self.reminders.later.remove(&id);
                 self.reminders.seen(id);
                 continue;
             }
@@ -648,7 +656,8 @@ impl App {
         let Some(timer) = title.and_then(|title| self.remind(&title, SNOOZE_MS)) else {
             return;
         };
-        self.reminders.later.insert(timer, (hub, id));
+        self.reminders.later.value.insert(timer, (hub, id));
+        let _ = self.reminders.later.save();
         if self.island.state == State::Alert {
             self.alert_done();
         }
@@ -794,6 +803,9 @@ impl Service {
         if self.timed.value.dismiss(id) {
             let _ = self.timed.save();
         }
+        if self.later.value.remove(&id).is_some() {
+            let _ = self.later.save();
+        }
     }
 }
 
@@ -879,4 +891,36 @@ pub(super) fn start_of_day(at: i64) -> i64 {
 /// The day after the one starting at `today`: a day is 23 to 25 hours long, so 25 hours on is always in it.
 fn next_day(today: i64) -> i64 {
     start_of_day(today + 25 * 3_600_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reminder_put_off_knows_its_task_after_a_start() {
+        let dir = std::env::temp_dir().join(format!("ondaero-later-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut service = Service::start(HWND::default(), &dir);
+        let mut put_off = |text: &str, hub: &str| {
+            let id = service.timed.value.add(text, now_ms() + SNOOZE_MS).unwrap();
+            service.later.value.insert(id, (hub.to_owned(), 7));
+            id
+        };
+        let (hubs, own) = (put_off("Банк", "t1"), put_off("Дом", ""));
+        service.timed.save().unwrap();
+        service.later.save().unwrap();
+        drop(service);
+
+        let mut service = Service::start(HWND::default(), &dir);
+        assert_eq!(service.later.value.get(&hubs), Some(&("t1".to_owned(), 7)));
+        assert!(!service.later.value.contains_key(&own));
+        service.seen(hubs);
+        drop(service);
+        let service = Service::start(HWND::default(), &dir);
+        assert!(service.later.value.is_empty());
+        assert_eq!(service.timed.value.items().len(), 1);
+        drop(service);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
