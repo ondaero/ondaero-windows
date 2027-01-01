@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0
 
 - Notes are written as in a word processor: headings, bold, italic, underlined, struck through and highlighted words,
   lists with dots, numbers and boxes to tick, quotes, code, links, tables and dividing lines, from the tools over the
