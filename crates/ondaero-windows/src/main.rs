@@ -51,6 +51,8 @@ mod header;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod home;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod invites;
+#[cfg(windows)]
 mod layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod line;
@@ -64,6 +66,10 @@ mod lyrics;
 mod media;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod motion;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod note;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod note_edit;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod notifications;
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -27,12 +27,12 @@ Ondaero is an independently developed, cross-platform project for managing tasks
 Windows 10 version 2004 or later, or Windows 11, on x64. Download the setup executable and its matching `.sha256` file from the [same GitHub release](https://github.com/ondaero/ondaero-windows/releases).
 
 > [!IMPORTANT]
-> **The v0.10.0 installer is unsigned.** Windows may show “Unknown publisher”. A checksum checks file integrity. It cannot establish publisher identity. Keep Windows security protections enabled. See the [Code signing policy](https://ondaero.com/code-signing).
+> **The v0.11.0 installer is unsigned.** Windows may show “Unknown publisher”. A checksum checks file integrity. It cannot establish publisher identity. Keep Windows security protections enabled. See the [Code signing policy](https://ondaero.com/code-signing).
 
-For [v0.10.0](https://github.com/ondaero/ondaero-windows/releases/tag/v0.10.0), open PowerShell in the download folder and run
+For [v0.11.0](https://github.com/ondaero/ondaero-windows/releases/tag/v0.11.0), open PowerShell in the download folder and run
 
 ```powershell
-$file = '.\ondaero-0.10.0-windows-x64-setup.exe'
+$file = '.\ondaero-0.11.0-windows-x64-setup.exe'
 $expected = ((Get-Content -Raw "$file.sha256").Trim() -split '\s+')[0]
 $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash
 if ($actual -ne $expected) { throw 'Checksum mismatch. Do not run the installer.' }
@@ -55,7 +55,7 @@ Setup installs for the current user in `%LOCALAPPDATA%\Programs\Ondaero`. An upg
 
 For a self-hosted Hub, use the setup code for the first device. For another device, use an invitation from a paired device and confirm the displayed number. Protocol 2 uses TLS and pins the Hub certificate. The Windows client protects the device token with DPAPI. See the [Hub protocol](https://github.com/ondaero/ondaero-hub/blob/main/docs/protocol.md) for connection details.
 
-Online features can make requests even without Hub pairing. In v0.10.0, update checks, online lyrics and agent usage checks are enabled by default. Review these settings and the [Windows privacy policy](docs/PRIVACY.md) for services, data sent and opt-out controls.
+Online features can make requests even without Hub pairing. In v0.11.0, update checks, online lyrics and agent usage checks are enabled by default. Review these settings and the [Windows privacy policy](docs/PRIVACY.md) for services, data sent and opt-out controls.
 
 ## Build from source
 

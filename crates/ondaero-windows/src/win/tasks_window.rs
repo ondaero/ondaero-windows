@@ -90,6 +90,36 @@ impl BoardStrip {
     }
 }
 
+/// How long one page takes to become another.
+const FADE_MS: i64 = 170;
+
+/// What the window shows, as far as a change of it comes in softly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stage {
+    view: View,
+    side: Side,
+    whole: bool,
+    over: Option<Over>,
+}
+
+/// What the window showed before, over what it shows now.
+struct Ghost {
+    visual: SpriteVisual,
+    surface: RefCell<CompositionDrawingSurface>,
+}
+
+impl Ghost {
+    fn new(graphics: &Graphics, over: &SpriteVisual) -> Result<Self> {
+        let visual = graphics.compositor.CreateSpriteVisual()?;
+        visual.SetIsVisible(false)?;
+        over.Children()?.InsertAtTop(&visual)?;
+        Ok(Self {
+            visual,
+            surface: RefCell::new(graphics.surface(1, 1)?),
+        })
+    }
+}
+
 /// Something on screen a click or a key can reach.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Hit {
@@ -156,6 +186,7 @@ enum Hit {
     ClaimEmailInvite,
     RefreshInvites,
     AcceptInvite(usize),
+    DeclineInvite(usize),
     Search,
     Bell,
     Gear,
@@ -221,6 +252,21 @@ enum Hit {
     CalMore(i64),
     /// An address in the open note.
     NoteLink(usize),
+    /// The ground the note's tools stand on; a tool; what is done to the table the caret is in.
+    NoteBar,
+    NoteTool(note_view::Tool),
+    NoteTable(crate::note_edit::Table),
+    /// The address being put on words: its field, and the two ways out of it.
+    NoteAddress,
+    NoteAddressSave,
+    NoteAddressClose,
+    /// On a line of the note: its box ticked, its picture or file opened, taken out, made smaller or larger.
+    NoteCheck(usize),
+    NoteOpen(usize),
+    NoteTake(usize),
+    NoteSize(usize, bool),
+    /// A picture on the whole window.
+    Viewer(note_view::Viewing),
     AssignButton,
     StageButton,
     FileAdd,
@@ -270,6 +316,9 @@ impl Hit {
                 | Hit::ColumnHead(_)
                 | Hit::Column(_)
                 | Hit::CalSlot(..)
+                | Hit::NoteBar
+                | Hit::NoteAddress
+                | Hit::Viewer(note_view::Viewing::Picture)
         )
     }
 }
@@ -448,6 +497,8 @@ enum Over {
     Dialog,
     Search,
     Feed,
+    /// A picture of the open task on the whole window.
+    Viewer,
 }
 
 /// What the right of the window shows.
@@ -469,6 +520,9 @@ pub(super) mod give_view;
 
 #[path = "drag_view.rs"]
 pub(super) mod drag_view;
+/// A task's note: its words, tools, pictures and files.
+#[path = "note_view.rs"]
+mod note_view;
 /// The page: lists, a board, the week, the calendar.
 #[path = "page_view.rs"]
 pub(super) mod page_view;
@@ -517,7 +571,9 @@ pub struct TasksWindow {
     pop_scroll: f64,
     most_pop: Cell<f64>,
     visual: SpriteVisual,
-    surface: CompositionDrawingSurface,
+    surface: RefCell<CompositionDrawingSurface>,
+    /// What was shown before, over it, going as what is shown now comes (`fade`).
+    ghost: Ghost,
     size: (u32, u32),
     mica: bool,
     icons: Icons,
@@ -559,7 +615,6 @@ pub struct TasksWindow {
     deleting_column: Option<String>,
     managed_space: serde_json::Value,
     team_request: Option<(String, &'static str, Instant)>,
-    team_invites: Vec<(String, String)>,
     text: String,
     /// The caret and what is selected in `text`, with what Ctrl+Z brings back.
     caret: crate::typing::Caret,
@@ -592,8 +647,22 @@ pub struct TasksWindow {
     panel_rect: Cell<[f64; 4]>,
     /// The task files held over the window would go to.
     file_over: Option<u32>,
-    /// The note as last drawn, its words and its top left: where a click puts the caret.
-    note_laid: RefCell<Option<(Text, String, f64, f64)>>,
+    /// They are over its note.
+    file_note: bool,
+    /// The note being typed in, and as last drawn: where a click puts the caret.
+    pad: Option<crate::note_edit::NoteEdit>,
+    noted: note_view::Shown,
+    /// An address is being put on the note's words (typed in `text`).
+    note_link: bool,
+    /// How far across Up and Down keep to.
+    note_goal: Option<f64>,
+    /// The last press on the note's words: when, where, and how many there were at once.
+    note_click: Option<(Instant, f64, f64, u8)>,
+    /// What was last copied from a note, as it looked, with its plain words.
+    pad_copy: Option<(String, crate::note_edit::Piece)>,
+    viewer: note_view::Viewer,
+    /// What the window showed when it was last drawn: another page comes in softly.
+    stage: Cell<Option<Stage>>,
     /// The note's words are being selected with the pointer.
     selecting: bool,
     column_drag: Option<ColumnDrag>,
@@ -611,6 +680,10 @@ pub struct TasksWindow {
     /// How far the open task is scrolled, and how far it can be.
     panel_scroll: f64,
     most_panel: Cell<f64>,
+    /// The same of its second column (what is set of it, and the comments), and where that is.
+    talk_scroll: f64,
+    most_talk: Cell<f64>,
+    talk_rect: Cell<[f64; 4]>,
     most_scroll: Cell<f64>,
     most_menu: Cell<f64>,
     targets: RefCell<Vec<([f64; 4], Hit)>>,
@@ -814,6 +887,19 @@ fn candidates<'a>(board: &'a Board, space: &str) -> Vec<&'a planner::Member> {
         .collect()
 }
 
+/// Who invites this person and where.
+pub(super) fn invite_words(invite: &crate::invites::Invite) -> String {
+    let words = match (invite.inviter.is_empty(), invite.board) {
+        (true, false) => "You are invited to \u{201C}{place}\u{201D}",
+        (true, true) => "You are invited to the board \u{201C}{place}\u{201D}",
+        (false, false) => "{name} invites you to \u{201C}{place}\u{201D}",
+        (false, true) => "{name} invites you to the board \u{201C}{place}\u{201D}",
+    };
+    tr(words)
+        .replace("{name}", &invite.inviter)
+        .replace("{place}", &invite.place)
+}
+
 fn member_role(role: &str) -> &'static str {
     match role {
         "owner" => "Owner",
@@ -936,6 +1022,7 @@ impl TasksWindow {
         brush.SetStretch(CompositionStretch::None)?;
         visual.SetBrush(&brush)?;
         root.Children()?.InsertAtTop(&visual)?;
+        let ghost = Ghost::new(graphics, &visual)?;
         let today = now().day;
         let view = board.prefs.start_view;
         let week = planner::week_of(today, board.prefs.week_start);
@@ -955,7 +1042,8 @@ impl TasksWindow {
             pop_scroll: 0.0,
             most_pop: Cell::new(0.0),
             visual,
-            surface,
+            surface: RefCell::new(surface),
+            ghost,
             size: (1, 1),
             mica: false,
             icons: Icons::window(),
@@ -991,7 +1079,6 @@ impl TasksWindow {
             deleting_column: None,
             managed_space: serde_json::Value::Null,
             team_request: None,
-            team_invites: Vec::new(),
             text: String::new(),
             caret: crate::typing::Caret::default(),
             error: None,
@@ -1015,7 +1102,15 @@ impl TasksWindow {
             zones: RefCell::default(),
             panel_rect: Cell::default(),
             file_over: None,
-            note_laid: RefCell::default(),
+            file_note: false,
+            pad: None,
+            noted: note_view::Shown::default(),
+            note_link: false,
+            note_goal: None,
+            note_click: None,
+            pad_copy: None,
+            viewer: note_view::Viewer::default(),
+            stage: Cell::new(None),
             selecting: false,
             column_drag: None,
             pointer: (0.0, 0.0),
@@ -1030,6 +1125,9 @@ impl TasksWindow {
             menu_scroll: 0.0,
             panel_scroll: 0.0,
             most_panel: Cell::new(0.0),
+            talk_scroll: 0.0,
+            most_talk: Cell::new(0.0),
+            talk_rect: Cell::default(),
             most_scroll: Cell::new(0.0),
             most_menu: Cell::new(0.0),
             targets: RefCell::default(),
@@ -1147,13 +1245,55 @@ impl TasksWindow {
         );
         if size != self.size {
             self.size = size;
-            graphics.resize(&self.surface, size.0, size.1)?;
+            graphics.resize(&self.surface.borrow(), size.0, size.1)?;
+            let _ = self.ghost.visual.SetIsVisible(false);
             self.visual.SetSize(Vector2 {
                 x: size.0 as f32,
                 y: size.1 as f32,
             })?;
         }
         Ok(())
+    }
+
+    /// What is shown now stays over the window and fades out, as what is drawn next comes in under it.
+    fn fade(&self, graphics: &Graphics) {
+        let faded = || -> Result<()> {
+            if !super::island::animations_on() || self.size.0 < 2 {
+                return Ok(());
+            }
+            let now = self.surface.borrow().clone();
+            let next = self.ghost.surface.replace(now);
+            graphics.resize(&next, self.size.0, self.size.1)?;
+            self.surface.replace(next);
+            let brush = |surface: &CompositionDrawingSurface| -> Result<_> {
+                let brush = graphics.compositor.CreateSurfaceBrushWithSurface(surface)?;
+                brush.SetStretch(CompositionStretch::None)?;
+                Ok(brush)
+            };
+            let ghost = &self.ghost.visual;
+            ghost.SetBrush(&brush(&self.ghost.surface.borrow())?)?;
+            self.visual.SetBrush(&brush(&self.surface.borrow())?)?;
+            ghost.SetSize(Vector2 {
+                x: self.size.0 as f32,
+                y: self.size.1 as f32,
+            })?;
+            ghost.SetIsVisible(true)?;
+            let compositor = &graphics.compositor;
+            let animation = compositor.CreateScalarKeyFrameAnimation()?;
+            let ease = compositor.CreateCubicBezierEasingFunction(
+                Vector2 { x: 0.3, y: 0.0 },
+                Vector2 { x: 0.3, y: 1.0 },
+            )?;
+            animation.InsertKeyFrame(0.0, 1.0)?;
+            animation.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+            animation.SetDuration(windows::Foundation::TimeSpan {
+                duration: FADE_MS * 10_000,
+            })?;
+            ghost.StartAnimation(&windows::core::HSTRING::from("Opacity"), &animation)
+        };
+        if faded().is_err() {
+            let _ = self.ghost.visual.SetIsVisible(false);
+        }
     }
 
     /// The graphics device gone: its icons read again on the new one.
@@ -1651,14 +1791,15 @@ impl TasksWindow {
             Hit::NewList | Hit::NewTeamList(_) | Hit::EmptyList(_) => "New list",
             Hit::CreateView => "Create a view",
             Hit::ListsHead => "Only you see these lists",
-            _ => return None,
+            _ => Self::note_tip(hit)?,
         };
         Some(tr(words))
     }
 
     /// The words of the icon under the pointer: beside the menu's, under the others.
     fn draw_tip(&self, p: &Painter) {
-        if self.over.is_some() || self.menu_over || self.dragging.is_some() {
+        let covered = self.over.is_some_and(|over| over != Over::Viewer);
+        if covered || self.menu_over || self.dragging.is_some() {
             return;
         }
         // The words by keyboard too, as the ring shows where it is.
@@ -1755,12 +1896,27 @@ impl TasksWindow {
         self.targets.borrow_mut().clear();
         self.zones.borrow_mut().clear();
         self.panel_rect.set([0.0; 4]);
-        self.note_laid.replace(None);
+        self.talk_rect.set([0.0; 4]);
+        self.noted.start();
         self.modal_from.set(0);
         let now = now();
         self.twelve.set(twelve);
         let size = self.size;
-        graphics.draw(&self.surface, |context| {
+        let stage = Stage {
+            view: self.view,
+            side: self.side,
+            whole: self.full_task(),
+            over: self.over,
+        };
+        if self
+            .stage
+            .replace(Some(stage))
+            .is_some_and(|was| was != stage)
+        {
+            self.fade(graphics);
+        }
+        let surface = self.surface.borrow().clone();
+        graphics.draw(&surface, |context| {
             let p = Painter {
                 c: context,
                 g: graphics,
@@ -1813,6 +1969,7 @@ impl TasksWindow {
                     Over::HubChat => self.draw_hub_chat(&p),
                     Over::Feed => self.draw_feed(&p),
                     Over::Files => self.draw_files(&p),
+                    Over::Viewer => self.draw_viewer(&p),
                 }
             }
             self.draw_tip(&p);
@@ -3501,60 +3658,125 @@ impl TasksWindow {
         }
     }
 
+    /// What waits for the person and what happened, under the bell.
+    pub(super) fn show_feed(&mut self) {
+        self.over = Some(Over::Feed);
+        self.focus = Some(if self.board.invites.items.is_empty() {
+            Hit::FeedClear
+        } else {
+            Hit::AcceptInvite(0)
+        });
+        for note in &mut self.board.feed {
+            note.seen = true;
+        }
+    }
+
+    /// How the person's answer to an invitation went.
+    pub(super) fn invite_said(&mut self, said: &crate::invites::Said) {
+        use crate::invites::Said;
+        let words = match said {
+            Said::Joined(one) => tr(if one.board {
+                "The board \u{201C}{name}\u{201D} is open to you now"
+            } else {
+                "You are in \u{201C}{name}\u{201D} now. It is in the menu on the left."
+            })
+            .replace("{name}", &one.place),
+            Said::Declined(_) => tr("The invitation is declined"),
+            Said::Failed => {
+                self.board.query_invites(super::tasks_hub::new_id());
+                tr("The hub did not take the answer. Try again.")
+            }
+        };
+        self.toast = Some(words);
+        // The one answered is gone, and the focus was on it.
+        if self.over == Some(Over::Feed) {
+            self.show_feed();
+        }
+    }
+
     fn draw_feed(&self, p: &Painter) {
         let s = p.s;
         let ui = p.ui;
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         p.hit([0.0, 0.0, w, h], Hit::Scrim);
-        let width = (360.0 * s).min(w - 16.0 * s);
-        let rows = self.board.feed.len().clamp(1, 8) as f64;
+        let width = (380.0 * s).min(w - 16.0 * s);
+        let (line, card) = (52.0 * s, 108.0 * s);
+        // Invitations first: they wait for an answer. As many of both as the window has room for.
+        let room = h - BAR * s - 86.0 * s;
+        let invites = &self.board.invites.items;
+        let asked = invites.len().min((room / card).floor().max(1.0) as usize);
+        let left = room - asked as f64 * card;
+        let notes = self
+            .board
+            .feed
+            .len()
+            .min(8)
+            .min((left / line).max(0.0) as usize);
+        let empty = asked + notes == 0;
+        let body = asked as f64 * card + notes as f64 * line + if empty { 44.0 * s } else { 0.0 };
         // Under its bell in the island.
         let bell = self.rect_of(Hit::Bell);
         let x = (bell[0] + bell[2] / 2.0 - width / 2.0).clamp(8.0 * s, w - width - 8.0 * s);
-        let r = [x, BAR * s, width, 104.0 * s + rows * 52.0 * s];
+        let r = [x, BAR * s, width, 70.0 * s + body];
         p.ink().raised(r, blocks::BLOCK_RADIUS);
         p.hit(r, Hit::Scrim.not_scrim());
         let x = r[0] + 16.0 * s;
         let inner = r[2] - 32.0 * s;
-        let mut y = r[1] + 14.0 * s;
-        p.text("Notifications", &p.f.head, x, y, ui.text, inner * 0.5);
+        let mut y = r[1] + 16.0 * s;
+        p.text("Notifications", &p.f.head, x, y, ui.text, inner * 0.6);
         if !self.board.feed.is_empty() {
             let bw = p.ink().capsule_width(false, &tr("Clear all"));
             let c = [x + inner - bw, y - 6.0 * s, bw, 32.0 * s];
             p.pill_button(c, "", "Clear all", Hit::FeedClear, false);
         }
-        y += 26.0 * s;
-        p.wrapped(
-            "What happened in this window. A preview: nothing here reaches your phone or Windows.",
-            &p.f.small,
-            x,
-            y,
-            inner,
-            ui.muted,
-        );
         y += 40.0 * s;
-        if self.board.feed.is_empty() {
-            p.text("Nothing new", &p.f.body, x, y + 10.0 * s, ui.muted, inner);
+        if empty {
+            p.text("Nothing new", &p.f.body, x, y + 6.0 * s, ui.muted, inner);
             return;
         }
-        for (i, note) in self.board.feed.iter().take(8).enumerate() {
+        for (i, invite) in invites.iter().take(asked).enumerate() {
+            let sheet = [x - 6.0 * s, y, inner + 12.0 * s, card - 8.0 * s];
+            p.fill(sheet, RADIUS * s, ui.surface);
+            let at = x + 6.0 * s;
+            p.icon("isle-invite", at, y + 13.0 * s, 16.0 * s, ui.accent);
+            let (words, wide) = (at + 26.0 * s, inner - 32.0 * s);
+            p.text(
+                &invite.place,
+                &p.f.nav.strong,
+                words,
+                y + 10.0 * s,
+                ui.text,
+                wide,
+            );
+            let from = if invite.inviter.is_empty() {
+                tr("You are invited")
+            } else {
+                tr("{name} invites you").replace("{name}", &invite.inviter)
+            };
+            let what = tr(if invite.board { "Board" } else { "Space" });
+            let more = format!(
+                "{from} \u{b7} {what} \u{b7} {}",
+                tr(member_role(&invite.role))
+            );
+            p.text(&more, &p.f.small, words, y + 33.0 * s, ui.muted, wide);
+            let yes = p.ink().capsule_width(false, &tr("Accept"));
+            let c = [words, y + 57.0 * s, yes, 32.0 * s];
+            p.pill_button(c, "", "Accept", Hit::AcceptInvite(i), true);
+            if self.board.invites.may_decline {
+                let no = p.ink().capsule_width(false, &tr("Decline"));
+                let c = [words + yes + 8.0 * s, y + 57.0 * s, no, 32.0 * s];
+                p.pill_button(c, "", "Decline", Hit::DeclineInvite(i), false);
+            }
+            y += card;
+        }
+        for (i, note) in self.board.feed.iter().take(notes).enumerate() {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 48.0 * s];
             let hit = Hit::FeedItem(i);
             p.ink().tint(row, RADIUS * s, p.state(hit));
-            if !note.seen {
-                p.circle(x + 3.0 * s, y + 24.0 * s, 4.0 * s, ui.accent);
-            }
-            p.wrapped(
-                &note.text,
-                &p.f.small,
-                x + 14.0 * s,
-                y + 6.0 * s,
-                inner - 14.0 * s,
-                ui.text,
-            );
+            p.wrapped(&note.text, &p.f.small, x, y + 6.0 * s, inner, ui.text);
             p.hit(row, hit);
             p.ring_if(hit, row, RADIUS * s);
-            y += 52.0 * s;
+            y += line;
         }
     }
 
@@ -3682,9 +3904,11 @@ impl TasksWindow {
                 .pan_to(self.pan_start + (x - self.press_at.0) * strip.limit / strip.travel());
         }
         if held && self.selecting {
-            if let Some(at) = self.note_at(x, y) {
-                self.caret.place(&self.text, at, true);
-            }
+            self.note_dragged(x, y);
+            return true;
+        }
+        if held && self.pressed == Some(Hit::Viewer(note_view::Viewing::Picture)) {
+            self.view_drag(false, x, y);
             return true;
         }
         if held && self.dragging.is_none() && self.over.is_none() && distance > threshold {
@@ -3731,21 +3955,11 @@ impl TasksWindow {
             && self.board.task_writable(id)
             && self.over.is_none()
         {
-            let at = self.note_at(x, y);
-            self.activate(Hit::Note, false);
-            self.focus = Some(Hit::Note);
-            self.caret.sync(&self.text, &format!("{:?}", self.edit));
-            let at = at.unwrap_or(self.text.len());
-            self.caret.place(&self.text, at, false);
-            self.selecting = true;
+            self.note_pressed(x, y);
         }
-    }
-
-    /// Where in the open note's words (`x`, `y`) is.
-    fn note_at(&self, x: f64, y: f64) -> Option<usize> {
-        let laid = self.note_laid.borrow();
-        let (text, words, left, top) = laid.as_ref()?;
-        super::field::byte_under(text, words, x - left, y - top)
+        if self.pressed == Some(Hit::Viewer(note_view::Viewing::Picture)) {
+            self.view_drag(true, x, y);
+        }
     }
 
     /// The note kept as it is so far, while it is typed.
@@ -3753,12 +3967,8 @@ impl TasksWindow {
         unsafe {
             let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(self.hwnd), NOTE_TIMER);
         }
-        if self.edit == Some(Edit::Note)
-            && let Side::Task(id) = self.side
-            && self.board.task_writable(id)
-            && let Some(task) = self.board.task_mut(id)
-        {
-            task.note = self.text.trim_end().to_owned();
+        if self.edit == Some(Edit::Note) {
+            self.save_pad();
         }
     }
 
@@ -3789,6 +3999,7 @@ impl TasksWindow {
             return;
         }
         if std::mem::take(&mut self.selecting) {
+            self.noted.reveal.set(true);
             self.pressed = None;
             return;
         }
@@ -3816,6 +4027,7 @@ impl TasksWindow {
             }
             self.expanded = true;
             self.panel_scroll = 0.;
+            self.talk_scroll = 0.;
             self.focus = Some(Hit::Note);
             return;
         }
@@ -3959,6 +4171,9 @@ impl TasksWindow {
             self.pop_scroll = (before - step).clamp(0.0, self.most_pop.get());
             return before != self.pop_scroll;
         }
+        if self.over == Some(Over::Viewer) {
+            return self.view_wheel(step);
+        }
         if self.over.is_some() {
             return false;
         }
@@ -3968,6 +4183,12 @@ impl TasksWindow {
             let before = self.menu_scroll;
             self.menu_scroll = (self.menu_scroll - step).clamp(0.0, self.most_menu.get());
             return before != self.menu_scroll;
+        }
+        // The second column of an open task goes by on its own.
+        if self.side_open() && inside(self.talk_rect.get(), x, y) {
+            let before = self.talk_scroll;
+            self.talk_scroll = (before - step).clamp(0.0, self.most_talk.get());
+            return before != self.talk_scroll;
         }
         if self.side_open() && (self.covered() || inside(self.side_rect(), x, y)) {
             let before = self.panel_scroll;
@@ -4075,6 +4296,8 @@ impl TasksWindow {
         self.finish_edit(true);
         if self.side != Side::Task(id) {
             self.panel_scroll = 0.0;
+            self.talk_scroll = 0.0;
+            self.noted.pictures.clear();
             // Its comments, asked of the hub (they are not sent with the tasks).
             if let Some(task) = self.board.task(id).filter(|t| !t.hub.is_empty()) {
                 let ask = serde_json::json!({"t": "comments", "task_id": task.hub});
@@ -4172,6 +4395,11 @@ impl TasksWindow {
     fn start_edit(&mut self, edit: Edit, text: String) {
         self.finish_edit(true);
         self.edit = Some(edit);
+        if edit == Edit::Note {
+            self.open_pad(&text);
+            self.error = None;
+            return;
+        }
         self.text = text;
         self.edit_column = match edit {
             Edit::QuickColumn(i) | Edit::RenameColumn(i) => self
@@ -4258,6 +4486,14 @@ impl TasksWindow {
         };
         let text = std::mem::take(&mut self.text);
         self.error = None;
+        self.note_link = false;
+        if edit == Edit::Note {
+            if keep {
+                self.save_pad();
+            }
+            self.pad = None;
+            return;
+        }
         if !keep {
             return;
         }
@@ -4265,9 +4501,7 @@ impl TasksWindow {
             Side::Task(id) => Some(id),
             _ => None,
         };
-        if matches!(edit, Edit::Title | Edit::Note)
-            && !task.is_some_and(|id| self.board.task_writable(id))
-        {
+        if edit == Edit::Title && !task.is_some_and(|id| self.board.task_writable(id)) {
             return;
         }
         match edit {
@@ -4301,11 +4535,6 @@ impl TasksWindow {
                     if let Some(step) = step {
                         step.title = text.trim().into();
                     }
-                }
-            }
-            Edit::Note => {
-                if let Some(t) = task.and_then(|id| self.board.task_mut(id)) {
-                    t.note = text.trim_end().to_owned();
                 }
             }
             // Only Enter or Add adds a task or a step. A click elsewhere keeps its words in the field.
@@ -4441,20 +4670,13 @@ impl TasksWindow {
     }
 
     pub(super) fn team_result(&mut self, message: &serde_json::Value) {
-        match message["t"].as_str() {
-            Some("offline") => {
-                self.team_request = None;
-                self.team_invites.clear();
-                self.inviting = None;
-                self.recipient = None;
-                if matches!(self.edit, Some(Edit::InviteEmail(_))) {
-                    self.finish_edit(false);
-                }
+        if message["t"] == "offline" {
+            self.team_request = None;
+            self.inviting = None;
+            self.recipient = None;
+            if matches!(self.edit, Some(Edit::InviteEmail(_))) {
+                self.finish_edit(false);
             }
-            Some("team_invites_changed") => {
-                self.request_team("invites_list", serde_json::json!({}));
-            }
-            _ => {}
         }
         if let Some((id, op, _)) = &self.team_request
             && message["request_id"].as_str() == Some(id)
@@ -4501,35 +4723,6 @@ impl TasksWindow {
                     }
                     "space_delete" => Some("Workspace deleted"),
                     "space_rename" => Some("Workspace renamed"),
-                    "invites_list" => {
-                        self.team_invites = message["result"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|invite| {
-                                Some((
-                                    invite["id"].as_str()?.to_owned(),
-                                    format!(
-                                        "{} · {} · {}",
-                                        super::ru::tr(if invite["list_id"].is_string() {
-                                            "Accept board invitation"
-                                        } else {
-                                            "Accept invitation"
-                                        }),
-                                        super::ru::tr(member_role(
-                                            invite["role"].as_str().unwrap_or("")
-                                        )),
-                                        invite["space_name"].as_str()?
-                                    ),
-                                ))
-                            })
-                            .collect();
-                        if self.team_invites.is_empty() {
-                            Some("No pending invitations.")
-                        } else {
-                            None
-                        }
-                    }
                     "invite_create"
                         if message["result"]["id"]
                             .as_str()
@@ -4555,20 +4748,6 @@ impl TasksWindow {
                         Some("Email invitation accepted.")
                     }
                     "invite_email_claim" => Some("The hub did not confirm the email invitation."),
-                    "invite_accept" => {
-                        self.team_invites.clear();
-                        self.request_team("invites_list", serde_json::json!({}));
-                        Some(
-                            if message["result"]["space_id"]
-                                .as_str()
-                                .is_some_and(|s| s.starts_with("board:"))
-                            {
-                                "Board invitation accepted."
-                            } else {
-                                "Workspace invitation accepted."
-                            },
-                        )
-                    }
                     _ => None,
                 }
             };
@@ -5380,6 +5559,8 @@ impl TasksWindow {
             self.toast = None;
         }
         match hit {
+            // The note's own.
+            _ if self.note_press(hit) => {}
             Hit::Scrim => {
                 if self.over.is_some() {
                     self.close_over(keyboard);
@@ -5622,11 +5803,14 @@ impl TasksWindow {
                 }
             }
             Hit::RefreshInvites => {
-                self.request_team("invites_list", serde_json::json!({}));
+                self.board.query_invites(super::tasks_hub::new_id());
+                self.show_feed();
             }
-            Hit::AcceptInvite(index) => {
-                if let Some((id, _)) = self.team_invites.get(index) {
-                    self.request_team("invite_accept", serde_json::json!({"invite_id":id}));
+            Hit::AcceptInvite(at) | Hit::DeclineInvite(at) => {
+                let yes = matches!(hit, Hit::AcceptInvite(_));
+                let id = super::tasks_hub::new_id();
+                if let Some(say) = self.board.invites.answer(at, yes, id) {
+                    self.board.outbox.push(say);
                 }
             }
             Hit::NewWorkspace => {
@@ -5688,10 +5872,7 @@ impl TasksWindow {
             }
             Hit::Files => self.open_files(),
             Hit::FilesPress(press) => self.files_press(press, keyboard),
-            Hit::Bell => {
-                self.over = Some(Over::Feed);
-                self.focus = Some(Hit::FeedClear);
-            }
+            Hit::Bell => self.show_feed(),
             Hit::AppSettings => self.wants_settings = true,
             // What can be set of the page in sight; the app's own settings are at the menu's foot.
             Hit::Gear => self.open_pop(PopKind::Page, self.rect_of(hit), Some(hit)),
@@ -5721,7 +5902,19 @@ impl TasksWindow {
                     (self.press_at.0 - r[0] - strip.thumb * 0.5) * strip.limit / strip.travel(),
                 );
             }
-            Hit::Thumb => {}
+            Hit::Thumb
+            | Hit::NoteLink(_)
+            | Hit::NoteBar
+            | Hit::NoteTool(_)
+            | Hit::NoteTable(_)
+            | Hit::NoteAddress
+            | Hit::NoteAddressSave
+            | Hit::NoteAddressClose
+            | Hit::NoteCheck(_)
+            | Hit::NoteOpen(_)
+            | Hit::NoteTake(_)
+            | Hit::NoteSize(..)
+            | Hit::Viewer(_) => {}
             Hit::AddColumn => match self.view {
                 View::List(_) if self.board_shown().is_some() => {
                     self.start_edit(Edit::Column, String::new());
@@ -6018,14 +6211,6 @@ impl TasksWindow {
                     "Sorted by date again"
                 }));
             }
-            Hit::NoteLink(i) => {
-                if let Side::Task(id) = self.side
-                    && let Some(task) = self.board.task(id)
-                    && let Some(link) = planner::links_in(&task.note).into_iter().nth(i)
-                {
-                    super::notifications::open_link(&task.note[link]);
-                }
-            }
             Hit::StageButton => {
                 self.open_pop(PopKind::Stage, self.rect_of(hit), Some(hit));
             }
@@ -6042,7 +6227,11 @@ impl TasksWindow {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    self.board.asks.push(Ask::Upload { task, path });
+                    self.board.asks.push(Ask::Upload {
+                        task,
+                        path,
+                        note: false,
+                    });
                     self.toast = Some(format!("{} \u{201C}{name}\u{201D}\u{2026}", tr("Sending")));
                 }
             }
@@ -6051,8 +6240,8 @@ impl TasksWindow {
                     && let Some(file) = self.board.task(id).and_then(|t| t.attachments.get(i))
                 {
                     let (id, name) = (file.id.clone(), file.name.clone());
-                    self.toast = Some(format!("{} \u{201C}{name}\u{201D}\u{2026}", tr("Opening")));
-                    self.board.asks.push(Ask::Open { id, name });
+                    let picture = super::note_pictures::shown(&file.mime);
+                    self.open_kept(&id, &name, picture);
                 }
             }
             Hit::FileRemove(i) => {
@@ -6242,11 +6431,6 @@ impl TasksWindow {
                 self.undo();
             }
         }
-        if matches!(hit, Hit::Bell) {
-            for note in &mut self.board.feed {
-                note.seen = true;
-            }
-        }
     }
 
     /// Whether letters go to a field.
@@ -6271,11 +6455,11 @@ impl TasksWindow {
     /// A letter typed, at the caret in place of what is selected. Backspace, Ctrl+V and the rest come as keys
     /// (`key`): their characters aren't typed.
     pub fn typed(&mut self, c: char) {
-        if c.is_control() {
+        if c.is_control() || self.over == Some(Over::Viewer) || self.note_letter(c) {
             return;
         }
         self.caret.sync(&self.text, &format!("{:?}", self.edit));
-        let lines = self.edit == Some(Edit::Note);
+        let lines = false;
         let most = self.most();
         if self.caret.insert(
             &mut self.text,
@@ -6291,16 +6475,7 @@ impl TasksWindow {
     /// The words typed changed.
     fn retyped(&mut self) {
         self.error = None;
-        if self.edit == Some(Edit::Note) {
-            unsafe {
-                windows::Win32::UI::WindowsAndMessaging::SetTimer(
-                    Some(self.hwnd),
-                    NOTE_TIMER,
-                    900,
-                    None,
-                );
-            }
-        } else if self.edit == Some(Edit::Search) {
+        if self.edit == Some(Edit::Search) {
             self.focus = Some(Hit::SearchField);
         } else if let Some(Edit::InviteEmail(id)) = self.edit {
             self.focus = Some(Hit::InviteEmail(id));
@@ -6320,7 +6495,8 @@ impl TasksWindow {
     /// How many characters the field being typed in takes.
     fn most(&self) -> usize {
         match self.edit {
-            Some(Edit::Note) => 60_000,
+            // An address for the note's words.
+            Some(Edit::Note) => 2000,
             Some(Edit::RenameStep(_) | Edit::Subtask | Edit::Title) => 500,
             Some(Edit::Comment) => 1000,
             Some(Edit::InviteEmail(_)) => 254,
@@ -6344,8 +6520,7 @@ impl TasksWindow {
             self.toast = Some(format!("{} {count}", tr("Subtasks added:")));
             return true;
         }
-        let lines = self.edit == Some(Edit::Note);
-        let most = self.most();
+        let (lines, most) = (false, self.most());
         match super::field::press_in(self.hwnd, &mut self.caret, &mut self.text, key, lines, most) {
             Some(changed) => {
                 if changed {
@@ -6364,6 +6539,8 @@ impl TasksWindow {
         if key == VK_ESCAPE.0 {
             self.ringed = true;
             if self.cancel_drag() {
+            } else if self.over.is_none() && self.note_link {
+                self.note_link = false;
             } else if self.over.is_some() {
                 self.close_over(true);
             } else if let Some(edit) = self.edit {
@@ -6396,6 +6573,9 @@ impl TasksWindow {
             }
             return true;
         }
+        if self.over == Some(Over::Viewer) && self.view_key(key) {
+            return true;
+        }
         // A long list of people or files goes by with the arrows; Tab stops on what is in sight.
         if self.over == Some(Over::Files) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
@@ -6406,7 +6586,7 @@ impl TasksWindow {
             && super::field::pasting(self.hwnd, key)
             && let Side::Task(id) = self.side
             && let Some(files) = super::shelf::clipboard::copied_files(self.hwnd)
-            && self.attach(id, files)
+            && self.attach(id, files, self.edit == Some(Edit::Note))
         {
             return true;
         }
@@ -6433,20 +6613,14 @@ impl TasksWindow {
                 return true;
             }
         }
-        if self.edit.is_some() {
-            if self.field_key(key) {
+        if self.edit.is_some() && self.over != Some(Over::Viewer) {
+            if self.note_key(key, shift, control)
+                || (self.edit != Some(Edit::Note) || self.note_link) && self.field_key(key)
+            {
                 return true;
             }
             if key == VK_RETURN.0 {
-                if self.edit == Some(Edit::Note) && !control {
-                    self.caret.sync(&self.text, &format!("{:?}", self.edit));
-                    let most = self.most();
-                    if self.caret.insert(&mut self.text, "\n", true, most, false) {
-                        self.retyped();
-                    }
-                } else {
-                    self.commit();
-                }
+                self.commit();
                 return true;
             }
             if key == VK_TAB.0 {
@@ -6821,6 +6995,23 @@ impl Painter<'_> {
             self.stroke_width(r, radius, self.ui.accent, 1.5 * self.s);
         } else {
             self.stroke(r, radius, self.ui.line);
+        }
+    }
+
+    /// What a part of the open task lies on: lighter than the black round it, so each part ends where it ends.
+    fn sheet_ink(&self) -> D2D1_COLOR_F {
+        if high_contrast() {
+            self.ui.surface
+        } else {
+            color(0.094, 0.098, 0.118, 1.0)
+        }
+    }
+
+    fn sheet(&self, r: [f64; 4]) {
+        let radius = 18.0 * self.s;
+        self.fill(r, radius, self.sheet_ink());
+        if high_contrast() {
+            self.stroke(r, radius, self.ui.stroke);
         }
     }
 
@@ -7325,6 +7516,169 @@ mod layout_tests {
         board
     }
 
+    const NOTE: &str = "# Запуск сайта\nСобрали **всё** к *пятнице*: <u>макеты</u>, ~~старые тексты~~ и ==важные правки==. \
+Подробности на [странице проекта](https://ondaero.com/help) или https://ondaero.com, команда `npm run build`.\n\
+## Что осталось\n- [x] Проверить форму заказа\n- [ ] Сфотографировать витрину\n  - [ ] утром, пока светло\n\
+- Меню\n  - завтраки\n1. Сначала цены\n2. Потом фотографии\n> Покупатель видит цену раньше картинки.\n\
+![Витрина.jpg|50%](ondaero://file/f1)\n📎 [Договор с типографией.pdf](ondaero://file/f2)\n\
+| Раздел | Кто | Срок |\n| --- | --- | --- |\n| Меню | Анна | пятница |\n| Доставка и самовывоз по выходным | Ольга | среда |\n\
+---\n```\nnpm ci\nnpm run build\n```\n### Мелочи\nПоследняя строка";
+
+    // An open task's note: as it is read, typed in, with its tools; its picture on the whole window; the card in two
+    // columns that go by on their own.
+    #[test]
+    #[ignore = "draws pictures: ONDAERO_PICTURES"]
+    fn a_note_is_drawn_to_a_file() {
+        use super::super::graphics::pictures;
+        let dir = std::path::PathBuf::from(std::env::var_os("ONDAERO_PICTURES").unwrap());
+        use crate::settings::Language::{English, Russian};
+        let (g, hwnd, root, _queue) = hidden();
+        for (shade, language, dark, contrast, scale, wide, high) in [
+            ("dark", Russian, true, false, 1.0, 1440.0, 860.0),
+            ("light", Russian, false, false, 1.0, 1440.0, 860.0),
+            ("light", English, false, false, 1.5, 1180.0, 760.0),
+            ("contrast", English, true, true, 1.0, 1180.0, 760.0),
+            ("narrow", Russian, true, false, 1.5, 620.0, 640.0),
+        ] {
+            super::super::ru::choose(language);
+            pictures::display(Some(scale), contrast);
+            let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+            nav::set_dark(Some(dark));
+            w.theme_dark = Some(dark);
+            w.size = ((wide * scale) as u32, (high * scale) as u32);
+            let id = w.board.task_by_hub("t1").unwrap();
+            let t = w.board.task_mut(id).unwrap();
+            t.note = NOTE.into();
+            t.attachments = [
+                ("f1", "Витрина.jpg", "image/jpeg"),
+                ("f2", "Договор с типографией.pdf", "application/pdf"),
+                ("f3", "Вывеска.png", "image/png"),
+            ]
+            .map(|(id, name, mime)| planner::Attachment {
+                id: id.into(),
+                name: name.into(),
+                size: 420_000,
+                mime: mime.into(),
+                by: "anna".into(),
+            })
+            .into();
+            let shot = |w: &mut TasksWindow, name: &str| {
+                let percent = (scale * 100.0) as u32;
+                for _ in 0..2 {
+                    pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
+                    w.draw(&g, false).unwrap();
+                    if !w.settle_sight() {
+                        break;
+                    }
+                }
+            };
+            let list = w.board.task(id).unwrap().list;
+            w.go(View::List(list));
+            w.open_task(id, None);
+            super::super::note_pictures::paint("f1", (1600, 1000));
+            super::super::note_pictures::paint("f3", (500, 900));
+            shot(&mut w, "n1-panel");
+            w.panel_scroll = 420.0 * scale;
+            shot(&mut w, "n2-panel-below");
+            w.panel_scroll = w.most_panel.get();
+            shot(&mut w, "n3-panel-end");
+            w.panel_scroll = 0.0;
+            w.activate(Hit::ExpandTask, false);
+            shot(&mut w, "n4-whole");
+            w.panel_scroll = 420.0 * scale;
+            w.hover = Some(Hit::NoteOpen(11));
+            shot(&mut w, "n5-whole-below");
+            w.hover = None;
+            // To where the picture is in the lower half of what shows.
+            for step in 0..80 {
+                w.panel_scroll = f64::from(step) * 40.0 * scale;
+                w.draw(&g, false).unwrap();
+                let r = w.rect_of(Hit::NoteOpen(11));
+                if r[2] > 50.0 && r[1] < f64::from(w.size.1) * 0.7 {
+                    break;
+                }
+            }
+            // Typed in where it is pressed.
+            let r = w.rect_of(Hit::NoteOpen(11));
+            assert!(r[2] > 50.0, "the picture is in sight: {r:?}");
+            let y = (r[1] - 16.0 * scale) as i32;
+            w.press((r[0] + 60.0 * scale) as i32, y);
+            w.release((r[0] + 60.0 * scale) as i32, y);
+            assert_eq!(w.edit, Some(Edit::Note));
+            let pad = w.pad.as_ref().unwrap();
+            assert_eq!(*pad.here(), crate::note::Kind::Quote, "at {}", pad.caret);
+            shot(&mut w, "n6-typing");
+            // To the next line down, over the picture, and into the table.
+            let at = w.pad.as_ref().unwrap().caret;
+            w.key(VK_DOWN.0, false, false);
+            shot(&mut w, "n6-typing");
+            assert!(w.pad.as_ref().unwrap().caret > at);
+            w.pad.as_mut().unwrap().place(NOTE.len() / 3, false);
+            let cell = w.pad.as_ref().unwrap().note.text.find("пятница").unwrap();
+            w.pad.as_mut().unwrap().choose(cell, false);
+            w.note_typed();
+            w.activate(
+                Hit::NoteTool(note_view::Tool::Mark(crate::note::BOLD)),
+                false,
+            );
+            shot(&mut w, "n7-table");
+            w.activate(Hit::NoteTable(crate::note_edit::Table::Row), false);
+            w.activate(Hit::NoteTool(note_view::Tool::Link), false);
+            for c in "ondaero.com".chars() {
+                w.typed(c);
+            }
+            shot(&mut w, "n8-link");
+            w.key(VK_ESCAPE.0, false, false);
+            assert!(w.edit == Some(Edit::Note) && !w.note_link);
+            w.key(VK_ESCAPE.0, false, false);
+            assert!(w.edit.is_none());
+            let note = w.board.task(id).unwrap().note.clone();
+            assert!(
+                note.contains("**пятница**") && note.contains("|  |  |  |"),
+                "{note}"
+            );
+            // The picture on the whole window, and the next one.
+            w.panel_scroll = 420.0 * scale;
+            shot(&mut w, "n9-whole");
+            w.activate(Hit::NoteOpen(11), false);
+            shot(&mut w, "v1-picture");
+            w.key(VK_RIGHT.0, false, false);
+            w.activate(Hit::Viewer(note_view::Viewing::Zoom(true)), false);
+            shot(&mut w, "v2-next");
+            w.key(VK_ESCAPE.0, false, false);
+            assert!(w.over.is_none() && w.side == Side::Task(id));
+            // A file the hub took is put in the words.
+            w.file_came(
+                "t1",
+                planner::Attachment {
+                    id: "f4".into(),
+                    name: "Ещё.png".into(),
+                    size: 10,
+                    mime: "image/png".into(),
+                    by: String::new(),
+                },
+            );
+            let task = w.board.task(id).unwrap();
+            assert!(
+                task.note
+                    .trim_end()
+                    .ends_with("![Ещё.png](ondaero://file/f4)"),
+                "{}",
+                task.note
+            );
+            assert_eq!(task.attachments.len(), 4);
+            w.board.task_mut(id).unwrap().note.clear();
+            w.close_side(false);
+            w.open_task(id, None);
+            shot(&mut w, "e1-empty");
+            w.activate(Hit::Note, false);
+            shot(&mut w, "e2-empty-typing");
+            w.finish_edit(false);
+        }
+        pictures::display(None, false);
+        nav::set_dark(None);
+    }
+
     // Tasks' pages, its card and its dialogs in Russian, light and dark, at 100 and 150 %: pictures to be looked at,
     // no window shown.
     #[test]
@@ -7601,6 +7955,26 @@ mod layout_tests {
             }];
             w.over = Some(Over::Feed);
             shot(&mut w, "24-feed");
+            let invite = |id: &str, place: &str, inviter: &str, board| crate::invites::Invite {
+                id: id.into(),
+                place: place.into(),
+                board,
+                role: "editor".into(),
+                inviter: inviter.into(),
+            };
+            w.board.invites.items = vec![
+                invite(
+                    "a",
+                    "Ondaero Community",
+                    "Александра Константинопольская",
+                    false,
+                ),
+                invite("b", "Меню на февраль", "Ольга", true),
+            ];
+            w.board.invites.may_decline = true;
+            w.show_feed();
+            shot(&mut w, "24-invites");
+            w.board.invites.items.clear();
             w.close_over(false);
             w.activate(Hit::Search, false);
             w.text = "по".into();
@@ -8321,9 +8695,11 @@ mod layout_tests {
         w.show_hub_task("first");
         assert_eq!(w.side, Side::Task(first));
         w.activate(Hit::Note, true);
-        w.text = "Line one".into();
+        for c in "Line one".chars() {
+            w.typed(c);
+        }
         w.key(VK_RETURN.0, false, false);
-        assert!(w.text.contains('\n'));
+        assert!(w.pad.as_ref().unwrap().note.text.contains('\n'));
         w.activate(Hit::SubAdd, true);
         assert_eq!(w.board.task(first).unwrap().note, "Line one");
         for title in ["Draft", "Check"] {
@@ -8471,7 +8847,7 @@ mod layout_tests {
             );
             assert!(Text::wrapped(&g, title, &body, 0.0, 120.)?.height > line.height);
         }
-        g.resize(&w.surface, 1280, 800)?;
+        g.resize(&w.surface.borrow(), 1280, 800)?;
         w.size = (1280, 800);
         w.draw(&g, false)?;
         let targets = w.focusable();
@@ -8582,7 +8958,7 @@ mod layout_tests {
                 settings.draw(&g, &cfg, false)?;
             }
             for (width, height) in [(600, 402), (1280, 800)] {
-                g.resize(&w.surface, width, height)?;
+                g.resize(&w.surface.borrow(), width, height)?;
                 w.size = (width, height);
                 w.draw(&g, false)?;
                 assert!(w.focusable().contains(&Hit::BoardTeam(id)));
@@ -8618,7 +8994,7 @@ mod layout_tests {
         w.board.files.put(&offer("risky", "setup.exe", true));
         w.board.asks.clear();
         for (width, height) in [(600, 402), (1280, 800)] {
-            g.resize(&w.surface, width, height)?;
+            g.resize(&w.surface.borrow(), width, height)?;
             w.size = (width, height);
             w.draw(&g, false)?;
             // In the person's own menu, over Settings.

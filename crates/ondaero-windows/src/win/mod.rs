@@ -41,6 +41,7 @@ mod lyrics;
 mod media;
 mod mixer;
 mod nav;
+mod note_pictures;
 mod notifications;
 mod onboarding;
 mod osd;
@@ -440,6 +441,9 @@ pub fn run() {
         // Quit (the tray's Quit, or the window gone): what is unsaved written, then all let go (the icon, the hot
         // keys, the hooks, the app bar: each by its own Drop).
         with_app(App::finish);
+        // The bot's drawings too: let go by Windows as the process ends, Direct2D asks DXGI for a new factory then, and
+        // that ends Ondaero with an error (0x87a).
+        bot::forget_device();
         APP.with(|slot| slot.borrow_mut().take());
     }
 }
@@ -2108,6 +2112,10 @@ impl App {
             Action::PeopleFiles => {
                 self.alert_done();
                 self.open_people_files();
+            }
+            Action::Invites => {
+                self.alert_done();
+                self.open_invites();
             }
             Action::Capture => {
                 self.escape_pressed();
@@ -3805,6 +3813,13 @@ impl App {
                 .collect();
             window.set_agenda(days);
             let _ = window.draw(&self.graphics, twelve);
+            // The caret out of sight, or a part shorter than it was scrolled: known only once it is drawn.
+            if window.settle_sight() {
+                let _ = window.draw(&self.graphics, twelve);
+            }
+            for (id, name) in window.pictures_wanted() {
+                tasks_hub::files(crate::planner::Ask::Picture { id, name });
+            }
         }
     }
 

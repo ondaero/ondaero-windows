@@ -18,13 +18,64 @@ const WORDS: f64 = 30.0;
 /// The least width of the whole room that has the properties and the comments in a column of their own.
 const SPLIT: f64 = 780.0;
 
+/// Between the two columns.
+const APART: f64 = 32.0;
+/// A part's sheet: its sides, its top and bottom.
+const PAD: (f64, f64) = (18.0, 10.0);
+
+/// A part of the task on a sheet of its own, so that one does not run into the next: drawn once out of sight for how
+/// tall it is. Where the sheet ends, or `y` if there is nothing in it.
+fn sheet(p: &Painter, [x, y, width]: [f64; 3], part: impl Fn(&Painter, [f64; 3]) -> f64) -> f64 {
+    let s = p.s;
+    let at = [x + PAD.0 * s, y + PAD.1 * s, width - 2.0 * PAD.0 * s];
+    let nowhere = RefCell::default();
+    let probe = Painter {
+        targets: &nowhere,
+        clip: Cell::new(None),
+        ..*p
+    };
+    let mut end = at[1];
+    probe.clip_inner([0.0; 4], || end = part(&probe, at));
+    if end - at[1] < 1.0 {
+        return y;
+    }
+    let tall = end - y + PAD.1 * s;
+    p.sheet([x, y, width, tall]);
+    part(p, at);
+    y + tall
+}
+
+/// What is under a sheet that ends at `end`: nothing changes where the sheet was not there at all.
+fn after(y: f64, gap: f64, end: f64) -> f64 {
+    if end > y { end + gap } else { y }
+}
+
+/// How far a column whose words end at `end` can go, and its bar.
+fn column_end(p: &Painter, r: [f64; 4], end: f64, scroll: f64) -> f64 {
+    let s = p.s;
+    let over = (end + scroll + 20.0 * s - r[1] - r[3]).max(0.0);
+    if over > 0.0 && r[3] > 64.0 * s {
+        let track = r[3] - 24.0 * s;
+        let thumb = (track * r[3] / (r[3] + over)).max(32.0 * s);
+        let offset = (track - thumb) * (scroll / over).min(1.0);
+        let bar = [
+            r[0] + r[2] - 9.0 * s,
+            r[1] + 12.0 * s + offset,
+            4.0 * s,
+            thumb,
+        ];
+        p.fill(bar, 2.0 * s, p.ui.stroke);
+    }
+    over
+}
+
 /// The columns of the open task: the words' left and width, and the second column's where there is one.
 fn columns(x: f64, width: f64, full: bool, s: f64) -> ([f64; 2], Option<[f64; 2]>) {
     if !full || width < SPLIT * s {
         return ([x, width], None);
     }
     let second = (width * 0.36).clamp(320.0 * s, 420.0 * s);
-    let apart = 48.0 * s;
+    let apart = APART * s;
     let first = width - second - apart;
     ([x, first], Some([x + first + apart, second]))
 }
@@ -67,7 +118,6 @@ impl TasksWindow {
         let shown = [panel[0], panel[1], panel[2], h - panel[1]];
         self.panel_rect.set(shown);
         let p = &page.on_island();
-        let ui = p.ui;
         let margin = if full {
             (SIDE * 2.0 * s).max((panel[2] - 1180.0 * s) / 2.0)
         } else {
@@ -79,39 +129,59 @@ impl TasksWindow {
         self.task_head(p, task, head, full);
         let body_top = head[1] + head[3] + 6.0 * s;
         let body = [panel[0], body_top, panel[2], (h - body_top).max(0.0)];
-        p.clip(body);
-        let start = body_top + 4.0 * s - self.panel_scroll;
         let ([x, inner], second) = columns(x, inner, full, s);
-        let mut y = self.task_title(p, task, [x, start, inner], full);
+        // Each column goes by on its own: the words with what is done, and what is set with what is said.
+        let apart = second.map_or(panel[0] + panel[2], |[left, _]| left - APART / 2.0 * s);
+        let left = [body[0], body[1], apart - body[0], body[3]];
+        p.clip(left);
+        let gap = GAP * s;
+        let start = body_top + 4.0 * s - self.panel_scroll;
+        let mut y = self.task_title(p, task, [x, start, inner], full) + 6.0 * s;
         if second.is_none() {
-            y = self.task_properties(p, task, [x, y + 6.0 * s, inner]);
+            y = sheet(p, [x, y, inner], |p, at| self.task_properties(p, task, at)) + gap;
         }
-        y = self.task_note(p, task, [x, y + 8.0 * s, inner], full);
-        y = self.task_steps(p, task, [x, y, inner]);
-        y = self.draw_given(p, id, x, y, inner);
-        y = self.task_files(p, task, [x, y, inner]);
+        y = self.task_note(p, task, [x, y, inner], full) + gap;
+        y = sheet(p, [x, y, inner], |p, at| self.task_steps(p, task, at)) + gap;
+        y = after(
+            y,
+            gap,
+            sheet(p, [x, y, inner], |p, [x, y, inner]| {
+                self.draw_given(p, id, x, y, inner)
+            }),
+        );
+        y = after(
+            y,
+            gap,
+            sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
+        );
         if second.is_none() {
-            y = self.task_comments(p, task, [x, y, inner]);
+            y = after(
+                y,
+                gap,
+                sheet(p, [x, y, inner], |p, at| self.task_comments(p, task, at)),
+            );
         }
-        y = self.task_end(p, task, [x, y + 10.0 * s, inner]);
-        if let Some([x, inner]) = second {
-            let props = self.task_properties(p, task, [x, start, inner]);
-            y = y.max(self.task_comments(p, task, [x, props + 14.0 * s, inner]));
-        }
+        y = self.task_end(p, task, [x, y + 4.0 * s, inner]);
         p.unclip();
-        let overflow = (y + self.panel_scroll + 20.0 * s - body[1] - body[3]).max(0.0);
-        self.most_panel.set(overflow);
-        if overflow > 0.0 && body[3] > 64.0 * s {
-            let track = body[3] - 24.0 * s;
-            let thumb = (track * body[3] / (body[3] + overflow)).max(32.0 * s);
-            let offset = (track - thumb) * (self.panel_scroll / overflow).min(1.0);
-            let bar = [
-                panel[0] + panel[2] - 8.0 * s,
-                body[1] + 12.0 * s + offset,
-                3.0 * s,
-                thumb,
-            ];
-            p.fill(bar, 1.5 * s, ui.line);
+        let over = column_end(p, left, y, self.panel_scroll);
+        self.most_panel.set(over);
+        self.most_talk.set(0.0);
+        if let Some([x, inner]) = second {
+            let right = [apart, body[1], panel[0] + panel[2] - apart, body[3]];
+            self.talk_rect.set(right);
+            p.clip(right);
+            let start = body_top + 4.0 * s - self.talk_scroll;
+            let mut y = sheet(p, [x, start, inner], |p, at| {
+                self.task_properties(p, task, at)
+            }) + gap;
+            y = after(
+                y,
+                gap,
+                sheet(p, [x, y, inner], |p, at| self.task_comments(p, task, at)),
+            );
+            p.unclip();
+            self.most_talk
+                .set(column_end(p, right, y, self.talk_scroll));
         }
     }
 
@@ -439,104 +509,6 @@ impl TasksWindow {
         y + PROPERTY * s
     }
 
-    /// The note: words on the panel itself, typed where they are pressed and kept as they are typed.
-    fn task_note(
-        &self,
-        p: &Painter,
-        task: &planner::Task,
-        [x, y, inner]: [f64; 3],
-        full: bool,
-    ) -> f64 {
-        let s = p.s;
-        let ui = p.ui;
-        let active = self.edit == Some(Edit::Note);
-        let blank = !active && task.note.is_empty();
-        let note = if active {
-            self.text.clone()
-        } else if blank {
-            tr("Add a note")
-        } else {
-            task.note.clone()
-        };
-        let layout = Text::wrapped(p.g, &note, &p.f.body, 0.0, inner.max(10.0)).ok();
-        let minimum = if full {
-            120.0 * s
-        } else if active {
-            96.0 * s
-        } else {
-            40.0 * s
-        };
-        let height = minimum.max(layout.as_ref().map_or(0.0, |l| l.height) + 20.0 * s);
-        let nr = [x - 12.0 * s, y, inner + 24.0 * s, height];
-        if active {
-            p.fill(nr, 12.0 * s, ui.surface);
-        } else {
-            p.ink().tint(nr, 12.0 * s, p.state(Hit::Note));
-        }
-        p.hit(nr, Hit::Note);
-        let (nx, ny) = (x, y + 10.0 * s);
-        if let Some(layout) = &layout {
-            if active {
-                let (caret, anchor) = p.typing_in(&note, true);
-                p.selection(layout, &note, caret, anchor, nx, ny);
-            }
-            let _ = layout.draw(p.c, nx, ny, if blank { ui.muted } else { ui.text });
-            // An address opens with a click; while the note is typed in, it is words like the others.
-            if !active && !blank {
-                for (i, link) in planner::links_in(&note).into_iter().enumerate() {
-                    for b in super::super::field::parts(layout, &note, link) {
-                        let r = [
-                            nx + f64::from(b.left),
-                            ny + f64::from(b.top),
-                            f64::from(b.width),
-                            f64::from(b.height),
-                        ];
-                        p.fill(r, 0.0, ui.island);
-                        p.clip_inner(r, || {
-                            let _ = layout.draw(p.c, nx, ny, ui.accent);
-                        });
-                        p.fill([r[0], r[1] + r[3] - 2.0 * s, r[2], s], 0.0, ui.accent);
-                        p.hit(r, Hit::NoteLink(i));
-                        p.ring_if(Hit::NoteLink(i), r, 3.0 * s);
-                    }
-                }
-            }
-        }
-        if active {
-            // The caret, where it is in the note (on the first line while it is empty).
-            let (caret, _) = p.typing_in(&note, true);
-            let (cx, top, line) = match &layout {
-                // After a line break: the start of the new line, under the one before.
-                Some(t) if note[..caret].ends_with('\n') => {
-                    let (_, top) = super::super::field::point_of(t, &note, caret - 1);
-                    let line = super::super::field::line_at(t, &note, caret - 1);
-                    (0.0, top + line, line)
-                }
-                Some(t) if !note.is_empty() => {
-                    let (cx, top) = super::super::field::point_of(t, &note, caret);
-                    (cx, top, super::super::field::line_at(t, &note, caret))
-                }
-                _ => (0.0, 0.0, 0.0),
-            };
-            let line = if line > 0.0 { line } else { 20.0 * s };
-            p.fill([nx + cx, ny + top, 1.5 * s, line], 0.0, ui.text);
-            if note.is_empty() {
-                p.text("Add a note", &p.f.body, nx + 3.0 * s, ny, ui.muted, inner);
-            }
-        }
-        if let Some(layout) = layout {
-            let words = if blank { String::new() } else { note };
-            self.note_laid.replace(Some((layout, words, nx, ny)));
-        }
-        p.ring_if(Hit::Note, nr, 12.0 * s);
-        let mut y = y + height + 4.0 * s;
-        if active {
-            p.text("Saved as you type", &p.f.small, x, y, ui.muted, inner);
-            y += 20.0 * s;
-        }
-        y + 6.0 * s
-    }
-
     /// A part's name, with how many are in it.
     pub(super) fn task_section(
         &self,
@@ -787,8 +759,10 @@ impl TasksWindow {
                 self.entry(p, r, "Write a comment", "Send", None);
             } else {
                 let radius = 20.0 * s;
-                p.fill(r, radius, ui.surface);
-                p.stroke(r, radius, ui.line);
+                p.fill(r, radius, ui.island);
+                if high_contrast() {
+                    p.stroke(r, radius, ui.stroke);
+                }
                 p.ink().tint(r, radius, p.state(hit));
                 let draft = self.board.comment_drafts.get(&id);
                 let ink = if draft.is_some() { ui.text } else { ui.muted };

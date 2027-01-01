@@ -255,6 +255,8 @@ pub struct RailItem<'a> {
     pub fresh: bool,
     /// How deep it sits (a board within a board).
     pub depth: u8,
+    /// Before its words, in the rail's foot.
+    pub icon: Option<&'static str>,
     /// Its ⋯ in the count's place (under the pointer, or with the focus): how it is itself.
     pub more: Option<State>,
 }
@@ -410,7 +412,12 @@ impl Ink<'_> {
         let s = self.s;
         let ui = &self.ui;
         let ink = self.capsule_lit(r, state, ui.text);
-        let x = r[0] + (RAIL_PAD + 14.0 * f64::from(item.depth)) * s;
+        let mut x = r[0] + (RAIL_PAD + 14.0 * f64::from(item.depth)) * s;
+        if let Some(icon) = item.icon {
+            let size = 16.0 * s;
+            self.icon(icon, x, r[1] + (r[3] - size) / 2.0, size, ink);
+            x += size + 10.0 * s;
+        }
         let mut end = r[0] + r[2] - RAIL_PAD * s;
         if let Some(more) = item.more {
             let at = rail_more(r, s);

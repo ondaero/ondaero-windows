@@ -731,7 +731,7 @@ impl TasksWindow {
         .filter(|id| self.takes_files(*id))
     }
 
-    fn takes_files(&self, id: u32) -> bool {
+    pub(super) fn takes_files(&self, id: u32) -> bool {
         self.board.online
             && self.board.task_writable(id)
             && self
@@ -743,6 +743,9 @@ impl TasksWindow {
     /// Files held over the window (`None`: gone from it); whether what shows changed.
     pub fn files_over(&mut self, at: Option<(f64, f64)>) -> bool {
         let over = at.and_then(|(x, y)| self.files_at(x, y));
+        // Let go over the note, they are put in its words.
+        self.file_note = over.is_some_and(|id| self.side == Side::Task(id))
+            && at.is_some_and(|(x, y)| inside(self.noted.sheet.get(), x, y));
         let changed = self.file_over != over;
         self.file_over = over;
         changed
@@ -754,13 +757,14 @@ impl TasksWindow {
 
     /// Files let go over the task last said to take them.
     pub fn files_drop(&mut self, paths: Vec<String>) -> bool {
+        let note = std::mem::take(&mut self.file_note);
         self.file_over
             .take()
-            .is_some_and(|id| self.attach(id, paths))
+            .is_some_and(|id| self.attach(id, paths, note))
     }
 
     /// Files added to a task: one after another, each told by the hub once it is there.
-    pub(super) fn attach(&mut self, id: u32, paths: Vec<String>) -> bool {
+    pub(super) fn attach(&mut self, id: u32, paths: Vec<String>, note: bool) -> bool {
         if !self.takes_files(id) {
             return false;
         }
@@ -789,6 +793,7 @@ impl TasksWindow {
             self.board.asks.push(Ask::Upload {
                 task: task.clone(),
                 path,
+                note,
             });
         }
         any
@@ -1140,15 +1145,12 @@ mod tests {
             w.press((r[0] + 60.0) as i32, (r[1] + r[3] - 24.0) as i32);
             w.release((r[0] + 60.0) as i32, (r[1] + r[3] - 24.0) as i32);
             assert_eq!(w.edit, Some(Edit::Note));
-            let at = w.caret.selection().start;
-            assert!(
-                at > 100 && at < w.text.len(),
-                "the caret goes where it is pressed: {at}"
-            );
+            let at = w.pad.as_ref().unwrap().caret;
+            assert!(at > 100, "the caret goes where it is pressed: {at}");
             w.typed('!');
             w.keep_note();
             let note = &w.board.task(task(w, "t1")).unwrap().note;
-            assert!(note.contains('!') && *note == w.text, "kept while typed");
+            assert!(note.contains('!'), "kept while typed");
         });
         shot("d09-note");
         window(&mut |w| w.finish_edit(true));

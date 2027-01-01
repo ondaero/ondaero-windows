@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.11.0
+
+- Notes are written as in a word processor: headings, bold, italic, underlined, struck through and highlighted words,
+  lists with dots, numbers and boxes to tick, quotes, code, links, tables and dividing lines, from the tools over the
+  note or the usual keys (Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+K). The web app shows the same.
+- Photos are seen in the note itself, in the size chosen for them; a press opens one on the whole window, to be made
+  larger and gone through with the arrows. Any file can stand in the note too: from the paperclip, dropped on the note
+  or pasted, a screenshot as well.
+- The open task's parts lie on sheets of their own. On the whole window the note and what is set of the task go by
+  separately.
+- One page of Tasks comes in softly after another, unless Windows' animations are off.
+- Search finds the words of a note, not its signs.
+- An invitation to a shared space or a board is told of on the island and waits under the bell in Tasks, to be accepted
+  or declined; who sent it is said as well.
+- Files, the hub's chat and spaces stand at the foot of the menu on the left; the lists go by above them.
+- Fixed: closing Ondaero left an error in Windows' log (nothing was lost).
+
 ## 0.10.0
 
 - A new look, "Island": the black island at the window's top holds the places (My day, 7 days, All tasks, Assigned to

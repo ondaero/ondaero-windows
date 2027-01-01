@@ -561,6 +561,8 @@ pub fn mime_of(name: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "avif" => "image/avif",
         "heic" => "image/heic",
         "pdf" => "application/pdf",
         "txt" | "md" => "text/plain",

@@ -18,6 +18,15 @@ use crate::planner::{Ask, At, Board, Clock};
 /// The local message a file thread sends back when the hub said no to it.
 pub const FILE_REFUSED: &str = "tasks_file_refused";
 
+/// The local message of a file put on a task for its note, once the hub has it.
+pub const FILE_NOTED: &str = "tasks_file_noted";
+
+/// The local message once a picture of a note is here, or cannot be.
+pub const PICTURE: &str = "tasks_picture";
+
+/// The local message once a task's file is in Downloads.
+pub const FILE_SAVED: &str = "tasks_file_saved";
+
 /// The local message a file thread sends back about a file between people.
 pub const PEOPLE_FILE: &str = "people_file";
 
@@ -83,10 +92,8 @@ impl App {
         };
         let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
         let op = text("op");
-        if matches!(
-            message["t"].as_str(),
-            Some("team_result" | "team_invites_changed" | "offline")
-        ) && let Some(window) = &mut self.tasks_window
+        if matches!(message["t"].as_str(), Some("team_result" | "offline"))
+            && let Some(window) = &mut self.tasks_window
         {
             window.team_result(message);
         }
@@ -108,10 +115,34 @@ impl App {
                 self.draw_settings();
             }
         }
+        if text("t") == PICTURE {
+            self.draw_tasks();
+            return;
+        }
+        if text("t") == FILE_NOTED {
+            let file = crate::planner::Attachment::of(&message["file"]);
+            match &mut self.tasks_window {
+                Some(window) => window.file_came(&text("task"), file),
+                None => super::tasks_window::TasksWindow::put_in_note(
+                    self.planner_mut(),
+                    &text("task"),
+                    file,
+                ),
+            }
+            self.tasks_tell();
+            self.draw_tasks();
+            return;
+        }
+        if text("t") == "welcome"
+            && let Some(window) = &self.tasks_window
+        {
+            window.pictures_again();
+        }
         let board = self.planner_mut();
         let mut refused = None;
         let mut offered = None;
         let mut came = None;
+        let mut answered = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -119,16 +150,21 @@ impl App {
                 if board.private_planning() {
                     board.query_private_plans(new_id());
                 }
+                board.query_invites(new_id());
             }
             "offline" => board.hub_gone(),
             // Left (or taken off) the hub: only this computer's own tasks stay.
             "removed" => board.hub_left(clock.today),
-            "team_result" => board.private_plan_reply(message, clock.today),
+            "team_result" => {
+                board.private_plan_reply(message, clock.today);
+                answered = board.invites.heard(message);
+            }
             "team_navigation_changed" => board.menu_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_order_changed" => board.order_changed(message),
-            "team_invites_changed" | "assistant_chat_result" => {}
+            "team_invites_changed" => board.query_invites(new_id()),
+            "assistant_chat_result" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),
             "list" if op == "delete" => board.hub_list_gone(&text("id")),
             "list_result" => {
@@ -154,6 +190,14 @@ impl App {
                     came = Some((text("id"), words.to_owned()));
                 }
             }
+            FILE_SAVED => board.note(
+                format!(
+                    "{} \u{201C}{}\u{201D}",
+                    super::ru::tr("Saved to Downloads:"),
+                    text("name")
+                ),
+                None,
+            ),
             FILE_REFUSED => {
                 let words = match message["status"].as_u64() {
                     Some(413) => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
@@ -193,6 +237,12 @@ impl App {
         for offer in &offers {
             self.offer_came(offer);
         }
+        for invite in self.planner_mut().invites.news() {
+            self.invite_came(&invite);
+        }
+        if let (Some(said), Some(window)) = (answered, &mut self.tasks_window) {
+            window.invite_said(&said);
+        }
         if let Some(window) = &mut self.tasks_window {
             window.hub_chat_message(message);
             window.lists_heard(refused.as_deref());
@@ -209,6 +259,29 @@ impl App {
             }
         }
         self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// Someone invites this person: said on the island; the answer is given under the bell in Tasks.
+    fn invite_came(&mut self, invite: &crate::invites::Invite) {
+        self.post(super::alert::Alert {
+            key: "invite",
+            id: invite.id.clone(),
+            lead: super::alert::Lead::Icon("isle-invite"),
+            title: super::tasks_window::invite_words(invite),
+            subtitle: super::ru::tr("Accept or decline it in Tasks").into_owned(),
+            action: Some(("Show", super::pages::Action::Invites)),
+            millis: 15_000,
+            ..Default::default()
+        });
+    }
+
+    /// Tasks with what waits under its bell.
+    pub(super) fn open_invites(&mut self) {
+        self.open_tasks();
+        if let Some(window) = &mut self.tasks_window {
+            window.show_feed();
+        }
         self.draw_tasks();
     }
 
@@ -498,14 +571,14 @@ fn offered(number: u64, send: impl FnOnce() -> Option<Result<Value, u16>>) {
 }
 
 /// A file put on a task, opened or taken off, or one between people, on a thread of its own.
-fn files(ask: Ask) {
+pub(super) fn files(ask: Ask) {
     let Some(dir) = super::sync::dir() else {
         return;
     };
     let _ = thread::Builder::new()
         .name("ondaero-task-file".into())
         .spawn(move || match ask {
-            Ask::Upload { task, path } => {
+            Ask::Upload { task, path, note } => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -518,7 +591,11 @@ fn files(ask: Ask) {
                 });
                 // The hub tells every device of the task's space (this one too) once the file is on it.
                 match answer {
-                    Some(Ok(_)) => {}
+                    Some(Ok(file)) => {
+                        if note {
+                            super::sync::tell(json!({"t": FILE_NOTED, "task": task, "file": file}));
+                        }
+                    }
                     Some(Err(status)) => super::sync::tell(
                         json!({"t": FILE_REFUSED, "status": status, "name": name}),
                     ),
@@ -526,6 +603,53 @@ fn files(ask: Ask) {
                         super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": name}))
                     }
                 }
+                // A picture from the clipboard was written only to be sent.
+                if path.starts_with(super::shelf::clipboard::pasted_dir()) {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+            Ask::Picture { id, name } => {
+                let folder = std::env::temp_dir().join("Ondaero").join("Pictures");
+                let path: Option<PathBuf> = with_hub(&dir, |host, port, pin, token| {
+                    super::remote::fetch(
+                        host,
+                        port,
+                        pin,
+                        token,
+                        "attachments",
+                        &id,
+                        &folder,
+                        &name,
+                        &|_, _| {},
+                    )
+                });
+                let bytes = path.as_ref().and_then(|path| std::fs::read(path).ok());
+                // Only its pixels are kept, and in memory.
+                if let Some(path) = &path {
+                    let _ = std::fs::remove_file(path);
+                }
+                super::note_pictures::came(&id, bytes.as_deref());
+                super::sync::tell(json!({"t": PICTURE}));
+            }
+            Ask::Save { id, name } => {
+                let path: Option<PathBuf> = with_hub(&dir, |host, port, pin, token| {
+                    let folder = PathBuf::from(std::env::var_os("USERPROFILE")?).join("Downloads");
+                    super::remote::fetch(
+                        host,
+                        port,
+                        pin,
+                        token,
+                        "attachments",
+                        &id,
+                        &folder,
+                        &name,
+                        &|_, _| {},
+                    )
+                });
+                super::sync::tell(match path {
+                    Some(_) => json!({"t": FILE_SAVED, "name": name}),
+                    None => json!({"t": FILE_REFUSED, "status": 0, "name": name}),
+                });
             }
             Ask::Open { id, name } => {
                 let folder = std::env::temp_dir().join("Ondaero").join("Tasks");
