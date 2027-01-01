@@ -3265,6 +3265,28 @@ impl App {
             }
             return (done, None);
         }
+        if let Some((ahead, keyboard)) = travel_asked(message, wparam) {
+            match mode {
+                Mode::Tasks => {
+                    if let Some(window) = &mut self.tasks_window {
+                        window.travel(ahead, keyboard);
+                    }
+                    self.tasks_tell();
+                    self.draw_tasks();
+                    return (done, None);
+                }
+                // From Settings, Back is to the tasks, unless the keys are being set as a shortcut.
+                Mode::Settings
+                    if self
+                        .settings_window
+                        .as_ref()
+                        .is_some_and(|w| w.recording.is_none()) =>
+                {
+                    return (done, (!ahead).then_some(Asked::Tasks));
+                }
+                _ => {}
+            }
+        }
         let answer = match mode {
             Mode::Settings => self.settings_message(message, wparam, lparam),
             Mode::Tasks => (self.tasks_message(message, wparam, lparam), None),
@@ -4020,6 +4042,27 @@ impl App {
             self.draw_tasks();
         }
         done
+    }
+}
+
+/// Back (`false`) or Forward (`true`) asked as in a browser, and whether with the keys: Alt with an arrow, the
+/// keyboard's own two keys, the mouse's side buttons.
+fn travel_asked(message: u32, wparam: WPARAM) -> Option<(bool, bool)> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_SHIFT};
+    use windows::Win32::UI::WindowsAndMessaging::WM_XBUTTONUP;
+    match (message, wparam.0) {
+        (WM_SYSKEYDOWN, key @ (0x25 | 0x27))
+            if !field::key_down(VK_CONTROL) && !field::key_down(VK_SHIFT) =>
+        {
+            Some((key == 0x27, true))
+        }
+        (WM_KEYDOWN, key @ (0xA6 | 0xA7)) => Some((key == 0xA7, true)),
+        (WM_XBUTTONUP, buttons) => match (buttons >> 16) & 0xFFFF {
+            1 => Some((false, false)),
+            2 => Some((true, false)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

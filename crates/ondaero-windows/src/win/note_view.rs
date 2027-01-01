@@ -1504,7 +1504,9 @@ impl TasksWindow {
 
     /// After a drawing: whether to draw again, for the caret to be in sight or a part that became shorter.
     pub fn settle_sight(&mut self) -> bool {
-        let before = (self.panel_scroll, self.talk_scroll);
+        let before = (self.panel_scroll, self.talk_scroll, self.scroll);
+        // The page shorter than where it was left, or than before something went from it.
+        self.scroll = self.scroll.min(self.most_scroll.get());
         self.panel_scroll = self.panel_scroll.min(self.most_panel.get());
         self.talk_scroll = self.talk_scroll.min(self.most_talk.get());
         if self.noted.reveal.take()
@@ -1528,7 +1530,7 @@ impl TasksWindow {
             let to = self.panel_scroll + if over > 0.0 { -over } else { under };
             self.panel_scroll = to.clamp(0.0, self.most_panel.get().max(self.panel_scroll));
         }
-        before != (self.panel_scroll, self.talk_scroll)
+        before != (self.panel_scroll, self.talk_scroll, self.scroll)
     }
 
     /// The pictures shown for the first time, to be fetched.

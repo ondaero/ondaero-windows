@@ -29,6 +29,9 @@
   web.
 - Ctrl+Left and Ctrl+Right take a card to the next column. A list's menu moves it up and down; it could only be dragged.
 - An order the hub did not keep is shown as it was, and said.
+- Back and Forward as in a browser: Alt+Left, Alt+Right and the mouse's side buttons. A page comes back as it was
+  left; what is open over it closes first. From Settings, Back is to the tasks.
+- A page that grew shorter no longer stays scrolled past its end.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
 - A note changed here and on another device at once keeps both changes.
 - Words being typed are kept when Search, Suggestions, the calendar or another look of the board is opened, and a title

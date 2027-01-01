@@ -643,6 +643,17 @@ const MENU_TYPING: Duration = Duration::from_millis(1000);
 pub const REST_TIMER: usize = 993;
 const REST: u32 = 600;
 
+/// How many pages Back remembers.
+const SPOTS: usize = 50;
+
+/// A page as it was left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Spot {
+    page: (View, bool),
+    scroll: f64,
+    pan: f64,
+}
+
 pub struct TasksWindow {
     hub_chat: hosted_chat::Chat,
     hub_chat_scroll: f64,
@@ -748,6 +759,9 @@ pub struct TasksWindow {
     /// Which pages were told to show their done tasks or not, and whose choice it is.
     pages_done: HashMap<String, bool>,
     pages_of: Option<String>,
+    /// The pages Back and Forward come to, the nearest last.
+    behind: Vec<Spot>,
+    ahead: Vec<Spot>,
     // None includes all workspaces. An empty id denotes personal lists.
     scope: Option<String>,
     // Empty person id denotes unassigned tasks.
@@ -1273,6 +1287,8 @@ impl TasksWindow {
             sifts: HashMap::new(),
             pages_done: HashMap::new(),
             pages_of: None,
+            behind: Vec::new(),
+            ahead: Vec::new(),
             scope: None,
             assignee: None,
             destination: None,
@@ -4637,6 +4653,114 @@ impl TasksWindow {
     }
 
     fn go(&mut self, view: View) {
+        if (view, false) != self.page() {
+            self.keep_spot();
+        }
+        self.show(view);
+    }
+
+    /// The page in sight: its view, and whether it is "Assigned to me".
+    fn page(&self) -> (View, bool) {
+        (self.view, self.mine())
+    }
+
+    /// The page in sight, for Back.
+    fn spot(&self) -> Spot {
+        Spot {
+            page: self.page(),
+            scroll: self.scroll,
+            pan: self.pan.get(),
+        }
+    }
+
+    /// Another page is asked for: Back comes to this one, and Forward has nowhere to go.
+    fn keep_spot(&mut self) {
+        self.ahead.clear();
+        self.behind.push(self.spot());
+        if self.behind.len() > SPOTS {
+            self.behind.remove(0);
+        }
+    }
+
+    /// Back (Alt+Left, the mouse's side button), or Forward: what is open over the page closes first, then the page
+    /// before it comes as it was left. Words typed in a dialog are kept: it stays.
+    pub(super) fn travel(&mut self, ahead: bool, keyboard: bool) {
+        if self.cancel_drag() {
+            return;
+        }
+        if self.over.is_some() {
+            if !ahead && self.typed_over().is_none() {
+                self.close_over(keyboard);
+            }
+            return;
+        }
+        if !ahead && self.menu_over && self.narrow() {
+            self.menu_over = false;
+            return;
+        }
+        if !ahead && self.side_open() {
+            self.close_side(keyboard);
+            return;
+        }
+        let here = self.spot();
+        let to = loop {
+            let way = if ahead {
+                &mut self.ahead
+            } else {
+                &mut self.behind
+            };
+            let Some(spot) = way.pop() else {
+                return;
+            };
+            let there = match spot.page.0 {
+                View::List(id) => self.board.list(id).is_some(),
+                View::Custom(id) => self.board.views.iter().any(|(view, _)| *view == id),
+                _ => true,
+            };
+            if there && spot.page != here.page {
+                break spot;
+            }
+        };
+        if ahead {
+            self.behind.push(here);
+        } else {
+            self.ahead.push(here);
+        }
+        let (view, mine) = to.page;
+        if mine {
+            self.show_mine();
+        } else {
+            self.show(view);
+        }
+        self.scroll = to.scroll;
+        self.pan.set(to.pan);
+        self.focus = Some(if mine { Hit::Mine } else { Hit::Nav(view) });
+        self.ringed = keyboard;
+    }
+
+    fn go_mine(&mut self) {
+        if !self.mine() {
+            self.keep_spot();
+        }
+        self.show_mine();
+    }
+
+    fn show_mine(&mut self) {
+        self.show(View::All);
+        if !self.mine() {
+            // As All tasks was left, for when it is opened again.
+            let left = Sift {
+                filter: std::mem::take(&mut self.filter),
+                tag: self.tag.take(),
+                assignee: self.assignee.take(),
+                scope: self.scope.take(),
+            };
+            self.sifts.insert(View::All, left);
+        }
+        self.assignee = Some(self.board.me.0.clone());
+    }
+
+    fn show(&mut self, view: View) {
         self.cancel_drag();
         // A change of list must not leave the previous space's editor on screen.
         if let Side::Task(id) = self.side
@@ -4726,6 +4850,8 @@ impl TasksWindow {
         }
         self.pages_of = whose;
         self.sifts.clear();
+        self.behind.clear();
+        self.ahead.clear();
         if let Some(dir) = super::sync::dir() {
             self.pages_done = crate::own_menu::load(&dir, crate::own_menu::PAGES, &self.board.me.0)
                 .iter()
@@ -6443,20 +6569,7 @@ impl TasksWindow {
                 }
             }
             Hit::Nav(view) => self.go(view),
-            Hit::Mine => {
-                self.go(View::All);
-                if !self.mine() {
-                    // As All tasks was left, for when it is opened again.
-                    let left = Sift {
-                        filter: std::mem::take(&mut self.filter),
-                        tag: self.tag.take(),
-                        assignee: self.assignee.take(),
-                        scope: self.scope.take(),
-                    };
-                    self.sifts.insert(View::All, left);
-                }
-                self.assignee = Some(self.board.me.0.clone());
-            }
+            Hit::Mine => self.go_mine(),
             Hit::NewTask => self.new_task(keyboard),
             Hit::Person => {
                 let under = self.rect_of(hit);
@@ -8515,6 +8628,68 @@ mod layout_tests {
         w.activate(Hit::PinButton, false);
         assert!(!w.board.task(menu).unwrap().pinned && w.toast.is_some());
         super::super::ru::choose(crate::settings::Language::System);
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    // Back and Forward: the pages as they were left, "Assigned to me" apart from All tasks, a deleted list passed over.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn back_comes_to_the_page_as_it_was_left() {
+        let (g, hwnd, root, _queue) = hidden();
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (900, 420);
+        let step = |w: &mut TasksWindow, ahead| {
+            w.travel(ahead, true);
+            w.draw(&g, false).unwrap();
+            w.settle_sight();
+        };
+        w.go(View::All);
+        w.draw(&g, false).unwrap();
+        w.scroll = 60.0_f64.min(w.most_scroll.get());
+        let left = w.scroll;
+        assert!(left > 0.0);
+        w.activate(Hit::Mine, false);
+        assert!(w.mine() && w.scroll == 0.0);
+        let list = w.board.lists[0].id;
+        let gone = w.board.lists[1].id;
+        w.go(View::List(gone));
+        w.go(View::List(list));
+        w.go(View::List(list));
+        // The list between them is gone, and with it its page.
+        w.board.lists.retain(|l| l.id != gone);
+        step(&mut w, false);
+        assert!(w.mine());
+        assert_eq!(w.focus, Some(Hit::Mine));
+        step(&mut w, false);
+        assert_eq!((w.page(), w.scroll), ((View::All, false), left));
+        step(&mut w, true);
+        assert!(w.mine());
+        step(&mut w, true);
+        assert_eq!(w.page(), (View::List(list), false));
+        step(&mut w, true);
+        assert_eq!(w.page(), (View::List(list), false));
+        // An open task closes first; a page chosen anew leaves nothing ahead.
+        let task = w.board.tasks.iter().find(|t| t.list == list).unwrap().id;
+        w.open_task(task, None);
+        step(&mut w, false);
+        assert!(!w.side_open() && w.page() == (View::List(list), false));
+        step(&mut w, false);
+        assert!(w.mine());
+        w.go(View::Calendar);
+        step(&mut w, true);
+        assert_eq!(w.view, View::Calendar);
+        // A dialog with words in it stays.
+        w.activate(Hit::CalAdd, true);
+        "Торт".chars().for_each(|c| w.typed(c));
+        step(&mut w, false);
+        assert!(w.over.is_some() && w.text == "Торт" && w.view == View::Calendar);
+        // A page shorter than it was is not left past its end.
+        w.close_over(false);
+        w.go(View::All);
+        w.draw(&g, false).unwrap();
+        w.scroll = 9000.0;
+        assert!(w.settle_sight());
+        assert_eq!(w.scroll, w.most_scroll.get());
         crate::win::APP.with(|slot| slot.borrow_mut().take());
     }
 
