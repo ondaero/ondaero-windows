@@ -3039,25 +3039,19 @@ impl App {
             shell.mode = mode;
         }
         // One navigation for both halves: the one shown collapsed as the other was.
-        let collapsed = match mode {
-            Mode::Settings => self.tasks_window.as_ref().map(TasksWindow::collapsed),
-            Mode::Tasks => self.settings_window.as_ref().map(SettingsWindow::collapsed),
-            Mode::Welcome => None,
-        };
-        if let Some(collapsed) = collapsed {
-            match mode {
-                Mode::Settings => {
-                    if let Some(window) = &mut self.settings_window {
-                        window.set_collapsed(collapsed);
-                    }
+        let panels = self.settings.window_panels;
+        match mode {
+            Mode::Settings => {
+                if let Some(window) = &mut self.settings_window {
+                    window.set_collapsed(panels.folded);
                 }
-                Mode::Tasks => {
-                    if let Some(window) = &mut self.tasks_window {
-                        window.set_collapsed(collapsed);
-                    }
-                }
-                Mode::Welcome => {}
             }
+            Mode::Tasks => {
+                if let Some(window) = &mut self.tasks_window {
+                    window.set_panels(panels);
+                }
+            }
+            Mode::Welcome => {}
         }
         if let Some(window) = &self.settings_window {
             window.set_shown(mode == Mode::Settings);
@@ -3292,6 +3286,7 @@ impl App {
             Mode::Tasks => (self.tasks_message(message, wparam, lparam), None),
             Mode::Welcome => self.welcome_message(message, wparam, lparam),
         };
+        self.keep_panels(mode);
         if message == WM_DPICHANGED {
             // The half shown placed the window at the new scale; the other follows.
             self.resize_views();
@@ -3342,6 +3337,20 @@ impl App {
             }
         }
         answer
+    }
+
+    /// The menu folded, or an edge moved: so again the next time, on this computer.
+    fn keep_panels(&mut self, mode: Mode) {
+        let mut panels = self.settings.window_panels;
+        match (mode, &self.tasks_window, &self.settings_window) {
+            (Mode::Tasks, Some(window), _) if !window.widening() => panels = window.panels(),
+            (Mode::Settings, _, Some(window)) => panels.folded = window.collapsed(),
+            _ => {}
+        }
+        if panels != self.settings.window_panels {
+            self.settings.window_panels = panels;
+            self.save_soon();
+        }
     }
 
     /// The settings written a moment from now: many changes close together (a slider dragged) write once.

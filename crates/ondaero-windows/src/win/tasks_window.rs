@@ -7,6 +7,7 @@
 //! (`planner.rs`, fed by `tasks_hub.rs`): what is changed here goes to the hub and every device, and the hub rings
 //! the reminders.
 
+use crate::settings::Panels;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -141,6 +142,8 @@ enum Hit {
     /// Behind an overlay: a click there closes it.
     Scrim,
     Collapse,
+    /// The menu's edge, or the open task's: dragged, or moved by the arrows.
+    Edge(Wide),
     Nav(View),
     /// What is assigned to the person, a new task, and the person's own menu: in the island.
     Mine,
@@ -628,6 +631,21 @@ mod task_view;
 
 use drag_view::{Held, Zone};
 
+/// What an edge makes wider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wide {
+    Menu,
+    Task,
+}
+
+/// An edge held: how wide it was, before the scale, and what was kept.
+#[derive(Debug, Clone, Copy)]
+struct Widening {
+    edge: Wide,
+    from: f64,
+    kept: Panels,
+}
+
 struct ColumnDrag {
     list: u32,
     from: usize,
@@ -694,6 +712,11 @@ pub struct TasksWindow {
     collapsed: bool,
     /// In a narrow window the menu shows its icons; opened, it comes over the middle.
     menu_over: bool,
+    /// How wide the menu and the open task are.
+    panels: Panels,
+    widening: Option<Widening>,
+    /// The last press on an edge, for a second one.
+    edge_click: Option<(Instant, Wide)>,
     lists_open: bool,
     /// The spaces turned from how they start: folded with the person's own menu, unfolded with an older hub.
     turned: std::collections::HashSet<String>,
@@ -1238,6 +1261,9 @@ impl TasksWindow {
             view,
             collapsed: false,
             menu_over: false,
+            panels: Panels::default(),
+            widening: None,
+            edge_click: None,
             lists_open: true,
             turned: Default::default(),
             menu_of: None,
@@ -1970,16 +1996,6 @@ impl TasksWindow {
         self.rail_width(false)
     }
 
-    /// Whether the menu shows its icons alone (chosen so; a narrow window shows them so anyway).
-    pub fn collapsed(&self) -> bool {
-        self.collapsed
-    }
-
-    /// The menu collapsed or not, as Settings' was (the two halves share one menu).
-    pub fn set_collapsed(&mut self, collapsed: bool) {
-        self.collapsed = collapsed;
-    }
-
     /// Whether the open task's panel comes over the middle (the window too narrow for both).
     fn full_task(&self) -> bool {
         self.expanded && matches!(self.side, Side::Task(_))
@@ -2083,6 +2099,7 @@ impl TasksWindow {
             Hit::Device(false) => "Shows this task when you unlock a phone",
             Hit::MyDayButton => "Your plan for today. The due date stays as it is",
             Hit::PinButton => "Keeps the task at the top of its list and in My day",
+            Hit::Edge(_) => "Drag to change the width. A double click brings the usual one back",
             _ => return None,
         };
         Some(tr(words))
@@ -2101,7 +2118,10 @@ impl TasksWindow {
         let s = p.s;
         let at = self.rect_of(hit);
         // A button that has its words on it needs none at once, but may need what it does.
-        let words = if at[2] <= 48.0 * s {
+        let edge = matches!(hit, Hit::Edge(_));
+        let words = if edge && self.hover.is_none() {
+            Some(tr("Arrow keys change the width"))
+        } else if at[2] <= 48.0 * s && !edge {
             self.tip(hit)
         } else if self.rested && self.hover == Some(hit) {
             self.explain(hit)
@@ -2114,7 +2134,10 @@ impl TasksWindow {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         let wide = (p.measure(&words, &p.f.small) + 20.0 * s).min(w - 16.0 * s);
         let tall = 26.0 * s;
-        let (x, y) = if at[0] + at[2] <= self.menu_width() {
+        let (x, y) = if edge {
+            let y = at[1] + at[3] / 2.0 + 28.0 * s;
+            (at[0] + (at[2] - wide) / 2.0, y)
+        } else if at[0] + at[2] <= self.menu_width() {
             (at[0] + at[2] + 8.0 * s, at[1] + (at[3] - tall) / 2.0)
         } else {
             (at[0] + (at[2] - wide) / 2.0, at[1] + at[3] + 6.0 * s)
@@ -2240,8 +2263,12 @@ impl TasksWindow {
             if !self.full_task() {
                 if self.menu_width() > 0.0 {
                     self.draw_rail(&p, false);
+                    self.draw_edge(&p, Wide::Menu);
                 }
                 self.draw_middle(&p);
+            }
+            if self.side_open() {
+                self.draw_edge(&p, Wide::Task);
             }
             match self.side {
                 Side::Task(id) => self.draw_panel(&p, id),
@@ -4245,6 +4272,14 @@ impl TasksWindow {
     pub fn cancel_drag(&mut self) -> bool {
         let column = self.end_column_drag().is_some();
         let task = self.put_down().is_some();
+        // An edge let go by Esc is back where it was.
+        let column = match self.widening.take() {
+            Some(was) => {
+                self.panels = was.kept;
+                true
+            }
+            None => column,
+        };
         if column || task {
             self.pressed = None;
             self.row_click = None;
@@ -4253,7 +4288,9 @@ impl TasksWindow {
     }
 
     pub fn column_cursor(&self) -> bool {
-        self.column_drag.is_some() || matches!(self.hover, Some(Hit::ColumnHead(_)))
+        self.column_drag.is_some()
+            || self.widening.is_some()
+            || matches!(self.hover, Some(Hit::ColumnHead(_) | Hit::Edge(_)))
     }
 
     /// The pointer moved; whether to draw again.
@@ -4277,6 +4314,15 @@ impl TasksWindow {
                 }
             }
             return drag.active;
+        }
+        if held && let Some(was) = self.widening {
+            let by = (x - self.press_at.0) / self.scale();
+            let out = if was.edge == Wide::Menu { by } else { -by };
+            if by.abs() < 1.0 {
+                return false;
+            }
+            self.widen(was.edge, was.from + out);
+            return true;
         }
         if held && self.pressed == Some(Hit::Thumb) {
             let strip = self.strip.get();
@@ -4346,6 +4392,13 @@ impl TasksWindow {
                 active: false,
             });
         }
+        if let Some(Hit::Edge(edge)) = self.pressed {
+            self.widening = Some(Widening {
+                edge,
+                from: self.wide_now(edge),
+                kept: self.panels,
+            });
+        }
         self.press_at = (x, y);
         // Pressed, so known: nothing over what it opens.
         self.rested = false;
@@ -4403,6 +4456,24 @@ impl TasksWindow {
             {
                 self.focus = Some(Hit::ColumnMenu(to));
                 self.show_column(to);
+            }
+            return;
+        }
+        if let Some(was) = self.widening.take() {
+            self.pressed = None;
+            self.focus = Some(Hit::Edge(was.edge));
+            let still = self.panels == was.kept;
+            let twice = self.edge_click.take().is_some_and(|(at, edge)| {
+                let most =
+                    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+                still && edge == was.edge && at.elapsed().as_millis() <= u128::from(most)
+            });
+            if twice {
+                self.widen(was.edge, 0.0);
+            } else if still {
+                self.edge_click = Some((Instant::now(), was.edge));
+            } else {
+                self.widen(was.edge, self.wide_now(was.edge));
             }
             return;
         }
@@ -6550,6 +6621,8 @@ impl TasksWindow {
         match hit {
             // The note's own.
             _ if self.note_press(hit) => {}
+            // Dragged, or moved by the arrows.
+            Hit::Edge(_) => {}
             Hit::Scrim => {
                 if let Some(field) = self.typed_over() {
                     self.focus = Some(field);
@@ -7618,6 +7691,14 @@ impl TasksWindow {
             self.ringed = true;
             return true;
         }
+        if let Some(Hit::Edge(edge)) = self.focus
+            && !control
+            && self.edit.is_none()
+            && self.over.is_none()
+            && self.edge_key(edge, key)
+        {
+            return true;
+        }
         if control && key == VK_F.0 && self.over.is_none() {
             self.activate(Hit::Search, true);
             return true;
@@ -8629,6 +8710,220 @@ mod layout_tests {
         assert!(!w.board.task(menu).unwrap().pinned && w.toast.is_some());
         super::super::ru::choose(crate::settings::Language::System);
         crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    // The menu's edge and the open task's: dragged, by the keys, put back by Esc and by two clicks.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn an_edge_makes_the_menu_and_the_task_wider() {
+        use super::super::graphics::pictures;
+        let (g, hwnd, root, _queue) = hidden();
+        for (shade, dark, scale, wide) in
+            [("light", false, 1.0, 1440.0), ("dark", true, 1.5, 1180.0)]
+        {
+            super::super::ru::choose(crate::settings::Language::Russian);
+            pictures::display(Some(scale), false);
+            let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+            nav::set_dark(Some(dark));
+            w.theme_dark = Some(dark);
+            w.size = ((wide * scale) as u32, (760.0 * scale) as u32);
+            w.go(View::All);
+            let task = w.board.task_by_hub("t1").unwrap();
+            w.open_task(task, None);
+            w.draw(&g, false).unwrap();
+            let s = w.scale();
+            let middle = |w: &TasksWindow, hit| {
+                let r = w.rect_of(hit);
+                assert!(r[2] > 1.0, "{hit:?}");
+                ((r[0] + r[2] / 2.0) as i32, (r[1] + r[3] / 2.0) as i32)
+            };
+            let drag = |w: &mut TasksWindow, hit, by: f64| {
+                let (x, y) = middle(w, hit);
+                w.pointer(x, y, false);
+                assert!(w.column_cursor());
+                w.press(x, y);
+                w.pointer(x + (by * s) as i32, y, true);
+                assert!(w.widening());
+                w.draw(&g, false).unwrap();
+                (x + (by * s) as i32, y)
+            };
+            let (menu, side) = (Hit::Edge(Wide::Menu), Hit::Edge(Wide::Task));
+            let usual = (w.wide_now(Wide::Menu), w.wide_now(Wide::Task));
+            // Esc while it is held: as it was.
+            drag(&mut w, menu, 60.0);
+            assert!(w.key(VK_ESCAPE.0, false, false) && !w.widening());
+            assert_eq!(w.panels(), Panels::default());
+            w.draw(&g, false).unwrap();
+            let (x, y) = drag(&mut w, menu, 60.0);
+            w.release(x, y);
+            assert_eq!(w.wide_now(Wide::Menu), usual.0 + 60.0);
+            w.draw(&g, false).unwrap();
+            let (x, y) = drag(&mut w, side, -40.0);
+            w.release(x, y);
+            assert!((w.wide_now(Wide::Task) - usual.1 - 40.0).abs() <= 1.0);
+            w.draw(&g, false).unwrap();
+            // Far past its least and most, each stops there, and the page keeps its room.
+            for (hit, edge, by) in [
+                (menu, Wide::Menu, -900.0),
+                (menu, Wide::Menu, 900.0),
+                (side, Wide::Task, 900.0),
+                (side, Wide::Task, -900.0),
+            ] {
+                let (x, y) = drag(&mut w, hit, by);
+                w.release(x, y);
+                w.draw(&g, false).unwrap();
+                let (left, right) = w.middle();
+                assert!(right - left >= (LEAST_MIDDLE - 1.0) * s, "{edge:?} {by}");
+                if let Some(dir) = std::env::var_os("ONDAERO_PICTURES") {
+                    let most = (by > 0.0) == (edge == Wide::Menu);
+                    let end = if most { "most" } else { "least" };
+                    let percent = scale * 100.0;
+                    let name = format!("edge-{edge:?}-{end}-{shade}-{percent}.bmp");
+                    w.hover = Some(hit);
+                    w.rested = true;
+                    pictures::next(std::path::Path::new(&dir).join(name), w.size);
+                    w.draw(&g, false).unwrap();
+                }
+            }
+            assert!(w.panels().menu > 208 && w.panels().task >= 360);
+            // By the keys; they go no further than the window lets them.
+            w.focus = Some(menu);
+            let before = w.wide_now(Wide::Menu);
+            assert!(w.key(VK_LEFT.0, false, false));
+            assert_eq!(w.wide_now(Wide::Menu), before - 16.0);
+            w.key(0x24, false, false);
+            assert_eq!(w.panels().menu, Panels::MENU.0);
+            // Two clicks: the usual one.
+            w.draw(&g, false).unwrap();
+            for hit in [menu, side] {
+                let (x, y) = middle(&w, hit);
+                for _ in 0..2 {
+                    w.press(x, y);
+                    w.release(x, y);
+                }
+                w.draw(&g, false).unwrap();
+            }
+            assert_eq!(w.panels(), Panels::default());
+            // Folded, or in a narrow window, there is no edge to take.
+            w.set_panels(Panels {
+                folded: true,
+                menu: 300,
+                task: 0,
+            });
+            w.close_side(false);
+            w.draw(&g, false).unwrap();
+            assert!(
+                !w.targets
+                    .borrow()
+                    .iter()
+                    .any(|(_, h)| matches!(h, Hit::Edge(_)))
+            );
+            assert!(w.panels().folded);
+            w.size.0 = (620.0 * scale) as u32;
+            w.open_task(task, None);
+            w.draw(&g, false).unwrap();
+            assert!(
+                !w.targets
+                    .borrow()
+                    .iter()
+                    .any(|(_, h)| matches!(h, Hit::Edge(_)))
+            );
+        }
+        pictures::display(None, false);
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    // The whole app, by Windows' own messages: Back and Forward by the keys and the mouse, also from Settings; the
+    // menu's width and its folding in the settings' file, and in the window opened again.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn what_was_moved_is_there_when_the_window_opens_again() {
+        use crate::win::Mode;
+        use crate::win::{App, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, with_app};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{WM_SYSKEYDOWN, WM_XBUTTONUP};
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.json");
+        std::fs::write(
+            &file,
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        with_app(|app| {
+            app.open_tasks();
+            let send = |app: &mut App, message, wide: usize, (x, y): (i32, i32)| {
+                let at = LPARAM(((y as isize) << 16) | (x as isize & 0xFFFF));
+                let (_, asked) = app.main_message(message, WPARAM(wide), at);
+                asked
+            };
+            let view = |app: &App| app.tasks_window.as_ref().unwrap().view;
+            app.tasks_window.as_mut().unwrap().go(View::MyDay);
+            app.tasks_window.as_mut().unwrap().go(View::Calendar);
+            send(app, WM_SYSKEYDOWN, 0x25, (0, 0));
+            assert_eq!(view(app), View::MyDay);
+            send(app, WM_SYSKEYDOWN, 0x27, (0, 0));
+            assert_eq!(view(app), View::Calendar);
+            send(app, WM_XBUTTONUP, 1 << 16, (0, 0));
+            assert_eq!(view(app), View::MyDay);
+            send(app, WM_XBUTTONUP, 2 << 16, (0, 0));
+            assert_eq!(view(app), View::Calendar);
+            app.show_mode(Mode::Settings);
+            let asked = send(app, WM_XBUTTONUP, 1 << 16, (0, 0));
+            assert!(matches!(
+                asked,
+                Some(crate::win::settings_window::Asked::Tasks)
+            ));
+            app.show_mode(Mode::Tasks);
+            assert_eq!(view(app), View::Calendar);
+            // The menu's edge, dragged by 40.
+            let hit = Hit::Edge(Wide::Menu);
+            let r = app.tasks_window.as_ref().unwrap().rect_of(hit);
+            assert!(r[2] > 1.0);
+            let s = app.tasks_window.as_ref().unwrap().scale();
+            let (x, y) = ((r[0] + r[2] / 2.0) as i32, (r[1] + r[3] / 2.0) as i32);
+            let to = x + (40.0 * s) as i32;
+            send(app, WM_MOUSEMOVE, 0, (x, y));
+            send(app, WM_LBUTTONDOWN, 1, (x, y));
+            send(app, WM_MOUSEMOVE, 1, (to, y));
+            assert_eq!(app.settings.window_panels, Panels::default());
+            send(app, WM_LBUTTONUP, 0, (to, y));
+            let menu = app.settings.window_panels.menu;
+            assert!(menu.abs_diff(248) <= 1, "{menu}");
+            send(app, WM_KEYDOWN, 0x27, (0, 0));
+            assert!(app.settings.window_panels.menu > menu);
+            app.flush();
+            let kept = crate::settings::Settings::load(&file).0.window_panels;
+            assert_eq!(kept, app.settings.window_panels);
+            // Folded by its button, and so after the window is closed.
+            let r = app.tasks_window.as_ref().unwrap().rect_of(Hit::Collapse);
+            let at = ((r[0] + r[2] / 2.0) as i32, (r[1] + r[3] / 2.0) as i32);
+            send(app, WM_LBUTTONDOWN, 1, at);
+            send(app, WM_LBUTTONUP, 0, at);
+            app.close_main();
+            assert!(app.tasks_window.is_none());
+            app.open_tasks();
+            let now = app.tasks_window.as_ref().unwrap().panels();
+            assert!(now.folded && now.menu == kept.menu);
+            app.flush();
+            assert!(
+                crate::settings::Settings::load(&file)
+                    .0
+                    .window_panels
+                    .folded
+            );
+        })
+        .unwrap();
+        // What Windows still has to say to its windows.
+        crate::win::shelf::tests::run_for(600);
     }
 
     // Back and Forward: the pages as they were left, "Assigned to me" apart from All tasks, a deleted list passed over.

@@ -86,6 +86,31 @@ pub struct TasksSettings {
     pub show_completed: bool,
 }
 
+/// The window's menu and what is open beside the page, as the person left them on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Panels {
+    /// The menu folded away.
+    pub folded: bool,
+    /// Their widths, as at Windows' own size; 0: the usual.
+    pub menu: u32,
+    pub task: u32,
+}
+
+impl Panels {
+    pub const MENU: (u32, u32) = (196, 420);
+    pub const TASK: (u32, u32) = (360, 720);
+
+    fn within(mut self) -> Self {
+        for (width, (least, most)) in [(&mut self.menu, Self::MENU), (&mut self.task, Self::TASK)] {
+            if *width != 0 {
+                *width = (*width).clamp(least, most);
+            }
+        }
+        self
+    }
+}
+
 impl Default for TasksSettings {
     fn default() -> Self {
         Self {
@@ -232,6 +257,7 @@ pub struct Settings {
     pub window_color: WindowColor,
     /// How large its words and controls are, in hundredths of Windows' own size.
     pub window_zoom: u32,
+    pub window_panels: Panels,
     pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
@@ -413,6 +439,7 @@ impl Default for Settings {
             window_theme: WindowTheme::System,
             window_color: WindowColor::Ondaero,
             window_zoom: 100,
+            window_panels: Panels::default(),
             tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,
@@ -563,6 +590,7 @@ impl Settings {
         let mut settings = Self::read(without_bom(text));
         settings.glass_tint = settings.glass_tint.min(100);
         settings.window_zoom = settings.window_zoom.clamp(80, 150);
+        settings.window_panels = settings.window_panels.within();
         settings.top_bar_opacity = top_bar(settings.top_bar_opacity);
         // The schema's ranges.
         settings.hover_delay_ms = settings.hover_delay_ms.clamp(60, 1000);
@@ -852,6 +880,25 @@ mod tests {
         let settings = Settings::parse("\u{feff}{\"reserve_top\": true, \"shape\": \"pill\"}");
         assert!(settings.reserve_top);
         assert_eq!(settings.shape, Shape::Pill);
+    }
+
+    #[test]
+    fn the_panels_are_as_they_were_left_and_never_out_of_reach() {
+        let kept = Settings {
+            window_panels: Panels {
+                folded: true,
+                menu: 300,
+                task: 500,
+            },
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&kept).unwrap();
+        assert_eq!(Settings::parse(&text).window_panels, kept.window_panels);
+        let odd = Settings::parse(r#"{"window_panels": {"menu": 5, "task": 90000}}"#);
+        let odd = odd.window_panels;
+        assert_eq!((odd.menu, odd.task, odd.folded), (196, 720, false));
+        let none = Settings::parse("{}").window_panels;
+        assert_eq!((none.menu, none.task), (0, 0));
     }
 
     #[test]

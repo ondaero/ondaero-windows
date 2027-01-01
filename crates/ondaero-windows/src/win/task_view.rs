@@ -844,6 +844,9 @@ impl TasksWindow {
             // Over the page.
             return (440.0 * s).min(w - 16.0 * s);
         }
+        if self.panels.task != 0 {
+            return (f64::from(self.panels.task) * s).min(most);
+        }
         (free * 0.33).clamp(PANEL * s, (520.0 * s).min(most))
     }
 

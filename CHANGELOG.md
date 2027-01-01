@@ -32,6 +32,8 @@
 - Back and Forward as in a browser: Alt+Left, Alt+Right and the mouse's side buttons. A page comes back as it was
   left; what is open over it closes first. From Settings, Back is to the tasks.
 - A page that grew shorter no longer stays scrolled past its end.
+- The menu and the open task can be made wider or narrower: drag the edge beside them, or move it with the arrow keys;
+  a double click brings the usual width back. The widths, and the menu folded away, are kept at the next start.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
 - A note changed here and on another device at once keeps both changes.
 - Words being typed are kept when Search, Suggestions, the calendar or another look of the board is opened, and a title

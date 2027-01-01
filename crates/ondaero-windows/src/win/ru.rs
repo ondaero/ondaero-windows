@@ -1525,6 +1525,11 @@ const LINES: &[(&str, &str)] = &[
     ("Own order", "Свой порядок"),
     ("now", "сейчас"),
     ("7 days", "7 дней"),
+    (
+        "Drag to change the width. A double click brings the usual one back",
+        "Потяните, чтобы изменить ширину. Двойной щелчок вернёт обычную",
+    ),
+    ("Arrow keys change the width", "Стрелки меняют ширину"),
     ("Session", "Сессия"),
     ("Opus week", "Opus за неделю"),
     ("HH:MM", "ЧЧ:ММ"),
