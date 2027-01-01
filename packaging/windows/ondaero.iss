@@ -128,7 +128,7 @@ Type: files; Name: "{app}\isle-whisper.exe"
 Type: filesandordirs; Name: "{localappdata}\Ondaero\models"
 
 [Icons]
-Name: "{userprograms}\Ondaero"; Filename: "{app}\ondaero.exe"; Comment: "The island at the top of the screen"
+Name: "{userprograms}\Ondaero"; Filename: "{app}\ondaero.exe"; Parameters: "--tasks"; Comment: "Tasks, and the island at the top of the screen"
 
 [Registry]
 ; As Ondaero's own "Start with Windows" sets it.
@@ -139,7 +139,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupA
 [Run]
 ; Installed by hand: offered, on. Installed quietly (Ondaero's own Update, winget): started again only if an Ondaero was
 ; running, as it was closed for the install.
-Filename: "{app}\ondaero.exe"; Description: "Start Ondaero"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\ondaero.exe"; Parameters: "--tasks"; Description: "Start Ondaero"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\ondaero.exe"; Flags: nowait runasoriginaluser; Check: StartsQuietly
 
 [UninstallRun]
@@ -152,6 +152,8 @@ Filename: "{app}\ondaero.exe"; Parameters: "--unhook-all"; Flags: runhidden wait
 ; Setups Ondaero downloaded to update itself: nothing of yours.
 Type: filesandordirs; Name: "{localappdata}\Ondaero\updates"
 Type: dirifempty; Name: "{localappdata}\Ondaero"
+; The shortcut Ondaero's Settings put on the desktop.
+Type: files; Name: "{userdesktop}\Ondaero.lnk"
 Type: dirifempty; Name: "{app}"
 
 [Code]

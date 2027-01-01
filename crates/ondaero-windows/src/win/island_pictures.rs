@@ -257,8 +257,49 @@ fn pages(e: &Easel) {
         i.timer.more = true;
         i.timer.view = None;
     });
+    let timed = |i: &mut Island, state: &str| {
+        let mut time = crate::my_time::MyTime::default();
+        let number = time.read().unwrap().number;
+        let said = json!({"now_ms": 0, "current": {"task_id": "a", "state": state, "since_ms": 0, "task_ms": 4_500_000,
+            "title": "Ответить поставщику муки и согласовать цену на весь следующий квартал"}});
+        time.heard(number, Ok(&said), 0);
+        i.timer.set_work(&time, true, 0);
+    };
+    e.page("page-timer-work", Kind::Timer, |i| timed(i, "running"));
+    e.page("page-timer-work-paused", Kind::Timer, |i| {
+        timed(i, "paused")
+    });
     e.page("page-reminders", Kind::Reminders, |_| {});
+    let work = |i: &mut Island| {
+        use crate::planner::{AgentWork, Holder};
+        let one = |title: &str, name: &str, waits, until_ms| AgentWork {
+            task: title.into(),
+            title: title.into(),
+            holder: Holder {
+                name: name.into(),
+                until_ms,
+            },
+            waits,
+        };
+        i.reminders.set_work(vec![
+            one("Выбрать тариф для сервера", "Claude", true, None),
+            one(
+                "Проверить страницу устройств в светлой и тёмной теме на разных экранах",
+                "Codex",
+                false,
+                Some(i64::MAX),
+            ),
+            one("Обновить описание", "Помощник", false, None),
+        ]);
+    };
+    e.page("page-reminders-work", Kind::Reminders, work);
+    e.page("page-reminders-agents", Kind::Reminders, |i| {
+        work(i);
+        i.reminders.show_agents(true);
+    });
     e.page("page-reminders-empty", Kind::Reminders, |i| {
+        i.reminders.set_work(Vec::new());
+        i.reminders.show_agents(false);
         i.reminders
             .set_list(&ondaero_core::todo::TodoList::default());
     });
@@ -307,8 +348,51 @@ fn pages(e: &Easel) {
         i.apps.stats.today.clear();
     });
     e.page("page-devices", Kind::Devices, |_| {});
+    // What is not known of a charge: a receiver that could not be asked, a phone gone a while ago, a speaker without one.
+    let unsure = |i: &mut Island| {
+        use crate::devices::{Device, Link, Via, device_icon};
+        let device = |id: &str, name: &str, kind, battery, via| Device {
+            id: id.into(),
+            name: name.into(),
+            icon: device_icon(kind),
+            battery,
+            via,
+            ..Default::default()
+        };
+        i.devices.devices = vec![
+            Device {
+                link: Link::Closed,
+                ..device(
+                    "a",
+                    "AJAZZ AK980 PRO",
+                    "input-keyboard",
+                    None,
+                    Via::Receiver,
+                )
+            },
+            Device {
+                age: Some(5),
+                ..device("b", "S23 Ultra", "phone", Some(12), Via::Network)
+            },
+            device("c", "JBL Flip 6", "audio-speakers", None, Via::Bluetooth),
+        ];
+    };
+    e.page("page-devices-unsure", Kind::Devices, unsure);
     e.page("page-devices-empty", Kind::Devices, |i| {
         i.devices.devices.clear();
+    });
+    e.page("page-devices-looking", Kind::Devices, |i| {
+        i.devices.devices.clear();
+        i.devices.looking = true;
+    });
+    e.page("page-devices-none", Kind::Devices, |i| {
+        i.devices.devices.clear();
+        i.devices.radios = [Some(true), None];
+    });
+    e.page("page-devices-keys", Kind::Devices, |i| {
+        i.devices.radios = [Some(true), Some(false)];
+        i.devices.key(super::pages::devices::Key::Next);
+        i.devices.key(super::pages::devices::Key::Next);
     });
     e.page("page-usage", Kind::Usage, |_| {});
     for (name, look) in [
@@ -345,6 +429,24 @@ fn alerts(e: &Easel) {
             fresh: false,
         })
     };
+    let phone = |battery| {
+        crate::devices::Event::Low(crate::devices::Device {
+            id: "hub-phone".into(),
+            name: "S23 Ultra".into(),
+            icon: crate::devices::device_icon("phone"),
+            battery: Some(battery),
+            ..Default::default()
+        })
+    };
+    let told = super::devices::alert;
+    e.alert(
+        "alert-phone-low",
+        told(crate::devices::device_told(&phone(20))),
+    );
+    e.alert(
+        "alert-phone-charged",
+        told(crate::devices::charged_told("S23 Ultra", 80)),
+    );
     let osd = |lead, title: &str, subtitle: &str, trail| Alert {
         key: "osd",
         lead,

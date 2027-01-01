@@ -1,0 +1,40 @@
+{
+  "version": "2.1.0",
+  "colors": {
+    "bg": { "dark": "#17181d", "light": "#f3f3f1" },
+    "surface": { "dark": "#212329", "light": "#ffffff" },
+    "raised": { "dark": "#2b2d35", "light": "#ffffff" },
+    "text": { "dark": "#f4f4f6", "light": "#141414" },
+    "muted": { "dark": "#a6a8b3", "light": "#605f5b" },
+    "line": { "dark": "#30323a", "light": "#dddcd7" },
+    "accent": { "dark": "#98a1ff", "light": "#4650c4" },
+    "on-accent": { "dark": "#141414", "light": "#ffffff" },
+    "success": { "dark": "#45d19f", "light": "#147956" },
+    "danger": { "dark": "#ff827d", "light": "#c4281c" },
+    "solid": { "dark": "#f4f4f6", "light": "#141414" },
+    "on-solid": { "dark": "#17181d", "light": "#ffffff" },
+    "island": { "dark": "#000000", "light": "#000000" }
+  },
+  "island": {
+    "text": "#f4f4f6",
+    "muted": "#a6a8b3",
+    "nav": "#b9bac4",
+    "line": "#2a2b31",
+    "field": "#1a1b20",
+    "sheet": "#18191e",
+    "accent": "#98a1ff",
+    "success": "#45d19f",
+    "danger": "#ff827d",
+    "on-solid": "#141414"
+  },
+  "tints": { "chosen": 0.135, "island-chosen": 0.18, "hover": 0.06, "island-hover": 0.1, "scrim": 0.5 },
+  "sizes": { "small": 12, "body": 14, "field": 16, "block": 16, "task": 20, "title": 26, "page": 32 },
+  "lines": { "small": 16, "body": 20, "block": 22, "task": 26, "title": 32, "page": 38 },
+  "space": [2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32],
+  "heights": { "island": 56, "rail-row": 36, "control": 36, "task-row": 52, "touch": 44 },
+  "motion": { "motion-fast": 120, "motion": 200 },
+  "radii": { "radius-chip": 8, "radius-row": 10, "radius-field": 12, "radius-drag": 14, "radius-menu": 16, "radius-sheet": 18, "radius-block": 22, "radius-panel": 26, "radius-round": 999 },
+  "shadow": { "down": 8, "soft": 28, "dark": 0.4, "light": 0.14 },
+  "icons": { "family": "lucide", "stroke": 1.75, "sizes": [16, 17] },
+  "layers": ["menu", "panel", "scrim", "drawer", "panel-full", "dialog", "toast", "task-menu", "drag", "resume"]
+}

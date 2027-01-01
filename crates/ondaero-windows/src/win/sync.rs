@@ -48,6 +48,10 @@ pub struct Service {
     pub media: BTreeMap<String, Remote>,
     /// The timer as last told or heard.
     timer_key: String,
+    /// It was changed here while the hub was out of reach.
+    timer_waits: bool,
+    /// The to-do list here is another person's and could not be put aside: nothing of it is told or taken.
+    list_apart: bool,
     /// Changes of the to-do list sent and not answered.
     pub(super) sent_tasks: sums::SentTasks,
     /// The song last told, so it is told once.
@@ -244,7 +248,12 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
         }
     };
     let mut failures = 0u32;
+    let mut times = times_left();
     loop {
+        if times != times_left() {
+            times = times_left();
+            while outbox.try_recv().is_ok() {}
+        }
         tell(json!({"t": "devices"}));
         // Nothing to reach until this computer joins (the Devices page writes hub.json); nor a hub this version
         // can't trust (a plain line to another computer, a kind of TLS it doesn't know).
@@ -259,6 +268,9 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
         let mut token = secret::token(dir);
         let mut up = false;
         for host in hub.hosts.clone() {
+            if times != times_left() {
+                break;
+            }
             let pin = hub.pin();
             if token.is_empty() && !hub.cloud() {
                 // Only while moving from the first version: its setup token, over TLS.
@@ -270,7 +282,7 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
                     None => continue,
                 }
             }
-            match session(&host, &mut hub, &pin, &token, dir, outbox, &tell) {
+            match session(&host, &mut hub, &pin, &token, dir, (outbox, times), &tell) {
                 Ended::Refused => {
                     // The hub no longer knows this computer: it was removed there (or left). One the first version
                     // set up registers again with its setup token; a joined one joins again with a new code.
@@ -279,8 +291,10 @@ fn run(window: usize, dir: &Path, outbox: &Receiver<String>) {
                         Hub::forget(dir);
                     }
                     tell(json!({"t": "removed"}));
+                    while outbox.try_recv().is_ok() {}
                     break;
                 }
+                Ended::Left => break,
                 Ended::Dropped => {
                     up = true;
                     tell(json!({"t": "offline"}));
@@ -320,7 +334,23 @@ fn register(host: &str, port: u16, pin: &std::sync::Arc<Pin>, dir: &Path) -> Opt
     (status == 200).then(|| answer["token"].as_str().map(str::to_owned))?
 }
 
+/// How many times this computer left its hub: a line opened before the last time is not the one to keep.
+static LEFT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn times_left() -> u32 {
+    LEFT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// This computer left its hub, whether or not the hub could be told: its line ends, what waited to go to it goes
+/// nowhere, and only this computer's own tasks stay.
+pub(super) fn left() {
+    LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    tell(json!({"t": "removed"}));
+}
+
 enum Ended {
+    /// This computer left the hub meanwhile (`left`, which has told of it).
+    Left,
     Unreached,
     Refused,
     Dropped,
@@ -373,7 +403,7 @@ fn session(
     pin: &std::sync::Arc<Pin>,
     token: &str,
     dir: &Path,
-    outbox: &Receiver<String>,
+    (outbox, times): (&Receiver<String>, u32),
     tell: &dyn Fn(Value),
 ) -> Ended {
     let Ok(mut stream) = line::open(host, hub.port, pin, Duration::from_secs(3)) else {
@@ -427,6 +457,9 @@ fn session(
     }
     loop {
         while let Some((frame, used)) = sums::parse(&buffer) {
+            if times != times_left() {
+                return Ended::Left;
+            }
             buffer.drain(..used);
             match frame.opcode {
                 sums::TEXT => {
@@ -479,6 +512,9 @@ fn session(
                 }
                 _ => {}
             }
+        }
+        if times != times_left() {
+            return Ended::Left;
         }
         // What waits to go.
         loop {
@@ -572,6 +608,20 @@ impl App {
                 online: *online,
                 me: *id == self.sync.me,
                 seen: self.sync.seen.get(id).copied().unwrap_or_default(),
+                last: self
+                    .sync
+                    .seen
+                    .get(id)
+                    .filter(|at| **at > 0 && !online)
+                    .map(|at| {
+                        let ahead = super::calendar::now_wall() - now_ms();
+                        crate::updating::checked_when(
+                            *at as u64 / 1000,
+                            now,
+                            ahead.div_euclid(1000),
+                        )
+                    })
+                    .unwrap_or_default(),
             })
             .collect();
         let online = self.sync.online();
@@ -626,6 +676,9 @@ impl App {
                 note.profile = false;
                 note.person_invites = false;
                 note.me_name.clear();
+                note.me_email.clear();
+                note.texts.remove(&crate::onboarding::Entry::ProfileName);
+                note.texts.remove(&crate::onboarding::Entry::ProfileEmail);
                 note.said_account = false;
                 note.email_pending = false;
                 note.delete_sent = false;
@@ -659,6 +712,9 @@ impl App {
         }
         // The Tasks window's planner hears all of it first (spaces, lists, tasks, comments).
         self.tasks_heard(message);
+        if message["t"] == "welcome" || message["t"] == "routine" {
+            self.routine_tell();
+        }
         // Onboarding, the profile, approvals and person invites (win/onboarding.rs).
         if self.onboarding_heard(message) {
             return;
@@ -681,6 +737,8 @@ impl App {
                 for device in message["devices"].as_array().into_iter().flatten() {
                     self.sync_device(device);
                 }
+                let names = &self.sync.names;
+                super::dongles::hub_keeps(|id| names.contains_key(id));
                 self.sync.media = message["media"]
                     .as_object()
                     .into_iter()
@@ -695,6 +753,14 @@ impl App {
                     .flatten()
                     .filter_map(sums::task_of)
                     .collect();
+                // The list is the person's: another's from before is put aside, and goes nowhere.
+                let person = message["me"]["person_id"].as_str().unwrap_or_default();
+                let turned = self.reminders.turn_to(person);
+                self.sync.list_apart = turned.is_none();
+                if turned == Some(true) {
+                    self.sync.sent_tasks.clear();
+                    self.sync_tasks_saved();
+                }
                 // Not this person's to change (any more): as the hub has them, whatever was done to them here.
                 let refused: Vec<String> = self.planner_now().map_or_else(Vec::new, |board| {
                     let known = self.reminders.shared.value.keys();
@@ -719,7 +785,15 @@ impl App {
             }
             // The phone's notification or call, and the hub's own notes (a low battery), over protocol 2.
             "event"
-                if (message["kind"] == "note" && message["data"]["code"] != "reminder")
+                if (message["kind"] == "note"
+                    && !message["data"]["code"]
+                        .as_str()
+                        // Those are told of in this program's own words (`tasks_heard`).
+                        .is_some_and(|code| {
+                            code == "reminder"
+                                || code.starts_with("owner_")
+                                || code.starts_with("battery_")
+                        }))
                     || message["kind"] == "call" =>
             {
                 let data = &message["data"];
@@ -742,6 +816,19 @@ impl App {
                     }
                 };
                 super::dongles::told(pushed);
+            }
+            // A device low is told of from its own level (`devices_bluetooth`), at each step down: told here as well, it
+            // would come twice. Charged is the hub's alone to say.
+            "event" if message["kind"] == "note" && message["data"]["code"] == "battery_low" => {}
+            "event" if message["kind"] == "note" && message["data"]["code"] == "battery_full" => {
+                let args = &message["data"]["args"];
+                if let (Some(name), Some(level)) = (args["device"].as_str(), args["level"].as_u64())
+                    && self.settings.alert_bluetooth_battery
+                    && !self.quiet()
+                {
+                    let told = crate::devices::charged_told(name, level.min(100) as u8);
+                    self.post(super::devices::alert(told));
+                }
             }
             // A task's reminder, from the hub (its clock, so it comes while this computer was asleep too).
             "event" if message["kind"] == "note" && message["data"]["code"] == "reminder" => {
@@ -767,6 +854,7 @@ impl App {
                 self.sync.roles.remove(&id);
                 self.sync.seen.remove(&id);
                 self.sync.peers.remove(&id);
+                super::dongles::hub_keeps(|one| one != id);
                 if self.sync.media.remove(&id).is_some() {
                     self.playing_changed();
                 }
@@ -781,13 +869,14 @@ impl App {
             }
             "timer" => self.sync_timer_came(&message["state"]),
             "task" => {
-                if text("op") == "delete" {
+                if text("op") == "delete" && self.sync.list_apart {
+                } else if text("op") == "delete" {
                     let list = &mut self.reminders.todo.value;
                     let known = &mut self.reminders.shared.value;
                     if sums::drop_task(list, &text("id"), known, &mut self.sync.sent_tasks) {
                         self.sync_tasks_saved();
                     }
-                    let _ = self.reminders.shared.save();
+                    self.reminders.save_shared();
                 } else if let Some(task) = sums::task_of(&message["task"]) {
                     self.sync_tasks_came(&[task], false);
                 }
@@ -825,6 +914,8 @@ impl App {
             }
             "removed" => {
                 self.sync.me.clear();
+                self.sync.timer_key.clear();
+                self.sync.timer_waits = false;
                 self.sync.sent_tasks.clear();
                 self.sync.media.clear();
                 self.playing_changed();
@@ -838,24 +929,23 @@ impl App {
     }
 
     fn sync_device(&mut self, device: &Value) {
-        // Another device's battery, where the first version's line put it: the phone's, or a computer's.
+        // Another device's battery: the phone's, or a computer's.
         if let (Some(id), Some(level)) = (device["id"].as_str(), device["battery"].as_u64())
             && id != self.sync.me
             && device["legacy"].as_bool() != Some(true)
             && level <= 100
         {
-            let level = level as u8;
-            let charging = device["charging"].as_bool().unwrap_or(false);
-            let name = device["name"].as_str().unwrap_or(id).to_owned();
-            super::dongles::told(if device["kind"] == "phone" {
-                super::phonecall::Pushed::Battery(level)
-            } else {
-                super::phonecall::Pushed::Device {
-                    id: id.to_owned(),
-                    name,
-                    level,
-                    charging,
-                }
+            let online = device["online"].as_bool().unwrap_or(false);
+            let seen = device["last_seen_ms"].as_i64().unwrap_or_default();
+            super::dongles::hub_told(super::dongles::Remote {
+                id: id.to_owned(),
+                name: device["name"].as_str().unwrap_or(id).to_owned(),
+                phone: device["kind"] == "phone",
+                level: level as u8,
+                charging: device["charging"].as_bool().unwrap_or(false),
+                // What the hub kept of a device that is away is of when it was last there.
+                heard: if online { now_ms() } else { seen },
+                online: Some(online),
             });
         }
         if let (Some(id), Some(name)) = (device["id"].as_str(), device["name"].as_str()) {
@@ -1144,9 +1234,18 @@ impl App {
 
     fn sync_timer_came(&mut self, state: &Value) {
         let Some((config, state)) = sums::timer_of(state) else {
+            // The hub has none: one changed here meanwhile is told.
+            if std::mem::take(&mut self.sync.timer_waits) {
+                self.sync_timer();
+            }
             return;
         };
         let key = sums::timer_key(&config, &state);
+        // Changed here while the line was down: told now, unless another device changed it in that time.
+        if std::mem::take(&mut self.sync.timer_waits) && self.sync.timer_key == key {
+            self.sync_timer();
+            return;
+        }
         let (here_config, here_state) = self.timer.shared();
         if key == sums::timer_key(&here_config, &here_state) {
             self.sync.timer_key = key;
@@ -1159,6 +1258,13 @@ impl App {
         self.sync.taking = false;
     }
 
+    /// The timer as this computer starts is what the hub last had of it: one changed before the line is up is then
+    /// known for a change.
+    pub(super) fn sync_timer_begins(&mut self) {
+        let (config, state) = self.timer.shared();
+        self.sync.timer_key = sums::timer_key(&config, &state);
+    }
+
     /// The timer changed here: the other devices told.
     pub(super) fn sync_timer(&mut self) {
         if self.sync.taking {
@@ -1167,6 +1273,15 @@ impl App {
         let (config, state) = self.timer.shared();
         let key = sums::timer_key(&config, &state);
         if key != self.sync.timer_key {
+            if !self.sync.online() {
+                // As it was when this computer started (or joined): what the hub's is compared with.
+                if self.sync.timer_key.is_empty() {
+                    self.sync.timer_key = key;
+                } else {
+                    self.sync.timer_waits = true;
+                }
+                return;
+            }
             self.sync.timer_key = key;
             send(&sums::timer_message(&config, &state));
         }
@@ -1175,6 +1290,9 @@ impl App {
     // The tasks
 
     fn sync_tasks_came(&mut self, tasks: &[sums::SharedTask], whole: bool) {
+        if self.sync.list_apart {
+            return;
+        }
         if sums::take_tasks(
             &mut self.reminders.todo.value,
             tasks,
@@ -1185,7 +1303,7 @@ impl App {
         ) {
             self.sync_tasks_saved();
         }
-        let _ = self.reminders.shared.save();
+        self.reminders.save_shared();
     }
 
     fn sync_tasks_saved(&mut self) {
@@ -1196,7 +1314,7 @@ impl App {
 
     /// The to-do list changed here (or the line is back): what the other devices have yet to hear, told.
     pub(super) fn sync_tasks(&mut self) {
-        if self.sync.taking || !self.sync.online() {
+        if self.sync.taking || self.sync.list_apart || !self.sync.online() {
             return;
         }
         let now = hub_now_ms();
@@ -1580,9 +1698,17 @@ mod tests {
             let line = thread::spawn(move || {
                 let host = hub.hosts[0].clone();
                 let pin = hub.pin();
-                session(&host, &mut hub, &pin, &token, &dir, &outbox, &|message| {
-                    let _ = said.send(message);
-                })
+                session(
+                    &host,
+                    &mut hub,
+                    &pin,
+                    &token,
+                    &dir,
+                    (&outbox, times_left()),
+                    &|message| {
+                        let _ = said.send(message);
+                    },
+                )
             });
             let mut welcomed = false;
             while let Ok(message) = heard.recv_timeout(Duration::from_millis(1500)) {
@@ -1679,6 +1805,63 @@ mod tests {
         let kept = of(&board, "Kept");
         assert_eq!(board.task(kept).unwrap().note, "Edited");
         assert_eq!(board.unsent(&clock), None);
+
+        // One task changed here with the line down, and on another device meanwhile; the app is closed and started.
+        board.hub_gone();
+        let mut phone = Board::empty();
+        phone.keep_unsent(None);
+        let step = |board: &mut Board, title: &str, id: String| {
+            let task = board.task_mut(kept).unwrap();
+            task.subtasks.push(crate::planner::Subtask {
+                id,
+                title: title.into(),
+                done: false,
+            });
+        };
+        step(&mut board, "From the PC", new_id());
+        let task = board.task_mut(kept).unwrap();
+        task.note = "Edited\nhere".into();
+        task.tags = vec!["pc".into()];
+        crate::unsent::save(&dir, board.unsent(&clock).as_ref()).unwrap();
+        let (mut first, ids) = (true, [new_id(), new_id(), new_id()]);
+        stay(
+            &mut |message| {
+                take(&mut phone, message);
+                if std::mem::take(&mut first) {
+                    let id = of(&phone, "Kept");
+                    let task = phone.task_mut(id).unwrap();
+                    task.note = "On the phone\nEdited".into();
+                    task.tags = vec!["phone".into()];
+                    task.title = "Kept, renamed".into();
+                    task.subtasks.push(crate::planner::Subtask {
+                        id: ids[0].clone(),
+                        title: "From the phone".into(),
+                        done: false,
+                    });
+                }
+                phone.changes(now_ms(), &clock, &mut || ids[1].clone())
+            },
+            true,
+        );
+        let mut board = Board::empty();
+        board.keep_unsent(crate::unsent::load(&dir).unwrap());
+        for _ in 0..2 {
+            let mut more = || ids[2].clone();
+            stay(
+                &mut |message| {
+                    take(&mut board, message);
+                    board.changes(now_ms(), &clock, &mut more)
+                },
+                true,
+            );
+            let task = board.task(of(&board, "Kept, renamed")).unwrap();
+            assert_eq!(task.note, "On the phone\nEdited\nhere");
+            assert_eq!(task.tags, ["pc", "phone"]);
+            let steps: Vec<_> = task.subtasks.iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(steps, ["From the PC", "From the phone"]);
+            assert_eq!(board.unsent(&clock), None);
+            board = Board::empty();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -17,9 +17,14 @@ use crate::planner::{Ask, At, Board, Clock};
 
 /// The local message a file thread sends back when the hub said no to it.
 pub const FILE_REFUSED: &str = "tasks_file_refused";
+/// The hub did not take a task's new priority (`status`, 0: not reached): it is `was` again.
+pub const PRIORITY_REFUSED: &str = "tasks_priority_refused";
 
-/// The local message of a file put on a task for its note, once the hub has it.
-pub const FILE_NOTED: &str = "tasks_file_noted";
+/// The local message of a file put on a task, once the hub has it.
+pub const FILE_UP: &str = "tasks_file_up";
+
+/// How much of a file on its way to a task has gone.
+const FILE_GOING: &str = "tasks_file_going";
 
 /// The local message once a picture of a note is here, or cannot be.
 pub const PICTURE: &str = "tasks_picture";
@@ -29,6 +34,16 @@ pub const FILE_SAVED: &str = "tasks_file_saved";
 
 /// The local message a file thread sends back about a file between people.
 pub const PEOPLE_FILE: &str = "people_file";
+
+/// The offers of spaces read from the hub, told to the app's own thread.
+const OFFERS: &str = "owner_offers_read";
+const APPROVALS: &str = "approvals_read";
+/// The island's timer for the next minute of a task's time.
+pub const TIME_TIMER: usize = 991;
+const WORK: &str = "task_work_read";
+const TIME: &str = "my_time_read";
+const NOT_FREED: &str = "task_not_freed";
+const DECIDED: &str = "approval_decided";
 
 pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -43,10 +58,15 @@ fn blocks(dir: &std::path::Path) {
     }
 }
 
-fn at_of(ms: i64) -> Option<At> {
+pub(super) fn at_of(ms: i64) -> Option<At> {
     let wall = super::calendar::wall_at_ms(ms)?;
     let (day, hour, minute, ..) = calendar::civil(wall);
     Some(At::new(day, hour, minute))
+}
+
+/// The day `ms` is on here.
+pub(super) fn day_of(ms: i64) -> Option<calendar::Day> {
+    at_of(ms).map(|at| at.day)
 }
 
 fn ms_of(at: At) -> Option<i64> {
@@ -119,16 +139,30 @@ impl App {
             self.draw_tasks();
             return;
         }
-        if text("t") == FILE_NOTED {
+        if text("t") == FILE_GOING {
+            let sent = message["sent"].as_u64().unwrap_or(0);
+            let number = message["number"].as_u64().unwrap_or(0);
+            self.planner_mut().uploads.moved(number, sent);
+            self.draw_tasks();
+            return;
+        }
+        if text("t") == FILE_UP {
             let file = crate::planner::Attachment::of(&message["file"]);
-            match &mut self.tasks_window {
-                Some(window) => window.file_came(&text("task"), file),
-                None => super::tasks_window::TasksWindow::put_in_note(
-                    self.planner_mut(),
-                    &text("task"),
-                    file,
-                ),
+            let number = message["number"].as_u64().unwrap_or(0);
+            let one = self.planner_mut().uploads.take(number);
+            if let Some(one) = one {
+                sent_and_gone(&one.path);
+                match &mut self.tasks_window {
+                    Some(window) => window.file_came(&one, file),
+                    None if one.note => super::tasks_window::TasksWindow::put_in_note(
+                        self.planner_mut(),
+                        &one.task,
+                        file,
+                    ),
+                    None => {}
+                }
             }
+            self.planner_mut().send_files();
             self.tasks_tell();
             self.draw_tasks();
             return;
@@ -143,6 +177,7 @@ impl App {
         let mut offered = None;
         let mut came = None;
         let mut answered = None;
+        let mut decided = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -151,15 +186,52 @@ impl App {
                     board.query_private_plans(new_id());
                 }
                 board.query_invites(new_id());
+                board.query_approvals();
+                board.query_time();
             }
             "offline" => board.hub_gone(),
             // Left (or taken off) the hub: only this computer's own tasks stay.
             "removed" => board.hub_left(clock.today),
             "team_result" => {
                 board.private_plan_reply(message, clock.today);
+                if op == "visibility_set" && message["ok"] != true {
+                    board.note(
+                        super::ru::tr("Couldn\u{2019}t change what is shown. Try again.")
+                            .into_owned(),
+                        None,
+                    );
+                }
+                if matches!(op.as_str(), "sort_set" | "day_rank_set") && message["ok"] != true {
+                    board.note(
+                        super::ru::tr("The hub did not keep the order: it is as it was.")
+                            .into_owned(),
+                        None,
+                    );
+                }
                 answered = board.invites.heard(message);
             }
+            OFFERS => {
+                let me = board.me.0.clone();
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.invites.offers_heard(number, &message["offers"], &me);
+            }
+            APPROVALS => {
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.approvals.heard(number, &message["all"]);
+            }
+            DECIDED => {
+                let result = match message["status"].as_u64() {
+                    Some(status) => Err(u16::try_from(status).unwrap_or(0)),
+                    None => Ok(&message["done"]),
+                };
+                let yes = message["yes"] == true;
+                decided = board.approvals.answered(&text("id"), yes, result);
+                board.query_approvals();
+            }
+            "approvals_changed" => board.query_approvals(),
+            "routine" => board.routine.hear(&message["state"]),
             "team_navigation_changed" => board.menu_changed(message),
+            "team_visibility_changed" => board.seen_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_order_changed" => board.order_changed(message),
@@ -172,8 +244,21 @@ impl App {
                     refused = Some(error);
                 }
             }
-            "task" if op == "delete" => board.hub_task_gone(&text("id")),
-            "task" => board.hub_task(&message["task"], &clock),
+            "task" => {
+                let id = message["task"]["id"].as_str().map(str::to_owned);
+                let id = id.unwrap_or_else(|| text("id"));
+                let timed = board.time.on_task(&id).is_some();
+                if op == "delete" {
+                    board.hub_task_gone(&id);
+                } else {
+                    board.hub_task(&message["task"], &clock);
+                }
+                // Done or deleted, it is worked on no more: the hub says since when.
+                let open = board.task_by_hub(&id).and_then(|id| board.task(id));
+                if timed && open.is_none_or(|task| task.done) {
+                    board.query_time();
+                }
+            }
             "space" if op == "put" => board.hub_space(&message["space"]),
             "member" if op == "delete" => {
                 board.hub_member_gone(&text("space_id"), &text("person_id"))
@@ -181,7 +266,46 @@ impl App {
             "member" => board.hub_member(&message["member"]),
             "comment" if op == "delete" => board.hub_comment_gone(&text("task_id"), &text("id")),
             "comment" => board.hub_comment(&message["comment"]),
-            "task_work" => board.hub_holder(message),
+            "task_work" => {
+                board.hub_holder(message);
+                let task = text("task_id");
+                if board.work.about(&task)
+                    && let Some(id) = board.task_by_hub(&task)
+                {
+                    board.query_work(id);
+                }
+            }
+            WORK => {
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.work.heard(number, &message["work"]);
+            }
+            TIME => {
+                let status = message["status"]
+                    .as_u64()
+                    .map(|status| u16::try_from(status).unwrap_or(0));
+                let answer = status.map_or(Ok(&message["time"]), Err);
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.time.heard(number, answer, now_ms());
+                if message["pressed"] == true
+                    && let Some(status) = status
+                {
+                    let words = match status {
+                        0 => "The hub could not be reached: your time is as it was.",
+                        404 => "It was stopped already, or the task is no longer open to you.",
+                        _ => "Your time did not change. Try again.",
+                    };
+                    board.note(super::ru::tr(words).into_owned(), None);
+                    // What was shown here may be old: another device stopped it.
+                    board.query_time();
+                }
+            }
+            NOT_FREED => {
+                let words = match message["status"].as_u64() {
+                    Some(403) => "Only those who may change this task take it back.",
+                    _ => "The hub could not be reached: the assistant still has the task.",
+                };
+                board.note(super::ru::tr(words).into_owned(), None);
+            }
             "comments" => board.hub_comments(&text("task_id"), &message["items"]),
             "people_transfer" => board.files.put(&message["transfer"]),
             PEOPLE_FILE => {
@@ -198,13 +322,31 @@ impl App {
                 ),
                 None,
             ),
-            FILE_REFUSED => {
+            PRIORITY_REFUSED => {
+                let was = message["was"].as_u64().and_then(|p| u8::try_from(p).ok());
+                board.mark_priority(&text("task"), was);
                 let words = match message["status"].as_u64() {
-                    Some(413) => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
-                    Some(403) => "Only those who may change this task put files on it.",
-                    Some(0) | None => "The hub could not be reached. Try again when it is back.",
-                    _ => "The hub did not take the file.",
+                    Some(403) => "Only those who may change this task set its priority.",
+                    Some(0) | None => "The hub could not be reached: the priority is as it was.",
+                    _ => "The hub did not take the priority: it is as it was.",
                 };
+                board.note(super::ru::tr(words).into_owned(), None);
+            }
+            FILE_REFUSED => {
+                let status = message["status"]
+                    .as_u64()
+                    .and_then(|status| u16::try_from(status).ok())
+                    .unwrap_or(0);
+                if let Some(number) = message["number"].as_u64() {
+                    // Let go meanwhile: nobody waits to hear of it.
+                    let known = board.uploads.get(number).is_some();
+                    board.uploads.failed(number, status);
+                    board.send_files();
+                    if !known {
+                        return self.tasks_tell();
+                    }
+                }
+                let words = crate::uploads::refused(status);
                 let name = text("name");
                 board.note(
                     format!("{} \u{201C}{name}\u{201D}", super::ru::tr(words)),
@@ -224,6 +366,22 @@ impl App {
                     task,
                 );
             }
+            // How an offer of a space went, in this program's words; one made to this person is told of with the
+            // invitations (`invite_came`).
+            "event" if message["data"]["code"] == "owner_accepted" => {
+                self.offer_answered(
+                    message,
+                    "{name} is now the owner of \u{201C}{place}\u{201D}",
+                    "You are an editor there",
+                );
+            }
+            "event" if message["data"]["code"] == "owner_declined" => {
+                self.offer_answered(
+                    message,
+                    "{name} did not take \u{201C}{place}\u{201D}",
+                    "You still own it",
+                );
+            }
             _ => return,
         }
         if let Some((file, person)) = offered {
@@ -239,6 +397,14 @@ impl App {
         }
         for invite in self.planner_mut().invites.news() {
             self.invite_came(&invite);
+        }
+        for asked in self.planner_mut().approvals.news() {
+            self.approval_came(&asked);
+        }
+        if let Some(said) = decided
+            && let Some(window) = &mut self.tasks_window
+        {
+            window.approval_said(&said);
         }
         if let (Some(said), Some(window)) = (answered, &mut self.tasks_window) {
             window.invite_said(&said);
@@ -272,6 +438,54 @@ impl App {
             subtitle: super::ru::tr("Accept or decline it in Tasks").into_owned(),
             action: Some(("Show", super::pages::Action::Invites)),
             millis: 15_000,
+            ..Default::default()
+        });
+    }
+
+    /// An assistant asks for a yes: said on the island; what it wants to change is read, and answered, in Tasks.
+    fn approval_came(&mut self, asked: &crate::approvals::Approval) {
+        let title = super::ru::tr(asked.title()).into_owned();
+        self.post(super::alert::Alert {
+            key: "approval",
+            id: asked.id.clone(),
+            lead: super::alert::Lead::Icon("isle-bot"),
+            title: super::ru::tr("{name} asks for your approval").replace("{name}", &asked.who),
+            subtitle: match asked.about() {
+                Some(about) => format!("{title}: {about}"),
+                None => title,
+            },
+            action: Some(("Show", super::pages::Action::Approvals)),
+            millis: 15_000,
+            ..Default::default()
+        });
+    }
+
+    /// Tasks with what the assistants ask to do.
+    pub(super) fn open_approvals(&mut self) {
+        self.open_tasks();
+        if let Some(window) = &mut self.tasks_window {
+            window.open_approvals();
+        }
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// Whether an offered space has a new owner: said on the island and kept under the bell.
+    fn offer_answered(&mut self, message: &Value, title: &str, subtitle: &str) {
+        let args = &message["data"]["args"];
+        let title = super::ru::tr(title)
+            .replace("{name}", args["by"].as_str().unwrap_or_default())
+            .replace("{place}", args["space"].as_str().unwrap_or_default());
+        let subtitle = super::ru::tr(subtitle).into_owned();
+        self.planner_mut()
+            .note(format!("{title}. {subtitle}"), None);
+        self.post(super::alert::Alert {
+            key: "invite",
+            id: args["space_id"].as_str().unwrap_or_default().to_owned(),
+            lead: super::alert::Lead::Icon("isle-people"),
+            title,
+            subtitle,
+            millis: 10_000,
             ..Default::default()
         });
     }
@@ -418,6 +632,7 @@ impl App {
     /// Changes the hub hasn't taken yet written to their file if they changed (removed once it has them all).
     fn unsent_save(&mut self, clock: &Clock) {
         let unsent = self.planner_mut().unsent(clock);
+        self.planner_mut().unsent_count = unsent.as_ref().map_or(0, crate::unsent::Unsent::count);
         if unsent == self.unsent_saved || !self.unsent_writable {
             return;
         }
@@ -428,8 +643,35 @@ impl App {
         }
     }
 
+    /// What was typed and not added, and files still to go, written to their file if they changed.
+    fn drafts_save(&mut self) {
+        let drafts = self.planner_mut().drafts();
+        if drafts == self.drafts_saved {
+            return;
+        }
+        if let Some(dir) = super::sync::dir()
+            && crate::drafts::save(&dir, &drafts).is_ok()
+        {
+            self.drafts_saved = drafts;
+        }
+    }
+
+    /// The tasks agents have, told to the island.
+    fn agents_told(&mut self) {
+        let work = self.planner_mut().agents_at_work(now_ms());
+        if self.island.reminders.set_work(work)
+            && self.island.shows_data(super::pages::Kind::Reminders)
+        {
+            self.redraw();
+        }
+    }
+
     /// What the planner has for the hub, sent; what it asks of files, done on threads.
     pub(super) fn tasks_tell(&mut self) {
+        self.agents_told();
+        for (id, theirs) in std::mem::take(&mut self.planner_mut().met) {
+            self.met(id, theirs);
+        }
         let clock = Clock {
             at_of: &at_of,
             ms_of: &ms_of,
@@ -438,6 +680,11 @@ impl App {
         // By the hub's clock: it keeps the newer of two changes, and says when it took one.
         let now = super::sync::hub_now_ms();
         let board = self.planner_mut();
+        let timed = board.time.current.as_ref().map(|one| one.task.clone());
+        let timed = timed.and_then(|task| board.task_by_hub(&task));
+        if timed.and_then(|id| board.task(id)).is_some_and(|t| t.done) {
+            board.time.ended(now_ms());
+        }
         let mut messages = board.changes(now, &clock, &mut new_id);
         messages.append(&mut board.outbox);
         let asks = std::mem::take(&mut board.asks);
@@ -451,7 +698,81 @@ impl App {
         for ask in asks {
             files(ask);
         }
+        self.time_shown();
         self.local_save();
+        self.drafts_save();
+    }
+
+    /// This person's own time as the island shows it, and the wait for its next minute.
+    fn time_shown(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        let board = self.planner_mut();
+        let (time, online) = (board.time.clone(), board.online);
+        let hwnd = self.island.hwnd;
+        unsafe {
+            match time.next_minute(now_ms()) {
+                Some(ms) => {
+                    SetTimer(Some(hwnd), TIME_TIMER, ms as u32 + 50, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(hwnd), TIME_TIMER);
+                }
+            }
+        }
+        if self.island.timer.set_work(&time, online, now_ms()) {
+            self.island.changed(&self.graphics, &self.settings);
+        }
+    }
+
+    /// Another minute of a task's time: asked of the hub, as another device may have stopped it.
+    pub(super) fn time_minute(&mut self) {
+        self.planner_mut().query_time();
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// A press on the island about the task worked on.
+    pub(super) fn time_ask(&mut self, what: crate::my_time::Do) {
+        use crate::my_time::Do;
+        let time = &self.planner_mut().time;
+        // The task itself, and the question of a forgotten timer, are in Tasks.
+        if what == Do::Show || (time.running() && time.forgotten(now_ms()).is_some()) {
+            self.open_tasks();
+            if let Some(window) = &mut self.tasks_window {
+                window.time_do(what);
+            }
+        } else if !time.busy && time.current.is_some() {
+            let action = match what {
+                Do::Stop => "stop",
+                _ if time.running() => "pause",
+                _ => "resume",
+            };
+            let board = self.planner_mut();
+            let request = board.time.act(action, None, None);
+            board.asks.push(Ask::Time(request));
+        }
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// A task changed here and on another device while they were apart: what of the other's is not in sight.
+    fn met(&mut self, id: u32, theirs: Option<String>) {
+        let tr = super::ru::tr;
+        let board = self.planner_mut();
+        let Some(title) = board.task(id).map(|task| task.title.clone()) else {
+            return;
+        };
+        let words = match theirs {
+            Some(theirs) => tr(
+                "\u{201C}{name}\u{201D} was renamed on another device too. Yours stays. The name there was \u{201C}{theirs}\u{201D}.",
+            )
+            .replace("{theirs}", &theirs),
+            None => tr(
+                "The note of \u{201C}{name}\u{201D} was changed on another device too. Both versions are in it.",
+            )
+            .into_owned(),
+        };
+        board.note(words.replace("{name}", &title), Some(id));
     }
 }
 
@@ -570,6 +891,50 @@ fn offered(number: u64, send: impl FnOnce() -> Option<Result<Value, u16>>) {
     });
 }
 
+/// `work` with the clock here and today.
+pub(super) fn with_clock<T>(work: impl FnOnce(&Clock) -> T) -> T {
+    work(&Clock {
+        at_of: &at_of,
+        ms_of: &ms_of,
+        today: today(),
+    })
+}
+
+/// A picture from the clipboard was written only to be sent: it is on its task, or let go.
+pub(super) fn sent_and_gone(path: &std::path::Path) {
+    if path.starts_with(super::shelf::clipboard::pasted_dir()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// For the tests that play an assistant: one request with a body, by this device or with a token of its own.
+#[cfg(test)]
+pub(super) fn ask_hub(method: &str, path: &str, token: Option<&str>, body: &Value) -> Value {
+    let dir = super::sync::dir().unwrap();
+    with_hub(&dir, |host, port, pin, own| {
+        let (token, wait) = (token.unwrap_or(own), std::time::Duration::from_secs(20));
+        crate::line::request(host, port, pin, method, path, Some(token), Some(body), wait).ok()
+    })
+    .map(|(status, answer)| {
+        assert!((200..300).contains(&status), "{path} {status} {answer}");
+        answer
+    })
+    .unwrap()
+}
+
+/// Changes the work on a task; the hub's status, 0 if it was not reached.
+fn change_work(dir: &std::path::Path, task: &str, body: &Value) -> u16 {
+    let path = format!("/api/v1/tasks/{task}/work");
+    let wait = std::time::Duration::from_secs(20);
+    with_hub(dir, |host, port, pin, token| {
+        let (token, body) = (Some(token), Some(body));
+        crate::line::request(host, port, pin, "PATCH", &path, token, body, wait)
+            .ok()
+            .map(|(status, _)| status)
+    })
+    .unwrap_or(0)
+}
+
 /// A file put on a task, opened or taken off, or one between people, on a thread of its own.
 pub(super) fn files(ask: Ask) {
     let Some(dir) = super::sync::dir() else {
@@ -578,13 +943,87 @@ pub(super) fn files(ask: Ask) {
     let _ = thread::Builder::new()
         .name("ondaero-task-file".into())
         .spawn(move || match ask {
-            Ask::Upload { task, path, note } => {
+            Ask::Offers(number) => {
+                if let Ok(team) = people_request(&dir, "GET", "/api/v1/spaces") {
+                    super::sync::tell(
+                        json!({"t": OFFERS, "number": number, "offers": team["owner_offers"]}),
+                    );
+                }
+            }
+            Ask::Approvals(number) => {
+                let all = match people_request(&dir, "GET", "/api/v1/approvals") {
+                    Ok(all) => all,
+                    // An older hub, where assistants never ask.
+                    Err(404) => json!({}),
+                    Err(_) => Value::Null,
+                };
+                super::sync::tell(json!({"t": APPROVALS, "number": number, "all": all}));
+            }
+            Ask::Work { number, task } => {
+                let path = format!("/api/v1/tasks/{task}");
+                if let Ok(task) = people_request(&dir, "GET", &path) {
+                    let work = &task["work"];
+                    super::sync::tell(json!({"t": WORK, "number": number, "work": work}));
+                }
+            }
+            Ask::Routine(message) => super::sync::send(&message),
+            Ask::Time(request) => {
+                let wait = std::time::Duration::from_secs(20);
+                let answer = with_hub(&dir, |host, port, pin, token| {
+                    let (method, path) = (request.method, &request.path);
+                    let (token, body) = (Some(token), request.body.as_ref());
+                    crate::line::request(host, port, pin, method, path, token, body, wait).ok()
+                });
+                let mut told = json!({"t": TIME, "number": request.number,
+                                      "pressed": request.method != "GET"});
+                match answer {
+                    Some((200..300, time)) => told["time"] = time,
+                    Some((status, _)) => told["status"] = json!(status),
+                    None => told["status"] = json!(0),
+                }
+                super::sync::tell(told);
+            }
+            Ask::Free { task } => {
+                let status = change_work(&dir, &task, &json!({"agent_id": null}));
+                // The hub tells every device once it is so.
+                if !(200..300).contains(&status) {
+                    super::sync::tell(json!({"t": NOT_FREED, "status": status}));
+                }
+            }
+            Ask::Web(url) => super::remote::open(&url),
+            Ask::Decide { id, yes } => {
+                let what = if yes { "approve" } else { "reject" };
+                let path = format!("/api/v1/approvals/{id}/{what}");
+                let mut told = json!({"t": DECIDED, "id": id, "yes": yes});
+                match people_request(&dir, "POST", &path) {
+                    Ok(done) => told["done"] = done,
+                    Err(status) => told["status"] = json!(status),
+                }
+                super::sync::tell(told);
+            }
+            Ask::Upload {
+                number,
+                task,
+                path,
+                stop,
+            } => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let told = std::cell::Cell::new(None::<std::time::Instant>);
+                let going = |sent: u64, size: u64| {
+                    let now = std::time::Instant::now();
+                    let soon = std::time::Duration::from_millis(150);
+                    if sent < size && told.get().is_some_and(|at| now - at < soon) {
+                        return;
+                    }
+                    told.set(Some(now));
+                    super::sync::tell(json!({"t": FILE_GOING, "number": number, "sent": sent}));
+                };
                 let answer = with_hub(&dir, |host, port, pin, token| {
-                    match super::remote::attach(host, port, pin, token, &task, &path) {
+                    match super::remote::attach(host, port, pin, token, &task, &path, &going, &stop)
+                    {
                         Err(0) => None,
                         other => Some(other),
                     }
@@ -592,20 +1031,22 @@ pub(super) fn files(ask: Ask) {
                 // The hub tells every device of the task's space (this one too) once the file is on it.
                 match answer {
                     Some(Ok(file)) => {
-                        if note {
-                            super::sync::tell(json!({"t": FILE_NOTED, "task": task, "file": file}));
+                        // Let go after all of it went: it is taken off again.
+                        if stop.is_set()
+                            && let Some(id) = file["id"].as_str()
+                        {
+                            with_hub(&dir, |host, port, pin, token| {
+                                super::remote::detach(host, port, pin, token, id)
+                            });
                         }
+                        super::sync::tell(json!({"t": FILE_UP, "number": number, "file": file}));
                     }
-                    Some(Err(status)) => super::sync::tell(
-                        json!({"t": FILE_REFUSED, "status": status, "name": name}),
-                    ),
-                    None => {
-                        super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": name}))
+                    refused => {
+                        let status = refused.and_then(Result::err).unwrap_or(0);
+                        super::sync::tell(json!({
+                            "t": FILE_REFUSED, "number": number, "status": status, "name": name
+                        }));
                     }
-                }
-                // A picture from the clipboard was written only to be sent.
-                if path.starts_with(super::shelf::clipboard::pasted_dir()) {
-                    let _ = std::fs::remove_file(&path);
                 }
             }
             Ask::Picture { id, name } => {
@@ -711,12 +1152,26 @@ pub(super) fn files(ask: Ask) {
                     Err(status) => super::sync::tell(json!({"t": PEOPLE_FILE, "status": status})),
                 }
             }
-            Ask::Remove { id } => {
+            Ask::Priority {
+                task,
+                priority,
+                was,
+            } => {
+                let body = json!({"priority": priority.map(|p| format!("P{p}"))});
+                let status = change_work(&dir, &task, &body);
+                // The hub tells every device once it has it.
+                if !(200..300).contains(&status) {
+                    super::sync::tell(
+                        json!({"t": PRIORITY_REFUSED, "status": status, "task": task, "was": was}),
+                    );
+                }
+            }
+            Ask::Remove { id, name } => {
                 let done = with_hub(&dir, |host, port, pin, token| {
                     super::remote::detach(host, port, pin, token, &id)
                 });
                 if done != Some(true) {
-                    super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": ""}));
+                    super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": name}));
                 }
             }
         });

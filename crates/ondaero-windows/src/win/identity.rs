@@ -71,10 +71,14 @@ pub fn settle(dir: &Path) -> Start {
     start
 }
 
-/// Starts Isle again, as a new process (which gets the identity just registered); whether it started.
+/// Starts Isle again, as a new process (which gets the identity just registered), asked for the same; whether it started.
 pub fn start_again() -> bool {
     std::env::current_exe()
-        .and_then(|exe| std::process::Command::new(exe).spawn())
+        .and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .spawn()
+        })
         .is_ok()
 }
 

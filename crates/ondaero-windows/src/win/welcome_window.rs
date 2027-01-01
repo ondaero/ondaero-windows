@@ -11,7 +11,6 @@ use windows::UI::Composition::{
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1DeviceContext5};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
     VK_TAB, VK_UP,
@@ -48,13 +47,13 @@ impl Fonts {
     fn new(graphics: &Graphics, s: f64) -> Result<Self> {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         Ok(Self {
-            title: graphics.display_text((32.0 * s) as f32, 600.0)?,
-            header: graphics.display_text((26.0 * s) as f32, 600.0)?,
-            card: font(16.0, 600.0)?,
-            button: font(14.0, 500.0)?,
-            body: font(14.0, 400.0)?,
-            small: font(12.0, 400.0)?,
-            label: font(13.0, 600.0)?,
+            title: graphics.display_text((blocks::PAGE * s) as f32, 600.0)?,
+            header: graphics.display_text((blocks::TITLE * s) as f32, 600.0)?,
+            card: font(blocks::HEADING, 600.0)?,
+            button: font(blocks::BODY, 500.0)?,
+            body: font(blocks::BODY, 400.0)?,
+            small: font(blocks::SMALL, 400.0)?,
+            label: font(blocks::SMALL, 600.0)?,
             number: font(40.0, 600.0)?,
         })
     }
@@ -123,7 +122,7 @@ impl WelcomeWindow {
         if let Some(scale) = super::graphics::pictures::scale() {
             return scale;
         }
-        f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
+        super::frame::scale(self.hwnd)
     }
 
     /// Its title bar and backdrop as Windows has them now.
@@ -800,13 +799,12 @@ impl Pen<'_> {
             r[2] - 16.0 * s,
             r[3] - 4.0 * s,
         ];
-        let radius = 14.0 * s;
+        let radius = blocks::DRAG_RADIUS * s;
         if state.hover || state.pressed {
             if high_contrast() {
                 let _ = paint::outline_pill(c, lit, radius, ui.accent, 2.0 * s);
             } else {
-                let a = if state.pressed { 0.12 } else { 0.06 };
-                self.fill(c, lit, radius, D2D1_COLOR_F { a, ..ui.text });
+                self.fill(c, lit, radius, ui.lit(state.pressed));
             }
         }
         let mid = r[1] + r[3] / 2.0;
@@ -1196,6 +1194,96 @@ mod tests {
                 window.draw(&g).unwrap();
                 window.hover = Some(Stop::Part(2));
                 let name = format!("welcome-{i}-{shade}-{}.bmp", (scale * 100.0) as u32);
+                pictures::next(dir.join(name), size);
+                window.draw(&g).unwrap();
+            }
+        }
+        // The ways of an Ondaero account, and what a hub answers, by name.
+        let home = || crate::onboarding::FoundHub {
+            name: "Home Hub".into(),
+            email_signin: true,
+            ..crate::onboarding::FoundHub::cloud()
+        };
+        type Set<'a> = (&'a str, &'a dyn Fn(&mut panel::HubNote));
+        let sets: [Set; 13] = [
+            ("cloud-email", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::Email);
+            }),
+            ("cloud-create", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::Email);
+                n.flow.creating(true);
+            }),
+            ("cloud-code", &|n| {
+                n.flow.cloud();
+                n.texts.insert(Entry::Email, "olga@example.com".into());
+                n.flow.go(Step::EmailCode);
+            }),
+            ("cloud-code-wrong", &|n| {
+                n.flow.cloud();
+                n.texts.insert(Entry::Email, "olga@example.com".into());
+                n.flow.go(Step::EmailCode);
+                n.texts.insert(Entry::AccountCode, "123456".into());
+                n.flow
+                    .failed_at(Entry::AccountCode, crate::cloud::Problem::WrongCode.words());
+            }),
+            ("cloud-wait", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::EmailCode);
+                n.flow.pending("554856", Some(86_400_000), 0);
+            }),
+            ("cloud-wait-day", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::EmailCode);
+                n.flow.pending("554856", Some(1), 2);
+            }),
+            ("cloud-recover", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::EmailCode);
+                n.flow.pending("554856", Some(1), 2);
+                n.flow.recover();
+            }),
+            ("cloud-offline", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::Email);
+                n.flow.failed(crate::cloud::Problem::NotReached.words());
+            }),
+            ("cloud-phone", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::PhoneQr);
+            }),
+            ("cloud-done", &|n| {
+                n.flow.cloud();
+                n.flow.joined("Ondaero", 0);
+            }),
+            ("cloud-done-move", &|n| {
+                n.flow.cloud();
+                n.flow.joined("Ondaero", 3);
+            }),
+            ("hub-found", &|n| {
+                n.flow.go(Step::Find);
+                n.flow.found = vec![home()];
+            }),
+            ("hub-signin", &|n| {
+                n.flow.choose(home());
+                n.flow.go(Step::SignIn);
+            }),
+        ];
+        for (shade, scale) in [("dark", 1.0), ("light", 1.0), ("light", 1.5)] {
+            nav::set_dark(Some(shade == "dark"));
+            pictures::display(Some(scale), false);
+            for (name, set) in sets {
+                panel::note_hub(|note| {
+                    *note = panel::HubNote::default();
+                    note.flow.open();
+                    set(note);
+                });
+                let size = ((1000.0 * scale) as u32, (760.0 * scale) as u32);
+                window.size = size;
+                window.hover = None;
+                window.draw(&g).unwrap();
+                let name = format!("{name}-{shade}-{}.bmp", (scale * 100.0) as u32);
                 pictures::next(dir.join(name), size);
                 window.draw(&g).unwrap();
             }

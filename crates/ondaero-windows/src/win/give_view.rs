@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use super::{Dialog, Edit, Hit, Over, Painter, RADIUS, Side, TasksWindow, pick_folder, tr};
+use super::{Dialog, Edit, Hit, Painter, Pick, RADIUS, Side, TasksWindow, tr};
 use crate::agents::{Agent, agent_icon};
 use crate::handoff::{self, Run, Stands};
 use crate::planner;
@@ -178,7 +178,7 @@ impl TasksWindow {
         self.dialog_pick = agent.map_or_else(first, |agent| agent as usize);
         self.error = None;
         self.dialog = Some(Dialog::Give(id));
-        self.over = Some(Over::Dialog);
+        self.show_dialog();
         self.focus = Some(if self.give.folder.is_some() {
             Hit::DialogYes
         } else {
@@ -347,12 +347,14 @@ impl TasksWindow {
         self.close_over(false);
     }
 
+    pub(super) fn folder_picked(&mut self, folder: std::path::PathBuf) {
+        self.error = runs::refused(&folder).map(|why| (Edit::Dialog, why));
+        self.give.folder = Some(folder);
+    }
+
     pub(super) fn given(&mut self, press: Press) {
         if press == Press::Folder {
-            if let Some(folder) = pick_folder(self.hwnd) {
-                self.error = runs::refused(&folder).map(|why| (Edit::Dialog, why));
-                self.give.folder = Some(folder);
-            }
+            self.wants_pick = Some(Pick::Folder);
             return;
         }
         let Side::Task(id) = self.side else {
@@ -489,7 +491,15 @@ mod tests {
             picture(name, hwnd);
         };
         let press = |hit: Hit| {
-            let r = with_app(|app| app.tasks_window.as_ref().unwrap().rect_of(hit)).unwrap();
+            let place = || with_app(|app| app.tasks_window.as_ref().unwrap().rect_of(hit)).unwrap();
+            // A busy computer draws late.
+            for _ in 0..30 {
+                if place()[2] > 1.0 {
+                    break;
+                }
+                run_for(100);
+            }
+            let r = place();
             assert!(r[2] > 1.0, "{hit:?} is not on show");
             let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
             let at = LPARAM((x as isize & 0xffff) | ((y as isize & 0xffff) << 16));

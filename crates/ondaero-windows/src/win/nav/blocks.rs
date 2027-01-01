@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 use super::super::paint::{self, Text};
 use super::super::settings_window::{Palette, high_contrast, ring};
-use super::{Ink, Push, State, push_box};
+use super::{Ink, Push, State, contrast_rim, hovered, push_box};
 
 /// The island's height, and where what is under it starts.
 pub const ISLAND: f64 = 56.0;
@@ -34,6 +34,26 @@ pub const BLOCK_RADIUS: f64 = 22.0;
 pub const ISLAND_RADIUS: f64 = 26.0;
 pub const MENU_RADIUS: f64 = 16.0;
 pub const FIELD_RADIUS: f64 = 12.0;
+/// A small thing lit (a word, a time); a row of a menu; what is dragged and a row of a block; a part of what is open.
+pub const CHIP_RADIUS: f64 = 8.0;
+pub const ROW_RADIUS: f64 = 10.0;
+pub const DRAG_RADIUS: f64 = 14.0;
+pub const SHEET_RADIUS: f64 = 18.0;
+/// The sizes of words: what matters less, what is read, a block's heading, an open task's title, a window's, a page's.
+pub const SMALL: f64 = 12.0;
+pub const BODY: f64 = 14.0;
+pub const HEADING: f64 = 16.0;
+pub const TASK: f64 = 20.0;
+pub const TITLE: f64 = 26.0;
+pub const PAGE: f64 = 32.0;
+/// What a part of the open task lies on: a little lighter than the black round it.
+pub fn sheet() -> D2D1_COLOR_F {
+    paint::color(24.0 / 255.0, 25.0 / 255.0, 30.0 / 255.0, 1.0)
+}
+/// How dark the page is under what is open over it.
+pub const SCRIM: f64 = 0.5;
+/// The shadow of what lies over the page: how far down, how soft, and how dark in the dark and in the light.
+pub(super) const SHADOW: (f64, f64, f64, f64) = (8.0, 28.0, 0.4, 0.14);
 /// Icons in the island and beside words.
 pub const ICON: f64 = 17.0;
 /// A tick's and a person's circle.
@@ -259,6 +279,8 @@ pub struct RailItem<'a> {
     pub icon: Option<&'static str>,
     /// Its ⋯ in the count's place (under the pointer, or with the focus): how it is itself.
     pub more: Option<State>,
+    /// A mark at its end, before the count.
+    pub mark: Option<&'static str>,
 }
 
 /// Where a rail item's ⋯ goes.
@@ -320,13 +342,19 @@ impl Ink<'_> {
                     None => {
                         let size = ICON * s;
                         let nudge = (PERSON * s - size) / 2.0;
-                        black.icon(go.icon(), at[0] + nudge, at[1] + nudge, size, ui.muted);
+                        black.icon(
+                            go.icon(),
+                            at[0] + nudge,
+                            at[1] + nudge,
+                            size,
+                            ui.island_muted,
+                        );
                     }
                 }
                 black.ring_if(r, r[3] / 2.0, state);
                 continue;
             }
-            let ink = black.capsule_lit(r, state, ui.muted);
+            let ink = black.capsule_lit(r, state, ui.island_muted);
             let size = ICON * s;
             let gx = if shown {
                 r[0] + ITEM_PAD * s
@@ -374,17 +402,22 @@ impl Ink<'_> {
         rest
     }
 
-    /// What is under the pointer or pressed, lit: 6 or 12 % of the words' colour, an outline in high contrast.
+    /// What is under the pointer or pressed, lit: a breath of the words' colour, two when pressed, an outline in high contrast.
     pub fn tint(&self, r: [f64; 4], radius: f64, state: State) {
         if !(state.hover || state.pressed) {
             return;
         }
         if high_contrast() {
-            let _ = paint::outline_pill(self.c, r, radius, self.ui.accent, 2.0 * self.s);
+            let _ = paint::outline_pill(
+                self.c,
+                r,
+                radius,
+                self.ui.accent,
+                contrast_rim(state) * self.s,
+            );
             return;
         }
-        let a = if state.pressed { 0.12 } else { 0.06 };
-        self.fill(r, radius, D2D1_COLOR_F { a, ..self.ui.text });
+        self.fill(r, radius, self.ui.lit(state.pressed));
     }
 
     /// A person's circle, their letters in it.
@@ -441,6 +474,13 @@ impl Ink<'_> {
             let _ = t.draw(self.c, end, r[1] + (r[3] - t.height) / 2.0, quiet);
             end -= 8.0 * s;
         }
+        if let Some(mark) = item.mark {
+            let size = 14.0 * s;
+            end -= size;
+            let ink = if state.selected { ink } else { ui.muted };
+            self.icon(mark, end, r[1] + (r[3] - size) / 2.0, size, ink);
+            end -= 8.0 * s;
+        }
         let font = if state.selected {
             &self.f.strong
         } else {
@@ -473,15 +513,19 @@ impl Ink<'_> {
     pub fn raised(&self, r: [f64; 4], radius: f64) {
         let s = self.s;
         if !high_contrast() {
-            // A shadow 28 soft, 8 down, 14 % at its deepest, laid in thin sheets.
+            // Laid in thin sheets, its deepest all of them together.
             const SHEETS: i32 = 14;
-            let sheet = paint::color(0.0, 0.0, 0.0, 0.14 / f64::from(SHEETS));
+            let (down, soft, night, day) = SHADOW;
+            let dark = self.ui.surface.r < 0.5;
+            let deep = if dark { night } else { day };
+            let sheet = paint::color(0.0, 0.0, 0.0, deep / f64::from(SHEETS));
+            let step = soft / f64::from(SHEETS);
             for i in 0..SHEETS {
-                let out = (f64::from(i) * 2.0 - 13.0) * s;
+                let out = (f64::from(i) * step - soft / 2.0 + 1.0) * s;
                 self.fill(
                     [
                         r[0] - out,
-                        r[1] - out + 8.0 * s,
+                        r[1] - out + down * s,
                         r[2] + 2.0 * out,
                         r[3] + 2.0 * out,
                     ],
@@ -504,7 +548,7 @@ impl Ink<'_> {
         state: State,
     ) {
         let s = self.s;
-        self.tint(r, 10.0 * s, state);
+        self.tint(r, ROW_RADIUS * s, state);
         let ink = if danger { self.ui.danger } else { self.ui.text };
         let mut x = r[0] + 12.0 * s;
         if let Some(icon) = icon {
@@ -513,7 +557,7 @@ impl Ink<'_> {
             x += size + 10.0 * s;
         }
         self.words(words, &self.f.body, x, r, ink, r[0] + r[2] - 12.0 * s - x);
-        self.ring_if(r, 10.0 * s, state);
+        self.ring_if(r, ROW_RADIUS * s, state);
     }
 
     /// How wide a capsule button is.
@@ -573,7 +617,7 @@ impl Ink<'_> {
             );
         } else {
             let ink = if state.hover || state.pressed {
-                self.ui.text
+                hovered(self.ui.text, &self.ui)
             } else {
                 self.ui.muted
             };
@@ -611,6 +655,13 @@ pub fn property_value(r: [f64; 4], s: f64) -> [f64; 4] {
 }
 
 impl Palette {
+    /// Over what is under the pointer, or pressed.
+    pub(crate) fn lit(&self, pressed: bool) -> D2D1_COLOR_F {
+        let hover = self.card_hover;
+        let a = if pressed { hover.a * 2.0 } else { hover.a };
+        D2D1_COLOR_F { a, ..hover }
+    }
+
     /// The palette for what is drawn on black: dark in both themes, the theme's own in high contrast.
     pub(crate) fn on_island(&self) -> Palette {
         if high_contrast() {

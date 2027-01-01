@@ -1,5 +1,132 @@
 # Changelog
 
+## 0.13.0
+
+- "My routine" is here too: the next step of the routine your phone keeps stands over My day, with "Done", and its window
+  puts it off for 10 minutes or skips it. Choose this computer on the phone first (Settings, "My routine"); the window
+  says how. If you let the phone follow your devices, this computer tells it when you turn it on, wake it or shut it down,
+  not when it does so by itself.
+- A task can come again: "Repeat" in an open task, with the usual choices, every so many days, weeks, months or years,
+  days of the week, and an end. Once it is done the next one is there with its new due date, and the message says the day.
+  It needs a server that knows of it. The reminder's own repeat is now called "Reminds".
+- Tasks look the same here and on the site: menus and dialogs have a shadow in the dark, what is under the pointer is seen
+  on black, and headings in a note and words in Welcome have the sizes the site has.
+- In a contrast theme a switch that cannot be changed now is grey and no longer looks ready; a delete button, a tick, a
+  switch and a field show the pointer, and a button shows that it is pressed.
+- Settings → Account and devices: "A copy of your data" and "Connected assistants" open their place on the site; a device
+  that is away says when it was last online.
+- A device or a key is listed under the name its person gave it: "PC" stays "PC" in Russian too.
+- A new name being typed in Settings is no longer replaced when the connection comes back or the name changes elsewhere.
+- What an assistant asks your approval for is shown here too: the island says so, and "Requests from assistants" under the
+  bell lists what was and what will be, with "Approve" and "Reject". Nothing is done before a yes.
+- Your own time on a task, as on the site: "Start working" in the task, then "Pause" and "Stop working" over every page and
+  on the island's Timer page. My day says how long you worked today and opens what it is made of, where a piece can be
+  deleted. A timer left on for over four hours asks how long you really worked. Only you see this time.
+- The open task says what an assistant does on it: who has it, what is in the way, its last check and its links, and
+  "Take it back" frees the task.
+- Narrator and other screen readers read Tasks and Settings: every button, field, tick and task has a name, notices are
+  said, and what is in the window can be pressed and written in from there. Before, the window was silent to them.
+- After a task is done by keyboard and leaves the page, Tab and the arrows go on from where it was, not from the top.
+- In Settings the Left and Right keys move a tab or a card up and down its list, as its two arrows do.
+- An invitation says who sends it on one line and what it gives on the next: a long name no longer cuts off the right.
+- On a touch screen a finger dragged over a page scrolls it, a board sideways too, instead of carrying off the task
+  under it. A press held opens the task's menu.
+- What was typed and not added (a task, a step, a comment) and files still on their way outlive closing the app. Files
+  that missed the server go by themselves once it is back.
+- A task changed on this computer without a connection and on another device meanwhile keeps both changes: the lines of
+  the note, the steps, the tags and the people. Before, this computer's replaced the other's.
+- Without a connection the window says how many changes wait to be sent.
+- A change the server did not confirm is no longer passed off as saved: the task's card says so, and can send it again or
+  go back to what the server has.
+- A message at the foot of the window goes by itself once it can have been read, and a long one is shown whole.
+- A file on its way to a task is seen in its card: how much of it has gone, which ones wait, and a cross to let it go.
+  One that did not get there stays with the reason and "Try again"; a pasted picture is no longer lost with it.
+- Deleting a task's file or a comment of yours asks first: it is gone for everyone and can't be brought back.
+- The calendar shows a month too, in a list as well, and opens with as many days as it had the last time. A new task goes on the day that is chosen.
+- Started from its shortcut, Ondaero opens Tasks, not Settings; also when it runs already.
+- Settings → General can put a shortcut on the desktop and take it away.
+- Settings → General → Zoom makes the words and buttons of Tasks and Settings larger or smaller, from 80 to 150%; so do
+  Ctrl + and Ctrl −, and Ctrl 0 puts it back.
+- A list or a shared space can be hidden from the menu, or only left out of All tasks, as on the web: the choice is the
+  person's own and goes to all of their devices. "Hidden", at the foot of the menu, brings things back; "Not shown" on
+  All tasks says what it is made of. Reminders and tasks assigned to you come as before.
+- A shared space's menu, and that of a board shared alone, can take you out of it: "Leave" says first what goes and what
+  stays. The only owner hands the space over first.
+- The owner of a shared space opens somebody in its list of members to let them edit or only look, or to take them out,
+  their unfinished tasks handed to somebody else if wanted. Invitations mailed and not answered are listed there and can
+  be taken back. Everyone else reads there what they may do.
+- Fields take as much as the hub keeps: 500 characters in a title, 10,000 in a comment, 32 in a tag. What does not fit
+  is said instead of being cut in silence. A tag, a new list's or column's name typed and not added waits in its field,
+  and a new name given to a list or a column is kept by a click elsewhere. Chinese, Japanese and Korean words are made
+  at the caret.
+- "Views" in the menu are real now: narrow All tasks with the filter, a tag or a space, press "Save as a view", and it
+  stays in the menu of this computer after a restart. The three old ones all showed the same tasks.
+- Search finds words in any order and takes "е" for "ё"; `#word` looks among the tags only. More than eight results are
+  counted.
+- A list in sight that somebody deleted, or whose space you were removed from, no longer just turns into My day:
+  Ondaero says what happened.
+- A list's rows can be grouped by column, by person or by priority, as on the web: "Groups" over the list. Each list
+  keeps its choice on this computer. A row dragged to another column's group goes to that column.
+- "Move to" offers only the lists you may change and says which space each is in; before, a task could seem moved where it
+  was not. A menu opens on what is chosen, letters, Home and End go to an item, and people and tags are ticked one after
+  another without opening it again.
+- A task's menu also pins it, takes its date away or sets it a week ahead, sets its priority and copies a link to it on
+  the web. It is parted into groups, in the web's order, and offers only what you may do.
+- A board column's menu moves it left and right; it could only be dragged.
+- Words typed in a window over the page (a new task, a column, a space's name, an address, the hub chat) stay when the
+  page beside it is clicked, and when Tab goes to its buttons; Esc and Cancel drop them. Closed, it gives the focus back
+  to what opened it.
+- The cross of the hub chat closes the chat; it closed the task under it instead.
+- "Add to" on All tasks no longer offers hidden lists.
+- A task or a step dragged, or moved with the keyboard, can be put back: Undo, or Ctrl+Z, for a few seconds, as on the
+  web.
+- Ctrl+Left and Ctrl+Right take a card to the next column. A list's menu moves it up and down; it could only be dragged.
+- An order the hub did not keep is shown as it was, and said.
+- Back and Forward as in a browser: Alt+Left, Alt+Right and the mouse's side buttons. A page comes back as it was
+  left; what is open over it closes first. From Settings, Back is to the tasks.
+- A page that grew shorter no longer stays scrolled past its end.
+- The menu and the open task can be made wider or narrower: drag the edge beside them, or move it with the arrow keys;
+  a double click brings the usual width back. The widths, and the menu folded away, are kept at the next start.
+- A board's column keeps its name and "Add task" in sight while its tasks scroll.
+- A note changed here and on another device at once keeps both changes.
+- Words being typed are kept when Search, Suggestions, the calendar or another look of the board is opened, and a title
+  only looked at no longer undoes a rename made elsewhere.
+- Picking a file no longer stops the island, its reminders and its alerts while Windows' dialog is open.
+- Pasting with nothing to paste leaves the chosen words.
+- With the island on every display and the assistant pinned on one, a click on another display's island opens it there;
+  it did nothing before.
+- The calendar shows the events of your calendars among the hours, and things at the same hour stand side by side
+  instead of covering each other. A week across two months names both.
+- Buttons whose name is not enough say what they do once the pointer rests on them: Own order, Suggestions, My day, Pin,
+  PC and Phone.
+- Clearer names in Settings: Island pages, Account and devices, Start page, Keyboard shortcut.
+- Another time zone in Windows no longer moves the reminders of tasks for everyone.
+- Each account has its own to-do list on the island: with another one signed in, nothing of the first goes to it.
+- The owner of a shared space can hand it over: in the space's menu, "Hand over ownership". The other person is asked
+  first; until they agree nothing changes, and the offer can be taken back.
+- The first start and signing in: clearer names for the ways in, an example of a hub's address, and the same words as on the
+  site and the phone. An empty My day says where the other tasks are.
+- Devices: a charge that is not known is never shown as 100%, and one of a while ago says so: a phone or computer that
+  went away, and Phone Link's. Two phones are two, each with its own charge.
+- The phone's low battery is told of once, not twice, in the program's own language, and Settings → Alerts → Devices'
+  battery turns all of it off.
+- The island's Tasks page shows how many tasks AI agents have, in amber when one waits for you; pressed, it lists them.
+- Devices: a phone here over Bluetooth and through Ondaero has one card and one low-battery notice; devices of one name keep their numbers
+  when one is unplugged; the page says when it still looks, and when Bluetooth cannot be used; opened from the keyboard, its
+  switches are reached with Tab and the arrows, and its list is scrolled.
+- A comment of Claude or Codex names the agent as its writer, and the account it came through in small; their marks no
+  longer stand over the words beside them.
+- A hub left while it is out of reach takes its tasks off this computer.
+- A timer changed with no connection no longer undoes a newer one from another device.
+- A full disk or a lost connection no longer deletes to-dos for everyone or loses the order of the menu.
+- Several tasks at once, in a list and on a board, as on the web: "Select several" in a task's menu, or Ctrl and a click.
+  The bar under them marks them done, puts them in My day, sets a day, moves them to a column or a list, or deletes them;
+  one Undo takes it all back.
+- A task in a list or on a board says how many files it has.
+- Watching for a phone, a mouse or a keyboard takes much less of the processor: adb is no longer started some twenty times
+  a minute, and the devices here are looked through only when one comes or goes. The page Devices fills at once when it is
+  turned on.
+
 ## 0.12.0
 
 - A card moved into a board's column for finished work is done, and open again once it is moved out.

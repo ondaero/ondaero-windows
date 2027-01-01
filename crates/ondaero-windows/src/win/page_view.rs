@@ -47,6 +47,39 @@ pub struct Event {
     pub title: String,
 }
 
+/// Where the things of one day go beside each other, each `(top, bottom)`: its place from the left, and how many
+/// share the width there.
+fn lanes(spans: &[(f64, f64)]) -> Vec<(usize, usize)> {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by(|a, b| spans[*a].0.total_cmp(&spans[*b].0));
+    let mut places = vec![(0, 1); spans.len()];
+    let mut group: Vec<usize> = Vec::new();
+    // The bottom of the last thing in each place, of those that touch.
+    let mut ends: Vec<f64> = Vec::new();
+    for i in order {
+        let (top, bottom) = spans[i];
+        if ends.iter().all(|end| *end <= top) {
+            for one in group.drain(..) {
+                places[one].1 = ends.len();
+            }
+            ends.clear();
+        }
+        let free = ends.iter().position(|end| *end <= top);
+        let at = free.unwrap_or(ends.len());
+        if free.is_some() {
+            ends[at] = bottom;
+        } else {
+            ends.push(bottom);
+        }
+        places[i].0 = at;
+        group.push(i);
+    }
+    for one in group {
+        places[one].1 = ends.len();
+    }
+    places
+}
+
 /// A small thing said of a task: its icon, its words, their ink.
 struct Bit {
     icon: Option<&'static str>,
@@ -140,12 +173,14 @@ impl TasksWindow {
         (left, right)
     }
 
-    /// The days whose events the page shows in black.
+    /// The days whose events the page shows: beside it in black, and in the calendar itself.
     pub fn agenda_days(&self) -> Vec<Day> {
         let today = now().day;
         match self.view {
             View::MyDay => vec![today, today.add(1)],
-            View::Calendar => vec![self.agenda_day(today)],
+            View::Calendar => (0..i64::from(self.period.max(1)))
+                .map(|i| self.cal_start.add(i))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -159,9 +194,20 @@ impl TasksWindow {
         let shown = |day: Day| {
             day >= self.cal_start && day < self.cal_start.add(i64::from(self.period.max(1)))
         };
+        let (own, first) = if self.period == MONTH {
+            (self.month_has(today), self.cal_month())
+        } else {
+            (shown(today), self.cal_start)
+        };
         self.cal_day
             .filter(|day| shown(*day))
-            .unwrap_or(if shown(today) { today } else { self.cal_start })
+            .unwrap_or(if own { today } else { first })
+    }
+
+    /// Whether a day is of the month shown, not one of the days around it.
+    pub(super) fn month_has(&self, day: Day) -> bool {
+        let month = self.cal_month();
+        (day.year, day.month) == (month.year, month.month)
     }
 
     pub(super) fn draw_middle(&self, p: &Painter) {
@@ -188,12 +234,18 @@ impl TasksWindow {
         // The rail says when the hub is out of reach; where it is folded, the page does.
         // While nothing has come from it yet, the page's block is about that alone.
         if self.cut_off() && !self.waiting() && self.menu_width() == 0.0 {
-            let words = "Not connected to the hub. Changes made now are sent once it is back.";
-            top += p.wrapped(words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
+            let words = self.cut_off_words();
+            top += p.wrapped(&words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
+        }
+        top += self.draw_time_bar(p, x, top, full);
+        if self.view == View::MyDay && !self.waiting() {
+            top += self.draw_routine_bar(p, x, top, full);
         }
         top = self.draw_tools(p, x, top, full) + 4.0 * s;
         self.block_top.set(top);
         self.strip.set(BoardStrip::default());
+        // While several tasks are picked, their bar stands under the page.
+        let h = h - self.pick_room(p, x, width);
         match self.view {
             // Nothing has come yet: nothing to say of any day.
             _ if self.waiting() => {
@@ -206,29 +258,37 @@ impl TasksWindow {
             View::List(id) => match self.look(id) {
                 BoardLook::Columns => self.draw_board(p, id, [x, top, width, h - top]),
                 BoardLook::Calendar => {
-                    self.draw_calendar(p, [x, top, width, h - top], Some(id));
+                    self.draw_calendar(p, [x, top, width, h - top], Some(id), false);
                 }
                 BoardLook::Rows => self.draw_list_page(p, [x, top, width, h - top]),
             },
             View::Next7 => self.draw_week(p, [x, top, width, h - top]),
             View::Calendar => {
                 let mut wide = width;
-                if !self.side_open() && width >= (AGENDA + GAP + 560.0) * s {
+                let beside = !self.side_open() && width >= (AGENDA + GAP + 560.0) * s;
+                if beside {
                     wide -= (AGENDA + GAP) * s;
                     let r = [x + wide + GAP * s, top, AGENDA * s, h - top + PAST * s];
                     let day = self.agenda_day(p.now.day);
                     self.draw_agenda(p, r, &[(day, day_name(day, p))]);
                 }
-                self.draw_calendar(p, [x, top, wide, h - top], None);
+                self.draw_calendar(p, [x, top, wide, h - top], None, beside);
             }
         }
+        self.draw_picks(p, x, width);
     }
 
     /// The line under the page's name.
     fn page_sub(&self, p: &Painter, title: &str) -> String {
         match self.view {
             View::MyDay => sentence(&planner::long_date(p.now.day, p.lang)),
-            View::Calendar => planner::month_title(self.cal_start, p.lang),
+            View::Calendar if self.period == MONTH => {
+                planner::month_title(self.cal_month(), p.lang)
+            }
+            View::Calendar => {
+                let last = self.cal_start.add(i64::from(self.period.max(1)) - 1);
+                planner::months_title(self.cal_start, last, p.lang)
+            }
             View::Next7 => {
                 let today = p.now.day;
                 let to = today.add(6);
@@ -255,8 +315,20 @@ impl TasksWindow {
                 _ => tr("My lists"),
             },
             View::All if self.mine() => tr("From every list you can see"),
+            View::All if self.left_out() > 0 => tr("From the lists you chose"),
             View::All => tr("From every list you can see"),
-            View::Custom(_) => tr("Views"),
+            View::Custom(id) => match self.saved_view(id) {
+                Some(view) => {
+                    let (tag, scope) = (view.tag.as_deref(), view.scope.as_deref());
+                    let words = self.choice_words(&view.filter, tag, scope);
+                    if super::super::ru::bare(&words) == view.name {
+                        String::new()
+                    } else {
+                        words
+                    }
+                }
+                None => tr("Views"),
+            },
         }
     }
 
@@ -296,6 +368,10 @@ impl TasksWindow {
                     Hit::Suggest,
                     on,
                 );
+                if let Some(words) = self.time_today() {
+                    let hit = Hit::Time(super::time_view::Press::Open);
+                    right = capsule(right, &words, "isle-timer-symbolic", hit, false);
+                }
             }
             View::List(id) => {
                 let Some(list) = self.board.list(id).filter(|l| l.kind == Kind::Board) else {
@@ -384,7 +460,10 @@ impl TasksWindow {
         let s = p.s;
         let tabs = self.page_tabs();
         let mut tools = self.page_tools();
-        if tabs.is_empty() && tools.is_empty() {
+        // In a space's scope, where a new task goes is chosen under them.
+        let adding = self.scoped() && self.scope.as_ref().is_some_and(|id| !id.is_empty());
+        let bar = !tabs.is_empty() || !tools.is_empty();
+        if !bar && !adding {
             return top;
         }
         let gap = 8.0 * s;
@@ -443,9 +522,10 @@ impl TasksWindow {
             p.pill_button([tx, y, w, TOOL * s], tool.1, &tool.0, tool.2, tool.3);
             tx += w + gap;
         }
-        y += TOOL_LINE * s;
-        // In a space's scope, where a new task goes.
-        if self.scoped() && self.scope.as_ref().is_some_and(|id| !id.is_empty()) {
+        if bar {
+            y += TOOL_LINE * s;
+        }
+        if adding {
             let current = self.capture_list();
             let options: Vec<Tab> = self
                 .destinations()
@@ -483,7 +563,7 @@ impl TasksWindow {
                 .map(|(l, words, icon)| (tr(words), icon, Hit::Look(l), look == l))
                 .collect()
             }
-            View::Calendar => [(1u8, "Day"), (3, "3 days"), (7, "Week")]
+            View::Calendar => PERIODS
                 .into_iter()
                 .map(|(n, words)| (tr(words), "", Hit::CalPeriod(n), self.period == n))
                 .collect(),
@@ -498,6 +578,13 @@ impl TasksWindow {
                     (tr("My lists"), "", Hit::Scope(1), own),
                 ];
                 for (i, space) in spaces.iter().enumerate() {
+                    // All tasks has nothing of a space that is left out of it.
+                    if self.view == View::All
+                        && (self.board.space_hidden(&space.id)
+                            || !self.board.space_in_all(&space.id))
+                    {
+                        continue;
+                    }
                     let on = self.scope.as_ref() == Some(&space.id);
                     tabs.push((space.name.clone(), "", Hit::Scope(i + 2), on));
                 }
@@ -509,6 +596,10 @@ impl TasksWindow {
 
     fn page_tools(&self) -> Vec<Tab> {
         let mut tools: Vec<Tab> = Vec::new();
+        // What a view of one's own holds stays as it was saved.
+        if matches!(self.view, View::Custom(_)) {
+            return tools;
+        }
         let filtered = self.filtered();
         let theirs = self.assignee.is_some() && !self.mine();
         let moves = |tools: &mut Vec<Tab>| {
@@ -522,6 +613,10 @@ impl TasksWindow {
         {
             tools.push((tr("Reset filters"), "", Hit::ResetFilters, false));
         }
+        if self.may_save_view() {
+            // A bare plus would read as a new task.
+            tools.push((tr("Save as a view"), "", Hit::CreateView, false));
+        }
         match self.view {
             View::MyDay => return tools,
             View::Calendar => {
@@ -532,6 +627,9 @@ impl TasksWindow {
             View::List(id) => {
                 let look = self.look(id);
                 if look == BoardLook::Calendar {
+                    let name = PERIODS.iter().find(|(n, _)| *n == self.period);
+                    let name = tr(name.map_or("Days shown", |(_, name)| name));
+                    tools.push((name, "isle-calendar", Hit::PeriodButton, false));
                     moves(&mut tools);
                 }
                 if look == BoardLook::Columns && self.board.columns_editable(id) {
@@ -544,12 +642,30 @@ impl TasksWindow {
                         (tr("Add column"), plus, Hit::AddColumn, on)
                     });
                 }
+                if look == BoardLook::Rows && self.board.groupings(id).len() > 1 {
+                    let by = self.grouping();
+                    let name = match by {
+                        GroupBy::Due => tr("Groups"),
+                        _ => format!(
+                            "{}: {}",
+                            tr("Groups"),
+                            grouping_name(by, false).to_lowercase()
+                        ),
+                    };
+                    let on = by != GroupBy::Due;
+                    tools.push((name, "isle-group", Hit::GroupButton, on));
+                }
                 if look != BoardLook::Calendar && self.board.may_order(View::List(id)) {
                     let on = self.board.by_hand(View::List(id));
                     tools.push((tr("Own order"), "isle-order", Hit::OwnOrder, on));
                 }
             }
             View::All => {
+                let out = self.left_out();
+                if out > 0 {
+                    let words = format!("{} {out}", tr("Not shown:"));
+                    tools.push((words, "isle-list-x", Hit::InAllMenu, false));
+                }
                 for (pc, label, icon, tag) in [
                     (true, "PC only", "isle-laptop-symbolic", "ondaero-pc"),
                     (
@@ -704,11 +820,11 @@ impl TasksWindow {
             Some(rest) if !space.is_empty() && self.space_renamable(id).is_some() => {
                 let wide = p.measure(&space, &p.f.body).min(most * 0.6);
                 let r = [x - 8.0 * s, y - 2.0 * s, wide + 14.0 * s, 24.0 * s];
-                p.ink().tint(r, 8.0 * s, p.state(hit));
+                p.ink().tint(r, blocks::CHIP_RADIUS * s, p.state(hit));
                 let ink = if p.lit(hit) { ui.text } else { ui.muted };
                 p.text(&space, &p.f.body, x, y, ink, wide + s);
                 p.hit(r, hit);
-                p.ring_if(hit, r, 8.0 * s);
+                p.ring_if(hit, r, blocks::CHIP_RADIUS * s);
                 let after = x + wide;
                 p.text(rest, &p.f.body, after, y, ui.muted, most - wide);
             }
@@ -802,7 +918,7 @@ impl TasksWindow {
             r[2] - 16.0 * s,
             r[3] - 4.0 * s,
         ];
-        p.ink().tint(lit, 14.0 * s, p.state(hit));
+        p.ink().tint(lit, blocks::DRAG_RADIUS * s, p.state(hit));
         let from = places.time.unwrap_or(places.check);
         p.icon(
             "isle-plus-symbolic",
@@ -834,7 +950,7 @@ impl TasksWindow {
         let at = from + 30.0 * s;
         p.text_mid(&words, &p.f.body, at, r, ink, end - at - 12.0 * s);
         p.hit(r, hit);
-        p.ring_if(hit, lit, 14.0 * s);
+        p.ring_if(hit, lit, blocks::DRAG_RADIUS * s);
         r[3]
     }
 
@@ -895,8 +1011,33 @@ impl TasksWindow {
             y += r[3];
         }
         if tasks.is_empty() {
-            let (head, line) = self.empty_words(late + due > 0);
+            let (head, line) = self.empty_words(late + due > 0, today);
             return y - top + self.empty(p, [x, y, width], head, line);
+        }
+        let by = self.grouping();
+        if let View::List(list) = self.view
+            && by != GroupBy::Due
+        {
+            let whole = self.filter == Filter::Completed;
+            let (done, open): (Vec<_>, Vec<_>) = tasks.into_iter().partition(|t| t.done && !whole);
+            let parts = self.board.parts(&open, by).into_iter().map(|part| {
+                let zone = match by {
+                    GroupBy::Column => Zone::Column(part.key.0),
+                    _ => Zone::Group,
+                };
+                (self.part_title(list, by, &part.key), part.tasks, Some(zone))
+            });
+            let done = (!done.is_empty()).then(|| (tr("Completed"), done, None));
+            for (name, tasks, zone) in parts.chain(done) {
+                let start = y;
+                self.group_heading(p, &name, tasks.len(), [from, y, inner], ui.text);
+                y += HEADING * s;
+                y += self.rows(p, &tasks, [x, y, width], places, true);
+                if let Some(zone) = zone {
+                    self.zone(p, [x, start, width, y - start], zone);
+                }
+            }
+            return y - top;
         }
         if self.board.by_hand(self.view) {
             // In the order made by hand, dates do not part them.
@@ -941,7 +1082,26 @@ impl TasksWindow {
         y - top
     }
 
-    fn empty_words(&self, due: bool) -> (&'static str, &'static str) {
+    fn part_title(&self, list: u32, by: GroupBy, (at, names): &planner::PartKey) -> String {
+        match by {
+            GroupBy::Due => String::new(),
+            GroupBy::Column => {
+                let column = self.board.list(list).and_then(|l| l.columns.get(*at));
+                column.map_or_else(String::new, |c| own(&c.name))
+            }
+            GroupBy::Priority => tr(PRIORITIES.get(*at).map_or("", |one| one.1)),
+            GroupBy::Person if *at == 1 => tr("Unassigned"),
+            GroupBy::Person => {
+                let said = |name: &String| match name.as_str() {
+                    "" => tr("Former member"),
+                    name => own(name),
+                };
+                names.iter().map(said).collect::<Vec<_>>().join(", ")
+            }
+        }
+    }
+
+    fn empty_words(&self, due: bool, today: Day) -> (&'static str, &'static str) {
         match self.view {
             View::MyDay if due => (
                 "Nothing picked for today yet",
@@ -949,7 +1109,17 @@ impl TasksWindow {
             ),
             View::MyDay => (
                 "Your day is clear",
-                "Open Suggestions to pick what to do today, or add a task above.",
+                if !self.board.suggestions(today).is_empty() {
+                    "Open Suggestions to pick what to do today, or add a task above."
+                } else if self.board.tasks.iter().any(|task| !task.done) {
+                    "The other tasks are in All tasks."
+                } else {
+                    "Add what you want to do today above."
+                },
+            ),
+            View::Custom(_) => (
+                "Nothing here now",
+                "Tasks that fit this view show here by themselves.",
             ),
             _ if self.filtered()
                 || (self.assignee.is_some() && !self.mine())
@@ -1051,7 +1221,12 @@ impl TasksWindow {
         let hit = Hit::Row(task.id);
         let menu = Hit::RowMenu(task.id);
         let delete = Hit::RowDelete(task.id);
-        p.row_box(r, self.side == Side::Task(task.id), hit);
+        let picking = self.picking();
+        p.row_box(
+            r,
+            self.side == Side::Task(task.id) || self.is_picked(task.id),
+            hit,
+        );
         p.hit(r, hit);
         let mid = r[1] + r[3] / 2.0;
         let late = task
@@ -1066,8 +1241,11 @@ impl TasksWindow {
         // Under the pointer (or the focus), its delete; its menu always. Tab reaches both.
         let lit = [hit, menu, delete].into_iter().any(|a| p.lit(a))
             || [menu, delete].into_iter().any(|a| p.focus == Some(a));
-        let m = [places.more, mid - 14.0 * s, 28.0 * s, 28.0 * s];
-        p.button_small(m, "isle-more", menu);
+        // While several are picked, a row is only picked.
+        if !picking {
+            let m = [places.more, mid - 14.0 * s, 28.0 * s, 28.0 * s];
+            p.button_small(m, "isle-more", menu);
+        }
         let mut right = places.more - 8.0 * s;
         for person in task.assignees.iter().take(3).rev() {
             right -= 22.0 * s;
@@ -1078,7 +1256,7 @@ impl TasksWindow {
         if !task.assignees.is_empty() {
             right -= 10.0 * s;
         }
-        if self.board.task_writable(task.id) {
+        if self.board.task_writable(task.id) && !picking {
             let b = [right - 28.0 * s, mid - 14.0 * s, 28.0 * s, 28.0 * s];
             if lit {
                 p.remove_button(b, delete);
@@ -1121,6 +1299,9 @@ impl TasksWindow {
             };
             put(Some("isle-calendar"), words, ink);
         }
+        if task.repeat.is_some() && !task.done {
+            put(Some("isle-repeat"), String::new(), ui.muted);
+        }
         if !matches!(self.view, View::List(_))
             && let Some(list) = self.board.list(task.list)
         {
@@ -1139,6 +1320,10 @@ impl TasksWindow {
             let done = task.subtasks.iter().filter(|step| step.done).count();
             let words = format!("{done}/{}", task.subtasks.len());
             put(Some("isle-all"), words, ui.muted);
+        }
+        if !task.attachments.is_empty() {
+            let words = task.attachments.len().to_string();
+            put(Some("isle-paperclip"), words, ui.muted);
         }
         if let Some(remind) = task.remind {
             let words = if card {
@@ -1168,6 +1353,13 @@ impl TasksWindow {
         let s = p.s;
         let d = blocks::TICK * s;
         let hit = Hit::Check(id);
+        if self.picking() {
+            let o = (d - 16.0 * s) / 2.0;
+            self.small_check(p, [x + o, y + o], self.is_picked(id));
+            p.hit([x - 7.0 * s, y - 7.0 * s, d + 14.0 * s, d + 14.0 * s], hit);
+            p.ring_if(hit, [x - o, y - o, d + 2.0 * o, d + 2.0 * o], 7.0 * s);
+            return;
+        }
         let mut state = p.state(hit);
         // One that can't be ticked does not answer the pointer.
         if !self.board.task_writable(id) {
@@ -1413,12 +1605,12 @@ impl TasksWindow {
                 .map(|task| self.lay_card(p, task, column_width))
                 .collect();
             let height = column_height(name_h + add_h, laid.iter().map(|c| c.at.height), s);
-            // Short columns stay at the top when their taller neighbour scrolls.
-            let top = top
-                - self
-                    .scroll
-                    .min((height + 16.0 * s - (bottom - top)).max(0.0));
-            let col = [cx, top, column_width, height];
+            // The cards go by under the column's name and the row that adds, which stay; short columns keep still when
+            // their taller neighbour scrolls.
+            let gone = self
+                .scroll
+                .min((height + 16.0 * s - (bottom - top)).max(0.0));
+            let col = [cx, top, column_width, height - gone];
             let dropping = destination == Some(i);
             self.zone(p, col, Zone::Column(i));
             p.ink().block(col);
@@ -1436,7 +1628,7 @@ impl TasksWindow {
                 } else {
                     cx + column_width - 5.0 * s
                 };
-                let line = [edge, top + 22.0 * s, 3.0 * s, height - 44.0 * s];
+                let line = [edge, top + 22.0 * s, 3.0 * s, col[3] - 44.0 * s];
                 p.fill(line, 1.5 * s, ui.accent);
             }
             p.hit(col, Hit::Column(i));
@@ -1474,6 +1666,9 @@ impl TasksWindow {
                 self.adder(p, add, from, from + 26.0 * s, words, hit);
             }
             y += add_h;
+            let under = p.clip_within([cx, y, column_width, (bottom - y).max(0.0)]);
+            let edge = y;
+            y -= gone;
             for (n, (&task, card)) in cards.iter().zip(&laid).enumerate() {
                 let r = [cx, y, column_width, card.at.height];
                 y += r[3];
@@ -1481,6 +1676,15 @@ impl TasksWindow {
                 if p.in_clip(r).is_some() {
                     self.draw_card(p, task, r, card, n + 1 == cards.len());
                 }
+            }
+            p.clip_back(under);
+            if gone > 0.0 {
+                let side = COLUMN_SIDE * s;
+                p.fill(
+                    [cx + side, edge, column_width - 2.0 * side, s],
+                    0.0,
+                    ui.line,
+                );
             }
             most = most.max(height);
         }
@@ -1556,7 +1760,7 @@ impl TasksWindow {
         let ui = p.ui;
         let hit = Hit::Row(task.id);
         let held = self.held_task() == Some(task.id);
-        let open = self.side == Side::Task(task.id) || held;
+        let open = self.side == Side::Task(task.id) || held || self.is_picked(task.id);
         if last && !high_contrast() {
             // Its block's corners begin beside the last one: what is behind it keeps inside them.
             let around = p.clip.get();
@@ -1597,7 +1801,9 @@ impl TasksWindow {
             Some(title) if card.bits.is_empty() => x + title.width,
             _ => x + last,
         };
-        self.card_actions(p, task, r, words);
+        if !self.picking() {
+            self.card_actions(p, task, r, words);
+        }
     }
 
     /// What is done with a card without opening it, on its lower right corner under the pointer; Tab reaches it.
@@ -1661,7 +1867,16 @@ impl TasksWindow {
 
     /// The calendar in one block: the days and their hours; a day's tasks without a time above them, the timed ones
     /// where their hour is.
-    fn draw_calendar(&self, p: &Painter, [x, top, width, height]: [f64; 4], only: Option<u32>) {
+    fn draw_calendar(
+        &self,
+        p: &Painter,
+        [x, top, width, height]: [f64; 4],
+        only: Option<u32>,
+        beside: bool,
+    ) {
+        if self.period == MONTH {
+            return self.draw_month(p, [x, top, width, height], only, beside);
+        }
         let s = p.s;
         let ui = p.ui;
         let bottom = top + height;
@@ -1672,7 +1887,6 @@ impl TasksWindow {
         let (x, width) = (x + 12.0 * s, width - 24.0 * s);
         let gutter = 58.0 * s;
         let col_w = (width - gutter) / period as f64;
-        let beside = only.is_none() && !self.side_open();
         let chosen = self.agenda_day(today);
         for i in 0..period {
             let day = start.add(i);
@@ -1715,6 +1929,13 @@ impl TasksWindow {
                     .is_some_and(|d| d.day >= start && d.day < start.add(period))
             })
             .collect();
+        // The calendars' events too, only to see what the time is taken by; a board's calendar has its tasks alone.
+        let events = |day: Day| {
+            self.events_of(day)
+                .filter(|_| only.is_none())
+                .into_iter()
+                .flatten()
+        };
         // All day.
         let shown = if period == 1 { 10 } else { 3 };
         let mut band = 0usize;
@@ -1725,7 +1946,8 @@ impl TasksWindow {
                     t.due
                         .is_some_and(|d| d.day == start.add(i) && d.minute.is_none())
                 })
-                .count();
+                .count()
+                + events(start.add(i)).filter(|e| e.start.is_none()).count();
             band = band.max(if n > shown { shown + 1 } else { n });
         }
         let band_top = top + 56.0 * s;
@@ -1752,22 +1974,29 @@ impl TasksWindow {
                 self.chip(p, task, r, None);
                 y += 28.0 * s;
             }
-            if list.len() > shown {
+            let whole: Vec<&Event> = events(day).filter(|e| e.start.is_none()).collect();
+            for event in whole.iter().take(shown.saturating_sub(list.len())) {
+                let r = [cx + 3.0 * s, y, col_w - 6.0 * s, 25.0 * s];
+                self.event_chip(p, event, r, beside.then_some(Hit::CalDay(day.number())));
+                y += 28.0 * s;
+            }
+            let all = list.len() + whole.len();
+            if all > shown {
                 // The rest of the day's, a press away.
                 let hit = Hit::CalMore(day.number());
                 let r = [cx + 3.0 * s, y, col_w - 6.0 * s, 25.0 * s];
-                let more = list.len() - shown;
-                let words = format!("{} {more}", tr("More tasks:"));
+                let more = all - shown;
+                let words = format!("{} {more}", tr("More:"));
                 let words = if p.measure(&words, &p.f.small) > r[2] - 18.0 * s {
                     format!("+{more}")
                 } else {
                     words
                 };
-                p.ink().tint(r, 8.0 * s, p.state(hit));
+                p.ink().tint(r, blocks::CHIP_RADIUS * s, p.state(hit));
                 let ink = if p.lit(hit) { ui.text } else { ui.muted };
                 p.text_mid(&words, &p.f.small, r[0] + 9.0 * s, r, ink, r[2] - 14.0 * s);
                 p.hit(r, hit);
-                p.ring_if(hit, r, 8.0 * s);
+                p.ring_if(hit, r, blocks::CHIP_RADIUS * s);
             }
         }
         // Hours.
@@ -1779,7 +2008,18 @@ impl TasksWindow {
             .filter_map(|t| t.due.and_then(|d| d.minute))
             .map(|m| m / 60);
         let first = hours.clone().min().unwrap_or(7).min(7);
-        let last = if hours.max() >= Some(23) { 24 } else { 23 };
+        let taken = || {
+            (0..period)
+                .flat_map(|i| events(start.add(i)))
+                .filter_map(|e| e.start.map(|from| (from, e.end.unwrap_or(from))))
+        };
+        let first = taken().map(|(from, _)| from / 60).fold(first, u32::min);
+        let late = taken().any(|(from, to)| from >= 23 * 60 || to > 23 * 60);
+        let last = if late || hours.max() >= Some(23) {
+            24
+        } else {
+            23
+        };
         let hour_h = ((bottom - grid_top - 16.0 * s) / f64::from(last - first)).max(44.0 * s);
         // Room for the first hour's words above its line.
         let gy = grid_top + 10.0 * s - self.scroll;
@@ -1803,8 +2043,8 @@ impl TasksWindow {
                     let hit = Hit::CalSlot(start.add(i).number(), hour);
                     p.hit(r, hit);
                     let inner = [cx + 3.0 * s, y + s, col_w - 6.0 * s, hour_h - 2.0 * s];
-                    p.ink().tint(inner, 8.0 * s, p.state(hit));
-                    p.ring_if(hit, inner, 8.0 * s);
+                    p.ink().tint(inner, blocks::CHIP_RADIUS * s, p.state(hit));
+                    p.ring_if(hit, inner, blocks::CHIP_RADIUS * s);
                 }
             }
         }
@@ -1812,24 +2052,46 @@ impl TasksWindow {
             let cx = x + gutter + i as f64 * col_w;
             p.fill([cx, grid[1], s, grid[3]], 0.0, ui.line);
         }
-        for task in &tasks {
-            let Some(Due {
-                day,
-                minute: Some(minute),
-            }) = task.due
-            else {
-                continue;
-            };
-            let i = day.number() - start.number();
-            let cx = x + gutter + i as f64 * col_w;
-            let y = gy + (f64::from(minute) / 60.0 - f64::from(first)) * hour_h;
-            let r = [
-                cx + 3.0 * s,
-                y + 1.0 * s,
-                col_w - 6.0 * s,
-                (hour_h - 3.0 * s).clamp(26.0 * s, 42.0 * s),
-            ];
-            self.chip(p, task, r, Some(minute));
+        let y_of = |minute: u32| gy + (f64::from(minute) / 60.0 - f64::from(first)) * hour_h;
+        for i in 0..period {
+            let day = start.add(i);
+            let timed: Vec<(u32, &planner::Task)> = tasks
+                .iter()
+                .filter_map(|t| {
+                    let due = t.due.filter(|due| due.day == day)?;
+                    due.minute.map(|minute| (minute, *t))
+                })
+                .collect();
+            let met: Vec<(u32, &Event)> = events(day)
+                .filter_map(|e| e.start.map(|from| (from, e)))
+                .collect();
+            let tall = (hour_h - 3.0 * s).clamp(26.0 * s, 42.0 * s);
+            let mut spans: Vec<(f64, f64)> = met
+                .iter()
+                .map(|(from, event)| {
+                    let top = y_of(*from) + s;
+                    let end = event.end.map_or(top, |to| y_of(to) - 2.0 * s);
+                    (top, end.max(top + 26.0 * s))
+                })
+                .collect();
+            spans.extend(timed.iter().map(|(minute, _)| {
+                let top = y_of(*minute) + s;
+                (top, top + tall)
+            }));
+            let cx = x + gutter + i as f64 * col_w + 3.0 * s;
+            let places = lanes(&spans);
+            let rects = spans.iter().zip(places).map(|((top, end), (at, of))| {
+                let wide = (col_w - 6.0 * s) / of as f64;
+                let gap = if at + 1 < of { 2.0 * s } else { 0.0 };
+                [cx + at as f64 * wide, *top, wide - gap, end - top]
+            });
+            let rects: Vec<[f64; 4]> = rects.collect();
+            for ((_, event), r) in met.iter().zip(&rects) {
+                self.event_chip(p, event, *r, beside.then_some(Hit::CalDay(day.number())));
+            }
+            for ((minute, task), r) in timed.iter().zip(&rects[met.len()..]) {
+                self.chip(p, task, *r, Some(*minute));
+            }
         }
         // Now: a line across today.
         if today >= start && today < start.add(period) {
@@ -1842,6 +2104,141 @@ impl TasksWindow {
         p.unclip();
         let used = grid_top - top + 12.0 * s + f64::from(last - first) * hour_h;
         self.most_scroll.set((used - height + 16.0 * s).max(0.0));
+    }
+
+    /// A month: a cell for each day with its first tasks. A press on a day shows all of it beside the page, or, with no
+    /// room there, as the day's own page.
+    fn draw_month(
+        &self,
+        p: &Painter,
+        [x, top, width, height]: [f64; 4],
+        only: Option<u32>,
+        beside: bool,
+    ) {
+        let s = p.s;
+        let ui = p.ui;
+        let bottom = top + height;
+        p.ink().block([x, top, width, height + PAST * s]);
+        let today = p.now.day;
+        let start = self.cal_start;
+        let (x, width) = (x + 12.0 * s, width - 24.0 * s);
+        let col_w = width / 7.0;
+        for i in 0..7 {
+            let name = planner::weekday_short(start.add(i), p.lang);
+            let at = x + i as f64 * col_w + 10.0 * s;
+            let r = [at, top + 8.0 * s, col_w - 14.0 * s, 28.0 * s];
+            p.text_mid(name, &p.f.small, at, r, ui.muted, r[2]);
+        }
+        let grid_top = top + 40.0 * s;
+        p.fill([x, grid_top, width, s], 0.0, ui.line);
+        let line = 22.0 * s;
+        let head = 32.0 * s;
+        let cell_h = ((bottom - grid_top) / 6.0).max(head + 3.0 * line + 4.0 * s);
+        let fits = ((cell_h - head - 3.0 * s) / line).floor().max(1.0) as usize;
+        let mut tasks: Vec<&planner::Task> = self
+            .board
+            .tasks_for_filter(View::Calendar, today, &self.filter)
+            .into_iter()
+            .filter(|t| only.is_none_or(|id| t.list == id) && self.matches_scope(t))
+            .collect();
+        tasks.sort_by_key(|t| (t.done, t.due.and_then(|d| d.minute)));
+        let chosen = self.agenda_day(today);
+        let gy = grid_top + s - self.scroll;
+        p.clip([x, grid_top + s, width, (bottom - grid_top - s).max(0.0)]);
+        for i in 0..42usize {
+            let day = start.add(i as i64);
+            let (row, col) = (i / 7, i % 7);
+            let cell = [
+                x + col as f64 * col_w,
+                gy + row as f64 * cell_h,
+                col_w,
+                cell_h,
+            ];
+            // Over an open task the day takes its place.
+            let hit = if beside || (only.is_none() && self.side_open()) {
+                Hit::CalDay(day.number())
+            } else {
+                Hit::CalMore(day.number())
+            };
+            self.zone(p, cell, Zone::Day(day));
+            p.hit(cell, hit);
+            let inner = [
+                cell[0] + 2.0 * s,
+                cell[1] + 2.0 * s,
+                cell[2] - 4.0 * s,
+                cell[3] - 4.0 * s,
+            ];
+            let radius = blocks::FIELD_RADIUS * s;
+            if beside && day == chosen {
+                p.fill(inner, radius, ui.nav_on);
+                if high_contrast() {
+                    p.stroke(inner, radius, ui.accent);
+                }
+            }
+            p.ink().tint(inner, radius, p.state(hit));
+            p.ring_if(hit, inner, radius);
+            if row > 0 {
+                p.fill([cell[0], cell[1], cell[2], s], 0.0, ui.line);
+            }
+            if col > 0 {
+                p.fill([cell[0], cell[1], s, cell[3]], 0.0, ui.line);
+            }
+            let round = [cell[0] + 5.0 * s, cell[1] + 4.0 * s, 26.0 * s, 26.0 * s];
+            let ink = if day == today {
+                p.fill(round, 13.0 * s, ui.solid);
+                ui.on_solid
+            } else if self.month_has(day) {
+                ui.text
+            } else {
+                ui.muted
+            };
+            p.text_center(&day.day.to_string(), &p.f.body, round, ink);
+            let events: Vec<&Event> = self
+                .events_of(day)
+                .filter(|_| only.is_none())
+                .into_iter()
+                .flatten()
+                .collect();
+            let of_day: Vec<&&planner::Task> = tasks
+                .iter()
+                .filter(|t| t.due.is_some_and(|d| d.day == day))
+                .collect();
+            let all = events.len() + of_day.len();
+            // The last line says how many there are more.
+            let room = if all > fits { fits - 1 } else { all };
+            let met = events
+                .len()
+                .min(room.saturating_sub(usize::from(!of_day.is_empty())));
+            let mut y = cell[1] + head;
+            let mut next = || {
+                let r = [cell[0] + 4.0 * s, y, col_w - 8.0 * s, line - 2.0 * s];
+                y += line;
+                r
+            };
+            for event in &events[..met] {
+                self.event_chip(p, event, next(), Some(hit));
+            }
+            let listed = of_day.len().min(room - met);
+            for task in &of_day[..listed] {
+                self.chip(p, task, next(), None);
+            }
+            let more = all - met - listed;
+            if more > 0 {
+                let r = next();
+                let words = format!("{} {more}", tr("More:"));
+                p.text_mid(
+                    &words,
+                    &p.f.small,
+                    r[0] + 8.0 * s,
+                    r,
+                    ui.muted,
+                    r[2] - 10.0 * s,
+                );
+            }
+        }
+        p.unclip();
+        let used = grid_top - top + 6.0 * cell_h;
+        self.most_scroll.set((used - height).max(0.0));
     }
 
     /// A task in the calendar: a bar at its start, its title, and its time when it has one and there is room.
@@ -1889,6 +2286,38 @@ impl TasksWindow {
         p.ring_if(hit, r, radius);
     }
 
+    /// An event of the person's calendars: outlined, for it is no task and opens nowhere here; a press shows its day
+    /// beside the page.
+    fn event_chip(&self, p: &Painter, event: &Event, r: [f64; 4], hit: Option<Hit>) {
+        let s = p.s;
+        let ui = p.ui;
+        let radius = 8.0 * s;
+        p.fill(r, radius, ui.surface);
+        p.stroke(r, radius, ui.muted);
+        let x = r[0] + 9.0 * s;
+        let room = r[2] - 14.0 * s;
+        match event.start.filter(|_| r[3] >= 38.0 * s) {
+            Some(start) => {
+                p.text(
+                    &own(&event.title),
+                    &p.f.small,
+                    x,
+                    r[1] + 3.0 * s,
+                    ui.text,
+                    room,
+                );
+                let words = planner::time_words(start, p.twelve);
+                p.text(&words, &p.f.small, x, r[1] + 20.0 * s, ui.muted, room);
+            }
+            None => {
+                p.text_mid(&own(&event.title), &p.f.small, x, r, ui.text, room);
+            }
+        }
+        if let Some(hit) = hit {
+            p.hit(r, hit);
+        }
+    }
+
     fn events_of(&self, day: Day) -> Option<&Vec<Event>> {
         let found = self.agenda.iter().find(|(of, _)| *of == day);
         found.map(|(_, events)| events)
@@ -1911,6 +2340,7 @@ impl TasksWindow {
             f64::from(self.size.1) - r[1] - 10.0 * s,
         ];
         p.clip(clip);
+        let whole = self.view == View::Calendar && self.period == MONTH;
         let mut y = r[1] + 26.0 * s;
         for (day, name) in days {
             p.text(name, &p.f.nav.strong, x, y, ui.text, room);
@@ -1928,14 +2358,25 @@ impl TasksWindow {
                 .iter()
                 .filter(|t| !t.done && t.due.is_some_and(|d| d.day == *day))
             {
-                if let Some(minute) = task.due.and_then(|d| d.minute) {
-                    let due = tr("due then");
-                    all.push((Some(minute), task.title.clone(), due, Some(task.id)));
+                match task.due.and_then(|d| d.minute) {
+                    Some(minute) => {
+                        let due = tr("due then");
+                        all.push((Some(minute), task.title.clone(), due, Some(task.id)));
+                    }
+                    // The month's page has room for a few a day: here they are all.
+                    None if whole => {
+                        all.push((None, task.title.clone(), String::new(), Some(task.id)));
+                    }
+                    None => {}
                 }
             }
             all.sort_by_key(|(at, ..)| *at);
             if all.is_empty() {
-                let words = "Nothing at a set time.";
+                let words = if whole {
+                    "Nothing that day."
+                } else {
+                    "Nothing at a set time."
+                };
                 y += p.wrapped(words, &p.f.body, x, y, room, ui.muted) + 26.0 * s;
                 continue;
             }
@@ -2052,7 +2493,7 @@ impl TasksWindow {
     /// The page dimmed behind what lies over it: a press there closes that.
     pub(super) fn scrim(&self, p: &Painter) {
         let r = [0.0, 0.0, f64::from(self.size.0), f64::from(self.size.1)];
-        p.fill(r, 0.0, color(0.0, 0.0, 0.0, 0.4));
+        p.fill(r, 0.0, color(0.0, 0.0, 0.0, blocks::SCRIM));
         p.hit(r, Hit::Scrim);
     }
 
@@ -2122,7 +2563,7 @@ impl Painter<'_> {
     fn row_ring(&self, r: [f64; 4], hit: Hit) {
         let o = 3.0 * self.s;
         let ring = [r[0] + o, r[1] + o, r[2] - 2.0 * o, r[3] - 2.0 * o];
-        self.ring_if(hit, ring, 10.0 * self.s);
+        self.ring_if(hit, ring, blocks::ROW_RADIUS * self.s);
     }
 
     /// `bits` one after another from (`x`, `y`), over `most` lines at most; how many lines, and where the last ends.
@@ -2173,6 +2614,18 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_at_one_hour_stands_side_by_side() {
+        assert_eq!(lanes(&[]), []);
+        assert_eq!(lanes(&[(0., 10.), (10., 20.)]), [(0, 1), (0, 1)]);
+        assert_eq!(lanes(&[(0., 10.), (0., 10.)]), [(0, 2), (1, 2)]);
+        // The third begins when the first has ended, while the second goes on.
+        assert_eq!(
+            lanes(&[(10., 20.), (0., 10.), (5., 30.), (40., 50.)]),
+            [(0, 2), (0, 2), (1, 2), (0, 1)]
+        );
+    }
 
     #[test]
     fn a_row_s_parts_stand_in_order_and_the_times_go_first_in_a_narrow_block() {

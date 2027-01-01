@@ -86,6 +86,31 @@ pub struct TasksSettings {
     pub show_completed: bool,
 }
 
+/// The window's menu and what is open beside the page, as the person left them on this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Panels {
+    /// The menu folded away.
+    pub folded: bool,
+    /// Their widths, as at Windows' own size; 0: the usual.
+    pub menu: u32,
+    pub task: u32,
+}
+
+impl Panels {
+    pub const MENU: (u32, u32) = (196, 420);
+    pub const TASK: (u32, u32) = (360, 720);
+
+    fn within(mut self) -> Self {
+        for (width, (least, most)) in [(&mut self.menu, Self::MENU), (&mut self.task, Self::TASK)] {
+            if *width != 0 {
+                *width = (*width).clamp(least, most);
+            }
+        }
+        self
+    }
+}
+
 impl Default for TasksSettings {
     fn default() -> Self {
         Self {
@@ -230,6 +255,17 @@ pub struct Settings {
     pub window_theme: WindowTheme,
     /// The colour of its buttons, marks and tints, and of the Dock's.
     pub window_color: WindowColor,
+    /// How large its words and controls are, in hundredths of Windows' own size.
+    pub window_zoom: u32,
+    pub window_panels: Panels,
+    /// What the rows of a list are grouped by, where it is not when they are due: by the list's id.
+    pub window_groups: std::collections::BTreeMap<String, crate::planner::GroupBy>,
+    /// The person's own choices of tasks, by name, in the menu of Tasks.
+    pub window_views: Vec<crate::planner::SavedView>,
+    /// How many days the calendar of Tasks shows (42: a month's page).
+    pub window_days: u8,
+    /// Windows was shut down by the person the last time: the next start is the computer turned on.
+    pub turned_off: bool,
     pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
@@ -410,6 +446,12 @@ impl Default for Settings {
             language: Language::System,
             window_theme: WindowTheme::System,
             window_color: WindowColor::Ondaero,
+            window_zoom: 100,
+            window_panels: Panels::default(),
+            window_groups: Default::default(),
+            window_views: Vec::new(),
+            window_days: 7,
+            turned_off: false,
             tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,
@@ -559,6 +601,8 @@ impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::read(without_bom(text));
         settings.glass_tint = settings.glass_tint.min(100);
+        settings.window_zoom = settings.window_zoom.clamp(80, 150);
+        settings.window_panels = settings.window_panels.within();
         settings.top_bar_opacity = top_bar(settings.top_bar_opacity);
         // The schema's ranges.
         settings.hover_delay_ms = settings.hover_delay_ms.clamp(60, 1000);
@@ -848,6 +892,25 @@ mod tests {
         let settings = Settings::parse("\u{feff}{\"reserve_top\": true, \"shape\": \"pill\"}");
         assert!(settings.reserve_top);
         assert_eq!(settings.shape, Shape::Pill);
+    }
+
+    #[test]
+    fn the_panels_are_as_they_were_left_and_never_out_of_reach() {
+        let kept = Settings {
+            window_panels: Panels {
+                folded: true,
+                menu: 300,
+                task: 500,
+            },
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&kept).unwrap();
+        assert_eq!(Settings::parse(&text).window_panels, kept.window_panels);
+        let odd = Settings::parse(r#"{"window_panels": {"menu": 5, "task": 90000}}"#);
+        let odd = odd.window_panels;
+        assert_eq!((odd.menu, odd.task, odd.folded), (196, 720, false));
+        let none = Settings::parse("{}").window_panels;
+        assert_eq!((none.menu, none.task), (0, 0));
     }
 
     #[test]

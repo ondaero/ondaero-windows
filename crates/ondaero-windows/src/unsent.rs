@@ -25,6 +25,9 @@ pub struct Unsent {
     pub deleted_lists: Vec<Deleted>,
     /// Comments written here, as the hub's put has them.
     pub comments: Vec<Value>,
+    /// What was hidden, brought back, or left out of All tasks here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<crate::visibility::Turn>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -65,12 +68,23 @@ pub struct Deleted {
 }
 
 impl Unsent {
+    /// How many things were changed.
+    pub fn count(&self) -> usize {
+        self.lists.len()
+            + self.tasks.len()
+            + self.deleted.len()
+            + self.deleted_lists.len()
+            + self.comments.len()
+            + self.seen.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lists.is_empty()
             && self.tasks.is_empty()
             && self.deleted.is_empty()
             && self.deleted_lists.is_empty()
             && self.comments.is_empty()
+            && self.seen.is_empty()
     }
 }
 

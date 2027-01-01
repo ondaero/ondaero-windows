@@ -5,9 +5,13 @@
 
 // On Linux only their tests use them.
 #[cfg_attr(not(windows), allow(dead_code))]
+mod again;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod agents;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ai;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod approvals;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod apps;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -36,6 +40,8 @@ mod cloud;
 mod desk;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod devices;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod drafts;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod drop_light;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -66,6 +72,9 @@ mod lyrics;
 mod media;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod motion;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod my_routine;
+mod my_time;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod note;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -110,6 +119,7 @@ mod spring;
 mod swipe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sync;
+mod task_work;
 #[cfg(test)]
 mod testing;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -126,9 +136,11 @@ mod typing;
 mod unsent;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod updating;
+mod uploads;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod usage;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod visibility;
 mod voice;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod welcome;

@@ -190,6 +190,10 @@ pub enum Action {
     PeopleFiles,
     /// The invitations under the bell in Tasks.
     Invites,
+    /// What the assistants ask to do, in Tasks.
+    Approvals,
+    /// The task this person works on: paused, stopped, or opened in Tasks.
+    MyTime(crate::my_time::Do),
     /// Words someone offers, by `people_files::key`: taken onto the clipboard.
     PeopleText(u64),
     Capture,

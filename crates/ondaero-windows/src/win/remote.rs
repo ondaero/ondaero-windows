@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::line::{self, Pin};
+use crate::uploads::LOST;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
@@ -251,7 +252,8 @@ pub fn offer(
     path: &Path,
 ) -> Result<serde_json::Value, u16> {
     let at = format!("/v1/transfers?to={}", query_escaped(to));
-    put(host, port, pin, token, &at, path, &|_, _| {})
+    put(host, port, pin, token, &at, path, &|_, _| {}, &|| false)
+        .map_err(|status| if status == LOST { 0 } else { status })
 }
 
 /// Whether `id` is one the hub gives (nothing that could leave its path).
@@ -421,7 +423,10 @@ pub fn upload(
     path: &Path,
     progress: &dyn Fn(u64, u64),
 ) -> Option<(String, String, u64)> {
-    let body = put(host, port, pin, token, "/v1/files", path, progress).ok()?;
+    let body = put(host, port, pin, token, "/v1/files", path, progress, &|| {
+        false
+    })
+    .ok()?;
     let name = path.file_name()?.to_string_lossy().into_owned();
     Some((
         body["id"].as_str()?.to_owned(),
@@ -431,7 +436,8 @@ pub fn upload(
 }
 
 /// A file put on a task (`POST /v1/tasks/<task>/attachments`): the attachment, or the hub's status if it said no
-/// (0 if it was not reached).
+/// (0 if it was not reached, `uploads::LOST` if the line broke on the way).
+#[allow(clippy::too_many_arguments)] // suppress-ok: the line's four parts, what goes where, and what it says
 pub fn attach(
     host: &str,
     port: u16,
@@ -439,6 +445,8 @@ pub fn attach(
     token: &str,
     task: &str,
     path: &Path,
+    progress: &dyn Fn(u64, u64),
+    stop: &crate::uploads::Stop,
 ) -> Result<serde_json::Value, u16> {
     if !plain_id(task) {
         return Err(0);
@@ -450,7 +458,8 @@ pub fn attach(
         token,
         &format!("/v1/tasks/{task}/attachments"),
         path,
-        &|_, _| {},
+        progress,
+        &|| stop.is_set(),
     )
 }
 
@@ -480,7 +489,8 @@ pub fn detach(host: &str, port: u16, pin: &Arc<Pin>, token: &str, id: &str) -> O
 }
 
 /// `path` put on the hub at `at` (with this computer's token): the hub's answer, or its status if it said no (0: not
-/// reached).
+/// reached, `LOST`: the line broke on the way, or `stop` said to).
+#[allow(clippy::too_many_arguments)] // suppress-ok: the line's four parts, what goes where, and what it says
 fn put(
     host: &str,
     port: u16,
@@ -489,9 +499,13 @@ fn put(
     at: &str,
     path: &Path,
     progress: &dyn Fn(u64, u64),
+    stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value, u16> {
     let reached = |_| 0u16;
-    let mut file = std::fs::File::open(path).map_err(reached)?;
+    let mut file = std::fs::File::open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => crate::uploads::GONE,
+        _ => 0,
+    })?;
     let size = file.metadata().map_err(reached)?.len();
     let name = path.file_name().ok_or(0u16)?.to_string_lossy().into_owned();
     let mime = mime_of(&name);
@@ -516,6 +530,9 @@ fn put(
     let mut sent = 0u64;
     progress(0, size);
     loop {
+        if stop() {
+            return Err(LOST);
+        }
         let read = file.read(&mut chunk).map_err(reached)?;
         if read == 0 {
             break;
@@ -532,14 +549,14 @@ fn put(
     match stream.read_to_end(&mut answer) {
         Ok(_) => {}
         Err(_) if !answer.is_empty() => {}
-        Err(_) => return Err(0),
+        Err(_) => return Err(LOST),
     }
     let answer = String::from_utf8_lossy(&answer);
     let status: u16 = answer
         .split(' ')
         .nth(1)
         .and_then(|code| code.parse().ok())
-        .unwrap_or(0);
+        .unwrap_or(LOST);
     if !(200..300).contains(&status) {
         return Err(status);
     }

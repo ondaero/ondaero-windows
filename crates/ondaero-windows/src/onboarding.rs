@@ -136,6 +136,9 @@ pub enum Act {
     DeleteAccount,
     /// An account's API keys: the page about the API, a new key, it copied, and it put away.
     ApiGuide,
+    /// Done on the site only: a copy of everything one has, and what connected assistants may do.
+    MyData,
+    Connected,
     CreateKey,
     CopyKey,
     KeyDone,

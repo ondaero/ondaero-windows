@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE,
     VK_TAB, VK_UP,
@@ -80,7 +80,7 @@ const ROW: f64 = 60.0;
 const ROW_PADDING: f64 = 20.0;
 /// What is under the pointer or has the focus, lit within its block: how far in, and its corners.
 const LIT_INSET: f64 = 8.0;
-const LIT_RADIUS: f64 = 14.0;
+const LIT_RADIUS: f64 = blocks::DRAG_RADIUS;
 /// A block: its heading's top, its rows' (without a heading: `BLOCK_FOOT`), the room under them, and between blocks.
 const HEADING_TOP: f64 = 18.0;
 const HEADING_ROOM: f64 = 48.0;
@@ -173,6 +173,7 @@ impl Palette {
             // The theme's own colour for what can't be used.
             return Palette {
                 text: self.secondary,
+                muted: self.secondary,
                 accent: self.secondary,
                 on_accent: self.background,
                 danger: self.secondary,
@@ -312,6 +313,9 @@ pub enum Asked {
     /// The settings as they are to be (saved and shown at once).
     Settings(Settings),
     StartWithWindows(bool),
+    DesktopShortcut(bool),
+    /// A file or folder for Tasks, picked in Windows' own dialog.
+    Pick(super::tasks_window::Pick),
     /// A link, opened in the browser.
     Open(&'static str),
     /// A row's button: what it does, once Isle is free (it may ask first).
@@ -366,6 +370,9 @@ pub struct SettingsWindow {
     hovers: RefCell<crate::motion::Hovers>,
     /// The island as last drawn.
     bar: RefCell<blocks::Bar>,
+    /// What a screen reader was told last.
+    #[cfg(test)]
+    spoken: RefCell<Vec<super::spoken::Node>>,
 }
 
 /// Each section's icon, for a rail too narrow for words.
@@ -563,6 +570,8 @@ impl SettingsWindow {
             icons: Icons::window(),
             texts: Texts::new(1.0),
             targets: RefCell::default(),
+            #[cfg(test)]
+            spoken: RefCell::default(),
             hovers: RefCell::default(),
             bar: RefCell::default(),
         };
@@ -576,7 +585,7 @@ impl SettingsWindow {
         if let Some(scale) = super::graphics::pictures::scale() {
             return scale;
         }
-        f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
+        super::frame::scale(self.hwnd)
     }
 
     /// The lines laid out so far let go (the language changed: they are made again in the new one).
@@ -878,9 +887,9 @@ impl SettingsWindow {
         let s = self.scale();
         let text = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         let fonts = RowFonts {
-            row: text(14.0, 500.0)?,
-            control: text(14.0, 400.0)?,
-            sub: text(12.0, 400.0)?,
+            row: text(blocks::BODY, 500.0)?,
+            control: text(blocks::BODY, 400.0)?,
+            sub: text(blocks::SMALL, 400.0)?,
         };
         self.measure(graphics, settings, starts_with_windows, &fonts);
         // Rows come and go, and the window changes size: the page never scrolled past its end.
@@ -895,7 +904,10 @@ impl SettingsWindow {
         let pressed = self.pressed;
         let layout = self.layout(settings);
         let section = SECTIONS[self.section.min(SECTIONS.len() - 1)];
-        let (tile_font, tile_clock) = ((text(12.0, 400.0)?, text(12.0, 600.0)?), text(9.5, 600.0)?);
+        let (tile_font, tile_clock) = (
+            (text(blocks::SMALL, 400.0)?, text(blocks::SMALL, 600.0)?),
+            text(9.5, 600.0)?,
+        );
         let (icons, texts, targets, hovers) =
             (&self.icons, &self.texts, &self.targets, &self.hovers);
         let hover = self.hover;
@@ -904,6 +916,9 @@ impl SettingsWindow {
         let (size, scroll) = (self.size, self.scroll);
         let bar = self.bar(most);
         let bar_wide = self.bar_hot || self.bar_held.is_some();
+        if cfg!(test) || super::spoken::wanted(self.hwnd) {
+            super::spoken::listen();
+        }
         graphics.draw(&self.surface, |context| {
             {
                 let _ = paint::pill(
@@ -1009,6 +1024,12 @@ impl SettingsWindow {
                     windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
             }
+            super::spoken::within([
+                0.0,
+                UNDER_ISLAND * s,
+                f64::from(size.0),
+                height - UNDER_ISLAND * s,
+            ]);
             if let Ok(title) = Text::new(graphics, section.name(), &nav_fonts.page, -0.64 * s) {
                 let top = TITLE_TOP * s - scroll + (38.0 * s - title.height) / 2.0;
                 let _ = title.draw(context, layout.left, top, ui.text);
@@ -1238,6 +1259,7 @@ impl SettingsWindow {
                 );
             }
             unsafe { context.PopAxisAlignedClip() };
+            super::spoken::outside();
             // The island over it all, the same one Tasks has: its places lead there.
             let bar = blocks::bar(
                 f64::from(size.0),
@@ -1250,7 +1272,210 @@ impl SettingsWindow {
                 state(Spot::Island(go), false)
             });
             *bar_at.borrow_mut() = bar;
-        })
+        })?;
+        if let Some(log) = super::spoken::heard() {
+            self.say(log, settings, starts_with_windows);
+        }
+        Ok(())
+    }
+
+    /// What can be pressed on the page, in its order.
+    fn spots(&self, settings: &Settings) -> Vec<([f64; 4], Spot)> {
+        let s = self.scale();
+        let layout = self.layout(settings);
+        let places = self.bar.borrow();
+        let mut all: Vec<([f64; 4], Spot)> = places
+            .items
+            .iter()
+            .map(|(go, r, _)| (*r, Spot::Island(*go)))
+            .collect();
+        all.push((layout.tasks, Spot::Tasks));
+        if !self.narrow() {
+            all.push((layout.fold, Spot::Collapse));
+        }
+        let sections = layout.sections.iter().enumerate();
+        all.extend(sections.map(|(i, r)| (*r, Spot::Section(i))));
+        for (row, y) in layout.groups.iter().flat_map(|(_, _, rows)| rows) {
+            let height = self.row_height(row, layout.right - layout.left, s);
+            let whole = [layout.left, *y, layout.right - layout.left, height];
+            match &row.control {
+                Control::Note | Control::Qr(_) => {}
+                Control::Picker(names, tiles) => {
+                    let rects = tile_rects(*tiles, names.len(), layout.left, layout.right, *y, s);
+                    let tiles = rects.iter().enumerate();
+                    all.extend(tiles.map(|(i, r)| (*r, Spot::Tile(row.key, i))));
+                }
+                Control::Asking(_) => {
+                    let answers = self.answers.borrow();
+                    let both = answers.iter().zip([true, false]);
+                    all.extend(both.map(|(r, does)| (*r, Spot::Answer(row.key, does))));
+                }
+                control => {
+                    all.push((whole, Spot::Row(row.key)));
+                    if let Some(room) = arrows_room(control) {
+                        let [up, down] = arrow_rects(layout.right, y + height / 2.0, room, s);
+                        all.push((up, Spot::Arrow(row.key, true)));
+                        all.push((down, Spot::Arrow(row.key, false)));
+                    }
+                }
+            }
+        }
+        let links = layout.about.iter().filter(|(_, _, link)| link.is_some());
+        let widths = self.link_widths.borrow();
+        for (i, &(top, _, _)) in links.enumerate() {
+            let width = widths.get(i).copied().unwrap_or(260.0 * s);
+            let from = layout.left + ROW_PADDING * s;
+            all.push(([from, top, width, 24.0 * s], Spot::Link(i)));
+        }
+        all
+    }
+
+    /// The page told to a screen reader.
+    fn say(&self, log: Vec<super::spoken::Said>, settings: &Settings, starts_with_windows: bool) {
+        use super::spoken::{self, Kind, Target};
+        let tr = |words: &str| super::ru::tr(words).into_owned();
+        let layout = self.layout(settings);
+        let all = self.spots(settings);
+        let rects: Vec<[f64; 4]> = all.iter().map(|(r, _)| *r).collect();
+        let row_of = |key| {
+            let rows = layout.groups.iter().flat_map(|(_, _, rows)| rows);
+            rows.map(|(row, _)| row).find(|row| row.key == key)
+        };
+        let links: Vec<&str> = (layout.about.iter())
+            .filter(|(_, _, link)| link.is_some())
+            .map(|(_, words, _)| *words)
+            .collect();
+        let target = |rect: [f64; 4], spot: Spot| {
+            let mut help = String::new();
+            let mut enabled = true;
+            let (name, kind) = match spot {
+                Spot::Island(go) => (Some(tr(go.words())), Kind::Button),
+                Spot::Tasks => (Some(tr("Tasks")), Kind::Button),
+                Spot::Collapse => (Some(tr("Show or hide the sections")), Kind::Button),
+                Spot::Section(i) => (Some(tr(SECTIONS[i].name())), Kind::Pick(i == self.section)),
+                Spot::Link(_) => (None, Kind::Link),
+                Spot::Answer(..) => (None, Kind::Button),
+                Spot::Arrow(key, up) => {
+                    let way = tr(if up { "Move up" } else { "Move down" });
+                    enabled = panel::tab_can_move(settings, key, if up { -1 } else { 1 });
+                    let whose = row_of(key).map_or_else(String::new, |row| tr(row.title));
+                    (Some(format!("{way}: {whose}")), Kind::Button)
+                }
+                Spot::Tile(key, i) => {
+                    enabled = panel::enabled(key, settings);
+                    let now = panel::value(key, settings, starts_with_windows);
+                    let row = row_of(key);
+                    let name = match row.map(|row| (&row.control, row.title)) {
+                        Some((Control::Picker(names, _), title)) => {
+                            format!("{}: {}", tr(title), tr(names[i]))
+                        }
+                        _ => String::new(),
+                    };
+                    (Some(name), Kind::Pick(now == Value::Chosen(i)))
+                }
+                Spot::Row(key) => {
+                    enabled = panel::enabled(key, settings);
+                    let row = row_of(key);
+                    let title = row.map_or_else(String::new, |row| tr(row.title));
+                    help = row.map_or_else(String::new, |row| tr(row.subtitle));
+                    let control = row.map(|row| &row.control);
+                    let with = |words: &str| Some(format!("{title}: {}", tr(words)));
+                    match (control, panel::value(key, settings, starts_with_windows)) {
+                        (Some(Control::Switch | Control::Ordered), Value::On(on)) => {
+                            (Some(title), Kind::Check(on))
+                        }
+                        (Some(Control::Choice(names)), Value::Chosen(i)) => {
+                            (with(names.get(i).copied().unwrap_or("")), Kind::Button)
+                        }
+                        (Some(Control::Slider(..)), Value::Level(n)) => {
+                            (Some(title), Kind::Slider(n))
+                        }
+                        (Some(Control::Button(word) | Control::Listed(word)), _) => {
+                            (with(word), Kind::Button)
+                        }
+                        (Some(Control::Recorder), Value::Shortcut(keys)) => {
+                            let keys = if keys.is_empty() { tr("None") } else { keys };
+                            (Some(format!("{title}: {keys}")), Kind::Button)
+                        }
+                        (Some(Control::Field(_)), Value::Text(words)) => {
+                            (Some(title), Kind::Field(words, true))
+                        }
+                        _ => (Some(title), Kind::Button),
+                    }
+                }
+            };
+            Target {
+                id: spoken::id(spot),
+                name,
+                label: None,
+                spare: match spot {
+                    Spot::Link(i) => links.get(i).map(|words| tr(words)),
+                    _ => None,
+                },
+                help,
+                kind,
+                rect,
+                enabled,
+            }
+        };
+        let log = spoken::among(log, &rects);
+        let nodes = spoken::compose(&log, |i| all.get(i).map(|(r, spot)| target(*r, *spot)));
+        // A picker's focus is on the one chosen.
+        let focus = self.focus.map(|spot| match spot {
+            Spot::Row(key)
+                if row_of(key).is_some_and(|row| matches!(row.control, Control::Picker(..))) =>
+            {
+                match panel::value(key, settings, starts_with_windows) {
+                    Value::Chosen(i) => Spot::Tile(key, i),
+                    _ => spot,
+                }
+            }
+            _ => spot,
+        });
+        spoken::tell(self.hwnd, nodes.clone(), focus.map(spoken::id), None);
+        #[cfg(test)]
+        self.spoken.replace(nodes);
+    }
+
+    /// What a screen reader asked of something on the page.
+    pub fn obey(
+        &mut self,
+        ask: super::spoken::Ask,
+        settings: &Settings,
+        starts_with_windows: bool,
+    ) -> Asked {
+        use super::spoken::{self, Ask};
+        let (Ask::Press(id) | Ask::Focus(id) | Ask::Write(id, _)) = &ask;
+        let all = self.spots(settings);
+        let Some((_, spot)) = all.into_iter().find(|(_, spot)| spoken::id(spot) == *id) else {
+            return Asked::Nothing;
+        };
+        self.ringed = true;
+        let field = matches!(spot, Spot::Row(Key::Entry(_)));
+        self.focus = Some(match spot {
+            Spot::Tile(key, _) | Spot::Arrow(key, _) => Spot::Row(key),
+            _ => spot,
+        });
+        let asked = match &ask {
+            Ask::Press(_) => self.activate(spot, settings, starts_with_windows),
+            Ask::Focus(_) if field => self.activate(spot, settings, starts_with_windows),
+            Ask::Focus(_) => Asked::Nothing,
+            Ask::Write(_, words) => match spot {
+                Spot::Row(key @ Key::Entry(entry)) => {
+                    self.recording = Some(key);
+                    panel::note_hub(|note| note.texts.entry(entry).or_default().clear());
+                    words.chars().for_each(|c| self.typed(c));
+                    Asked::Nothing
+                }
+                Spot::Row(key) if self.is_slider(key, settings) => match words.parse() {
+                    Ok(level) => Asked::Settings(panel::set(settings, key, Value::Level(level))),
+                    Err(_) => Asked::Nothing,
+                },
+                _ => Asked::Nothing,
+            },
+        };
+        self.show_focus(settings);
+        asked
     }
 
     /// Whether nothing of the page is at (`x`, `y`) of the window's top: the window is moved by it.
@@ -1334,11 +1559,9 @@ impl SettingsWindow {
             return Asked::Nothing;
         }
         let spot = self.spot(f64::from(x), f64::from(y), settings);
-        if spot.is_none() || spot != pressed {
-            return Asked::Nothing;
-        }
         match spot {
-            Some(spot) => self.activate(spot, settings, starts_with_windows),
+            Some(hit) if spot == pressed => self.activate(hit, settings, starts_with_windows),
+            Some(_) => Asked::Nothing,
             None => {
                 // Clicked away: the shortcut stays as it was.
                 self.recording = None;
@@ -1431,6 +1654,8 @@ impl SettingsWindow {
                     (Control::Switch | Control::Ordered, Value::On(on)) => {
                         if key == Key::StartWithWindows {
                             Asked::StartWithWindows(!on)
+                        } else if key == Key::DesktopShortcut {
+                            Asked::DesktopShortcut(!on)
                         } else {
                             Asked::Settings(panel::set(settings, key, Value::On(!on)))
                         }
@@ -1634,6 +1859,18 @@ impl SettingsWindow {
                             Asked::Nothing
                         }
                     }
+                    // A tab, a card or an assistant moved up or down its list, as its two arrows do.
+                    Some(Spot::Row(key))
+                        if (layout.groups.iter().flat_map(|(_, _, rows)| rows))
+                            .any(|(row, _)| row.key == key && row.control == Control::Ordered) =>
+                    {
+                        let step = if k == VK_RIGHT.0 { 1 } else { -1 };
+                        if panel::tab_can_move(settings, key, step) {
+                            Asked::Settings(panel::move_tab(settings, key, step))
+                        } else {
+                            Asked::Nothing
+                        }
+                    }
                     Some(Spot::Row(key)) => {
                         let picker = layout.groups.iter().flat_map(|(_, _, rows)| rows).find_map(
                             |(row, _)| match row.control {
@@ -1719,11 +1956,22 @@ impl SettingsWindow {
 
     /// The wheel turned: the page scrolls, never past its ends.
     pub fn wheel(&mut self, delta: i32, settings: &Settings) -> bool {
+        self.scroll_by(f64::from(delta) / 120.0 * 48.0 * self.scale(), settings)
+    }
+
+    /// The page moved down by `step` pixels (up, if less than none).
+    pub fn scroll_by(&mut self, step: f64, settings: &Settings) -> bool {
         let before = self.scroll;
         let most = self.most_scroll(&self.layout(settings));
-        self.scroll =
-            (self.scroll - f64::from(delta) / 120.0 * 48.0 * self.scale()).clamp(0.0, most);
+        self.scroll = (self.scroll - step).clamp(0.0, most);
         self.scroll != before
+    }
+
+    /// Whether a finger dragged from here moves the page: the scroll bar and a slider go with it themselves.
+    pub fn finger_pans(&self, x: i32, y: i32, settings: &Settings) -> bool {
+        let (x, y) = (f64::from(x), f64::from(y));
+        !self.on_bar(x)
+            && !matches!(self.spot(x, y, settings), Some(Spot::Row(key)) if self.is_slider(key, settings))
     }
 
     /// Whether the pointer is over a link (its cursor the hand, as Windows' links have).
@@ -3322,6 +3570,24 @@ pub(super) mod tests {
         panel::note_hub(|n| {
             n.hub = Some("Ondaero".into());
             (n.cloud, n.online, n.keys_asked) = (true, true, true);
+            (n.role, n.account) = ("owner".into(), "anna@example.test".into());
+            n.profile = true;
+            n.profile_heard("Анна", "anna@example.test");
+            n.devices = [
+                ("PC", "windows", true, ""),
+                ("Pixel", "phone", false, "27 Nov"),
+            ]
+            .map(|(name, kind, me, last)| panel::HubDevice {
+                id: name.into(),
+                name: name.into(),
+                kind: kind.into(),
+                role: "owner".into(),
+                online: me,
+                me,
+                seen: 0,
+                last: last.into(),
+            })
+            .into();
             n.keys = Some(vec![crate::cloud::ApiKey {
                 id: "k".into(),
                 name: "Script".into(),
@@ -3337,6 +3603,7 @@ pub(super) mod tests {
             ("light", false, false, 1.25, 1180.0, 800.0),
             ("contrast", false, true, 1.0, 1180.0, 800.0),
             ("narrow", true, false, 1.0, 640.0, 1000.0),
+            ("zoomed", true, false, 1.5, 910.0, 485.0),
         ] {
             nav::set_dark(Some(dark));
             pictures::display(Some(scale), contrast);
@@ -3369,6 +3636,9 @@ pub(super) mod tests {
                     window.size,
                 );
                 window.draw(&g, &settings, false).unwrap();
+                for n in window.spoken.borrow().iter() {
+                    assert!(!n.name.trim().is_empty(), "{i} {shade}: {n:?}");
+                }
                 window.pressed = None;
                 window.asking = None;
                 let most = window.most_scroll(&window.layout(&settings));

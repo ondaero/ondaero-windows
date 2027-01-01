@@ -218,13 +218,13 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     act: Act::SelfHost,
                     icon: "isle-home",
                     title: "Your own server".into(),
-                    line: "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.".into(),
+                    line: "Ondaero Hub at home, on a Raspberry Pi or NAS.".into(),
                     badge: Some("Self-host".into()),
                 }),
             ]);
             if state.stale {
                 parts.push(Part::Error(
-                    "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices".into(),
+                    "An old hub configuration is in the way. Forget it in Settings \u{2192} Account and devices".into(),
                 ));
             }
         }
@@ -303,13 +303,15 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     badge: hub.setup.then(|| "New hub \u{2014} needs setup".to_owned()),
                 }));
             }
+            if !flow.found.is_empty() {
+                parts.push(Part::Heading("Or enter it yourself".into()));
+            }
             parts.extend([
-                Part::Heading("Or enter it yourself".into()),
                 field(
                     Entry::Address,
-                    "Enter address",
-                    "host, host:port or https://host",
-                    "hub.example.net",
+                    "Hub address",
+                    "For example 192.168.1.20 or https://hub.example.net",
+                    "192.168.1.20",
                 ),
                 field(
                     Entry::Link,
@@ -404,8 +406,10 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     .into(),
                 );
                 parts.extend([
-                    note(if flow.is_cloud() {"On the connected device, open Devices and enter the code below its QR here."}else if device {
-                        "On a device already connected, open Devices \u{2192} Add a device."
+                    note(if flow.is_cloud() {
+                        "On a connected device, open Devices (on a computer or in a browser they are in Settings) and press Add a device. Enter the code under the QR here."
+                    } else if device {
+                        "On a connected device, open Devices (on a computer or in a browser they are in Settings) and press Add a device."
                     } else {
                         "A code from an invite e-mail or from another person"
                     }),
@@ -458,7 +462,10 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     "You will sign in with this address",
                     "name@example.com",
                 ),
-                Part::Link(Act::EnterEmailCode, "I already have a code".into()),
+                Part::Link(
+                    Act::EnterEmailCode,
+                    "I already have a code from the e-mail".into(),
+                ),
                 note("By creating an account you accept the terms of use and the privacy policy:"),
                 Part::Link(Act::Terms, "Terms of use".into()),
                 Part::Link(Act::Privacy, "Privacy policy".into()),
@@ -490,10 +497,13 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                 ),
             ]);
             if !flow.recovering {
-                parts.push(Part::Link(Act::WithDevice, "Enter a device code".into()));
+                parts.push(Part::Link(
+                    Act::WithDevice,
+                    "Use a code from another device".into(),
+                ));
                 parts.push(Part::Link(
                     Act::EnterEmailCode,
-                    "I already have a code".into(),
+                    "I already have a code from the e-mail".into(),
                 ));
             } else {
                 parts.push(note("Request a fresh code 24 hours after the first approval request. You can close Ondaero while you wait."));
@@ -573,7 +583,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
             ));
             parts.push(Part::Link(
                 Act::EnterEmailCode,
-                "I already have a code".into(),
+                "I already have a code from the e-mail".into(),
             ));
             screen.primary = Some((Act::SendEmail, "Send code".into()));
         }

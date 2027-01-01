@@ -324,6 +324,8 @@ pub struct Text {
     pub height: f64,
     /// From the top of the line to its baseline.
     pub baseline: f64,
+    /// Its words, while someone listens (`spoken`).
+    pub words: Box<str>,
 }
 
 /// Every figure in `words` as wide as the others (Segoe UI Variable's 1 is narrower on its own), so a time or a share
@@ -349,6 +351,14 @@ unsafe fn tabular(graphics: &Graphics, layout: &IDWriteTextLayout1, words: &[u16
                 length: words.len() as u32,
             },
         )
+    }
+}
+
+fn heard(words: &str) -> Box<str> {
+    if super::spoken::listening() {
+        words.into()
+    } else {
+        Box::default()
     }
 }
 
@@ -401,6 +411,7 @@ impl Text {
                 width: f64::from(metrics.widthIncludingTrailingWhitespace),
                 height: f64::from(metrics.height),
                 baseline: f64::from(lines[0].baseline),
+                words: heard(&words),
             })
         }
     }
@@ -498,6 +509,7 @@ impl Text {
                 width: f64::from(metrics.widthIncludingTrailingWhitespace),
                 height: f64::from(metrics.height),
                 baseline: f64::from(lines[0].baseline),
+                words: heard(words),
             })
         }
     }
@@ -545,6 +557,7 @@ impl Text {
         y: f64,
         ink: D2D1_COLOR_F,
     ) -> Result<()> {
+        super::spoken::words([x, y, self.width, self.height], &self.words);
         unsafe {
             let brush = solid(context, ink)?;
             context.DrawTextLayout(

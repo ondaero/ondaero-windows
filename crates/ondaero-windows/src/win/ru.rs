@@ -72,6 +72,11 @@ pub fn own(words: &str) -> String {
     format!("{OWN}{words}")
 }
 
+/// Words as the person wrote them, without the mark of `own`.
+pub fn bare(text: &str) -> String {
+    text.replace(OWN, "")
+}
+
 /// A list's name: Ondaero's own first lists in the language now, a person's as written.
 pub fn list_name(name: &str) -> String {
     match name {
@@ -104,12 +109,23 @@ pub fn tr(text: &str) -> Cow<'_, str> {
         if let Some(rest) = text.strip_prefix(start)
             && !rest.is_empty()
         {
-            let rest = lines().get(rest).copied().unwrap_or(rest);
+            let rest = match lines().get(rest) {
+                Some(found) => Cow::Borrowed(*found),
+                None if rest.starts_with("last online ") => tr(rest),
+                None if rest.starts_with("member \u{2022} last online ") => Cow::Owned(format!(
+                    "участник \u{2022} {}",
+                    tr(&rest["member \u{2022} ".len()..])
+                )),
+                None => Cow::Borrowed(rest),
+            };
             return Cow::Owned(format!("{russian}{rest}"));
         }
     }
     if let Some(time) = text.strip_prefix("resets in ").and_then(span) {
         return Cow::Owned(format!("сброс через {time}"));
+    }
+    if let Some(day) = text.strip_prefix("last online ") {
+        return Cow::Owned(format!("последний раз в сети {}", tr(day)));
     }
     if let Some(time) = span(text) {
         return Cow::Owned(time);
@@ -271,7 +287,6 @@ const PATTERNS: &[(&str, &str)] = &[
         "Не удалось включить уведомления {}",
     ),
     ("Using {} for now", "Пока отвечает {}"),
-    ("Charge as of {}", "Заряд на {}"),
     ("Enjoy a {}-minute break", "Перерыв, минут: {}"),
     ("From Codex, {}", "Из Codex, {}"),
     (
@@ -679,7 +694,7 @@ const LINES: &[(&str, &str)] = &[
         "Прочитались не все настройки: остальные сброшены, прежний файл сохранён рядом",
     ),
     ("Second screen only", "Только второй экран"),
-    ("Views", "Виды"),
+    ("Views", "Подборки"),
     ("Theme: as in Windows", "Тема: как в Windows"),
     ("Theme: light", "Тема: светлая"),
     ("Theme: dark", "Тема: тёмная"),
@@ -698,6 +713,7 @@ const LINES: &[(&str, &str)] = &[
         "Здесь появятся задачи, которые вам дадут в общих списках.",
     ),
     ("due then", "срок"),
+    ("Nothing that day.", "На этот день ничего нет."),
     ("Nothing at a set time.", "Ничего на определённое время."),
     ("Not set", "Не указано"),
     ("Not pinned", "Не закреплена"),
@@ -978,6 +994,76 @@ const LINES: &[(&str, &str)] = &[
         "В других пространствах пока нет контактов. Приглашения по почте на этом сервере отключены.",
     ),
     ("Members", "Участники"),
+    ("No answer yet", "Ещё нет ответа"),
+    ("Close access", "Закрыть доступ"),
+    ("you", "вы"),
+    ("Invited to the board", "Приглашение на доску"),
+    (
+        "Invited to the whole workspace",
+        "Приглашение во всё пространство",
+    ),
+    (
+        "No answer yet. The invitation lasts until {day}.",
+        "Ответа пока нет. Приглашение действует до {day}.",
+    ),
+    (
+        "Taken back, the link and the code in the email no longer work.",
+        "Если отозвать, ссылка и код из письма больше не сработают.",
+    ),
+    ("Take back the invitation", "Отозвать приглашение"),
+    (
+        "The invitation for {email} is taken back.",
+        "Приглашение для {email} отозвано.",
+    ),
+    ("No longer a member here", "Этого человека здесь уже нет"),
+    ("What they may do here", "Что здесь можно этому человеку"),
+    (
+        "A change works at once on all of their devices.",
+        "Изменение сразу действует на всех устройствах человека.",
+    ),
+    ("Remove from the board", "Убрать с доски"),
+    ("Remove from the workspace", "Убрать из пространства"),
+    (
+        "{name} loses this board at once. Tasks stay, but are no longer assigned to them. Only a new invitation \
+         brings them back.",
+        "{name}: доступ к этой доске пропадёт сразу. Задачи останутся, но без этого исполнителя. Вернуть можно \
+         только новым приглашением.",
+    ),
+    (
+        "{name} loses every list of this workspace at once. Their own tasks and other workspaces are not touched. \
+         Only a new invitation brings them back.",
+        "{name}: доступ ко всем спискам этого пространства пропадёт сразу. Личные задачи и другие пространства \
+         человека не затронуты. Вернуть можно только новым приглашением.",
+    ),
+    (
+        "Unfinished tasks here: {count}. Who takes them over?",
+        "Незавершённых задач здесь: {count}. Кому передать?",
+    ),
+    (
+        "Nobody: they stay unassigned",
+        "Никому, оставить без исполнителя",
+    ),
+    (
+        "{name}: now \u{201C}{role}\u{201D}.",
+        "{name}: теперь «{role}».",
+    ),
+    ("{name} is no longer here.", "Доступ закрыт: {name}."),
+    (
+        "Tasks handed to {to}: {count}.",
+        "Задачи переданы: {to} ({count}).",
+    ),
+    (
+        "Nothing has changed: the hub refused. Try again.",
+        "Ничего не изменилось: сервер отказал. Попробуйте ещё раз.",
+    ),
+    (
+        "You may only look here. To change tasks, ask the owner to let you edit.",
+        "Вы можете только смотреть. Чтобы менять задачи, попросите у владельца права на изменение.",
+    ),
+    (
+        "You may change lists and tasks. The owner invites people and sets what they may do.",
+        "Вы можете менять списки и задачи. Приглашает людей и меняет права владелец.",
+    ),
     ("Owner", "Владелец"),
     ("Can edit", "Может менять"),
     ("View only", "Только просмотр"),
@@ -1242,6 +1328,236 @@ const LINES: &[(&str, &str)] = &[
         "You are invited to the board \u{201C}{place}\u{201D}",
         "Вас приглашают на доску \u{ab}{place}\u{bb}",
     ),
+    ("Acceptance criteria", "Критерии приёмки"),
+    ("Add a comment", "Добавить комментарий"),
+    ("Approve", "Подтвердить"),
+    ("Approved: it is done", "Подтверждено и выполнено"),
+    ("Assignee", "Исполнитель"),
+    ("Assignees", "Исполнители"),
+    (
+        "Assistants wait for your decision: {count}",
+        "Ассистенты ждут вашего решения: {count}",
+    ),
+    ("At the same time: {names}", "В это же время: {names}"),
+    ("Change My day", "Изменить «Мой день»"),
+    ("Change a board", "Изменить доску"),
+    ("Change a status", "Изменить статус"),
+    ("Change events", "Изменить события"),
+    ("Change my plan", "Изменить мой план"),
+    ("Change something else", "Другое изменение"),
+    ("Change tasks", "Изменить задачи"),
+    ("Change work details", "Изменить сведения о работе"),
+    ("Columns", "Колонки"),
+    ("Complete a task", "Завершить задачу"),
+    ("Decided", "Решённые"),
+    ("Delete a task", "Удалить задачу"),
+    ("Delete events", "Удалить события"),
+    ("Due date", "Дата"),
+    ("Holds it, minutes", "На сколько минут"),
+    ("It was not done.", "Не выполнено."),
+    ("Kind", "Вид"),
+    ("New board", "Новая доска"),
+    ("New boards", "Новые доски"),
+    ("New events", "Новые события"),
+    ("New space", "Новое пространство"),
+    ("New tasks", "Новые задачи"),
+    (
+        "Nothing yet. Open a task and press \u{201C}Start working\u{201D}.",
+        "Пока пусто. Откройте задачу и нажмите \u{ab}Начать работу\u{bb}.",
+    ),
+    ("My time", "Моё время"),
+    ("My routine", "Мой распорядок"),
+    ("Skip", "Пропустить"),
+    ("My routine:", "Мой распорядок:"),
+    ("In 10 minutes", "Через 10 минут"),
+    ("Your day is on", "Ваш день идёт"),
+    ("A short sleep", "Короткий сон"),
+    (
+        "The phone asks whether you are up",
+        "Телефон спрашивает, проснулись ли вы",
+    ),
+    (
+        "The phone asks whether your day is over",
+        "Телефон спрашивает, закончился ли ваш день",
+    ),
+    ("You are resting", "Вы отдыхаете"),
+    ("{done} of {total} done", "Выполнено {done} из {total}"),
+    ("Sent to the phone", "Передано на телефон"),
+    (
+        "Sent to the phone. It changes here once the phone has taken it in.",
+        "Передано на телефон. Здесь изменится, как только телефон это примет.",
+    ),
+    (
+        "No connection to the hub: mark it on the phone for now.",
+        "Нет связи с сервером: пока отметьте на телефоне.",
+    ),
+    (
+        "Nothing is ahead. What you do every day is added on the phone.",
+        "Впереди ничего нет. Ежедневные дела добавляются на телефоне.",
+    ),
+    (
+        "Only you see it. Your phone keeps the routine: change it there, in Settings, \u{201C}My routine\u{201D}.",
+        "Видите только вы. Распорядок хранится в телефоне: изменить его можно там, в настройках, «Мой распорядок».",
+    ),
+    (
+        "What you do every day, one step after another. Your phone keeps it and reminds you; here you see the next step and mark it done.",
+        "То, что вы делаете каждый день, шаг за шагом. Телефон хранит распорядок и напоминает, а здесь видно следующий шаг и его можно отметить.",
+    ),
+    (
+        "To see it on this computer",
+        "Чтобы видеть его на этом компьютере",
+    ),
+    (
+        "On your phone open Ondaero, then Settings, then \u{201C}My routine\u{201D}.",
+        "На телефоне откройте Ondaero, затем «Настройки» и «Мой распорядок».",
+    ),
+    (
+        "Turn it on and add what you do every day: breakfast, lunch, a walk.",
+        "Включите его и добавьте то, что делаете каждый день: завтрак, обед, прогулку.",
+    ),
+    (
+        "Lower on that page, under \u{201C}Personal devices\u{201D}, choose this computer.",
+        "Ниже на той же странице, в разделе «Личные устройства», выберите этот компьютер.",
+    ),
+    (
+        "Only you see it: not your team, and not assistants.",
+        "Видите только вы: ни команда, ни помощники его не видят.",
+    ),
+    ("Start working", "Начать работу"),
+    ("Stop working", "Закончить"),
+    ("{hours} h {minutes} min", "{hours} ч {minutes} мин"),
+    ("{minutes} min", "{minutes} мин"),
+    (
+        "a task you no longer see",
+        "задача, которую вы больше не видите",
+    ),
+    (
+        "This task is no longer open to you",
+        "Эта задача вам больше не открыта",
+    ),
+    (
+        "Write hours:minutes, such as 1:30, and no more than the timer ran",
+        "Напишите часы:минуты, например 1:30, и не больше, чем шёл таймер",
+    ),
+    (
+        "The timer has run for {time} without a pause",
+        "Таймер шёл {time} без паузы",
+    ),
+    (
+        "How long did you really work? Hours:minutes, such as 1:30",
+        "Сколько вы работали на самом деле? Часы:минуты, например 1:30",
+    ),
+    ("Delete this time", "Удалить это время"),
+    (
+        "You are working on it now: {time}",
+        "Вы сейчас над ней работаете: {time}",
+    ),
+    ("Paused: {time}", "На паузе: {time}"),
+    ("{time} in the last 7 days", "{time} за последние 7 дней"),
+    (
+        "The time of \u{201C}{title}\u{201D} stops then.",
+        "Время задачи \u{ab}{title}\u{bb} при этом остановится.",
+    ),
+    ("Only you see this time.", "Это время видите только вы."),
+    ("Working on:", "Сейчас в работе:"),
+    ("Paused:", "На паузе:"),
+    ("Worked today: {time}", "Сегодня в работе: {time}"),
+    ("Delete {time}?", "Удалить {time}?"),
+    ("going on", "идёт сейчас"),
+    (
+        "The hub could not be reached: your time is as it was.",
+        "Сервер не ответил: ваше время не изменилось.",
+    ),
+    (
+        "It was stopped already, or the task is no longer open to you.",
+        "Таймер уже остановлен, или эта задача вам больше не открыта.",
+    ),
+    (
+        "Your time did not change. Try again.",
+        "Ваше время не изменилось. Попробуйте ещё раз.",
+    ),
+    (
+        "Nothing is waiting for you.",
+        "Ничего не ждёт вашего решения.",
+    ),
+    ("Outcome", "Результат"),
+    ("People", "Участники"),
+    ("Reason", "Причина"),
+    ("Reject", "Отклонить"),
+    (
+        "Rejected: nothing was changed",
+        "Отклонено, ничего не изменилось",
+    ),
+    ("Release a task", "Освободить задачу"),
+    ("Reopen a task", "Вернуть задачу в работу"),
+    ("Requests from assistants", "Просьбы ассистентов"),
+    ("Role", "Роль"),
+    ("Set a reminder", "Поставить напоминание"),
+    ("Status", "Статус"),
+    ("Summary", "Итог"),
+    ("Take a task", "Взять задачу"),
+    (
+        "The hub could not be reached. Requests are shown again once it can be.",
+        "Нет связи с хабом. Просьбы появятся снова, когда она вернётся.",
+    ),
+    (
+        "This request was answered already, withdrawn or ran out.",
+        "На эту просьбу уже ответили, её отозвали или её срок вышел.",
+    ),
+    ("Time zone", "Часовой пояс"),
+    (
+        "What your assistants ask to do. Nothing happens until you approve it here.",
+        "Что просят сделать ваши ассистенты. Ничего не произойдёт, пока вы не подтвердите это здесь.",
+    ),
+    ("When", "Когда"),
+    ("Will be notified: {names}", "Получат уведомление: {names}"),
+    ("in progress", "выполняется"),
+    ("not done", "не выполнено"),
+    ("ran out", "истекло"),
+    ("rejected", "отклонено"),
+    ("waits until {when}", "ждёт до {when}"),
+    ("withdrawn", "отозвано"),
+    ("yes", "да"),
+    (
+        "{name} asks for your approval",
+        "{name} просит вашего согласия",
+    ),
+    ("not done yet", "не сделано"),
+    ("Backlog", "Бэклог"),
+    ("In review", "На проверке"),
+    ("Testing", "Тестирование"),
+    ("passed", "успешно"),
+    ("failed", "неуспешно"),
+    ("passed in part", "успешно частично"),
+    ("Place in the list", "Место в списке"),
+    ("another place", "другое место"),
+    ("Start time", "Начало"),
+    ("End time", "Окончание"),
+    ("Priority level", "Приоритет"),
+    ("done", "выполнено"),
+    ("none", "нет"),
+    ("Assistant\u{2019}s work", "Работа ассистента"),
+    ("Take it back", "Забрать"),
+    ("In the way: {why}", "Что мешает: {why}"),
+    (
+        "What it is about was changed after the assistant asked. Let it ask again.",
+        "С тех пор как ассистент попросил, это изменили. Пусть попросит ещё раз.",
+    ),
+    ("When it counts as done", "Когда считается готовой"),
+    ("Last check: passed", "Последняя проверка: успешно"),
+    ("Last check: failed", "Последняя проверка: неуспешно"),
+    (
+        "Last check: passed in part",
+        "Последняя проверка: успешно частично",
+    ),
+    (
+        "Only those who may change this task take it back.",
+        "Забрать задачу может только тот, кто может её менять.",
+    ),
+    (
+        "The hub could not be reached: the assistant still has the task.",
+        "Нет связи с хабом: задача пока остаётся у ассистента.",
+    ),
     (
         "Accept or decline it in Tasks",
         "Принять или отклонить можно в Задачах",
@@ -1255,6 +1571,96 @@ const LINES: &[(&str, &str)] = &[
         "Доска \u{ab}{name}\u{bb} теперь вам открыта",
     ),
     ("The invitation is declined", "Приглашение отклонено"),
+    // A space handed over, in the site's words.
+    ("Leave workspace", "Выйти из пространства"),
+    ("Leave board", "Выйти из доски"),
+    ("Leave", "Выйти"),
+    (
+        "You will no longer be a member of \u{201C}{place}\u{201D}.",
+        "Вы больше не будете участником пространства «{place}».",
+    ),
+    (
+        "You will no longer see \u{201C}{place}\u{201D}.",
+        "Вы больше не будете видеть «{place}».",
+    ),
+    (
+        "Its lists disappear from all your devices. Everyone else keeps everything, but tasks are no longer assigned to you. Only a new invitation brings you back.",
+        "Его списки пропадут у вас на всех устройствах. У остальных участников всё сохранится, но задачи останутся без вас как исполнителя. Вернуться можно только по новому приглашению.",
+    ),
+    (
+        "It disappears from all your devices. Everyone else keeps everything, but tasks are no longer assigned to you. Only a new invitation brings you back.",
+        "Доска пропадёт у вас на всех устройствах. У остальных участников всё сохранится, но задачи останутся без вас как исполнителя. Вернуться можно только по новому приглашению.",
+    ),
+    ("You left the workspace", "Вы вышли из пространства"),
+    ("You left the board", "Вы вышли из доски"),
+    (
+        "Couldn\u{2019}t leave. Try again.",
+        "Не удалось выйти. Попробуйте ещё раз.",
+    ),
+    ("Hand over ownership", "Передать права владельца"),
+    (
+        "Who becomes the owner of \u{201C}{place}\u{201D}? If they agree, you become an editor: you can no \
+         longer invite or remove people, or rename or delete the space, and only the new owner can give \
+         this back. Lists, tasks and files stay as they are.",
+        "Кто станет владельцем пространства \u{ab}{place}\u{bb}? Если этот человек согласится, вы станете \
+         редактором: не сможете приглашать и убирать людей, переименовать или удалить пространство. Вернуть \
+         права сможет только новый владелец. Списки, задачи и файлы не изменятся.",
+    ),
+    (
+        "{name} becomes the owner of \u{201C}{place}\u{201D} if they agree. Until then you own it. The offer \
+         lasts until {day}.",
+        "{name} получит права владельца в \u{ab}{place}\u{bb}, если согласится. До ответа владелец вы. \
+         Предложение действует до {day}.",
+    ),
+    (
+        "I understand that I stop being the owner",
+        "Понимаю, что перестану быть владельцем",
+    ),
+    ("Offer ownership", "Предложить права"),
+    ("Cancel the offer", "Отменить предложение"),
+    (
+        "Choose who becomes the owner",
+        "Выберите, кто станет владельцем",
+    ),
+    (
+        "Offered. You stay the owner until they agree.",
+        "Предложение отправлено. До согласия владелец вы.",
+    ),
+    (
+        "The offer is taken back. You stay the owner.",
+        "Предложение отменено. Владелец по-прежнему вы.",
+    ),
+    (
+        "{name} offers to make you the owner of \u{201C}{place}\u{201D}",
+        "{name} предлагает вам стать владельцем \u{ab}{place}\u{bb}",
+    ),
+    (
+        "{name} offers to make you the owner",
+        "{name} предлагает вам стать владельцем",
+    ),
+    ("Become the owner", "Стать владельцем"),
+    (
+        "You are now the owner of \u{201C}{name}\u{201D}",
+        "Теперь вы владелец \u{ab}{name}\u{bb}",
+    ),
+    (
+        "You did not take the space. Its owner is told.",
+        "Вы отказались. Владелец узнает об этом.",
+    ),
+    (
+        "It is no longer there: taken back or run out.",
+        "Этого уже нет: отменили или вышел срок.",
+    ),
+    (
+        "{name} is now the owner of \u{201C}{place}\u{201D}",
+        "{name} теперь владеет \u{ab}{place}\u{bb}",
+    ),
+    ("You are an editor there", "Вы там редактор"),
+    (
+        "{name} did not take \u{201C}{place}\u{201D}",
+        "{name}: отказ от прав владельца \u{ab}{place}\u{bb}",
+    ),
+    ("You still own it", "Владелец по-прежнему вы"),
     ("You are invited", "Вас приглашают"),
     ("{name} invites you", "{name} приглашает вас"),
     ("Space", "Пространство"),
@@ -1280,6 +1686,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Filter\u{2026}", "Фильтр\u{2026}"),
     ("3 days", "3 дня"),
+    ("Month", "Месяц"),
+    ("Days shown", "Сколько дней показать"),
     ("Filter", "Фильтр"),
     ("Filter of this page", "Фильтр этой страницы"),
     ("Add a task to My day", "Добавить задачу в «Мой день»"),
@@ -1303,6 +1711,14 @@ const LINES: &[(&str, &str)] = &[
         "Откройте «Предложения», чтобы выбрать дела на сегодня, или добавьте задачу выше.",
     ),
     (
+        "The other tasks are in All tasks.",
+        "Остальные задачи — во «Всех задачах».",
+    ),
+    (
+        "Add what you want to do today above.",
+        "Добавьте выше то, что хотите сделать сегодня.",
+    ),
+    (
         "Nothing matches the filter",
         "Под фильтр ничего не подходит",
     ),
@@ -1322,6 +1738,8 @@ const LINES: &[(&str, &str)] = &[
     ("Add column", "Добавить колонку"),
     ("Column name", "Название колонки"),
     ("Rename column", "Переименовать колонку"),
+    ("Move the column left", "Сдвинуть колонку влево"),
+    ("Move the column right", "Сдвинуть колонку вправо"),
     ("Delete column\u{2026}", "Удалить колонку\u{2026}"),
     ("Delete this column?", "Удалить эту колонку?"),
     ("Its 1 task moves to", "Её 1 задача перейдёт в"),
@@ -1343,6 +1761,18 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("In My day", "В «Моём дне»"),
     ("Add to My day", "Добавить в «Мой день»"),
+    // Said by a screen reader where a button has only its icon.
+    ("Remove tag", "Убрать тег"),
+    ("Add tag", "Добавить тег"),
+    ("Note", "Заметка"),
+    ("Link address", "Адрес ссылки"),
+    ("Clear the due date", "Убрать срок"),
+    ("Turn the reminder off", "Выключить напоминание"),
+    ("Width of the lists", "Ширина списков"),
+    ("Width of the task", "Ширина задачи"),
+    ("Columns to the left", "Колонки слева"),
+    ("Columns to the right", "Колонки справа"),
+    ("Show or hide the sections", "Показать или скрыть разделы"),
     ("Remove from My day", "Убрать из «Моего дня»"),
     ("+ Tag", "+ Тег"),
     ("Tag", "Тег"),
@@ -1356,6 +1786,11 @@ const LINES: &[(&str, &str)] = &[
     ("Own order", "Свой порядок"),
     ("now", "сейчас"),
     ("7 days", "7 дней"),
+    (
+        "Drag to change the width. A double click brings the usual one back",
+        "Потяните, чтобы изменить ширину. Двойной щелчок вернёт обычную",
+    ),
+    ("Arrow keys change the width", "Стрелки меняют ширину"),
     ("Session", "Сессия"),
     ("Opus week", "Opus за неделю"),
     ("HH:MM", "ЧЧ:ММ"),
@@ -1367,7 +1802,47 @@ const LINES: &[(&str, &str)] = &[
     ("What Antigravity answers with", "Чем отвечает Antigravity"),
     ("Codex\u{2019}s default", "Как в Codex"),
     ("Antigravity\u{2019}s default", "Как в Antigravity"),
-    ("More tasks:", "Ещё задач:"),
+    ("More:", "Ещё:"),
+    (
+        "On: drag tasks into any order. Press to sort by date again",
+        "Включено: перетаскивайте задачи как удобно. Нажмите, чтобы вернуть порядок по сроку",
+    ),
+    (
+        "Arrange the tasks yourself by dragging them",
+        "Расставить задачи самому, перетаскивая их",
+    ),
+    (
+        "Overdue and upcoming tasks to choose for today",
+        "Просроченные и ближайшие задачи: выберите, что сделать сегодня",
+    ),
+    (
+        "Tasks shown when you unlock a PC",
+        "Задачи, которые показываются при входе на ПК",
+    ),
+    (
+        "Tasks shown when you unlock a phone",
+        "Задачи, которые показываются при разблокировке телефона",
+    ),
+    (
+        "Shows this task when you unlock a PC",
+        "Показывать эту задачу при входе на ПК",
+    ),
+    (
+        "Shows this task when you unlock a phone",
+        "Показывать эту задачу при разблокировке телефона",
+    ),
+    (
+        "Your plan for today. The due date stays as it is",
+        "План на сегодня. Срок задачи не меняется",
+    ),
+    (
+        "Keeps the task at the top of its list and in My day",
+        "Держит задачу вверху списка и в «Моём дне»",
+    ),
+    (
+        "Save what the filter shows as a view in the menu",
+        "Сохранить выбранное фильтром как подборку в меню",
+    ),
     ("Only you see these lists", "Эти списки видите только вы"),
     (
         "Your own order: drag the tasks to where you want them",
@@ -1440,6 +1915,23 @@ const LINES: &[(&str, &str)] = &[
     ("Next picture", "Следующее фото"),
     ("Picture", "Снимок"),
     ("Subtasks added:", "Добавлено подзадач:"),
+    ("Did not fit, 100 at most:", "Не поместилось, предел 100:"),
+    (
+        "A task takes 100 subtasks at most",
+        "В задаче может быть не больше 100 подзадач",
+    ),
+    (
+        "A task takes 20 tags at most",
+        "В задаче может быть не больше 20 тегов",
+    ),
+    (
+        "It did not all fit. The most characters here:",
+        "Поместилось не всё. Предел знаков здесь:",
+    ),
+    (
+        "It did not all fit: this is as long as it can be",
+        "Поместилось не всё: длиннее здесь нельзя",
+    ),
     (
         "Drop the files to add them to the task",
         "Отпустите, чтобы добавить к задаче",
@@ -1460,6 +1952,37 @@ const LINES: &[(&str, &str)] = &[
     ("People:", "Участников:"),
     ("Pin", "Закрепить"),
     ("Pin at the top", "Закрепить наверху"),
+    ("Hidden", "Скрытые"),
+    ("Hide from me", "Скрыть у меня"),
+    (
+        "Couldn\u{2019}t change what is shown. Try again.",
+        "Не удалось изменить, что показывать. Попробуйте ещё раз.",
+    ),
+    ("Bring back to the menu", "Вернуть в меню"),
+    ("Press to bring back", "Нажмите, чтобы вернуть"),
+    ("the whole space", "всё пространство"),
+    ("Show in All tasks", "Показывать во «Всех задачах»"),
+    ("Leave out of All tasks", "Не показывать во «Всех задачах»"),
+    (
+        "Not shown in All tasks",
+        "Не показывается во «Всех задачах»",
+    ),
+    ("Not shown:", "Не показано списков:"),
+    ("What to show", "Что показывать"),
+    ("From the lists you chose", "Из списков, которые вы выбрали"),
+    ("What to show\u{2026}", "Что показывать…"),
+    (
+        "Hidden from you only. Press to bring something back",
+        "Скрыто только у вас. Нажмите, чтобы что-нибудь вернуть",
+    ),
+    (
+        "Lists left out of All tasks. Press to choose",
+        "Списки, которых нет во «Всех задачах». Нажмите, чтобы выбрать",
+    ),
+    (
+        "is hidden from you. To bring it back: Hidden, in the menu on the left",
+        "больше не показывается у вас. Вернуть: «Скрытые» в меню слева",
+    ),
     ("Pinned lists", "Закреплённые списки"),
     ("Move up", "Выше"),
     ("Move down", "Ниже"),
@@ -1575,6 +2098,40 @@ const LINES: &[(&str, &str)] = &[
         "Сервер недоступен. Попробуйте, когда связь вернётся.",
     ),
     ("The hub did not take the file.", "Сервер не принял файл."),
+    ("File added:", "Файл добавлен:"),
+    (
+        "The file is no longer where it was. Add it again.",
+        "Файла больше нет на прежнем месте. Добавьте его заново.",
+    ),
+    (
+        "Not connected to the hub. Waiting to be sent: {n}. It goes by itself once the hub is back, and closing the app loses nothing.",
+        "Нет связи с сервером. Ждут отправки: {n}. Всё уйдёт само, когда связь вернётся. Программу можно закрыть, ничего не потеряется.",
+    ),
+    (
+        "\u{201C}{name}\u{201D} was renamed on another device too. Yours stays. The name there was \u{201C}{theirs}\u{201D}.",
+        "Задачу «{name}» переименовали и на другом устройстве. Осталось ваше название. Там было «{theirs}».",
+    ),
+    (
+        "The note of \u{201C}{name}\u{201D} was changed on another device too. Both versions are in it.",
+        "Заметку задачи «{name}» изменили и на другом устройстве. В ней остались оба варианта.",
+    ),
+    (
+        "The server has not confirmed the last change. So far only this computer has it.",
+        "Сервер не подтвердил последнее изменение. Пока оно есть только на этом компьютере.",
+    ),
+    ("Send again", "Отправить снова"),
+    ("As on the server", "Вернуть как на сервере"),
+    ("Waits its turn", "Ждёт очереди"),
+    ("Delete the file?", "Удалить файл?"),
+    ("Delete the comment?", "Удалить комментарий?"),
+    (
+        "It disappears for everyone who sees this task. This can't be undone.",
+        "Он исчезнет у всех, кто видит задачу. Вернуть его нельзя.",
+    ),
+    (
+        "Everyone who sees this task loses it. This can't be undone.",
+        "Файл исчезнет у всех, кто видит эту задачу. Вернуть его нельзя.",
+    ),
     ("Assigned to you:", "Вам назначили:"),
     ("Mark as done", "Выполнено"),
     ("Mark as not done", "Не выполнено"),
@@ -1591,13 +2148,78 @@ const LINES: &[(&str, &str)] = &[
     ("Next week", "На следующей неделе"),
     ("No due date", "Без срока"),
     ("Move to", "Перенести в"),
+    ("Select several", "Выбрать несколько"),
+    ("Select all", "Выбрать все"),
+    ("Selected:", "Выбрано:"),
+    ("Tick the tasks", "Отметьте задачи"),
+    (
+        "Some of these tasks are only yours to look at",
+        "Среди выбранных есть задачи, которые вам можно только смотреть",
+    ),
+    ("Tasks changed:", "Изменено задач:"),
+    (
+        "Tasks put back as they were:",
+        "Возвращено как было, задач:",
+    ),
+    ("These tasks are like that already", "Эти задачи уже такие"),
     ("Does not repeat", "Не повторять"),
     ("Every day", "Каждый день"),
+    ("Weekdays", "По будням"),
+    ("Every", "Раз в"),
+    ("Every {count} {unit}", "Раз в {count} {unit}"),
+    ("{count} left", "осталось: {count}"),
+    ("until {day}", "до {day}"),
+    ("More often", "Чаще"),
+    ("Less often", "Реже"),
+    ("One time less", "На один раз меньше"),
+    ("One time more", "На один раз больше"),
+    (
+        "Complete the task, and the next one appears by itself with a new due date.",
+        "Выполните задачу, и следующая появится сама, с новым сроком.",
+    ),
+    ("Count from", "Считать"),
+    ("The due date", "От срока задачи"),
+    ("When to stop", "Когда закончить"),
+    ("The day it was done", "От дня, когда выполнена"),
+    ("Never", "Никогда"),
+    ("Choose the last day", "Выбрать последний день"),
+    ("After a number of times", "После нескольких раз"),
+    (
+        "When you complete this task, the next one appears. Due: {day}.",
+        "Когда выполните эту задачу, появится следующая. Срок: {day}.",
+    ),
+    (
+        "This is the last one: no other follows.",
+        "Это последний раз: следующей не будет.",
+    ),
+    ("Last day", "Последний день"),
+    ("Reminds", "Напоминать"),
+    ("Once", "Один раз"),
+    ("Next: {day}", "Следующая: {day}"),
     ("Every week", "Каждую неделю"),
     ("Every month", "Каждый месяц"),
     ("Every year", "Каждый год"),
     ("Due today", "Срок — сегодня"),
     ("Due tomorrow", "Срок — завтра"),
+    ("Due in a week", "Срок — через неделю"),
+    ("Task priority", "Приоритет"),
+    ("No priority", "Без приоритета"),
+    (
+        "The link could not be copied. Try again.",
+        "Ссылку не удалось скопировать. Попробуйте ещё раз.",
+    ),
+    (
+        "Only those who may change this task set its priority.",
+        "Приоритет ставят только те, кто может менять эту задачу.",
+    ),
+    (
+        "The hub could not be reached: the priority is as it was.",
+        "Нет связи с хабом: приоритет остался прежним.",
+    ),
+    (
+        "The hub did not take the priority: it is as it was.",
+        "Хаб не принял приоритет: он остался прежним.",
+    ),
     ("On PC unlock", "Показать при входе на ПК"),
     ("On phone unlock", "Показать при разблокировке телефона"),
     ("Remove a tag first", "Сначала удалите один тег"),
@@ -1625,27 +2247,72 @@ const LINES: &[(&str, &str)] = &[
     ("Due on", "Срок:"),
     ("Save", "Сохранить"),
     ("Clear", "Очистить"),
-    ("Create a view", "Новая подборка"),
+    ("Save as a view", "Сохранить как подборку"),
+    ("It will show:", "В ней будет:"),
     (
-        "A view gathers tasks from every list. Pick how it is organized.",
-        "Подборка собирает задачи из всех списков. Выберите, как их упорядочить.",
+        "You will find it in the menu, under Views, on this computer.",
+        "Она появится в меню слева, в разделе «Подборки», на этом компьютере.",
+    ),
+    ("View name", "Название подборки"),
+    ("Rename view", "Переименовать подборку"),
+    ("Rename view\u{2026}", "Переименовать подборку\u{2026}"),
+    ("Delete view", "Удалить подборку"),
+    (
+        "View deleted. Its tasks are where they were.",
+        "Подборка удалена. Сами задачи остались на месте.",
+    ),
+    (
+        "Saved. It is in the menu, under Views.",
+        "Сохранено. Подборка теперь в меню слева.",
+    ),
+    (
+        "Choose what to show with Filter, then press \u{201C}Save as a view\u{201D}",
+        "Выберите нужное кнопкой «Фильтр», затем нажмите «Сохранить как подборку»",
+    ),
+    (
+        "This view does not show it",
+        "Под эту подборку задача не подходит",
+    ),
+    (
+        "This space is no longer open to you",
+        "Это пространство вам больше не доступно",
+    ),
+    ("Nothing here now", "Сейчас здесь пусто"),
+    (
+        "Tasks that fit this view show here by themselves.",
+        "Подходящие задачи появятся здесь сами.",
+    ),
+    (
+        "Also found: {n}. Add a word to narrow it down.",
+        "Найдено ещё: {n}. Добавьте слово, чтобы уточнить.",
     ),
     ("Create", "Создать"),
     ("New task", "Новая задача"),
     ("Task title", "Название задачи"),
     ("Goes to", "Попадёт в"),
     ("By due date", "По сроку"),
+    ("Groups", "Группы"),
+    ("No groups", "Без групп"),
     (
-        "Today, tomorrow, later and no date, from every list",
-        "Сегодня, завтра, позже и без срока — из всех списков",
+        "The list \u{201C}{name}\u{201D} was deleted.",
+        "Список «{name}» удалили.",
     ),
-    ("By list and board", "По спискам и доскам"),
     (
-        "Every list and board, one after another",
-        "Все списки и доски подряд",
+        "\u{201C}{name}\u{201D} was deleted or you were removed from it.",
+        "Доску «{name}» удалили или вас из неё убрали.",
     ),
-    ("Completed tasks", "Выполненные задачи"),
-    ("What was done, newest first", "Что сделано, сначала новое"),
+    (
+        "The space \u{201C}{name}\u{201D} was deleted or you were removed from it.",
+        "Пространство «{name}» удалили или вас из него убрали.",
+    ),
+    ("By column", "По колонкам"),
+    ("By person", "По людям"),
+    ("By priority", "По приоритету"),
+    ("Former member", "Бывший участник"),
+    (
+        "What the tasks are put together by",
+        "По чему задачи собраны вместе",
+    ),
     (
         "Search lists, tasks, notes and tags",
         "Поиск по спискам, задачам, заметкам и меткам",
@@ -1656,8 +2323,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("No results", "Ничего не найдено"),
     (
-        "Try other words, or look in Completed.",
-        "Попробуйте другие слова.",
+        "Try another word or a part of one.",
+        "Попробуйте другое слово или его часть.",
     ),
     ("Completed", "Выполнено"),
     ("Open again", "Снова открыта"),
@@ -1680,7 +2347,7 @@ const LINES: &[(&str, &str)] = &[
         "Light or dark for Tasks and Settings",
         "Светлые или тёмные «Задачи» и «Настройки»",
     ),
-    ("Open on", "Открывать"),
+    ("Start page", "Начальная страница"),
     (
         "The view Tasks shows first",
         "Что «Задачи» показывают при открытии",
@@ -1717,11 +2384,19 @@ const LINES: &[(&str, &str)] = &[
         "Сервер не смог удалить список. Он вернулся как был.",
     ),
     ("Completed tasks cleared:", "Выполненных удалено:"),
-    ("View created", "Подборка создана"),
     ("Added to", "Добавлено в"),
     ("Added to My day:", "В «Мой день»:"),
     ("Moved to", "Перенесено в"),
     ("Moved", "Перемещено"),
+    ("Put back where it was", "Возвращено на место"),
+    (
+        "The hub did not keep the order: it is as it was.",
+        "Сервер не сохранил порядок: он остался прежним.",
+    ),
+    (
+        "You can no longer change this task",
+        "Менять эту задачу вам больше нельзя",
+    ),
     ("Reminder saved:", "Напоминание:"),
     ("Reminder saved for", "Напоминание для"),
     (
@@ -1859,6 +2534,8 @@ const LINES: &[(&str, &str)] = &[
         "В буфере обмена нет текста. Сначала скопируйте его.",
     ),
     ("{name} is on it", "В работе у {name}"),
+    ("{name} waits for you", "{name} ждёт вас"),
+    ("through {name}\u{2019}s account", "через аккаунт {name}"),
     ("Assigned: {name}", "Поручено: {name}"),
     ("P0 · critical", "P0 · критично"),
     ("P1 · high", "P1 · высокий"),
@@ -2070,7 +2747,8 @@ const LINES: &[(&str, &str)] = &[
     ("Ondaero Assistant", "Ассистент Ondaero"),
     ("Ondaero Calendar", "Календарь Ondaero"),
     ("Alerts", "Оповещения"),
-    ("Pages", "Страницы"),
+    ("Island pages", "Страницы острова"),
+    ("Account and devices", "Аккаунт и устройства"),
     ("Look", "Внешний вид"),
     ("Behaviour", "Поведение"),
     ("Shortcuts", "Сочетания клавиш"),
@@ -2212,7 +2890,7 @@ const LINES: &[(&str, &str)] = &[
     ("Opacity", "Прозрачность"),
     ("Layout", "Расположение"),
     ("Tabs", "Вкладки"),
-    ("Shortcut", "Сочетание"),
+    ("Keyboard shortcut", "Сочетание клавиш"),
     ("Set shortcut", "Задать сочетание"),
     ("Limit", "Лимит"),
     ("Sessions", "Сессии"),
@@ -2246,7 +2924,7 @@ const LINES: &[(&str, &str)] = &[
         "Its own space: windows stay below the island, as below a notch",
         "Своё место: окна остаются под островом, как под вырезом",
     ),
-    ("Taller page", "Высокая страница"),
+    ("Taller Notifications page", "Высокая страница уведомлений"),
     ("Speakers", "Динамики"),
     ("Desktop", "Рабочий стол"),
     ("Documents", "Документы"),
@@ -2264,7 +2942,13 @@ const LINES: &[(&str, &str)] = &[
     ("Low battery", "Низкий заряд"),
     ("No battery info", "Нет данных о заряде"),
     ("Receiver only", "Только приёмник"),
+    ("Receiver can\u{2019}t be read", "Приёмник недоступен"),
     ("No devices connected", "Устройства не подключены"),
+    ("Looking for devices\u{2026}", "Ищем устройства\u{2026}"),
+    (
+        "No devices. Bluetooth can\u{2019}t be used: this PC has none, or Windows has its service stopped",
+        "Устройств нет. Bluetooth недоступен: его нет в этом ПК или его служба в Windows остановлена",
+    ),
     (
         "Bluetooth is off. Turn it on above to see your devices",
         "Bluetooth выключен. Включите его выше, чтобы увидеть устройства",
@@ -2284,7 +2968,7 @@ const LINES: &[(&str, &str)] = &[
     ("Charging \u{b7} Bluetooth", "Заряжается \u{b7} Bluetooth"),
     ("Charging \u{b7} receiver", "Заряжается \u{b7} приёмник"),
     ("Charging \u{b7} network", "Заряжается \u{b7} по сети"),
-    ("Bluetooth battery", "Заряд Bluetooth"),
+    ("Devices\u{2019} battery", "Заряд устройств"),
     ("Bluetooth device", "Bluetooth-устройство"),
     (
         "Bluetooth devices and their battery, while one is connected",
@@ -2532,6 +3216,8 @@ const LINES: &[(&str, &str)] = &[
     ("Never Keep Copies From", "Не сохранять копии из"),
     ("online", "в сети"),
     ("offline", "не в сети"),
+    ("last online today", "последний раз в сети сегодня"),
+    ("last online yesterday", "последний раз в сети вчера"),
     ("this computer", "этот компьютер"),
     ("member \u{2022} online", "участник \u{2022} в сети"),
     ("member \u{2022} offline", "участник \u{2022} не в сети"),
@@ -2800,6 +3486,25 @@ const LINES: &[(&str, &str)] = &[
     ),
     // Settings.
     ("Start with Windows", "Запускать вместе с Windows"),
+    ("Shortcut on the desktop", "Ярлык на рабочем столе"),
+    ("Opens Tasks", "Открывает задачи"),
+    ("Zoom", "Масштаб"),
+    (
+        "Of this window; also Ctrl + and Ctrl \u{2212}",
+        "Текст и кнопки в этом окне; ещё Ctrl + и Ctrl \u{2212}",
+    ),
+    (
+        "This note was changed on another device too. Both versions are kept: remove what is not needed.",
+        "Эту заметку изменили и на другом устройстве. Сохранены обе версии: уберите лишнее.",
+    ),
+    (
+        "The shortcut could not be put on the desktop",
+        "Не удалось положить ярлык на рабочий стол",
+    ),
+    (
+        "The shortcut could not be taken off the desktop",
+        "Не удалось убрать ярлык с рабочего стола",
+    ),
     ("Open on hover", "Открывать при наведении"),
     ("Hover delay", "Задержка наведения"),
     (
@@ -3043,7 +3748,6 @@ const LINES: &[(&str, &str)] = &[
         "Компьютер перестанет синхронизироваться; вернуться можно с новым кодом",
     ),
     ("Leave\u{2026}", "Покинуть\u{2026}"),
-    ("Leave", "Покинуть"),
     ("Leave this hub?", "Покинуть этот сервер?"),
     (
         "This computer stops syncing with your other devices",
@@ -3266,8 +3970,8 @@ const LINES: &[(&str, &str)] = &[
         "Если на LRCLIB нет; отправляет название и исполнителя на music.163.com",
     ),
     (
-        "Leave notifications to Windows\u{2019} own banners",
-        "Оставить уведомления баннерам Windows",
+        "Notifications shown by Windows, not the island",
+        "Уведомления показывает Windows, а не остров",
     ),
     (
         "Read from Windows\u{2019} own notification list on this PC; nothing leaves it",
@@ -3282,8 +3986,8 @@ const LINES: &[(&str, &str)] = &[
         "Когда включается или выключается",
     ),
     (
-        "A device\u{2019}s battery low, at 20, 10 and 5%",
-        "Низкий заряд устройства: 20, 10 и 5%",
+        "Low, at 20, 10 and 5%; the phone also once it is charged",
+        "Низкий: 20, 10 и 5%. О телефоне и когда он зарядился",
     ),
     (
         "The month, the day\u{2019}s events and world clocks",
@@ -3366,8 +4070,8 @@ const LINES: &[(&str, &str)] = &[
     ("Press keys\u{2026}", "Нажмите клавиши\u{2026}"),
     // Tasks on this computer, without a hub.
     (
-        "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Devices.",
-        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите сервер в Настройки \u{2192} Устройства.",
+        "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Account and devices.",
+        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите сервер в Настройки \u{2192} Аккаунт и устройства.",
     ),
     ("This computer", "Этот компьютер"),
     ("On this device", "На этом устройстве"),
@@ -3451,10 +4155,10 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Find your hub", "Найдите свой сервер"),
     ("Or enter it yourself", "Или введите его сами"),
-    ("Enter address", "Введите адрес"),
+    ("Hub address", "Адрес сервера"),
     (
-        "host, host:port or https://host",
-        "хост, хост:порт или https://хост",
+        "For example 192.168.1.20 or https://hub.example.net",
+        "Например, 192.168.1.20 или https://hub.example.net",
     ),
     ("Use this address", "Использовать этот адрес"),
     (
@@ -3523,7 +4227,10 @@ const LINES: &[(&str, &str)] = &[
         "Show a QR code to scan in Ondaero.",
         "Показать QR-код для сканирования в Ondaero.",
     ),
-    ("Enter a device code", "Ввести код устройства"),
+    (
+        "Use a code from another device",
+        "Войти кодом с другого устройства",
+    ),
     ("Sign in with your phone", "Войти с помощью телефона"),
     ("Approved on your phone", "Вход подтверждён на телефоне"),
     (
@@ -3545,7 +4252,10 @@ const LINES: &[(&str, &str)] = &[
         "Отсканируйте QR-код в Ondaero на телефоне",
     ),
     ("Show QR", "Показать QR"),
-    ("I already have a code", "У меня уже есть код"),
+    (
+        "I already have a code from the e-mail",
+        "У меня уже есть код из письма",
+    ),
     (
         "Request a fresh code 24 hours after the first approval request. You can close Ondaero while you wait.",
         "Запросите новый код через 24 часа после первой попытки входа с подтверждением. Пока ждёте, Ondaero можно закрыть.",
@@ -3573,8 +4283,12 @@ const LINES: &[(&str, &str)] = &[
         "Подключить по QR-ссылке или коду",
     ),
     (
-        "On the connected device, open Devices and enter the code below its QR here.",
-        "На подключённом устройстве откройте «Устройства». Введите здесь код под QR или вставьте ссылку.",
+        "On a connected device, open Devices (on a computer or in a browser they are in Settings) and press Add a device. Enter the code under the QR here.",
+        "На подключённом устройстве откройте «Устройства» (на компьютере и в браузере они в «Настройках») и нажмите «Добавить устройство». Введите здесь код под QR.",
+    ),
+    (
+        "On a connected device, open Devices (on a computer or in a browser they are in Settings) and press Add a device.",
+        "На подключённом устройстве откройте «Устройства» (на компьютере и в браузере они в «Настройках») и нажмите «Добавить устройство».",
     ),
     ("Ondaero account", "Аккаунт Ondaero"),
     (
@@ -3584,8 +4298,8 @@ const LINES: &[(&str, &str)] = &[
     ("Soon", "Скоро"),
     ("Your own server", "Свой сервер"),
     (
-        "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
-        "Self-host: Ondaero Hub дома, на Raspberry Pi или NAS.",
+        "Ondaero Hub at home, on a Raspberry Pi or NAS.",
+        "Ondaero Hub дома, на Raspberry Pi или NAS.",
     ),
     (
         "Ondaero\u{2019}s cloud is being prepared. Until then, use Ondaero on this device or connect your own server \u{2014} your tasks can move to the account later.",
@@ -3622,8 +4336,8 @@ const LINES: &[(&str, &str)] = &[
         "Пошаговая инструкция: Docker, Raspberry Pi или NAS.",
     ),
     (
-        "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices",
-        "Мешает старая настройка сервера. Удалите её в Настройки \u{2192} Устройства",
+        "An old hub configuration is in the way. Forget it in Settings \u{2192} Account and devices",
+        "Мешает старая настройка сервера. Удалите её в Настройки \u{2192} Аккаунт и устройства",
     ),
     ("Get Ondaero Hub", "Скачайте Ondaero Hub"),
     ("Start it", "Запустите его"),
@@ -3935,6 +4649,17 @@ const LINES: &[(&str, &str)] = &[
     ("Delete account", "Удалить аккаунт"),
     ("API keys", "API-ключи"),
     ("Work through the API", "Работа через API"),
+    ("Connected assistants", "Подключённые ассистенты"),
+    (
+        "What each may see and change, and whether it asks you first: on ondaero.com",
+        "Что каждый может видеть и менять и спрашивает ли вас сначала: на ondaero.com",
+    ),
+    ("A copy of your data", "Копия ваших данных"),
+    (
+        "Lists, tasks, comments and files in one archive, from your account on ondaero.com",
+        "Списки, задачи, комментарии и файлы одним архивом, в вашем аккаунте на ondaero.com",
+    ),
+    ("Open the site", "Открыть сайт"),
     (
         "A key lets a script or an AI assistant work with your tasks and shared spaces",
         "Ключ даёт скрипту или ИИ-ассистенту работать с вашими задачами и общими пространствами",
@@ -4060,8 +4785,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("This account is disabled", "Этот аккаунт отключён"),
     (
-        "Your account has as many devices as it may. Remove one in Settings \u{2192} Devices on another",
-        "В аккаунте уже максимум устройств. Удалите одно в Настройки \u{2192} Устройства на другом",
+        "Your account has as many devices as it may. Remove one in Settings \u{2192} Account and devices on another",
+        "В аккаунте уже максимум устройств. Удалите одно в Настройки \u{2192} Аккаунт и устройства на другом",
     ),
     ("Your other device said no", "Другое устройство отказало"),
     (
@@ -4139,6 +4864,22 @@ mod tests {
         assert!(size("12 MB photo").is_none() && size("5 of 10").is_none());
     }
 
+    /// A wider pattern before a narrower one takes its lines and leaves half of them in English ("Заряд на 5 min ago").
+    #[test]
+    fn no_line_with_a_name_is_taken_by_another_s_pattern() {
+        let mut taken = Vec::new();
+        for (english, russian) in PATTERNS {
+            let line = english.replace("{}", "7");
+            let first = PATTERNS
+                .iter()
+                .find_map(|(english, russian)| fill(&line, english, russian));
+            if first.as_deref() != Some(&*russian.replace("{}", "7")) {
+                taken.push(format!("{english}: {first:?}"));
+            }
+        }
+        assert!(taken.is_empty(), "{taken:#?}");
+    }
+
     #[test]
     fn lines_with_names_in_them_keep_the_names() {
         for (english, russian) in PATTERNS {
@@ -4199,7 +4940,7 @@ mod tests {
             "Sign in with e-mail. Sync without your own server.",
             "Soon",
             "Your own server",
-            "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
+            "Ondaero Hub at home, on a Raspberry Pi or NAS.",
             "Use on this device",
             "Connect to my server",
             "The hub is already running at home or at work.",
@@ -4259,6 +5000,18 @@ mod tests {
             ("20m", "20 мин"),
             ("Ondaero 0.8.0 for Windows", "Ondaero 0.8.0 для Windows"),
             (
+                "Windows \u{2022} last online today",
+                "Windows \u{2022} последний раз в сети сегодня",
+            ),
+            (
+                "Phone \u{2022} last online 27 Nov",
+                "Телефон \u{2022} последний раз в сети 27 ноя",
+            ),
+            (
+                "Phone \u{2022} member \u{2022} last online yesterday",
+                "Телефон \u{2022} участник \u{2022} последний раз в сети вчера",
+            ),
+            (
                 "Sign in to Codex to choose from your plan\u{2019}s models",
                 "Войдите в Codex, чтобы выбрать модель из вашего тарифа",
             ),
@@ -4294,6 +5047,77 @@ mod tests {
                     assert!(translated(&words), "\"{words}\" has no Russian");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn what_assistants_ask_is_in_russian() {
+        let said = |line: &str| {
+            line.split('"')
+                .nth(1)
+                .map(|w| w.replace("\\u{2026}", "\u{2026}"))
+        };
+        let model = include_str!("../approvals.rs");
+        let model = model.split("#[cfg(test)]").next().unwrap();
+        let fields = model
+            .lines()
+            .filter(|l| l.contains("=> \""))
+            .filter_map(|l| {
+                let words = l.split("=> ").nth(1)?;
+                said(words)
+            });
+        // Every line the window's own code draws.
+        let drawn = include_str!("approvals_view.rs").split("#[cfg(test)]");
+        let drawn = drawn.take(1).flat_map(str::lines).map(str::trim);
+        let drawn = drawn
+            .filter(|l| l.starts_with('"') && l.contains(' '))
+            .filter(|l| !l.starts_with("\"{}") && !l.contains("=>"))
+            .filter_map(said);
+        let time = include_str!("time_view.rs").lines();
+        let time = time.filter(|l| !l.contains("=> \"") && !l.contains("isle-"));
+        let time = time
+            .map(str::trim)
+            .filter(|l| l.contains("tr(\"") || l.contains("with_time(\"") || l.starts_with('"'));
+        let time = time
+            .filter_map(|l| {
+                let l = l.replace("\\u{201C}", "\u{201C}");
+                said(&l.replace("\\u{201D}", "\u{201D}"))
+            })
+            .filter(|words| words != "1:30" && !words.starts_with("{}"));
+        let time: Vec<String> = time.collect();
+        // Every sentence and heading of the routine's window.
+        let routine = include_str!("routine_view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .split('"')
+            .skip(1)
+            .step_by(2);
+        let routine = routine
+            .map(|l| {
+                l.replace("\\u{201C}", "\u{201C}")
+                    .replace("\\u{201D}", "\u{201D}")
+            })
+            .filter(|l| l.starts_with(char::is_uppercase) || l.contains("{done} of"));
+        let routine: Vec<String> = routine.collect();
+        assert!(routine.len() > 20);
+        for words in &routine {
+            assert!(translated(words), "\"{words}\" has no Russian");
+        }
+        let work = include_str!("work_view.rs").lines();
+        let work =
+            work.filter(|l| l.contains("tr(\"") || l.contains("=> \"") || l.contains("part(\""));
+        let work = work.filter_map(|l| {
+            said(
+                &l.replace("\\u{2019}", "\u{2019}")
+                    .replace("\"passed\" =>", "")
+                    .replace("\"failed\" =>", ""),
+            )
+        });
+        let all: Vec<String> = fields.chain(drawn).chain(work).chain(time).collect();
+        assert!(all.len() > 60);
+        for words in all {
+            assert!(translated(&words), "\"{words}\" has no Russian");
         }
     }
 
@@ -4410,7 +5234,9 @@ mod tests {
 
     /// Whether `words` have Russian: a whole line, or a line with a name or number in it.
     fn translated(words: &str) -> bool {
-        lines().contains_key(words)
+        // A person's own words stay as they are.
+        words.starts_with(OWN)
+            || lines().contains_key(words)
             || PATTERNS
                 .iter()
                 .any(|(english, russian)| fill(words, english, russian).is_some())

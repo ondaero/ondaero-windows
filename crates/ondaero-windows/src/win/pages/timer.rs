@@ -4,6 +4,7 @@
 use ondaero_core::pomodoro::{Phase, PomodoroConfig, PomodoroView};
 
 use super::{Action, Cx, HOVER, Rect};
+use crate::my_time::Do;
 use crate::timer::{self, Auto, Length};
 use crate::win::field::{Field, FieldLook};
 use crate::win::text::Style;
@@ -53,6 +54,17 @@ pub enum Ask {
     Auto(Auto, bool),
 }
 
+/// The task worked on, as its row says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Work {
+    title: Option<String>,
+    running: bool,
+    /// Its whole minutes, in milliseconds.
+    spent: i64,
+    /// Without the hub it is only seen.
+    online: bool,
+}
+
 /// The phase's colour, on its track and the small rings: white while focusing (or before), green on a break.
 pub fn color(phase: Phase) -> [f64; 3] {
     match phase {
@@ -66,6 +78,8 @@ pub struct TimerPage {
     pub config: PomodoroConfig,
     /// Every length on show (after "More") in place of the two steppers and Start.
     pub more: bool,
+    /// The task this person works on, started by hand in Tasks or on the site.
+    work: Option<Work>,
     /// The lengths' numbers, by `Length::index`.
     fields: [Field; 4],
 }
@@ -76,6 +90,7 @@ impl Default for TimerPage {
             view: None,
             config: PomodoroConfig::default(),
             more: false,
+            work: None,
             // Three digits, as the longest length has.
             fields: std::array::from_fn(|_| Field::new("", 3)),
         }
@@ -86,6 +101,89 @@ impl TimerPage {
     /// Its time moves while the timer runs.
     pub fn ticks(&self) -> bool {
         self.view.as_ref().is_some_and(|v| v.running)
+    }
+
+    /// The person's own time on a task, at `now`; whether the page shows something else for it.
+    pub fn set_work(&mut self, time: &crate::my_time::MyTime, online: bool, now: i64) -> bool {
+        let work = time.current.as_ref().map(|current| Work {
+            title: current.title.clone(),
+            running: current.running,
+            spent: time.current_ms(now) / 60_000 * 60_000,
+            online,
+        });
+        let changed = work != self.work;
+        self.work = work;
+        changed
+    }
+
+    /// How much taller the page is for the task worked on.
+    pub fn growth(&self) -> f64 {
+        if self.work.is_some() && !self.more {
+            ROW + ROW_GAP
+        } else {
+            0.0
+        }
+    }
+
+    /// The task worked on and its time, which a press opens in Tasks; pause (or go on) and stop.
+    fn draw_work(&self, cx: &Cx, row: Rect) {
+        let Some(work) = &self.work else {
+            return;
+        };
+        let step = cx.px(STEP);
+        let buttons = if work.online {
+            2.0 * step + cx.px(4.0)
+        } else {
+            0.0
+        };
+        let end = row.right() - cx.px(ROW_END) - buttons;
+        let body = Rect::new(row.x, row.y, end - row.x, row.h);
+        cx.pill(row, row.h / 2.0, cx.field(cx.hover(body, HOVER)));
+        cx.target(body, Action::MyTime(Do::Show));
+        if work.online {
+            let toggle = if work.running {
+                "isle-pause-symbolic"
+            } else {
+                "isle-play-symbolic"
+            };
+            let y = row.y + (row.h - step) / 2.0;
+            for (at, icon, what) in [
+                (0.0, toggle, Do::Toggle),
+                (1.0, "isle-stop-symbolic", Do::Stop),
+            ] {
+                let place = Rect::new(end + at * (step + cx.px(4.0)), y, step, step);
+                cx.flat_button(place, icon, STEP_ICON, 0.8, true, Action::MyTime(what));
+            }
+        }
+        let tr = crate::win::ru::tr;
+        let spent = crate::win::tasks_window::time_view::span(work.spent);
+        let spent = if work.running {
+            spent
+        } else {
+            tr("Paused: {time}").replace("{time}", &spent)
+        };
+        let mut end = body.right() - cx.px(ROW_END);
+        if let Some(spent) = cx.line(&spent, Style::StepperName) {
+            end -= spent.width;
+            cx.at(&spent, end, row, cx.muted());
+        }
+        let mut x = row.x + cx.px(ROW_START);
+        // Which of the two timers this one is; a tall tab has no room to say so.
+        if work.running
+            && !cx.upright
+            && let Some(lead) = cx.line("Working on:", Style::StepperName)
+        {
+            cx.at(&lead, x, row, cx.muted());
+            x += lead.width + cx.px(ROW_GAP);
+        }
+        let title = work.title.as_deref().map_or_else(
+            || tr("a task you no longer see").into_owned(),
+            crate::win::ru::own,
+        );
+        let room = (end - x - cx.px(ROW_GAP)).max(1.0);
+        if let Some(title) = cx.fitted(&title, Style::StepperName, room) {
+            cx.at(&title, x, row, cx.text());
+        }
     }
 
     /// The timer as it is now; the fields show its lengths, but one being typed in.
@@ -164,6 +262,8 @@ impl TimerPage {
                 y += row + cx.px(ROW_GAP);
             }
             self.draw_more_row(cx, Rect::new(area.x, y, area.w, row));
+            y += row + cx.px(ROW_GAP);
+            self.draw_work(cx, Rect::new(area.x, y, area.w, row));
             return;
         }
         let gap = cx.px(ROW_GAP);
@@ -174,6 +274,7 @@ impl TimerPage {
         }
         let x = area.x + 2.0 * (width + gap);
         self.draw_more_row(cx, Rect::new(x, y, area.right() - x, row));
+        self.draw_work(cx, Rect::new(area.x, y + row + gap, area.w, row));
     }
 
     /// The time left, the phase and which session it is; Start (Pause, Resume) at the right end, Reset before it once

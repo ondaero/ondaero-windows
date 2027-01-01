@@ -11,6 +11,7 @@ use crate::look;
 use crate::win::battery;
 use crate::win::desk::switches::Radio;
 use crate::win::dongles::Radios;
+use crate::win::paint;
 use crate::win::text::Style;
 
 /// The room between two columns of devices and between two rows, and a row: its height, its icon and the room after it;
@@ -30,6 +31,10 @@ pub struct DevicesPage {
     pub devices: Vec<Device>,
     /// Wi-Fi's and Bluetooth's switches.
     pub radios: Radios,
+    /// Windows has not yet said what is here.
+    pub looking: bool,
+    /// The switch the keyboard is on.
+    chosen: Cell<Option<usize>>,
     /// How far the cards are scrolled, the most they can be, and how tall they show, in pixels (as last drawn).
     scrolled: Cell<f64>,
     most: Cell<f64>,
@@ -57,18 +62,64 @@ impl DevicesPage {
         scroll_by(&self.scrolled, self.most.get(), self.view.get(), delta)
     }
 
+    /// A key while the island has the keyboard: Tab and the arrows go from switch to switch, Up and Down over the
+    /// devices, Enter and Space press the switch chosen. None: no key of the page's.
+    pub fn key(&mut self, key: Key) -> Option<Option<Ask>> {
+        let there: Vec<usize> = (0..2).filter(|&at| self.radios[at].is_some()).collect();
+        let at = self
+            .chosen
+            .get()
+            .and_then(|chosen| there.iter().position(|&one| one == chosen));
+        let last = there.len().checked_sub(1);
+        match key {
+            Key::Next | Key::Before => {
+                let last = last?;
+                let next = match (at, key) {
+                    (None, Key::Next) => 0,
+                    (None, _) => last,
+                    (Some(at), Key::Next) => (at + 1) % (last + 1),
+                    (Some(at), _) => at.checked_sub(1).unwrap_or(last),
+                };
+                self.chosen.set(Some(there[next]));
+                Some(None)
+            }
+            Key::Press => {
+                let radio = [Radio::WiFi, Radio::Bluetooth][there[at?]];
+                Some(Some(Ask::Radio(radio)))
+            }
+            Key::Up | Key::Down => {
+                self.scroll(if key == Key::Up { 120 } else { -120 });
+                Some(None)
+            }
+        }
+    }
+
+    /// The keyboard is elsewhere: no switch is chosen.
+    pub fn unchoose(&self) {
+        self.chosen.set(None);
+    }
+
     pub fn draw(&self, cx: &Cx, area: Rect) {
         // The radios' switches along the top, the cards under them.
         let switches = cx.px(SWITCH_HEIGHT);
         let top = area.y + cx.px(PAGE_TOP);
-        draw_switches(cx, self.radios, Rect::new(area.x, top, area.w, switches));
+        let chosen = self.chosen.get();
+        draw_switches(
+            cx,
+            self.radios,
+            chosen,
+            Rect::new(area.x, top, area.w, switches),
+        );
         let count = self.devices.len();
         let below = switches + cx.px(GAP);
         if count == 0 {
-            let words = if self.radios[1] == Some(false) {
-                "Bluetooth is off. Turn it on above to see your devices"
-            } else {
-                "No devices connected"
+            let words = match self.radios[1] {
+                _ if self.looking => "Looking for devices\u{2026}",
+                Some(false) => "Bluetooth is off. Turn it on above to see your devices",
+                Some(true) => "No devices connected",
+                None => {
+                    "No devices. Bluetooth can\u{2019}t be used: this PC has none, or Windows has its service stopped"
+                }
             };
             if let Some(text) = cx.lines(words, Style::DeviceStatus, area.w) {
                 text.draw(
@@ -86,11 +137,12 @@ impl DevicesPage {
             area.w,
             (area.h - cx.px(PAGE_TOP) - below).max(0.0),
         );
-        // Up to three a row each, then two side by side; three rows to the page share its height, 52 px at most.
-        let columns = if count <= 3 || cx.upright { 1 } else { 2 };
-        let rows = count.div_ceil(columns);
         let (gap, between) = (cx.px(ROW_GAP), cx.px(COLUMNS));
         let row = cx.px(ROW);
+        // A row each while all are in sight so, else two side by side.
+        let single = count as f64 * (row + gap) - gap <= view.h;
+        let columns = if single || cx.upright { 1 } else { 2 };
+        let rows = count.div_ceil(columns);
         let content = rows as f64 * row + (rows - 1) as f64 * gap;
         let most = (content - view.h).max(0.0);
         self.most.set(most);
@@ -190,7 +242,7 @@ fn draw_device(cx: &Cx, device: &Device, rect: Rect) {
 const SWITCH_HEIGHT: f64 = 36.0;
 
 /// Wi-Fi's and Bluetooth's switches side by side in `rect`: pressed to turn it the other way.
-fn draw_switches(cx: &Cx, radios: Radios, rect: Rect) {
+fn draw_switches(cx: &Cx, radios: Radios, chosen: Option<usize>, rect: Rect) {
     let gap = cx.px(GAP);
     let half = ((rect.w - gap) / 2.0).floor();
     let items = [
@@ -212,7 +264,21 @@ fn draw_switches(cx: &Cx, radios: Radios, rect: Rect) {
         };
         let ask = Action::Devices(Ask::Radio(radio));
         cx.switch_row(button, Some(icon), &label, state, ask);
+        if chosen == Some(index) {
+            let edge = [button.x, button.y, button.w, button.h];
+            let _ = paint::outline_pill(cx.context, edge, button.h / 2.0, cx.text(), cx.px(1.5));
+        }
     }
+}
+
+/// What a key says to the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Next,
+    Before,
+    Press,
+    Up,
+    Down,
 }
 
 /// What a click on the page asks for: Wi-Fi or Bluetooth turned the other way.
@@ -227,6 +293,33 @@ mod tests {
     use crate::win::pages::Kind;
     use crate::win::shelf::tests::{picture, run_for};
     use crate::win::with_app;
+
+    #[test]
+    fn the_keyboard_goes_over_the_switches_there_are() {
+        use super::{Ask, DevicesPage, Key, Radio};
+        let mut page = DevicesPage {
+            radios: [Some(true), Some(false)],
+            ..Default::default()
+        };
+        // Nothing chosen, nothing pressed.
+        assert_eq!(page.key(Key::Press), None);
+        assert_eq!(page.key(Key::Next), Some(None));
+        assert_eq!(page.key(Key::Press), Some(Some(Ask::Radio(Radio::WiFi))));
+        page.key(Key::Next);
+        assert_eq!(
+            page.key(Key::Press),
+            Some(Some(Ask::Radio(Radio::Bluetooth)))
+        );
+        page.key(Key::Next);
+        assert_eq!(page.chosen.get(), Some(0));
+        // No Wi-Fi here: only the other one is there to choose.
+        page.radios[0] = None;
+        assert_eq!(page.key(Key::Press), None);
+        page.key(Key::Before);
+        assert_eq!(page.chosen.get(), Some(1));
+        page.radios[1] = None;
+        assert_eq!(page.key(Key::Next), None);
+    }
 
     /// The page and Home's card as they show made-up devices, for `ONDAERO_TEST_SHOTS`: a level now, an old one, one
     /// charging, a receiver alone, none known.

@@ -72,6 +72,60 @@ pub fn load_todo(dir: &Path) -> (Kept<TodoList>, Kept<crate::sync::Known>) {
     (todo, shared)
 }
 
+/// The list is `person`'s from now on (the hub's id of them). Someone else's from before is put aside in a file of
+/// its own with what the server had of it, and comes back with them: what they did not send yet goes to no one else.
+/// Whether another list is here now; an error, and nothing may be told of this one.
+pub fn turn_to(
+    dir: &Path,
+    todo: &mut Kept<TodoList>,
+    shared: &mut Kept<crate::sync::Known>,
+    person: &str,
+) -> io::Result<bool> {
+    let owner = dir.join("todo-person.json");
+    let mut of: Kept<String> = Kept::load(owner);
+    if person.is_empty() || of.value == person {
+        return Ok(false);
+    }
+    if of.value.is_empty() {
+        of.value = person.to_owned();
+        of.save()?;
+        return Ok(false);
+    }
+    if todo.read_only || shared.read_only || of.read_only {
+        return Err(io::Error::other("the lists can't be written"));
+    }
+    let aside = |person: &str| {
+        let name: String = person
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        dir.join(format!("todo-of-{name}.json"))
+    };
+    let old = aside(&of.value);
+    // There already: this was begun before and cut short, and the list here may be the next person's.
+    if !old.exists() {
+        write_whole(&old, &(&todo.value, &shared.value))?;
+    }
+    let next = aside(person);
+    let kept: Kept<(TodoList, crate::sync::Known)> = Kept::load(next.clone());
+    if kept.read_only {
+        return Err(io::Error::other("the list put aside can't be read"));
+    }
+    (todo.value, shared.value) = kept.value;
+    todo.save()?;
+    shared.save()?;
+    of.value = person.to_owned();
+    of.save()?;
+    let _ = std::fs::remove_file(next);
+    Ok(true)
+}
+
 fn write_whole<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -204,6 +258,44 @@ mod tests {
             None
         );
         assert!(remind(&mut reminders, &"z".repeat(MAX_TEXT), 1000, 0).is_some());
+    }
+
+    #[test]
+    fn another_person_s_list_is_put_aside_and_comes_back_with_them() {
+        use crate::sync::{SentTasks, task_changes};
+        let dir = scratch("turned-list");
+        let (mut todo, mut shared) = load_todo(&dir);
+        add_todo(&mut todo.value, "Before any account").unwrap();
+        // The first to sign in has what was here.
+        assert!(!turn_to(&dir, &mut todo, &mut shared, "anna").unwrap());
+        assert!(!turn_to(&dir, &mut todo, &mut shared, "").unwrap());
+        assert_eq!(todo.value.items().len(), 1);
+        // The next has nothing of it to send.
+        assert!(turn_to(&dir, &mut todo, &mut shared, "boris").unwrap());
+        assert!(todo.value.items().is_empty());
+        let out = task_changes(
+            &mut todo.value,
+            &shared.value,
+            &mut SentTasks::new(),
+            9,
+            || unreachable!(),
+        );
+        assert!(out.is_empty(), "{out:?}");
+        add_todo(&mut todo.value, "Of Boris").unwrap();
+        // Started again, it is still Boris's; and Anna's comes back with her.
+        todo.save().unwrap();
+        let (mut todo, mut shared) = load_todo(&dir);
+        assert!(!turn_to(&dir, &mut todo, &mut shared, "boris").unwrap());
+        assert!(turn_to(&dir, &mut todo, &mut shared, "anna").unwrap());
+        let titles: Vec<_> = todo
+            .value
+            .items()
+            .iter()
+            .map(|i| i.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Before any account"]);
+        assert!(turn_to(&dir, &mut todo, &mut shared, "boris").unwrap());
+        assert_eq!(todo.value.items()[0].title, "Of Boris");
     }
 
     #[test]

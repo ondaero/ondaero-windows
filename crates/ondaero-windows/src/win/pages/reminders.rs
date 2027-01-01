@@ -16,6 +16,7 @@ use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{Action, Cx, Rect};
+use crate::planner::{AgentWork, CommentAgent};
 use crate::win::field::{Field, FieldLook};
 use crate::win::paint;
 use crate::win::text::Style;
@@ -48,6 +49,8 @@ const CONTENT_SPACING: f64 = 8.0;
 const REMOVE_ICON: f64 = 12.0;
 const REMOVE_PADDING: f64 = 3.0;
 const CONTENT_END: f64 = 6.0;
+/// An agent's task: its title and how it stands, on a line each.
+const AGENT_ROW: f64 = 40.0;
 /// The room under a title's row and the strike through a ticked one
 /// (`.isle-reminder-strike`).
 const LINE: f64 = 1.0;
@@ -88,6 +91,10 @@ pub enum Ask {
     Open(u64),
     /// The header's ↗: the Tasks window.
     All,
+    /// The header's agents: the tasks they have, in place of the list, or the list again.
+    Agents,
+    /// A task an agent has (by its id on the hub): opened in the Tasks window.
+    Work(String),
 }
 
 /// The parts a tick moves: the dot, the strike, the ring's colour, the title's, and how long each takes.
@@ -193,6 +200,9 @@ pub struct RemindersPage {
     /// Each reminder's title height as laid out, measured once rather than on every frame however long the list
     /// is: by its id, with the title it had, at the width, scale and size it was laid out at.
     heights: RefCell<Heights>,
+    /// The tasks agents have, and whether they are shown in place of the list.
+    work: Vec<AgentWork>,
+    agents: bool,
 }
 
 #[derive(Default)]
@@ -218,6 +228,8 @@ impl Default for RemindersPage {
             rows: RefCell::default(),
             list: Cell::new(None),
             heights: RefCell::default(),
+            work: Vec::new(),
+            agents: false,
         }
     }
 }
@@ -282,6 +294,35 @@ impl RemindersPage {
         self.refused = self.refused.and(crate::reminders::add_refused(list));
     }
 
+    /// The tasks agents have; whether that is news.
+    pub fn set_work(&mut self, work: Vec<AgentWork>) -> bool {
+        let news = self.work != work;
+        self.work = work;
+        news
+    }
+
+    #[cfg(test)]
+    pub fn work(&self) -> &[AgentWork] {
+        &self.work
+    }
+
+    /// Those they still have at `now` (a claim runs out by itself).
+    fn work_at(&self, now: i64) -> Vec<&AgentWork> {
+        let has = |one: &&AgentWork| one.holder.until_ms.is_none_or(|until| until > now);
+        self.work.iter().filter(has).collect()
+    }
+
+    /// The agents' tasks shown, or the list again.
+    pub fn show_agents(&mut self, on: bool) {
+        self.agents = on;
+        self.scroll.set(0.0);
+        self.reveal.set(None);
+    }
+
+    pub fn agents_shown(&self) -> bool {
+        self.agents
+    }
+
     /// The page came on screen.
     pub fn shown(&mut self) {
         self.showing = true;
@@ -304,6 +345,7 @@ impl RemindersPage {
         self.new.edit.clear();
         self.rename = None;
         self.showing = false;
+        self.show_agents(false);
         done
     }
 
@@ -453,13 +495,20 @@ impl RemindersPage {
 
     pub fn draw(&self, cx: &Cx, area: Rect) {
         let header = Rect::new(area.x, area.y + cx.px(PAGE_TOP), area.w, cx.px(HEADER));
-        self.draw_header(cx, header);
+        let work = self.work_at(crate::win::island::now_ms());
+        // The last of them is done: the list again.
+        let agents = self.agents && !work.is_empty();
+        self.draw_header(cx, header, &work, agents);
         let list = Rect::new(
             area.x,
             header.bottom(),
             area.w,
             (area.bottom() - header.bottom()).max(0.0),
         );
+        if agents {
+            self.draw_agents(cx, list, &work);
+            return;
+        }
         let rows = self.layout(cx, list.w);
         let total: f64 = rows.iter().map(|row| row.height).sum();
         let max = (total - list.h).max(0.0);
@@ -502,12 +551,75 @@ impl RemindersPage {
         }
     }
 
-    /// "Tasks" at the left, the count of those open, the Tasks window and + at the right.
-    fn draw_header(&self, cx: &Cx, header: Rect) {
+    /// The tasks agents have: each its agent's mark, its title and how it stands, pressed to open it.
+    fn draw_agents(&self, cx: &Cx, list: Rect, work: &[&AgentWork]) {
+        let row = cx.px(AGENT_ROW);
+        let max = (row * work.len() as f64 - list.h).max(0.0);
+        let scroll = self.scroll.get().clamp(0.0, max);
+        self.scroll.set(scroll);
+        self.list.set(cx.live.then_some((list, max)));
+        self.rows.borrow_mut().clear();
+        faded(cx, list, scroll > 0.5, scroll < max - 0.5, || {
+            for (at, one) in work.iter().enumerate() {
+                let whole = Rect::new(list.x, list.y - scroll + at as f64 * row, list.w, row);
+                if whole.bottom() <= list.y || whole.y >= list.bottom() {
+                    continue;
+                }
+                let lit = cx.hover(whole, super::HOVER);
+                if lit > 0.0 {
+                    let round = cx.px(8.0);
+                    cx.pill(
+                        Rect::new(whole.x - round, whole.y, whole.w + 2.0 * round, whole.h),
+                        round,
+                        cx.wash(lit),
+                    );
+                }
+                let size = cx.px(RING);
+                cx.icon_in(
+                    CommentAgent::icon_of(&one.holder.name),
+                    whole.x,
+                    whole.y + (row - size) / 2.0,
+                    size,
+                    cx.text(),
+                );
+                let x = whole.x + size + cx.px(ROW_SPACING);
+                let width = (whole.right() - cx.px(CONTENT_END) - x).max(1.0);
+                let (words, ink) = match one {
+                    one if one.waits => ("{name} waits for you", cx.tone(crate::look::ORANGE)),
+                    one if one.holder.until_ms.is_none() => ("Assigned: {name}", cx.muted()),
+                    _ => ("{name} is on it", cx.muted()),
+                };
+                let words = crate::win::ru::tr(words).replace("{name}", &one.holder.name);
+                let title = cx.fitted(
+                    &crate::win::ru::own(&one.title),
+                    Style::ReminderTitle,
+                    width,
+                );
+                let stands = cx.fitted(&crate::win::ru::own(&words), Style::Hint, width);
+                let tall = [&title, &stands].into_iter().flatten();
+                let mut y = whole.y + (row - tall.map(|text| text.height).sum::<f64>()) / 2.0;
+                if let Some(title) = &title {
+                    let _ = title.draw(cx.context, x, y, cx.text());
+                    y += title.height;
+                }
+                if let Some(stands) = &stands {
+                    let _ = stands.draw(cx.context, x, y, ink);
+                }
+                let open = Action::Reminders(Ask::Work(one.task.clone()));
+                target_in(cx, whole, list, open);
+            }
+        });
+    }
+
+    /// "Tasks" at the left, the count of those open, the Tasks window and + at the right; the agents at work, if any.
+    fn draw_header(&self, cx: &Cx, header: Rect, work: &[&AgentWork], agents: bool) {
         let (_, middle) = header.middle();
         // (On a tall tab the line above says it.)
-        if !cx.upright
-            && let Some(title) = cx.line("Tasks", Style::RemindersTitle)
+        if (!cx.upright || agents)
+            && let Some(title) = cx.line(
+                if agents { "AI Agents" } else { "Tasks" },
+                Style::RemindersTitle,
+            )
         {
             let _ = title.draw(cx.context, header.x, middle - title.height / 2.0, cx.text());
         }
@@ -533,8 +645,36 @@ impl RemindersPage {
             ADD_ICON,
             Action::Reminders(Ask::All),
         );
-        if let Some(count) = cx.line(&self.items.len().to_string(), Style::RemindersCount) {
-            let right = all.x - cx.px(HEADER_SPACING + COUNT_PADDING);
+        let mut right = all.x - cx.px(HEADER_SPACING);
+        // "AI 3", amber when one of them waits; over their tasks the way back, "Tasks 10".
+        let (mark, word, count, ink) = if agents {
+            ("isle-tasks", "Tasks", self.items.len(), cx.text())
+        } else if work.iter().any(|one| one.waits) {
+            let amber = cx.tone(crate::look::ORANGE);
+            ("isle-sparkle-symbolic", "AI", work.len(), amber)
+        } else {
+            ("isle-sparkle-symbolic", "AI", work.len(), cx.text())
+        };
+        let words = format!("{} {count}", crate::win::ru::tr(word));
+        if !work.is_empty()
+            && let Some(count) = cx.line(&words, Style::RemindersCount)
+        {
+            let icon = cx.px(ADD_ICON);
+            let (pad, gap) = (cx.px(ADD_PADDING + 2.0), cx.px(4.0));
+            let width = icon + gap + count.width + 2.0 * pad;
+            let chip = Rect::new(right - width, add.y, width, size);
+            let lit = cx.hover(chip, super::HOVER);
+            cx.pill(chip, size / 2.0, cx.field(lit));
+            let y = middle - icon / 2.0;
+            cx.icon_in(mark, chip.x + pad, y, icon, ink);
+            cx.at(&count, chip.x + pad + icon + gap, chip, ink);
+            cx.target(chip, Action::Reminders(Ask::Agents));
+            right = chip.x - cx.px(HEADER_SPACING);
+        }
+        if !agents
+            && let Some(count) = cx.line(&self.items.len().to_string(), Style::RemindersCount)
+        {
+            let right = right - cx.px(COUNT_PADDING);
             let _ = count.draw(
                 cx.context,
                 right - count.width,

@@ -641,7 +641,7 @@ fn taken(place: Place, typed: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn key_down(key: VIRTUAL_KEY) -> bool {
+pub(super) fn key_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(i32::from(key.0)) < 0 }
 }
 
@@ -695,9 +695,9 @@ pub(super) fn clipboard(hwnd: HWND) -> Option<String> {
     }
 }
 
-/// Puts `words` on the clipboard.
-pub(super) fn set_clipboard(hwnd: HWND, words: &str) {
-    put_clipboard(hwnd, words, false);
+/// Puts `words` on the clipboard; whether they got there.
+pub(super) fn set_clipboard(hwnd: HWND, words: &str) -> bool {
+    put_clipboard(hwnd, words, false)
 }
 
 /// A secret on the clipboard: left out of Windows' clipboard history, its sync, and Ondaero's own (clips.rs). Whether
@@ -816,6 +816,41 @@ pub(super) fn press_in(
         set_clipboard(hwnd, &words);
     }
     Some(pressed.changed)
+}
+
+/// An input method's own window (Chinese, Japanese and Korean words are made there) put at the caret, `area` in
+/// `hwnd`'s pixels, with what it offers under it.
+pub(super) fn ime_at(hwnd: HWND, area: RECT) {
+    unsafe {
+        let context = ImmGetContext(hwnd);
+        if context.is_invalid() {
+            return;
+        }
+        let _ = ImmSetCompositionWindow(
+            context,
+            &COMPOSITIONFORM {
+                dwStyle: CFS_POINT,
+                ptCurrentPos: POINT {
+                    x: area.left,
+                    y: area.top,
+                },
+                rcArea: area,
+            },
+        );
+        let _ = ImmSetCandidateWindow(
+            context,
+            &CANDIDATEFORM {
+                dwIndex: 0,
+                dwStyle: CFS_EXCLUDE,
+                ptCurrentPos: POINT {
+                    x: area.left,
+                    y: area.bottom,
+                },
+                rcArea: area,
+            },
+        );
+        let _ = ImmReleaseContext(hwnd, context);
+    }
 }
 
 /// What an input method composed, once it is done.
@@ -1511,32 +1546,6 @@ impl App {
             right: end.x,
             bottom: end.y,
         };
-        unsafe {
-            let context = ImmGetContext(hwnd);
-            if context.is_invalid() {
-                return;
-            }
-            let _ = ImmSetCompositionWindow(
-                context,
-                &COMPOSITIONFORM {
-                    dwStyle: CFS_POINT,
-                    ptCurrentPos: at,
-                    rcArea: area,
-                },
-            );
-            let _ = ImmSetCandidateWindow(
-                context,
-                &CANDIDATEFORM {
-                    dwIndex: 0,
-                    dwStyle: CFS_EXCLUDE,
-                    ptCurrentPos: POINT {
-                        x: at.x,
-                        y: area.bottom,
-                    },
-                    rcArea: area,
-                },
-            );
-            let _ = ImmReleaseContext(hwnd, context);
-        }
+        ime_at(hwnd, area);
     }
 }

@@ -492,6 +492,7 @@ fn wrap(
             width: f64::from(measured.width).min(width),
             height: f64::from(height),
             baseline: f64::from(metrics[0].baseline),
+            words: Box::default(),
         })
     }
 }

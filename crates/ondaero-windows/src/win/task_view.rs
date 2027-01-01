@@ -5,6 +5,7 @@
 
 use super::page_view::GAP;
 use super::*;
+use crate::uploads::{State, Upload};
 use crate::win::ru::{list_name, own};
 
 /// The panel's sides, its first line, and how it starts from the panel's top.
@@ -138,17 +139,36 @@ impl TasksWindow {
         let gap = GAP * s;
         let start = body_top + 4.0 * s - self.panel_scroll;
         let mut y = self.task_title(p, task, [x, start, inner], full) + 6.0 * s;
+        if self.board.unheard(id, crate::win::sync::hub_now_ms()) {
+            y = self.task_unheard(p, id, [x, y, inner]) + gap;
+        }
         if second.is_none() {
             y = sheet(p, [x, y, inner], |p, at| self.task_properties(p, task, at)) + gap;
         }
         y = self.task_note(p, task, [x, y, inner], full) + gap;
         // Above the steps: under a long list of them the files would be out of sight.
+        // With the hub away and no file here there is nothing to show or to add.
+        if self.board.online
+            || !task.attachments.is_empty()
+            || self.board.uploads.of(&task.hub).count() > 0
+        {
+            y = after(
+                y,
+                gap,
+                sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
+            );
+        }
+        y = sheet(p, [x, y, inner], |p, at| self.task_steps(p, task, at)) + gap;
         y = after(
             y,
             gap,
-            sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
+            sheet(p, [x, y, inner], |p, at| self.draw_time(p, task, at)),
         );
-        y = sheet(p, [x, y, inner], |p, at| self.task_steps(p, task, at)) + gap;
+        y = after(
+            y,
+            gap,
+            sheet(p, [x, y, inner], |p, at| self.draw_work(p, task, at)),
+        );
         y = after(
             y,
             gap,
@@ -215,7 +235,7 @@ impl TasksWindow {
         let wide = (p.measure(&place, &p.f.small) + 40.0 * s).min(most);
         let at = [r[0] - 10.0 * s, r[1] + 4.0 * s, wide, 28.0 * s];
         let hit = Hit::ListButton;
-        p.ink().tint(at, 14.0 * s, p.state(hit));
+        p.ink().tint(at, blocks::DRAG_RADIUS * s, p.state(hit));
         let used = p.text_mid(&place, &p.f.small, r[0], at, ui.muted, wide - 34.0 * s);
         p.icon(
             "isle-chevron-down-symbolic",
@@ -225,7 +245,7 @@ impl TasksWindow {
             ui.muted,
         );
         p.hit(at, hit);
-        p.ring_if(hit, at, 14.0 * s);
+        p.ring_if(hit, at, blocks::DRAG_RADIUS * s);
     }
 
     /// Its circle and its name; where they end.
@@ -263,14 +283,15 @@ impl TasksWindow {
             let font = if full { &p.f.big } else { &p.f.title };
             let r = |used: f64| [at - 8.0 * s, y - 4.0 * s, room + 16.0 * s, used + 8.0 * s];
             let tall = p.wrapped_height(&headline, font, room);
-            p.ink().tint(r(tall), 10.0 * s, p.state(Hit::Title));
+            p.ink()
+                .tint(r(tall), blocks::ROW_RADIUS * s, p.state(Hit::Title));
             let mut used = p.wrapped(&headline, font, at, y, room, ink);
             if has_body {
                 used += 8.0 * s;
                 used += p.wrapped(&body, &p.f.body, at, y + used, room, ink);
             }
             p.hit(r(used), Hit::Title);
-            p.ring_if(Hit::Title, r(used), 10.0 * s);
+            p.ring_if(Hit::Title, r(used), blocks::ROW_RADIUS * s);
             y += used + 10.0 * s;
         }
         if !self.board.task_writable(task.id) {
@@ -302,6 +323,20 @@ impl TasksWindow {
             hit: Hit::DueButton,
             clear: task.due.map(|_| Hit::DueClear),
         });
+        if task.repeat.is_some() || self.board.team.is_some_and(|team| team.task_repeats) {
+            let words = task.repeat.as_ref().map_or_else(
+                || tr("Does not repeat"),
+                |rule| super::repeat_view::rule_words(rule, p.now.day),
+            );
+            put(Property {
+                icon: "isle-repeat",
+                name: "Repeat",
+                value: &words,
+                set: task.repeat.is_some(),
+                hit: Hit::Repeat(super::repeat_view::Press::Open),
+                clear: None,
+            });
+        }
         // Who it is for: only where others may change tasks too.
         if shared {
             let names: Vec<String> = task
@@ -349,8 +384,12 @@ impl TasksWindow {
         if let Some(r) = task.remind {
             put(Property {
                 icon: "isle-reset",
-                name: "Repeat",
-                value: &tr(r.repeat.name()),
+                name: "Reminds",
+                value: &tr(if r.repeat == Repeat::Never {
+                    "Once"
+                } else {
+                    r.repeat.name()
+                }),
                 set: r.repeat != Repeat::Never,
                 hit: Hit::RepeatButton,
                 clear: None,
@@ -405,7 +444,7 @@ impl TasksWindow {
     }
 
     /// A square box, ticked or not.
-    fn small_check(&self, p: &Painter, [x, y]: [f64; 2], on: bool) {
+    pub(super) fn small_check(&self, p: &Painter, [x, y]: [f64; 2], on: bool) {
         let s = p.s;
         let r = [x, y, 16.0 * s, 16.0 * s];
         if on {
@@ -572,7 +611,12 @@ impl TasksWindow {
             self.task_step(p, i, sub, writable, [x, y, inner]);
             y += STEP * s;
         }
-        if writable && all < 100 {
+        if writable && all >= planner::MOST_STEPS {
+            let r = [x, y, inner, STEP * s];
+            let words = "A task takes 100 subtasks at most";
+            p.text_mid(words, &p.f.small, x, r, ui.muted, inner);
+            y += STEP * s;
+        } else if writable {
             if self.edit == Some(Edit::Subtask) {
                 let r = [x - 8.0 * s, y + 2.0 * s, inner + 16.0 * s, 38.0 * s];
                 p.hit(r, Hit::SubAdd);
@@ -634,7 +678,7 @@ impl TasksWindow {
         p.ring_if(check, ring, ring[3] / 2.0);
         if !renamed {
             p.hit(words, title);
-            p.ring_if(title, words, 8.0 * s);
+            p.ring_if(title, words, blocks::CHIP_RADIUS * s);
         }
         let bin = [r[0] + r[2] - 34.0 * s, y + 3.0 * s, 28.0 * s, 28.0 * s];
         let remove = Hit::SubRemove(i);
@@ -651,8 +695,12 @@ impl TasksWindow {
         let ui = p.ui;
         let writable = self.board.task_writable(task.id);
         let mut y = y;
-        if !task.attachments.is_empty() {
-            let count = task.attachments.len().to_string();
+        let going = self.board.uploads.of(&task.hub).count();
+        if !task.attachments.is_empty() || going > 0 {
+            let count = match task.attachments.len() {
+                0 => String::new(),
+                n => n.to_string(),
+            };
             y = self.task_section(p, "Files", &count, [x, y, inner]);
         }
         for (i, file) in task.attachments.iter().enumerate() {
@@ -693,11 +741,99 @@ impl TasksWindow {
             }
             y += STEP * s;
         }
+        for one in self.board.uploads.of(&task.hub) {
+            y = self.task_upload(p, one, [x, y, inner]);
+        }
         if writable && self.board.online {
             self.task_adder(p, [x, y, inner], "isle-paperclip", "Add file", Hit::FileAdd);
             y += STEP * s;
         }
         y + 4.0 * s
+    }
+
+    /// The hub did not take what was changed here: said, and what can be done; the y under it.
+    fn task_unheard(&self, p: &Painter, id: u32, [x, y, inner]: [f64; 3]) -> f64 {
+        let (s, ui) = (p.s, p.ui);
+        let words =
+            "The server has not confirmed the last change. So far only this computer has it.";
+        let mut y = y + p.wrapped(words, &p.f.body, x, y, inner, ui.danger) + 8.0 * s;
+        let mut left = x;
+        let back = self.board.at_hub(id);
+        for (label, hit) in [
+            ("Send again", Hit::SendAgain),
+            ("As on the server", Hit::AsAtHub),
+        ] {
+            if hit == Hit::AsAtHub && !back {
+                continue;
+            }
+            let label = tr(label);
+            let wide = p.measure(&label, &p.f.body) + 28.0 * s;
+            if left > x && left + wide > x + inner {
+                left = x;
+                y += 36.0 * s;
+            }
+            p.pill_button([left, y, wide, 30.0 * s], "", &label, hit, false);
+            left += wide + 8.0 * s;
+        }
+        y + 30.0 * s
+    }
+
+    /// A file on its way: how much of it has gone, or why it did not get there and what to do; the y under it.
+    fn task_upload(&self, p: &Painter, one: &Upload, [x, y, inner]: [f64; 3]) -> f64 {
+        let (s, ui) = (p.s, p.ui);
+        let r = [x - 12.0 * s, y, inner + 24.0 * s, STEP * s];
+        let at = y + (STEP - 16.0) / 2.0 * s;
+        p.icon("isle-file", x + s, at, 16.0 * s, ui.muted);
+        let words = x + WORDS * s;
+        let failed = match one.state {
+            State::Failed(status) => Some(status),
+            _ => None,
+        };
+        let state = match (one.state, one.percent()) {
+            (State::Waiting, _) => tr("Waits its turn"),
+            (_, Some(percent)) => format!("{percent}%"),
+            (State::Going, None) => tr("Sending\u{2026}"),
+            _ => String::new(),
+        };
+        let sw = p.measure(&state, &p.f.small);
+        let right = x + inner - 26.0 * s;
+        let room = right - sw - 12.0 * s - words;
+        p.text_mid(
+            &own(&one.name()),
+            &p.f.body,
+            words,
+            r,
+            ui.text,
+            room.max(40.0 * s),
+        );
+        p.text_mid(&state, &p.f.small, right - sw, r, ui.muted, sw + 2.0 * s);
+        let stop = Hit::UploadStop(one.number);
+        let b = [r[0] + r[2] - 34.0 * s, y + 3.0 * s, 28.0 * s, 28.0 * s];
+        p.round_button(b, "isle-close-symbolic", 13.0, ui.muted, stop);
+        let mut y = y + STEP * s;
+        if let Some(status) = failed {
+            let why = crate::uploads::refused(status);
+            y += p.wrapped(why, &p.f.small, words, y, inner - WORDS * s, ui.danger) + 6.0 * s;
+            if one.again() {
+                let label = tr("Try again");
+                let wide = p.measure(&label, &p.f.body) + 28.0 * s;
+                let b = [words, y, wide, 30.0 * s];
+                p.pill_button(b, "", &label, Hit::UploadAgain(one.number), false);
+                y += 36.0 * s;
+            }
+        } else if one.state == State::Going {
+            let wide = right - words;
+            let line = [words, y - 3.0 * s, wide, 3.0 * s];
+            p.fill(line, 1.5 * s, ui.line);
+            let share = one.percent().unwrap_or(100) as f64 / 100.0;
+            p.fill(
+                [line[0], line[1], wide * share, line[3]],
+                1.5 * s,
+                ui.accent,
+            );
+            y += 4.0 * s;
+        }
+        y
     }
 
     /// Comments: where the space is shared, or there are some already (an assistant's word).
@@ -724,7 +860,7 @@ impl TasksWindow {
             y += p.wrapped("No comments yet", &p.f.body, x, y, inner, ui.muted) + 12.0 * s;
         }
         for (i, comment) in comments.iter().enumerate() {
-            let when = at_of_ms(comment.created_ms)
+            let mut when = at_of_ms(comment.created_ms)
                 .map(|at| planner::at_words(at, p.now.day, p.lang, p.twelve))
                 .unwrap_or_default();
             let who = if comment.by_name.is_empty() {
@@ -733,14 +869,17 @@ impl TasksWindow {
                 comment.by_name.clone()
             };
             let face = [x, y + 2.0 * s, 22.0 * s, 22.0 * s];
-            // An assistant wrote it with that account: its name first, on a square instead of a face.
+            // An assistant wrote it with that account: its name, on a square instead of a face, and whose the account is
+            // among the small words, so that it is not taken for the writer.
             let who = match &comment.agent {
                 Some(agent) => {
                     p.fill(face, 7.0 * s, ui.raised);
                     let (ax, ay) = (face[0] + 3.0 * s, face[1] + 3.0 * s);
                     p.icon(agent.icon(), ax, ay, 16.0 * s, ui.text);
                     let mark = tr(if agent.ai { "AI" } else { "API key" });
-                    format!("{} ({mark}), {who}", agent.name)
+                    let through = tr("through {name}\u{2019}s account").replace("{name}", &who);
+                    when = format!("{when} \u{b7} {through}");
+                    format!("{} ({mark})", agent.name)
                 }
                 None => {
                     p.avatar(&who, face);
@@ -754,7 +893,14 @@ impl TasksWindow {
             let most = room - if mine { 30.0 * s } else { 0.0 };
             let used = p.text_mid(&who, &p.f.nav.strong, from, line, ui.text, most * 0.7);
             let at = from + used + 6.0 * s;
-            p.text_mid(&when, &p.f.small, at, line, ui.muted, from + most - at);
+            p.text_mid(
+                &own(&when),
+                &p.f.small,
+                at,
+                line,
+                ui.muted,
+                from + most - at,
+            );
             if mine {
                 let bin = [x + inner - 24.0 * s, y - 4.0 * s, 28.0 * s, 28.0 * s];
                 p.remove_button(bin, Hit::CommentRemove(i));
@@ -833,6 +979,9 @@ impl TasksWindow {
         if most < PANEL * s {
             // Over the page.
             return (440.0 * s).min(w - 16.0 * s);
+        }
+        if self.panels.task != 0 {
+            return (f64::from(self.panels.task) * s).min(most);
         }
         (free * 0.33).clamp(PANEL * s, (520.0 * s).min(most))
     }

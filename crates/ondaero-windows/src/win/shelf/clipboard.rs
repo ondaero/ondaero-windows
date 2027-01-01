@@ -337,9 +337,10 @@ pub fn copied_picture(hwnd: HWND) -> Option<std::path::PathBuf> {
     };
     let folder = pasted_dir();
     std::fs::create_dir_all(&folder).ok()?;
+    old_gone(&folder);
     let time = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let name = format!(
-        "{} {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png",
+        "{} {:04}-{:02}-{:02} {:02}.{:02}.{:02}",
         crate::win::ru::tr("Picture"),
         time.wYear,
         time.wMonth,
@@ -348,9 +349,24 @@ pub fn copied_picture(hwnd: HWND) -> Option<std::path::PathBuf> {
         time.wMinute,
         time.wSecond
     );
-    let path = folder.join(name);
+    let path = crate::uploads::free_name(&folder, &name, "png");
     std::fs::write(&path, bytes).ok()?;
     Some(path)
+}
+
+/// Pictures that never got to the hub, left from another day.
+fn old_gone(folder: &std::path::Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|file| file.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > std::time::Duration::from_secs(24 * 3600));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The files on the clipboard, by path.

@@ -172,6 +172,8 @@ pub enum Link {
     Connected,
     /// Its receiver is plugged in; the device itself does not answer (asleep, off or on its cable).
     Receiver,
+    /// Its receiver is plugged in, but Windows does not let it be asked (another program has it, say).
+    Closed,
 }
 
 /// What a device is connected through, where that is known: its cable tells nothing of its radio.
@@ -212,14 +214,98 @@ pub struct Device {
     pub via: Via,
 }
 
-/// Devices of one name told apart by a number after it: "Mouse", "Mouse (2)".
-pub fn tell_apart(devices: &mut [Device]) {
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for device in devices {
-        let count = seen.entry(device.name.clone()).or_default();
-        *count += 1;
-        if *count > 1 {
-            device.name = format!("{} ({count})", device.name);
+/// Which of `devices` are one and the same, each group by their places in the list: a phone or a computer that is here
+/// over Bluetooth and tells of itself over the network too. Two of one name that are here in the same way are two.
+fn same(devices: &[Device]) -> Vec<Vec<usize>> {
+    let key = |device: &Device| {
+        let moves = [device_icon("phone"), device_icon("computer")].contains(&device.icon);
+        moves.then(|| (device.name.trim().to_lowercase(), device.icon))
+    };
+    let keys: Vec<_> = devices.iter().map(key).collect();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for at in 0..devices.len() {
+        let mates = keys[at].as_ref().map(|own| {
+            (0..devices.len())
+                .filter(|&other| keys[other].as_ref() == Some(own))
+                .collect::<Vec<_>>()
+        });
+        let one = mates.filter(|mates| {
+            let ways: Vec<Via> = mates.iter().map(|&at| devices[at].via).collect();
+            ways.iter()
+                .all(|way| ways.iter().filter(|other| *other == way).count() == 1)
+        });
+        match one {
+            Some(mates) if mates[0] == at => groups.push(mates),
+            Some(_) => {}
+            None => groups.push(vec![at]),
+        }
+    }
+    groups
+}
+
+/// One card for each device, where it came first: of one told of in several ways the one that knows its level now.
+pub fn cards(devices: &[Device]) -> Vec<Device> {
+    same(devices)
+        .into_iter()
+        .map(|group| {
+            let exact = |device: &Device| match device.via {
+                // Asked itself, by its cable; told by itself; as its headset profile rounds it.
+                Via::Unknown | Via::Receiver => 2,
+                Via::Network => 1,
+                Via::Bluetooth => 0,
+            };
+            let best = group
+                .iter()
+                .map(|&at| &devices[at])
+                .max_by_key(|device| {
+                    let known = device.battery.is_some();
+                    (known && device.age.is_none(), known, exact(device))
+                })
+                .expect("a group has one");
+            Device {
+                charging: group.iter().any(|&at| devices[at].charging),
+                ..best.clone()
+            }
+        })
+        .collect()
+}
+
+/// The numbers devices of one name are told apart by: "Mouse", "Mouse (2)". Each keeps its own while the program runs,
+/// so what was the second stays it when the first is back.
+#[derive(Debug, Default)]
+pub struct Numbers(std::collections::HashMap<String, usize>);
+
+impl Numbers {
+    pub fn tell_apart(&mut self, devices: &mut [Device]) {
+        let groups = same(devices);
+        let named = |group: &[usize], devices: &[Device]| devices[group[0]].name.clone();
+        let names: Vec<String> = groups.iter().map(|group| named(group, devices)).collect();
+        for (at, group) in groups.iter().enumerate() {
+            let twins = |other: &usize| names[*other] == names[at];
+            let alone = (0..groups.len()).filter(twins).count() == 1;
+            let key = |place: &usize| format!("{}\n{}", names[at], devices[*place].id);
+            let had = group
+                .iter()
+                .find_map(|place| self.0.get(&key(place)).copied());
+            let number = had.unwrap_or_else(|| {
+                let own = format!("{}\n", names[at]);
+                let taken: Vec<usize> = self
+                    .0
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&own))
+                    .map(|(_, number)| *number)
+                    .collect();
+                (1..).find(|number| !taken.contains(number)).unwrap_or(1)
+            });
+            for place in group {
+                let key = key(place);
+                self.0.insert(key, number);
+            }
+            if number > 1 && !alone {
+                for &place in group {
+                    devices[place].name = format!("{} ({number})", names[at]);
+                }
+            }
         }
     }
 }
@@ -247,9 +333,7 @@ impl Device {
             }
             _ if self.charging => ("Charging".into(), Tone::Good),
             _ if self.low() => ("Low battery".into(), Tone::Bad),
-            _ if self.link == Link::Receiver && self.battery.is_none() => {
-                ("Receiver only".into(), Tone::Neutral)
-            }
+            _ if let Some(words) = self.silent() => (words.into(), Tone::Neutral),
             _ => ("Connected".into(), Tone::Good),
         };
         let through = match self.via {
@@ -271,17 +355,22 @@ impl Device {
         }
     }
 
+    /// What is known of a device that says nothing of itself, its receiver alone being here.
+    fn silent(&self) -> Option<&'static str> {
+        match self.link {
+            _ if self.battery.is_some() => None,
+            Link::Connected => None,
+            Link::Receiver => Some("Receiver only"),
+            Link::Closed => Some("Receiver can\u{2019}t be read"),
+        }
+    }
+
     /// The same beside its level where there is little room: its level's age, or that it charges.
     pub fn short(&self) -> Option<String> {
         match self.age {
             Some(minutes) => Some(ago(minutes)),
             None => self.charging.then(|| "Charging".into()),
         }
-    }
-
-    /// Asked over its receiver: it says itself how old its level is.
-    fn asked(&self) -> bool {
-        self.id.starts_with("dongle-")
     }
 }
 
@@ -301,6 +390,9 @@ pub struct Bluetooth {
     /// Connected, told of once BATTERY_GRACE_MS has passed (by their id, and since when).
     waiting: Vec<(String, i64)>,
     lows: DeviceBatteries,
+    /// The last level each device shown told, to see it go down past a reading without one. Never shown itself: how old
+    /// it is is not known.
+    last: std::collections::HashMap<String, u8>,
     /// Windows has listed what was there as Isle started: those are shown without an alert.
     started: bool,
 }
@@ -318,6 +410,9 @@ impl Bluetooth {
             if complete {
                 self.started = true;
                 self.shown = connected.to_vec();
+                for device in connected {
+                    self.keep(device);
+                }
             }
             return Vec::new();
         }
@@ -328,23 +423,22 @@ impl Bluetooth {
         for device in std::mem::take(&mut self.shown) {
             match here(&device.id) {
                 Some(now) => {
-                    let mut next = now.clone();
                     // Its first reading (or one before it is told of) is no way down.
                     // Nor is an old one, or one while it charges, anything to act on.
-                    if let (Some(before), Some(level)) = (device.battery, now.battery)
+                    if let (Some(before), Some(level)) =
+                        (self.last.get(&device.id).copied(), now.battery)
                         && now.age.is_none()
                         && !now.charging
                         && self.lows.reading(&device.id, before, level).is_some()
                     {
-                        events.push(Event::Low(next.clone()));
+                        events.push(Event::Low(now.clone()));
                     }
-                    if next.battery.is_none() && !next.asked() {
-                        next.battery = device.battery;
-                    }
-                    kept.push(next);
+                    self.keep(now);
+                    kept.push(now.clone());
                 }
                 None => {
                     self.lows.forget(&device.id);
+                    self.last.remove(&device.id);
                     events.push(Event::Disconnected(device));
                 }
             }
@@ -365,11 +459,18 @@ impl Bluetooth {
         self.waiting = waiting;
         for (id, _) in due {
             if let Some(device) = here(&id) {
+                self.keep(device);
                 self.shown.push(device.clone());
                 events.push(Event::Connected(device.clone()));
             }
         }
         events
+    }
+
+    fn keep(&mut self, device: &Device) {
+        if let Some(level) = device.battery {
+            self.last.insert(device.id.clone(), level);
+        }
     }
 
     /// When the next device waiting is due to be told of (epoch ms).
@@ -517,6 +618,21 @@ pub fn power_told(event: PowerEvent) -> Told {
     }
 }
 
+/// The alert of another device charged as far as the shared settings say (80%, as they come).
+pub fn charged_told(name: &str, level: u8) -> Told {
+    let percent = f64::from(level);
+    Told {
+        key: format!("charged:{name}"),
+        icon: "isle-bolt",
+        ring: Some((percent / 100.0, 12.0)),
+        title: name.to_owned(),
+        subtitle: "You can unplug your charger",
+        value: Some(percent_text(percent)),
+        tone: Tone::Good,
+        millis: STATUS_MS,
+    }
+}
+
 /// A device's alert for `event` (`bluetooth`, `bluetooth_low`).
 pub fn device_told(event: &Event) -> Told {
     let (device, connected, low) = match event {
@@ -534,8 +650,8 @@ pub fn device_told(event: &Event) -> Told {
         title: device.name.clone(),
         subtitle: if low {
             "Low battery"
-        } else if connected && device.link == Link::Receiver && battery.is_none() {
-            "Receiver only"
+        } else if connected && let Some(words) = device.silent() {
+            words
         } else if connected {
             "Connected"
         } else {
@@ -544,7 +660,7 @@ pub fn device_told(event: &Event) -> Told {
         value: percent.map(percent_text),
         tone: if low {
             Tone::Bad
-        } else if !connected || device.link == Link::Receiver && battery.is_none() {
+        } else if !connected || device.silent().is_some() {
             Tone::Neutral
         } else if device.low() {
             Tone::Bad
@@ -567,6 +683,35 @@ mod tests {
             battery,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn many_devices_coming_and_going_leave_nothing_behind() {
+        let all: Vec<Device> = (0..60)
+            .map(|n| Device {
+                id: format!("device-{n}"),
+                // Three of each name.
+                name: format!("Mouse {}", n / 3),
+                battery: Some(50),
+                ..Default::default()
+            })
+            .collect();
+        let (mut bluetooth, mut numbers) = (Bluetooth::default(), Numbers::default());
+        bluetooth.update(0, &[], true);
+        let mut now = 0;
+        for _ in 0..200 {
+            let mut here = all.clone();
+            numbers.tell_apart(&mut here);
+            bluetooth.update(now, &here, true);
+            now += BATTERY_GRACE_MS;
+            assert_eq!(bluetooth.update(now, &here, true).len(), all.len());
+            assert_eq!(bluetooth.update(now, &[], true).len(), all.len());
+            now += 1;
+        }
+        assert!(bluetooth.shown.is_empty() && bluetooth.waiting.is_empty());
+        assert!(bluetooth.last.is_empty() && bluetooth.next_due().is_none());
+        // Each keeps its number for when it is back, and no more.
+        assert_eq!(numbers.0.len(), all.len());
     }
 
     #[test]
@@ -626,6 +771,10 @@ mod tests {
             status(of(None, None, false, dongle)),
             is("Receiver only", Tone::Neutral)
         );
+        assert_eq!(
+            status(of(None, None, false, Link::Closed)),
+            is("Receiver can\u{2019}t be read", Tone::Neutral)
+        );
     }
 
     #[test]
@@ -656,12 +805,62 @@ mod tests {
     }
 
     #[test]
-    fn two_of_one_name_are_told_apart() {
+    fn two_of_one_name_keep_their_numbers() {
         let mut devices = [device("a", None), device("b", None), device("c", None)];
         devices[2].name = devices[0].name.clone();
-        tell_apart(&mut devices);
-        let names: Vec<_> = devices.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, ["Device a", "Device b", "Device a (2)"]);
+        let fresh = devices.clone();
+        let mut numbers = Numbers::default();
+        let mut named = |devices: &[Device]| {
+            let mut devices = devices.to_vec();
+            numbers.tell_apart(&mut devices);
+            devices.into_iter().map(|d| d.name).collect::<Vec<_>>()
+        };
+        assert_eq!(named(&devices), ["Device a", "Device b", "Device a (2)"]);
+        // Alone it needs no number; the first back, in whatever order, each has its own again.
+        assert_eq!(named(&fresh[2..]), ["Device a"]);
+        devices.reverse();
+        assert_eq!(named(&devices), ["Device a (2)", "Device b", "Device a"]);
+    }
+
+    #[test]
+    fn a_phone_here_in_two_ways_has_one_card() {
+        let phone = |id: &str, via, battery| Device {
+            id: id.into(),
+            name: "S23 Ultra".into(),
+            icon: device_icon("phone"),
+            battery,
+            via,
+            ..Default::default()
+        };
+        let air = phone("bt", Via::Bluetooth, Some(40));
+        let net = Device {
+            charging: true,
+            ..phone("hub", Via::Network, Some(43))
+        };
+        let one = cards(&[air.clone(), device("m", Some(5)), net.clone()]);
+        assert_eq!(one.len(), 2);
+        assert_eq!((one[0].id.as_str(), one[0].battery), ("hub", Some(43)));
+        assert!(one[0].charging);
+        // The level now is better than an old one, whoever knows it.
+        let old = Device {
+            age: Some(60),
+            charging: false,
+            ..net.clone()
+        };
+        assert_eq!(cards(&[air.clone(), old])[0].id, "bt");
+        // Two phones of one name on the network are two, and then nobody knows which is the one over Bluetooth.
+        let other = phone("hub2", Via::Network, None);
+        let mut three = vec![air, net, other];
+        assert_eq!(cards(&three).len(), 3);
+        Numbers::default().tell_apart(&mut three);
+        assert_eq!(three[2].name, "S23 Ultra (3)");
+        // Two mice of one name are two, by whatever they are connected.
+        let mouse = |id: &str, via| Device {
+            icon: device_icon("input-mouse"),
+            ..phone(id, via, None)
+        };
+        let mice = [mouse("x", Via::Bluetooth), mouse("y", Via::Receiver)];
+        assert_eq!(cards(&mice).len(), 2);
     }
 
     #[test]
@@ -831,9 +1030,13 @@ mod tests {
                 .update(3, &[device("a", Some(19))], true)
                 .is_empty()
         );
-        // A reading without a level keeps the last one.
-        bluetooth.update(4, &[device("a", None)], true);
-        assert_eq!(bluetooth.devices()[0].battery, Some(19));
+        // A reading without a level: none is shown, and the next one is still seen to have gone down.
+        assert!(bluetooth.update(4, &[device("a", None)], true).is_empty());
+        assert_eq!(bluetooth.devices()[0].battery, None);
+        assert_eq!(
+            bluetooth.update(5, &[device("a", Some(10))], true),
+            [Event::Low(device("a", Some(10)))]
+        );
     }
 
     fn battery(percent: f64, plugged: bool) -> Option<Battery> {

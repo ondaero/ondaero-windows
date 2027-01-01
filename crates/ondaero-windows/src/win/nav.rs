@@ -20,6 +20,8 @@ use super::paint::{self, Format, Text};
 use super::settings_window::{Palette, dark_mode, high_contrast, ring};
 
 pub mod blocks;
+#[cfg(test)]
+mod catalogue;
 
 /// The window's colour as chosen (`set_color`), one of `settings::WINDOW_COLORS` by its place there.
 static COLOR: AtomicU8 = AtomicU8::new(0);
@@ -82,7 +84,11 @@ fn ground(dark: bool) -> [f64; 3] {
 }
 
 /// How much of the colour is in what is chosen, over the window's own.
-const TINT: f64 = 0.14;
+const TINT: f64 = 0.135;
+/// Over what is under the pointer; the same two on black, where less would not be seen.
+const HOVER: f32 = 0.06;
+const ISLAND_TINT: f32 = 0.18;
+const ISLAND_HOVER: f32 = 0.1;
 
 /// What is drawn on black, whatever the theme: `ui`'s accent as the dark window has it.
 fn island_colors(ui: &Palette) -> Palette {
@@ -96,18 +102,30 @@ fn island_colors(ui: &Palette) -> Palette {
         raised: night.raised,
         control: ui.island_field,
         text: ui.island_text,
-        muted: ui.island_muted,
-        secondary: ui.island_muted,
+        muted: night.muted,
+        secondary: night.muted,
         line: ui.island_line,
         stroke: ui.island_line,
         separator: ui.island_line,
         solid: ui.island_text,
-        on_solid: hex(0x000000),
+        on_solid: hex(0x141414),
         accent: night.accent,
         on_nav: night.accent,
         on_accent: night.on_accent,
         success: hex(0x45d19f),
         danger: hex(0xff827d),
+        nav_on: D2D1_COLOR_F {
+            a: ISLAND_TINT,
+            ..night.accent
+        },
+        nav_hover: D2D1_COLOR_F {
+            a: ISLAND_HOVER,
+            ..ui.island_text
+        },
+        card_hover: D2D1_COLOR_F {
+            a: ISLAND_HOVER,
+            ..ui.island_text
+        },
         focus: ui.island_text,
         focus_inner: ui.island,
         ..night
@@ -153,8 +171,8 @@ pub fn window_colors(dark: bool) -> Palette {
     ui.stroke = ui.line;
     ui.separator = ui.line;
     ui.control = pair(0x2b2d35, 0xf3f3f1);
-    ui.nav_hover = breath(0.06);
-    ui.card_hover = breath(0.06);
+    ui.nav_hover = breath(HOVER);
+    ui.card_hover = breath(HOVER);
     ui.focus = ui.text;
     ui.focus_inner = ui.background;
     let accent = shown_color(chosen_color(), dark);
@@ -244,11 +262,11 @@ impl Fonts {
     pub fn new(graphics: &Graphics, s: f64) -> Result<Self> {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         Ok(Self {
-            body: font(14.0, 400.0)?,
-            page: graphics.display_text((32.0 * s) as f32, 600.0)?,
-            block: font(16.0, 600.0)?,
-            strong: font(14.0, 600.0)?,
-            label: font(12.0, 600.0)?,
+            body: font(blocks::BODY, 400.0)?,
+            page: graphics.display_text((blocks::PAGE * s) as f32, 600.0)?,
+            block: font(blocks::HEADING, 600.0)?,
+            strong: font(blocks::BODY, 600.0)?,
+            label: font(blocks::SMALL, 600.0)?,
             initials: font(9.0, 600.0)?,
         })
     }
@@ -351,6 +369,17 @@ pub(super) fn lit(
     ui.text
 }
 
+/// How thick the edge of what is under the pointer is in high contrast, where no tint can be: more while pressed.
+fn contrast_rim(state: State) -> f64 {
+    if state.pressed { 3.5 } else { 2.0 }
+}
+
+/// The edge of a field, a tick or a switch under the pointer: `usual`, but the accent in high contrast, whose greys
+/// are all the text's colour.
+fn hovered(usual: D2D1_COLOR_F, ui: &Palette) -> D2D1_COLOR_F {
+    if high_contrast() { ui.accent } else { usual }
+}
+
 /// What a button is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Push {
@@ -383,16 +412,16 @@ pub(super) fn push_box(
     };
     let contrast = high_contrast();
     let lit = state.hover || state.pressed;
+    let rim = contrast_rim(state) * s;
     let (filled, words) = match kind {
         Push::Primary => (ui.solid, ui.on_solid),
         Push::Danger => (ui.danger, ui.background),
         Push::Plain | Push::Quiet => {
             if lit && !contrast {
-                let a = if state.pressed { 0.12 } else { 0.06 };
-                fill(D2D1_COLOR_F { a, ..ui.text });
+                fill(ui.lit(state.pressed));
             }
             if contrast && lit {
-                edge(ui.accent, 2.0 * s);
+                edge(ui.accent, rim);
             } else if kind == Push::Plain {
                 edge(ui.line, s);
             }
@@ -402,7 +431,15 @@ pub(super) fn push_box(
     fill(filled);
     if contrast {
         if lit {
-            edge(ui.text, 2.0 * s);
+            // Where the button is the words' own colour, an edge of it would not be seen.
+            edge(
+                if kind == Push::Danger {
+                    ui.accent
+                } else {
+                    ui.text
+                },
+                rim,
+            );
         }
     } else if lit {
         // Towards the words' colour a little: they stay clear.
@@ -427,7 +464,7 @@ pub(super) fn field_box(
     } else if typing {
         (ui.accent, 2.0 * s)
     } else if hover {
-        (ui.muted, s)
+        (hovered(ui.muted, ui), s)
     } else {
         (ui.line, s)
     };
@@ -452,7 +489,11 @@ pub(super) fn switch(
         let _ = paint::pill(c, x, top, w, h, h / 2.0, ui.solid);
         ui.on_solid
     } else {
-        let edge = if state.hover { ui.text } else { ui.muted };
+        let edge = if state.hover {
+            hovered(ui.text, ui)
+        } else {
+            ui.muted
+        };
         let _ = paint::outline_pill(c, [x, top, w, h], h / 2.0, edge, 1.5 * s);
         edge
     };

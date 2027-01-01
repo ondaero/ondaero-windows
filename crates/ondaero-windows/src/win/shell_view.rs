@@ -7,7 +7,7 @@ use super::nav::blocks::Go;
 use super::*;
 
 /// The rail's items: their left, their width, and the room between two.
-const ITEM: (f64, f64) = (blocks::RAIL_LEFT, blocks::RAIL - blocks::RAIL_LEFT);
+const LEFT: f64 = blocks::RAIL_LEFT;
 const GAP: f64 = 2.0;
 /// A label's room above it, and its own height.
 const LABEL: (f64, f64) = (8.0, 34.0);
@@ -27,23 +27,20 @@ pub(super) enum Own {
 struct Column {
     y: f64,
     s: f64,
+    /// How wide what stands in it is.
+    wide: f64,
 }
 
 impl Column {
     fn item(&mut self) -> [f64; 4] {
-        let r = [
-            ITEM.0 * self.s,
-            self.y,
-            ITEM.1 * self.s,
-            blocks::ROW * self.s,
-        ];
+        let r = [LEFT * self.s, self.y, self.wide, blocks::ROW * self.s];
         self.y += (blocks::ROW + GAP) * self.s;
         r
     }
 
     fn label(&mut self) -> [f64; 4] {
         self.y += LABEL.0 * self.s;
-        let r = [ITEM.0 * self.s, self.y, ITEM.1 * self.s, LABEL.1 * self.s];
+        let r = [LEFT * self.s, self.y, self.wide, LABEL.1 * self.s];
         self.y += LABEL.1 * self.s;
         r
     }
@@ -119,6 +116,7 @@ impl TasksWindow {
             .tasks_in(self.view, p.now.day)
             .iter()
             .filter(|t| !t.done && (!mine || t.assignees.contains(&self.board.me.0)))
+            .filter(|t| self.view != View::All || mine || self.board.in_all(t.list))
             .count()
     }
 
@@ -161,6 +159,7 @@ impl TasksWindow {
         let ink = p.ink();
         let h = f64::from(self.size.1);
         let top = BAR * s;
+        let wide = (self.menu_units() - LEFT) * s;
         let mut clip = [0.0, top, self.rail_width(over), h - top];
         if over {
             let wide = self.rail_width(true) - DRAWER * s;
@@ -178,15 +177,19 @@ impl TasksWindow {
             let y = clip[1] + clip[3];
             p.fill(
                 [
-                    ITEM.0 * s + blocks::RAIL_PAD * s,
+                    LEFT * s + blocks::RAIL_PAD * s,
                     y,
-                    (ITEM.1 - 2.0 * blocks::RAIL_PAD) * s,
+                    wide - 2.0 * blocks::RAIL_PAD * s,
                     s,
                 ],
                 0.0,
                 ui.line,
             );
-            let mut column = Column { y: y + 7.0 * s, s };
+            let mut column = Column {
+                y: y + 7.0 * s,
+                s,
+                wide,
+            };
             self.draw_foot(p, &mut column, &lines);
         }
         p.clip(clip);
@@ -194,6 +197,7 @@ impl TasksWindow {
         let mut column = Column {
             y: from - self.menu_scroll,
             s,
+            wide,
         };
         self.rail_state(p, &mut column);
         self.rail_pinned(p, &mut column);
@@ -228,15 +232,14 @@ impl TasksWindow {
         // While nothing has come from it yet, the page says so.
         if self.cut_off() && !self.waiting() {
             column.y += 6.0 * p.s;
-            let words = "Not connected to the hub. Changes made now are sent once it is back.";
-            self.rail_note(p, column, words);
+            self.rail_note(p, column, &self.cut_off_words());
         }
     }
 
     fn rail_note(&self, p: &Painter, column: &mut Column, words: &str) {
         let s = p.s;
-        let x = (ITEM.0 + blocks::RAIL_PAD) * s;
-        let wide = (ITEM.1 - 2.0 * blocks::RAIL_PAD) * s;
+        let x = (LEFT + blocks::RAIL_PAD) * s;
+        let wide = column.wide - 2.0 * blocks::RAIL_PAD * s;
         column.y += p.wrapped(words, &p.f.small, x, column.y, wide, p.ui.muted) + 10.0 * s;
     }
 
@@ -256,7 +259,7 @@ impl TasksWindow {
             words: &words,
             count,
             icon,
-            fresh: true,
+            fresh: hit != Hit::HiddenMenu,
             ..Default::default()
         };
         let on = matches!(hit, Hit::Nav(view) if view == self.view);
@@ -288,8 +291,8 @@ impl TasksWindow {
         if let Some((failed, words)) = self.error
             && failed == edit
         {
-            let x = (ITEM.0 + blocks::RAIL_PAD) * s;
-            let wide = (ITEM.1 - 2.0 * blocks::RAIL_PAD) * s;
+            let x = (LEFT + blocks::RAIL_PAD) * s;
+            let wide = column.wide - 2.0 * blocks::RAIL_PAD * s;
             column.y += p.wrapped(words, &p.f.small, x, column.y, wide, p.ui.danger) + 6.0 * s;
         }
     }
@@ -310,6 +313,8 @@ impl TasksWindow {
             count: open.iter().filter(|t| !t.done).count(),
             depth: list.depth,
             more: lit.then(|| p.state(menu)),
+            // Its space says it for all of its lists.
+            mark: (!self.board.list_in_all(list)).then_some("isle-list-x"),
             ..Default::default()
         };
         let state = nav::State {
@@ -440,7 +445,7 @@ impl TasksWindow {
             };
             self.rail_list(p, column, list, &name);
         }
-        let wide = blocks::RAIL * p.s;
+        let wide = LEFT * p.s + column.wide;
         self.zone(p, [0.0, from, wide, column.y - from], Zone::Pinned);
     }
 
@@ -448,12 +453,16 @@ impl TasksWindow {
     fn rail_spaces(&self, p: &Painter, column: &mut Column) {
         let teams = self.board.teams();
         for (i, space) in self.board.shared_spaces().into_iter().enumerate() {
+            if self.board.space_hidden(&space.id) {
+                continue;
+            }
             let open = self.space_open_now(&space.id);
             let boards = || {
                 self.board
                     .lists
                     .iter()
                     .filter(|l| l.space == space.id && l.kind == Kind::Board)
+                    .filter(|l| !self.board.list_hidden(l))
             };
             // Folded, it says how much is open in its lists, and that one of them is in sight.
             let left = if open {
@@ -467,6 +476,8 @@ impl TasksWindow {
             };
             let here = !open && self.space_here(&space.id);
             let pin = self.board.space_pinned(&space.id).then_some("isle-pin");
+            let out = !self.board.space_in_all(&space.id);
+            let pin = if out { Some("isle-list-x") } else { pin };
             self.rail_label(
                 p,
                 column,
@@ -541,7 +552,8 @@ impl TasksWindow {
         if !self.lists_open {
             return;
         }
-        for list in self.board.lists.iter().filter(|l| l.kind == Kind::Personal) {
+        let own = self.board.lists.iter().filter(|l| l.kind == Kind::Personal);
+        for list in own.filter(|l| !self.board.list_hidden(l)) {
             self.rail_list(p, column, list, &crate::win::ru::list_name(&list.name));
         }
         if self.edit == Some(Edit::NewList) {
@@ -559,16 +571,32 @@ impl TasksWindow {
             None,
             (0, false, None),
         );
-        for (id, name) in &self.board.views {
-            self.rail_line(p, column, name, None, Hit::Nav(View::Custom(*id)), 0);
+        for view in self.own_views() {
+            self.rail_line(
+                p,
+                column,
+                &super::super::ru::own(&view.name),
+                None,
+                Hit::Nav(View::Custom(view.id)),
+                0,
+            );
         }
     }
 
     /// What is at the menu's foot: the hub's chat, people's files and shared spaces' own menu.
     fn rail_foot(&self) -> Vec<(&'static str, &'static str, Hit, usize)> {
         let mut lines = Vec::new();
+        let (spaces, lists) = self.board.hidden_ones();
+        let hidden = spaces.len() + lists.len();
+        if hidden > 0 {
+            lines.push(("Hidden", "isle-eye-off", Hit::HiddenMenu, hidden));
+        }
         if self.board.hub_chat() {
             lines.push(("Hub chat", "isle-chat", Hit::HubChat, 0));
+        }
+        if self.board.routine.known {
+            let hit = Hit::Routine(super::routine_view::Press::Open);
+            lines.push(("My routine", "isle-repeat", hit, 0));
         }
         if self.board.files.ready {
             let waiting = self.board.files.waiting();
@@ -663,12 +691,110 @@ impl TasksWindow {
     pub(super) fn rail_width(&self, over: bool) -> f64 {
         let s = self.scale();
         if over {
-            (blocks::RAIL + 12.0) * s
+            (self.menu_units() + 12.0) * s
         } else if self.collapsed || self.narrow() {
             0.0
         } else {
-            blocks::RAIL * s
+            self.menu_units() * s
         }
+    }
+
+    /// The rail's width before the scale: as the person left it, while the page keeps its room beside it.
+    fn menu_units(&self) -> f64 {
+        if self.panels.menu == 0 || self.narrow() {
+            return blocks::RAIL;
+        }
+        let most = (f64::from(self.size.0) / self.scale() * 0.25).max(blocks::RAIL);
+        f64::from(self.panels.menu).min(most)
+    }
+
+    /// The edges that change how wide the menu and the open task are, each in the room beside the page.
+    pub(super) fn draw_edge(&self, p: &Painter, edge: Wide) {
+        let s = p.s;
+        let h = f64::from(self.size.1);
+        let (x, top) = match edge {
+            Wide::Menu if self.menu_width() > 0.0 => (self.menu_width(), BAR * s),
+            Wide::Task if !self.panel_over() && !self.full_task() => {
+                let r = self.side_rect();
+                (r[0] - 13.0 * s, r[1])
+            }
+            _ => return,
+        };
+        let r = [x, top, 12.0 * s, h - top];
+        let hit = Hit::Edge(edge);
+        p.hit(r, hit);
+        let held = self.widening.is_some_and(|w| w.edge == edge);
+        if held || p.lit(hit) || p.focus == Some(hit) {
+            let tall = (40.0 * s).min(r[3]);
+            let thick = 4.0 * s;
+            let line = [
+                x + (r[2] - thick) / 2.0,
+                top + (r[3] - tall) / 2.0,
+                thick,
+                tall,
+            ];
+            p.fill(line, thick / 2.0, p.ui.accent);
+        }
+    }
+
+    /// The menu or the open task made `to` wide (before the scale), within what each may be; 0: as usual.
+    pub(super) fn widen(&mut self, edge: Wide, to: f64) {
+        let (least, most) = match edge {
+            Wide::Menu => Panels::MENU,
+            Wide::Task => Panels::TASK,
+        };
+        let to = if to == 0.0 {
+            0
+        } else {
+            (to.round().max(0.0) as u32).clamp(least, most)
+        };
+        match edge {
+            Wide::Menu => self.panels.menu = to,
+            Wide::Task => self.panels.task = to,
+        }
+    }
+
+    /// How wide it is now, before the scale.
+    pub(super) fn wide_now(&self, edge: Wide) -> f64 {
+        match edge {
+            Wide::Menu => self.menu_units(),
+            Wide::Task => self.panel_width() / self.scale(),
+        }
+    }
+
+    /// Left and Right move the edge the keys are on, Home and End take it to its least and most.
+    pub(super) fn edge_key(&mut self, edge: Wide, key: u16) -> bool {
+        let now = self.wide_now(edge);
+        let out = if edge == Wide::Menu { 16.0 } else { -16.0 };
+        let to = match key {
+            0x25 => now - out,
+            0x27 => now + out,
+            0x24 => 1.0,
+            0x23 => 9999.0,
+            _ => return false,
+        };
+        self.widen(edge, to);
+        // What the window has no room for is not remembered.
+        self.widen(edge, self.wide_now(edge));
+        self.ringed = true;
+        true
+    }
+
+    pub fn panels(&self) -> Panels {
+        Panels {
+            folded: self.collapsed,
+            ..self.panels
+        }
+    }
+
+    /// Whether an edge is being dragged: its width is not the person's yet.
+    pub fn widening(&self) -> bool {
+        self.widening.is_some()
+    }
+
+    pub fn set_panels(&mut self, panels: Panels) {
+        self.collapsed = panels.folded;
+        self.panels = panels;
     }
 }
 
@@ -698,7 +824,11 @@ mod tests {
     #[test]
     fn the_rail_s_things_go_one_under_another_and_a_label_keeps_its_buttons() {
         for s in [1.0, 1.25, 2.0] {
-            let mut column = Column { y: 80.0 * s, s };
+            let mut column = Column {
+                y: 80.0 * s,
+                s,
+                wide: (blocks::RAIL - LEFT) * s,
+            };
             let label = column.label();
             let first = column.item();
             let second = column.item();

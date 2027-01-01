@@ -4,24 +4,28 @@
 //! edge, and its minimize, maximize and close drawn beside it. Windows still does what it does with a frame: it is
 //! moved by the free part of its top, resized at its edges, snapped from the maximize button, and has its menu.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use windows::UI::Composition::{
     CompositionDrawingSurface, CompositionStretch, ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext5;
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ScreenToClient,
+};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GetClientRect, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, HTTOP,
-    HTTOPLEFT, HTTOPRIGHT, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE,
-    SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCCALCSIZE, WM_NCHITTEST,
-    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
-    WM_SYSCOMMAND,
+    DefWindowProcW, GetClientRect, GetWindowRect, HTCAPTION, HTCLIENT, HTCLOSE, HTMAXBUTTON,
+    HTMINBUTTON, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsIconic, IsZoomed, NCCALCSIZE_PARAMS, PostMessageW,
+    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SM_CXPADDEDBORDER, SM_CYSIZEFRAME,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SYSCOMMAND,
 };
 use windows::core::Result;
 use windows_numerics::{Vector2, Vector3};
@@ -39,8 +43,75 @@ const EDGE: f64 = 6.0;
 
 const BUTTONS: [u32; 3] = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE];
 
-fn scale(hwnd: HWND) -> f64 {
-    f64::from(unsafe { GetDpiForWindow(hwnd) }.max(96)) / 96.0
+/// How large the window's contents are, in hundredths of Windows' own size (Settings' Size).
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+
+pub fn set_zoom(percent: u32) {
+    ZOOM.store(percent, Ordering::Relaxed);
+}
+
+/// What everything in the window is drawn at: its display's scale, and the size chosen in Settings.
+pub fn scale(hwnd: HWND) -> f64 {
+    let dpi = f64::from(unsafe { GetDpiForWindow(hwnd) }.max(96)) / 96.0;
+    dpi * f64::from(ZOOM.load(Ordering::Relaxed)) / 100.0
+}
+
+/// The least a window may be made, `size` at scale 1: never more than its display's work area.
+pub fn least(hwnd: HWND, size: (f64, f64)) -> POINT {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let work = unsafe {
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+        info.rcWork
+    };
+    let s = scale(hwnd);
+    let most = |want: f64, room: i32| {
+        if room > 0 {
+            (want as i32).min(room)
+        } else {
+            want as i32
+        }
+    };
+    POINT {
+        x: most(size.0 * s, work.right - work.left),
+        y: most(size.1 * s, work.bottom - work.top),
+    }
+}
+
+/// The window made as large as its contents need, whole on its display; maximized, it stays as it is.
+pub fn make_room(hwnd: HWND, size: (f64, f64)) {
+    let least = least(hwnd, size);
+    let mut r = RECT::default();
+    unsafe {
+        if IsZoomed(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || GetWindowRect(hwnd, &mut r).is_err()
+            || (r.right - r.left >= least.x && r.bottom - r.top >= least.y)
+        {
+            return;
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
+        let work = info.rcWork;
+        let (w, h) = (
+            (r.right - r.left).max(least.x),
+            (r.bottom - r.top).max(least.y),
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            r.left.min(work.right - w).max(work.left),
+            r.top.min(work.bottom - h).max(work.top),
+            w,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
 }
 
 /// The buttons' places in a window `width` wide.

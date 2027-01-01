@@ -54,6 +54,8 @@ pub struct Caret {
     redo: Vec<(String, usize)>,
     /// The last change was a letter typed: letters typed in a row are undone together.
     typing: bool,
+    /// The last words put in did not fit whole: the end of them was left out.
+    pub cut: bool,
 }
 
 impl Caret {
@@ -111,6 +113,7 @@ impl Caret {
         let range = self.selection();
         let kept = text.chars().count() - text[range.clone()].chars().count();
         let room = max.saturating_sub(kept);
+        self.cut = typed.chars().count() > room;
         let typed: String = typed.chars().take(room).collect();
         if typed.is_empty() && range.is_empty() {
             return false;
@@ -135,6 +138,7 @@ impl Caret {
         max: usize,
     ) -> Option<Pressed> {
         let mut pressed = Pressed::default();
+        self.cut = false;
         let caret = self.caret.min(text.len());
         match key {
             Key::Left if !shift && !control && self.has_selection() => {
@@ -236,8 +240,9 @@ impl Caret {
                     pressed.changed = self.remove(text, self.selection());
                 }
             }
+            // Nothing to paste (a picture copied, the clipboard busy): what is selected stays.
             Key::Paste(words) => {
-                pressed.changed = self.insert(text, &words, lines, max, false);
+                pressed.changed = !words.is_empty() && self.insert(text, &words, lines, max, false);
             }
             Key::Undo => {
                 if let Some((before, at)) = self.undo.pop() {
@@ -367,6 +372,21 @@ mod tests {
             press(&mut caret, &mut text, Key::Copy, true, false).copy,
             None
         );
+    }
+
+    #[test]
+    fn words_that_do_not_fit_are_told() {
+        let (mut caret, mut text) = field("abc");
+        assert!(caret.insert(&mut text, "дё", false, 5, false));
+        assert!(!caret.cut);
+        assert!(!caret.insert(&mut text, "f", false, 5, true));
+        assert!(caret.cut);
+        press(&mut caret, &mut text, Key::Back, false, false);
+        assert!(!caret.cut);
+        // The start of what is pasted stays.
+        assert!(caret.insert(&mut text, "xyz", false, 5, false));
+        assert!(caret.cut);
+        assert_eq!(text, "abcдx");
     }
 
     #[test]

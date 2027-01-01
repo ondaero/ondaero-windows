@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Several tasks changed at once, as on the web: "Select several" in a task's menu, or Ctrl and a click (Ctrl and
+//! Space), then the bar under the tasks. Undo takes the whole change back.
+
+use super::*;
+
+/// What the bar does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Act {
+    All,
+    Stop,
+    Done,
+    MyDay,
+    Due,
+    Move,
+    Delete,
+}
+
+/// Where the picked ones may go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum To {
+    /// Another column of the one list they are all in.
+    Column(usize),
+    List(u32),
+}
+
+/// The bar's place for its words and buttons, one after another, over as many lines as they need.
+struct Bar {
+    rect: [f64; 4],
+    words: String,
+    line: [f64; 4],
+    /// Why some buttons are not there.
+    why: Option<[f64; 4]>,
+    buttons: Vec<([f64; 4], &'static str, &'static str, Act)>,
+}
+
+const TALL: f64 = 36.0;
+const ROUND: f64 = 12.0;
+
+impl TasksWindow {
+    /// Whether the page in sight is one tasks are picked on: in a calendar they stand by hours.
+    fn pickable(&self) -> bool {
+        match self.view {
+            View::Calendar => false,
+            View::List(id) => self.look(id) != BoardLook::Calendar,
+            _ => true,
+        }
+    }
+
+    pub(super) fn picking(&self) -> bool {
+        self.picked.is_some() && self.pickable()
+    }
+
+    /// The tasks of the page in sight, its filter on.
+    fn on_page(&self) -> Vec<u32> {
+        let today = now().day;
+        if self.view == View::Next7 {
+            let days = (0..7).flat_map(|n| self.board.due_on(today.add(n), today));
+            let days = days.filter(|t| self.visible_task(t, today));
+            return days.map(|t| t.id).collect();
+        }
+        let tasks = self.board.tasks_for_filter(self.view, today, &self.filter);
+        let tasks = tasks.into_iter().filter(|t| self.matches_scope(t));
+        tasks.map(|t| t.id).collect()
+    }
+
+    /// The picked ones still in sight: what a filter hides, or is gone, is not changed unseen.
+    pub(super) fn picks(&self) -> Vec<u32> {
+        let Some(picked) = self.picked.as_ref().filter(|_| self.pickable()) else {
+            return Vec::new();
+        };
+        let mut ids = self.on_page();
+        ids.retain(|id| picked.contains(id));
+        ids
+    }
+
+    pub(super) fn is_picked(&self, id: u32) -> bool {
+        self.picking() && self.picked.as_ref().is_some_and(|p| p.contains(&id))
+    }
+
+    /// A task picked, or no longer; whether it can be here.
+    pub(super) fn toggle_pick(&mut self, id: u32) -> bool {
+        if !self.pickable() {
+            return false;
+        }
+        self.finish_edit(true);
+        if self.side_open() {
+            self.close_side(false);
+        }
+        let picked = self.picked.get_or_insert_default();
+        if !picked.remove(&id) {
+            picked.insert(id);
+        }
+        self.focus = Some(Hit::Row(id));
+        true
+    }
+
+    /// Picked by its menu: one that is picked already stays so.
+    pub(super) fn start_picking(&mut self, id: u32) {
+        if !self.is_picked(id) {
+            self.toggle_pick(id);
+        }
+    }
+
+    pub(super) fn may_pick(&self) -> bool {
+        self.pickable() && !self.picking()
+    }
+
+    pub(super) fn pick_act(&mut self, act: Act) {
+        let hit = Hit::Pick(act);
+        let under = self.rect_of(hit);
+        match act {
+            Act::All => self.picked = Some(self.on_page().into_iter().collect()),
+            Act::Stop => self.stop_picking(),
+            Act::Done => {
+                let done = !self.all_picks(|t| t.done);
+                self.change_picks(|w, id| {
+                    if let Some(task) = w.board.task_mut(id) {
+                        task.done = done;
+                    }
+                });
+            }
+            Act::MyDay => {
+                // A pinned task is in My day every day.
+                let on = !self.all_picks(|t| t.my_day || t.pinned);
+                self.change_picks(|w, id| {
+                    if w.board.task(id).is_some_and(|t| !t.pinned) {
+                        w.change_my_day(id, Some(on));
+                    }
+                });
+            }
+            Act::Due => self.open_pop(PopKind::PickDue, under, Some(hit)),
+            Act::Move => self.open_pop(PopKind::PickMove, under, Some(hit)),
+            Act::Delete => {
+                let ids = self.picks();
+                self.stop_picking();
+                self.delete_tasks(&ids, "Task deleted");
+            }
+        }
+    }
+
+    pub(super) fn stop_picking(&mut self) {
+        let first = self.picks().first().map(|id| Hit::Row(*id));
+        self.picked = None;
+        self.focus = first.or(Some(Hit::Quick));
+    }
+
+    fn all_picks(&self, says: impl Fn(&planner::Task) -> bool) -> bool {
+        let picks = self.picks();
+        let mut tasks = picks.iter().filter_map(|id| self.board.task(*id));
+        !picks.is_empty() && tasks.all(says)
+    }
+
+    /// The same done to each picked task, said once with an Undo for them all; then none is picked.
+    fn change_picks(&mut self, change: impl Fn(&mut Self, u32)) {
+        let mut moved = Vec::new();
+        for id in self.picks() {
+            let was = self.board.placed(id);
+            change(self, id);
+            if let (Some(was), Some(is)) = (was, self.board.placed(id))
+                && was != is
+            {
+                moved.push((was, is));
+            }
+        }
+        self.stop_picking();
+        if moved.is_empty() {
+            // Why not may be said already.
+            let same = || tr("These tasks are like that already");
+            self.toast = Some(self.toast.take().unwrap_or_else(same));
+            return;
+        }
+        self.toast = None;
+        let words = format!("{} {}", tr("Tasks changed:"), moved.len());
+        self.undos.push_move(words, moved, Instant::now());
+        self.arm_undo_timer();
+    }
+
+    pub(super) fn pick_due(&mut self, index: usize) {
+        let today = now().day;
+        let day = match index {
+            0 => Some(today),
+            1 => Some(today.add(1)),
+            2 => Some(planner::next_weekday(today, 1)),
+            _ => None,
+        };
+        self.change_picks(|w, id| {
+            if let Some(task) = w.board.task_mut(id) {
+                // Each keeps its hour.
+                let minute = task.due.and_then(|due| due.minute);
+                task.set_due(day.map(|day| Due { day, minute }));
+            }
+        });
+    }
+
+    /// The places all the picked ones may go to: their list's columns, then the other lists.
+    pub(super) fn pick_places(&self) -> Vec<To> {
+        let picks = self.picks();
+        let tasks = picks.iter().filter_map(|id| self.board.task(*id));
+        let from: std::collections::BTreeSet<u32> = tasks.map(|t| t.list).collect();
+        let only = (from.len() == 1).then(|| from.first().copied()).flatten();
+        let columns = only
+            .and_then(|id| self.board.list(id))
+            .map_or(0, |l| l.columns.len());
+        // Never between this computer's own lists and a hub's (`Board::move_to`).
+        let local = self.board.local_lists();
+        let mut kinds = from.iter().map(|id| local.contains(id));
+        let here = kinds.next().unwrap_or_default();
+        let lists = if kinds.all(|kind| kind == here) {
+            self.lists_to(here)
+        } else {
+            Vec::new()
+        };
+        let lists = lists.into_iter().filter(|l| Some(l.id) != only);
+        (0..columns)
+            .map(To::Column)
+            .chain(lists.map(|l| To::List(l.id)))
+            .collect()
+    }
+
+    /// Their names, and which space a list is in.
+    pub(super) fn pick_place_words(&self) -> Vec<(String, String, bool)> {
+        let first = self.picks().first().copied();
+        let list = first.and_then(|id| self.board.list(self.board.task(id)?.list));
+        let words = |to: &To| match to {
+            To::Column(i) => {
+                let name = list.and_then(|l| l.columns.get(*i)).map(|c| c.name.clone());
+                (name.unwrap_or_default(), tr("Column"), false)
+            }
+            To::List(id) => {
+                let list = self.board.list(*id);
+                let of = list.filter(|l| l.kind == Kind::Board);
+                let of = of.map(|l| self.board.space_name(&l.space));
+                let name = list.map(|l| super::super::ru::list_name(&l.name));
+                (name.unwrap_or_default(), of.unwrap_or_default(), false)
+            }
+        };
+        self.pick_places().iter().map(words).collect()
+    }
+
+    pub(super) fn pick_move(&mut self, index: usize) {
+        match self.pick_places().get(index).copied() {
+            Some(To::Column(column)) => self.change_picks(|w, id| {
+                w.board.put_in_column(id, column);
+            }),
+            Some(To::List(list)) => self.change_picks(|w, id| {
+                if w.board.task(id).is_some_and(|t| t.list != list) {
+                    w.board.move_to(id, list);
+                }
+            }),
+            None => {}
+        }
+    }
+
+    fn pick_bar(&self, p: &Painter, x: f64, width: f64) -> Bar {
+        let s = p.s;
+        let picks = self.picks();
+        let words = if picks.is_empty() {
+            tr("Tick the tasks")
+        } else {
+            format!("{} {}", tr("Selected:"), picks.len())
+        };
+        let mut acts = vec![("isle-check-symbolic", "Select all", Act::All)];
+        let writable = picks.iter().all(|id| self.board.task_writable(*id));
+        if !picks.is_empty() {
+            let done = self.all_picks(|t| t.done);
+            if writable {
+                let words = if done {
+                    "Mark as not done"
+                } else {
+                    "Mark as done"
+                };
+                acts.push(("isle-check-symbolic", words, Act::Done));
+            }
+            if !self.all_picks(|t| t.pinned) {
+                let on = self.all_picks(|t| t.my_day || t.pinned);
+                let words = if on { "Remove from My day" } else { "My day" };
+                acts.push(("isle-sun-symbolic", words, Act::MyDay));
+            }
+            if writable {
+                acts.push(("isle-calendar", "Due", Act::Due));
+                if !self.pick_places().is_empty() {
+                    acts.push(("isle-board", "Move", Act::Move));
+                }
+                acts.push(("isle-trash", "Delete", Act::Delete));
+            }
+        }
+        acts.push(("", "Cancel", Act::Stop));
+        let (gap, side) = (5.0 * s, 12.0 * s);
+        let (from, to) = (x + side, x + width - side);
+        let mut at = [from + 6.0 * s, 10.0 * s];
+        // As wide for any number, so that the buttons stay under the pointer.
+        let wide = p
+            .measure(&format!("{} 00", tr("Selected:")), &p.f.head)
+            .max(p.measure(&words, &p.f.head));
+        let line = [at[0], at[1], wide, TALL * s];
+        at[0] += wide + gap;
+        let mut buttons = Vec::new();
+        for (icon, words, act) in acts {
+            // The first two have no picture: they are about the picking itself.
+            let icon = if act == Act::All { "" } else { icon };
+            let wide = p.ink().capsule_width(!icon.is_empty(), &tr(words));
+            if at[0] + wide > to && at[0] > from {
+                at = [from, at[1] + TALL * s + gap];
+            }
+            buttons.push((
+                [at[0], at[1], wide.min(to - from), TALL * s],
+                icon,
+                words,
+                act,
+            ));
+            at[0] += wide + gap;
+        }
+        let mut why = None;
+        if !writable {
+            at[1] += TALL * s + 2.0 * s;
+            why = Some([line[0], at[1], to - line[0], 24.0 * s]);
+            at[1] += (24.0 - TALL) * s;
+        }
+        let height = at[1] + TALL * s + 10.0 * s;
+        let bottom = f64::from(self.size.1) - ROUND * s;
+        let rect = [x, bottom - height, width, height];
+        let down = |r: [f64; 4]| [r[0], r[1] + rect[1], r[2], r[3]];
+        for (r, ..) in &mut buttons {
+            *r = down(*r);
+        }
+        Bar {
+            rect,
+            words,
+            line: down(line),
+            why: why.map(down),
+            buttons,
+        }
+    }
+
+    /// How much of the page's foot the bar takes.
+    pub(super) fn pick_room(&self, p: &Painter, x: f64, width: f64) -> f64 {
+        if !self.picking() || self.waiting() {
+            return 0.0;
+        }
+        self.pick_bar(p, x, width).rect[3] + 2.0 * ROUND * p.s
+    }
+
+    pub(super) fn draw_picks(&self, page: &Painter, x: f64, width: f64) {
+        let s = page.s;
+        let room = self.pick_room(page, x, width);
+        if room == 0.0 {
+            return;
+        }
+        let bar = self.pick_bar(page, x, width);
+        let h = f64::from(self.size.1);
+        let foot = [x, h - room, width, room];
+        page.fill(foot, 0.0, page.ui.background);
+        page.hit(foot, Hit::Scrim.not_scrim());
+        page.ink().black(bar.rect);
+        let p = &page.on_island();
+        p.text_mid(
+            &bar.words,
+            &p.f.head,
+            bar.line[0],
+            bar.line,
+            p.ui.text,
+            bar.line[2] + s,
+        );
+        if let Some(r) = bar.why {
+            let words = "Some of these tasks are only yours to look at";
+            p.text_mid(words, &p.f.small, r[0], r, p.ui.muted, r[2]);
+        }
+        for (r, icon, words, act) in bar.buttons {
+            p.pill_button(r, icon, words, Hit::Pick(act), false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::win::shelf::tests::{picture, run_for};
+    use crate::win::{App, with_app};
+
+    // Several tasks picked and changed at once, by the window's own hits and keys, on made-up tasks. Its pictures are
+    // looked at.
+    #[test]
+    #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+    fn several_are_changed_at_once_and_put_back() {
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        with_app(App::open_tasks);
+        let today = now().day;
+        window(&mut |w| {
+            let clock = planner::Clock {
+                at_of: &|_| None,
+                ms_of: &|_| None,
+                today,
+            };
+            let task = |id: &str, list: &str, title: &str, column: &str, due: Option<String>| {
+                json!({"id": id, "list_id": list, "title": title, "column_id": column, "due_date": due,
+                    "created_ms": 1, "updated_ms": 1, "rank": null, "subtasks": []})
+            };
+            let mut filed = task("t2", "b", "Проверить форму заказа", "c1", None);
+            filed["attachments"] =
+                json!([{"id": "f", "name": "Форма.pdf", "size": 2048, "mime": "application/pdf"}]);
+            w.board_mut().hub_welcome(&json!({
+                "me": {"person_id": "anna", "name": "Анна"},
+                "team_capabilities": {"team": true, "board_columns": true, "task_order": true},
+                "spaces": [{"id": "h", "name": "Личное", "role": "owner"},
+                    {"id": "s", "name": "Пекарня", "role": "owner"}, {"id": "z", "name": "Ремонт", "role": "viewer"}],
+                "members": [{"space_id": "s", "person_id": "anna", "name": "Анна", "role": "owner"}],
+                "lists": [{"id": "p", "space_id": "h", "name": "Личные дела", "default": true, "position": 0},
+                    {"id": "b", "space_id": "s", "name": "Сайт", "position": 0, "columns": [
+                        {"id": "c1", "name": "Сделать"}, {"id": "c2", "name": "В работе"}, {"id": "c3", "name": "Готово"}]},
+                    {"id": "m", "space_id": "s", "name": "Поставки", "position": 1},
+                    {"id": "k", "space_id": "z", "name": "Кухня", "position": 0}],
+                "tasks": [
+                    task("t1", "b", "Обновить меню на сайте", "c1", Some(today.add(1).key())),
+                    filed,
+                    task("t3", "b", "Написать о доставке", "c1", None),
+                    task("t4", "b", "Выбрать шрифт", "c2", None),
+                    task("p1", "p", "Записаться к врачу", "", Some(today.key())),
+                    task("p2", "p", "Оплатить счёт за свет", "", None),
+                    task("k1", "k", "Плитка", "", None)]
+            }), &clock);
+        });
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        // The person's own pointer, passing over it, is not the test's.
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd, false);
+        }
+        let size = |wide: i32, high: i32| unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SWP_NOACTIVATE, SWP_NOMOVE, SetWindowPos,
+            };
+            SetWindowPos(hwnd, None, 0, 0, wide, high, SWP_NOMOVE | SWP_NOACTIVATE).unwrap();
+        };
+        let shot = |name: &str| {
+            with_app(App::draw_tasks);
+            run_for(250);
+            // The page before goes softly, which a picture of a covered window does not wait for.
+            window(&mut |w| w.ghost.visual.SetIsVisible(false).unwrap());
+            run_for(50);
+            picture(name, hwnd);
+        };
+        let list =
+            |w: &TasksWindow, hub: &str| w.board.lists.iter().find(|l| l.hub == hub).unwrap().id;
+        let task = |w: &TasksWindow, hub: &str| w.board.task_by_hub(hub).unwrap();
+        let of = |w: &TasksWindow, hub: &str| w.board.task(task(w, hub)).unwrap().clone();
+        // Pressed and let go on `hit`, as by a hand.
+        let click = |hit: &dyn Fn(&TasksWindow) -> Hit| {
+            with_app(App::draw_tasks);
+            window(&mut |w| {
+                let r = w.rect_of(hit(w));
+                assert!(r[2] > 1.0, "not on the screen");
+                let (x, y) = ((r[0] + r[2] * 0.4) as i32, (r[1] + r[3] / 2.0) as i32);
+                w.press(x, y);
+                w.release(x, y);
+            });
+        };
+        let mut scale = 1.0;
+        window(&mut |w| scale = w.scale());
+        let by = |n: i32| (f64::from(n) * scale) as i32;
+        size(by(1180), by(740));
+        window(&mut |w| w.go(View::List(list(w, "b"))));
+        with_app(App::draw_tasks);
+        // From a task's menu.
+        window(&mut |w| {
+            let id = task(w, "t1");
+            let menu = w.row_actions(id);
+            let at = menu.iter().position(|a| a.1 == RowAction::Several).unwrap();
+            w.open_pop(PopKind::Row(id), [0.0; 4], Some(Hit::Row(id)));
+            w.pick(at);
+            assert_eq!(w.picks(), [id]);
+            assert!(w.side == Side::Nothing);
+        });
+        click(&|w| Hit::Row(task(w, "t2")));
+        click(&|w| Hit::Check(task(w, "t4")));
+        shot("p01-board");
+        window(&mut |w| {
+            assert_eq!(w.picks().len(), 3);
+            assert!(!of(w, "t4").done && w.side == Side::Nothing);
+        });
+        // Two clicks on one: picked, and not opened.
+        click(&|w| Hit::Row(task(w, "t4")));
+        click(&|w| Hit::Row(task(w, "t4")));
+        click(&|w| Hit::Row(task(w, "t4")));
+        window(&mut |w| assert!(w.picks().len() == 2 && w.side == Side::Nothing));
+        // To another column, and back with one Undo.
+        click(&|_| Hit::Pick(Act::Move));
+        shot("p02-move");
+        window(&mut |w| {
+            let at = w.pick_places().iter().position(|to| *to == To::Column(2));
+            w.pick(at.unwrap());
+            assert!((of(w, "t1").column, of(w, "t2").column) == (2, 2) && !w.picking());
+            assert!(of(w, "t1").done, "the column of finished work finishes");
+            assert_eq!(w.undos.count(), 1);
+        });
+        shot("p03-moved");
+        window(&mut |w| {
+            assert!(w.key(0x5A, false, true));
+            for hub in ["t1", "t2"] {
+                let task = of(w, hub);
+                assert!(task.column == 0 && !task.done, "{hub}");
+            }
+            // To another list: only those it may go to.
+            w.toggle_pick(task(w, "t1"));
+            w.toggle_pick(task(w, "t2"));
+            let places = w.pick_places();
+            assert!(
+                !places.contains(&To::List(list(w, "k")))
+                    && !places.contains(&To::List(list(w, "b")))
+            );
+            let to = list(w, "m");
+            w.pick_move(places.iter().position(|p| *p == To::List(to)).unwrap());
+            assert_eq!((of(w, "t1").list, of(w, "t2").list), (to, to));
+            w.activate(Hit::ToastUndo, false);
+            assert_eq!(
+                (of(w, "t1").list, of(w, "t2").list),
+                (list(w, "b"), list(w, "b"))
+            );
+            // Everything, by the keyboard; Esc lets go of it.
+            let id = task(w, "t3");
+            w.focus = Some(Hit::Row(id));
+            assert!(w.key(VK_SPACE.0, false, true) && w.picks() == [id]);
+            assert!(w.key(0x41, false, true) && w.picks().len() == 4);
+            assert!(w.key(VK_ESCAPE.0, false, false) && !w.picking());
+            // Done together, then open again.
+            w.toggle_pick(id);
+            w.toggle_pick(task(w, "t4"));
+            w.pick_act(Act::Done);
+            assert!(of(w, "t3").done && of(w, "t4").done);
+            w.toggle_pick(id);
+            w.toggle_pick(task(w, "t4"));
+            w.pick_act(Act::Done);
+            assert!(!of(w, "t3").done && !of(w, "t4").done);
+            // Deleted together, and back.
+            w.toggle_pick(id);
+            w.toggle_pick(task(w, "t4"));
+            assert!(w.key(VK_DELETE.0, false, false));
+            assert!(
+                w.board
+                    .task_by_hub("t3")
+                    .is_none_or(|id| w.board.task(id).is_none())
+            );
+            assert!(w.key(0x5A, false, true) && of(w, "t3").title == "Написать о доставке");
+            // None picked, nothing deleted.
+            w.picked = Some(Default::default());
+            w.focus = Some(Hit::Row(id));
+            assert!(w.key(VK_DELETE.0, false, false) && w.board.task(id).is_some());
+        });
+        shot("p04-none");
+        // All tasks: one only to look at keeps the rest from being changed; a filter hides what was picked.
+        window(&mut |w| {
+            w.go(View::All);
+            assert!(!w.picking(), "another page");
+            w.toggle_pick(task(w, "p2"));
+            w.toggle_pick(task(w, "k1"));
+        });
+        shot("p05-look-only");
+        window(&mut |w| {
+            w.key(VK_DELETE.0, false, false);
+            assert!(w.picking() && w.board.task(task(w, "k1")).is_some());
+            w.toggle_pick(task(w, "k1"));
+            w.toggle_pick(task(w, "p1"));
+            w.filter = Filter::NoDate;
+            assert_eq!(w.picks(), [task(w, "p2")]);
+            w.filter = Filter::Everything;
+        });
+        click(&|_| Hit::Pick(Act::Due));
+        shot("p06-due");
+        window(&mut |w| {
+            w.pick(1);
+            let due = |hub| of(w, hub).due.map(|d| d.day);
+            assert_eq!(
+                (due("p1"), due("p2")),
+                (Some(today.add(1)), Some(today.add(1)))
+            );
+            assert!(w.key(0x5A, false, true));
+            let due = |hub| of(w, hub).due.map(|d| d.day);
+            assert_eq!((due("p1"), due("p2")), (Some(today), None));
+            w.toggle_pick(task(w, "p2"));
+            w.pick_act(Act::MyDay);
+            assert!(of(w, "p2").my_day);
+            w.toggle_pick(task(w, "p2"));
+            w.toggle_pick(task(w, "p1"));
+        });
+        size(by(620), by(620));
+        shot("p07-narrow");
+        window(&mut |w| w.theme_dark = Some(!w.theme_dark.unwrap()));
+        shot("p08-other-theme");
+        window(&mut |w| {
+            w.go(View::Calendar);
+            assert!(!w.toggle_pick(task(w, "p1")) && !w.picking());
+        });
+        run_for(600);
+    }
+}

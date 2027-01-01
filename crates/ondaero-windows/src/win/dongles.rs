@@ -9,9 +9,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,10 +17,17 @@ use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
 
+use super::adb::{Phone as AdbPhone, Server};
 use super::desk::switches::{self, Radio};
+use super::island::now_ms;
 use crate::devices::{Device, FRESH_SECS, Link, Via, age, device_icon, receiver_instance};
 use windows::Devices::Radios::RadioKind;
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_ListW, CR_SUCCESS,
+};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::core::{GUID, PCWSTR};
 
 /// As often as AJAZZ's own driver asks; asked more often its receiver answers "no reading".
 const POLL: Duration = Duration::from_secs(15);
@@ -73,10 +78,51 @@ const PHONE_FRESH_SECS: u64 = 30 * 60;
 /// Another computer (the laptop) not heard from this long is no longer shown: asleep, off or away.
 const REMOTE_STALE: Duration = Duration::from_secs(10 * 60);
 
-/// Another computer's battery, as the hub told it: id, name shown, level, charging, when.
-type Remote = (String, String, u8, bool, Instant);
+/// Another device's battery, as the hub told it.
+#[derive(Clone, PartialEq)]
+pub struct Remote {
+    pub id: String,
+    pub name: String,
+    pub phone: bool,
+    pub level: u8,
+    pub charging: bool,
+    /// When it was last known to be so (epoch ms).
+    pub heard: i64,
+    /// Whether the device is on the hub's line now: it tells each change then, so its level is the one now. None from
+    /// the first version's hub, which does not say.
+    pub online: Option<bool>,
+}
 
-/// Other computers' batteries, as the hub told them.
+impl Remote {
+    /// It as the Devices page shows it at `now`, its level with its age once the device is gone from the line; none
+    /// once that is too long ago.
+    fn device(&self, now: i64) -> Option<Device> {
+        let elapsed = Duration::from_millis((now - self.heard).max(0) as u64);
+        let kept = if self.phone {
+            PHONE_STALE
+        } else {
+            REMOTE_STALE
+        };
+        let age = match self.online {
+            Some(true) => None,
+            _ if elapsed >= kept => return None,
+            None => None,
+            Some(false) => age(elapsed.as_secs(), FRESH_SECS)?,
+        };
+        Some(Device {
+            id: format!("hub-{}", self.id),
+            name: self.name.clone(),
+            icon: device_icon(if self.phone { "phone" } else { "computer" }),
+            battery: Some(self.level),
+            age,
+            charging: self.charging && age.is_none(),
+            via: Via::Network,
+            ..Default::default()
+        })
+    }
+}
+
+/// Other devices' batteries, as the hub told them.
 static REMOTES: Mutex<Vec<Remote>> = Mutex::new(Vec::new());
 
 /// The hub's protocol 2 line is up (sync.rs): the phone's notes, calls and batteries come by it, and the first
@@ -94,6 +140,47 @@ static FEED: std::sync::OnceLock<Feed> = std::sync::OnceLock::new();
 /// The protocol 2 line came up or went down.
 pub fn set_protocol_2(up: bool) {
     PROTOCOL_2.store(up, Ordering::Relaxed);
+    if !up {
+        // Nothing more is heard of them: from now on their levels grow old.
+        remotes(|remotes| {
+            for remote in remotes.iter_mut().filter(|r| r.online == Some(true)) {
+                (remote.online, remote.heard) = (Some(false), now_ms());
+            }
+        });
+    }
+}
+
+/// `change` made to the batteries the hub told of; the Devices page told if it changed them.
+fn remotes(change: impl FnOnce(&mut Vec<Remote>)) {
+    let changed = REMOTES.lock().is_ok_and(|mut remotes| {
+        let before = remotes.clone();
+        change(&mut remotes);
+        *remotes != before
+    });
+    if changed
+        && let Some((_, on, tell)) = FEED.get()
+        && on.load(Ordering::Relaxed)
+    {
+        tell();
+    }
+}
+
+/// `remote` in its place among `all`.
+fn put(all: &mut Vec<Remote>, remote: Remote) {
+    match all.iter_mut().find(|r| r.id == remote.id) {
+        Some(known) => *known = remote,
+        None => all.push(remote),
+    }
+}
+
+/// What the hub says of a device's battery now.
+pub fn hub_told(remote: Remote) {
+    remotes(|all| put(all, remote));
+}
+
+/// Only the devices `here` names are still the hub's: the others' batteries are let go.
+pub fn hub_keeps(here: impl Fn(&str) -> bool) {
+    remotes(|all| all.retain(|remote| here(&remote.id)));
 }
 
 pub fn protocol_2() -> bool {
@@ -138,6 +225,12 @@ const SILENT: Answer = Answer {
     level: None,
 };
 
+/// The receiver is here and could not be opened.
+const CLOSED: Answer = Answer {
+    link: Link::Closed,
+    level: None,
+};
+
 /// Wi-Fi's and Bluetooth's state (none: this PC has no such radio).
 pub type Radios = [Option<bool>; 2];
 
@@ -146,6 +239,10 @@ pub struct Dongles {
     devices: Arc<Mutex<Vec<Device>>>,
     phone: Arc<Mutex<Option<Phone>>>,
     radios: Arc<Mutex<Radios>>,
+    /// What is here has been looked at once since it is polled.
+    looked: Arc<AtomicBool>,
+    /// The thread that looks, asleep while nobody does.
+    poller: Option<thread::Thread>,
     tell: Arc<dyn Fn() + Send + Sync>,
     /// The hub's addresses (`hub.txt`) and Isle's token: what asks the phone to decline a call.
     hub_file: PathBuf,
@@ -160,10 +257,12 @@ impl Dongles {
         let devices = Arc::new(Mutex::new(Vec::new()));
         let phone: Arc<Mutex<Option<Phone>>> = Arc::new(Mutex::new(None));
         let radios: Arc<Mutex<Radios>> = Arc::default();
+        let looked: Arc<AtomicBool> = Arc::default();
+        let thread_looked = looked.clone();
         let (thread_on, thread_devices, thread_radios, poll_tell) =
             (on.clone(), devices.clone(), radios.clone(), tell.clone());
         let thread_phone = phone.clone();
-        let _ = thread::Builder::new()
+        let poller = thread::Builder::new()
             .name("isle-dongles".into())
             .spawn(move || {
                 unsafe {
@@ -174,9 +273,12 @@ impl Dongles {
                     &thread_devices,
                     &thread_radios,
                     &thread_phone,
+                    &thread_looked,
                     &*poll_tell,
                 )
-            });
+            })
+            .ok()
+            .map(|thread| thread.thread().clone());
         let token = phone_token(dir);
         let own_token = token.clone();
         let (listen_phone, listen_on, listen_tell, listen_token) =
@@ -208,6 +310,8 @@ impl Dongles {
             devices,
             phone,
             radios,
+            looked,
+            poller,
             tell,
             hub_file: dir.join("hub.txt"),
             token: own_token,
@@ -240,6 +344,10 @@ impl Dongles {
         self.radios.lock().map(|r| *r).unwrap_or_default()
     }
 
+    pub fn looked(&self) -> bool {
+        self.looked.load(Ordering::Relaxed)
+    }
+
     /// Turns `which` the other way, off the island's thread; the page is told once it is read again.
     pub fn toggle(&self, which: Radio) {
         let index = radio_index(which);
@@ -264,6 +372,12 @@ impl Dongles {
     /// Polled only while `on`; off, it shows nothing.
     pub fn set_on(&self, on: bool) {
         let was = self.on.swap(on, Ordering::Relaxed);
+        if on
+            && !was
+            && let Some(poller) = &self.poller
+        {
+            poller.unpark();
+        }
         // Other computers the hub told of before anyone looked: shown now.
         if on && !was && REMOTES.lock().is_ok_and(|remotes| !remotes.is_empty()) {
             (self.tell)();
@@ -280,11 +394,28 @@ impl Dongles {
     /// The receivers' devices now.
     pub fn devices(&self) -> Vec<Device> {
         let mut devices = self.devices.lock().map(|d| d.clone()).unwrap_or_default();
-        if let Ok(phone) = self.phone.lock()
-            && let Some(phone) = *phone
-            && phone.heard.elapsed() < PHONE_STALE
-        {
-            devices.push(Device {
+        devices.extend(told_devices(&self.phone));
+        devices
+    }
+}
+
+/// The devices that tell of themselves over the network, as they are shown now.
+fn told_devices(phone: &Mutex<Option<Phone>>) -> Vec<Device> {
+    let remotes = REMOTES.lock().map(|r| r.clone()).unwrap_or_default();
+    let phone = phone.lock().ok().and_then(|phone| *phone);
+    told_shown(&remotes, phone, now_ms())
+}
+
+fn told_shown(remotes: &[Remote], phone: Option<Phone>, now: i64) -> Vec<Device> {
+    let mut devices: Vec<Device> = remotes.iter().filter_map(|r| r.device(now)).collect();
+    // A phone the hub tells of is known by its name: the same one telling this computer itself is not shown twice.
+    if let Some(phone) = phone
+        && phone.heard.elapsed() < PHONE_STALE
+        && !remotes.iter().any(|r| r.phone && r.device(now).is_some())
+    {
+        devices.insert(
+            0,
+            Device {
                 id: "phone-network".into(),
                 name: "Phone".into(),
                 icon: device_icon("phone"),
@@ -292,25 +423,10 @@ impl Dongles {
                 age: phone.age(),
                 via: Via::Network,
                 ..Default::default()
-            });
-        }
-        if let Ok(remotes) = REMOTES.lock() {
-            for (id, name, level, charging, heard) in remotes.iter() {
-                if heard.elapsed() < REMOTE_STALE {
-                    devices.push(Device {
-                        id: format!("hub-{id}"),
-                        name: name.clone(),
-                        icon: device_icon("computer"),
-                        battery: Some(*level),
-                        charging: *charging,
-                        via: Via::Network,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        devices
+            },
+        );
     }
+    devices
 }
 
 fn radio_index(which: Radio) -> usize {
@@ -340,21 +456,38 @@ fn poll(
     shown: &Mutex<Vec<Device>>,
     radios: &Mutex<Radios>,
     phone: &Mutex<Option<Phone>>,
+    looked: &AtomicBool,
     tell: &dyn Fn(),
 ) {
     let mut api: Option<HidApi> = None;
     let mut last: HashMap<String, (Level, Instant)> = HashMap::new();
-    let mut phone_age = None;
-    let mut adb: Option<Option<PathBuf>> = None;
+    let mut told = Vec::new();
+    let mut named = Named::new();
+    let mut listed: Option<Vec<u16>> = None;
     loop {
+        // Nobody looks: no work at all, until set_on() says so.
+        if !on.load(Ordering::Relaxed) {
+            thread::park();
+            continue;
+        }
         let started = Instant::now();
-        if on.load(Ordering::Relaxed) {
-            if api.is_none() {
+        {
+            // To list them hidapi opens every keyboard, mouse and headset here: only when one came or went, and only
+            // for a receiver it can ask.
+            let here = hid_list();
+            if here.as_deref().is_some_and(|list| !has_receiver(list)) {
+                api = None;
+                last.clear();
+            } else if let Some(api) = api.as_mut() {
+                if here.is_none() || here != listed {
+                    listed = api.refresh_devices().ok().and(here);
+                }
+            } else {
                 api = HidApi::new().ok();
+                listed = here;
             }
             let mut now = Vec::new();
-            if let Some(api) = api.as_mut() {
-                let _ = api.refresh_devices();
+            if let Some(api) = api.as_ref() {
                 let mut here = Vec::new();
                 for receiver in &RECEIVERS {
                     for (instance, answer) in read(api, receiver) {
@@ -385,11 +518,8 @@ fn poll(
                 // Unplugged: plugged in again, it starts afresh.
                 last.retain(|id, _| here.contains(id));
             }
-            if adb.is_none() {
-                adb = Some(find_adb());
-            }
-            if let Some(Some(adb)) = &adb {
-                now.extend(phones(adb));
+            if let Some(server) = Server::here() {
+                now.extend(phones(server, &mut named));
             }
             if let Some(phone) = phone_link()
                 && !now.iter().any(|d| d.id.starts_with("adb-"))
@@ -403,11 +533,13 @@ fn poll(
                     true
                 }
             });
-            // The phone's level grows old with nobody telling of it.
-            let aged = phone.lock().ok().and_then(|p| p.and_then(|p| p.age()));
-            let phone_changed = std::mem::replace(&mut phone_age, aged) != aged;
+            // Their levels grow old with nobody telling of it.
+            let telling = told_devices(phone);
+            let told_changed = telling != told;
+            told = telling;
             let changed = radios_changed
-                | phone_changed
+                | told_changed
+                | !looked.swap(true, Ordering::Relaxed)
                 | shown.lock().is_ok_and(|mut shown| {
                     on.load(Ordering::Relaxed) && *shown != now && {
                         *shown = now;
@@ -418,11 +550,51 @@ fn poll(
                 tell();
             }
         }
-        thread::sleep(
+        // Turned on again meanwhile, it looks at once.
+        thread::park_timeout(
             POLL.saturating_sub(started.elapsed())
                 .max(Duration::from_secs(1)),
         );
     }
+}
+
+/// The HID devices here, by their paths, as Windows lists them: none of them is opened. None when it cannot say.
+fn hid_list() -> Option<Vec<u16>> {
+    const HID: GUID = GUID::from_u128(0x4d1e55b2_f16f_11cf_88cb_001111000030);
+    let mut length = 0;
+    let size = unsafe {
+        CM_Get_Device_Interface_List_SizeW(
+            &mut length,
+            &HID,
+            PCWSTR::null(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    if size != CR_SUCCESS {
+        return None;
+    }
+    let mut list = vec![0u16; length as usize];
+    // One that comes between the two makes the list too long for it: None, and looked at anew.
+    let read = unsafe {
+        CM_Get_Device_Interface_ListW(
+            &HID,
+            PCWSTR::null(),
+            &mut list,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    (read == CR_SUCCESS).then_some(list)
+}
+
+/// Whether a receiver that can be asked is in `list`.
+fn has_receiver(list: &[u16]) -> bool {
+    let list = String::from_utf16_lossy(list).to_lowercase();
+    RECEIVERS.iter().any(|receiver| {
+        list.contains(&format!(
+            "vid_{:04x}&pid_{:04x}",
+            receiver.vendor, receiver.product
+        ))
+    })
 }
 
 /// What each receiver of this model plugged in answers, with what tells it from the others.
@@ -444,7 +616,7 @@ fn read(api: &HidApi, receiver: &Receiver) -> Vec<(String, Answer)> {
         let answer = match (info.open_device(api), receiver.protocol) {
             (Ok(device), Protocol::Hator) => hator(&device),
             (Ok(device), Protocol::Ajazz) => ajazz(&device),
-            (Err(_), _) => SILENT,
+            (Err(_), _) => CLOSED,
         };
         answers.push((instance, answer));
     }
@@ -698,23 +870,15 @@ fn deliver(
         charging,
     } = pushed
     {
-        let changed = REMOTES.lock().is_ok_and(|mut remotes| {
-            let now = Instant::now();
-            match remotes.iter_mut().find(|r| r.0 == id) {
-                Some(r) => {
-                    let changed = (r.2, r.3, &r.1) != (level, charging, &name);
-                    *r = (id, name, level, charging, now);
-                    changed
-                }
-                None => {
-                    remotes.push((id, name, level, charging, now));
-                    true
-                }
-            }
+        hub_told(Remote {
+            id,
+            name,
+            phone: false,
+            level,
+            charging,
+            heard: now_ms(),
+            online: None,
         });
-        if changed && on.load(Ordering::Relaxed) {
-            tell();
-        }
         return;
     }
     let super::phonecall::Pushed::Battery(level) = pushed else {
@@ -855,119 +1019,41 @@ fn hub_session(
 }
 
 /// A console program's window kept hidden.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// How long adb is waited for.
-const ADB_WAIT: Duration = Duration::from_secs(5);
+/// What a phone says of itself that does not change while it is connected: its own name, and its own serial number.
+type Named = HashMap<String, (String, String)>;
 
-/// scrcpy's adb (or one on PATH): phones with USB or wireless debugging on tell their battery through it.
-pub(crate) fn find_adb() -> Option<PathBuf> {
-    // A test never reaches for the person's phone.
-    if cfg!(test) {
-        return None;
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let adb = dir.join("adb.exe");
-            if adb.is_file() {
-                return Some(adb);
-            }
-        }
-    }
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    let packages = local.join("Microsoft").join("WinGet").join("Packages");
-    for package in std::fs::read_dir(packages).ok()?.flatten() {
-        if !package
-            .file_name()
-            .to_string_lossy()
-            .starts_with("Genymobile.scrcpy")
-        {
-            continue;
-        }
-        for inner in std::fs::read_dir(package.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let adb = inner.path().join("adb.exe");
-            if adb.is_file() {
-                return Some(adb);
-            }
-        }
-    }
-    let scoop = PathBuf::from(std::env::var_os("USERPROFILE")?)
-        .join("scoop")
-        .join("apps")
-        .join("scrcpy")
-        .join("current")
-        .join("adb.exe");
-    scoop.is_file().then_some(scoop)
-}
-
-/// adb's output, or none if it failed or took longer than ADB_WAIT.
-fn adb_run(adb: &Path, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(adb)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .ok()?;
-    let until = Instant::now() + ADB_WAIT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                child.stdout.take()?.read_to_string(&mut out).ok()?;
-                return status.success().then_some(out);
-            }
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-}
-
-/// The phones adb sees, each with its battery.
-fn phones(adb: &Path) -> Vec<Device> {
-    let Some(list) = adb_run(adb, &["devices", "-l"]) else {
+/// The phones adb sees, each with its battery. `named` keeps what was asked of each once.
+fn phones(server: Server, named: &mut Named) -> Vec<Device> {
+    let Some(list) = server.phones() else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    for line in list.lines().skip(1) {
-        let mut parts = line.split_whitespace();
-        let (Some(serial), Some("device")) = (parts.next(), parts.next()) else {
+    named.retain(|serial, _| list.iter().any(|phone| phone.serial == *serial));
+    let mut found: Vec<Device> = Vec::new();
+    for AdbPhone { serial, model } in list {
+        let Some(battery) = server.run(&serial, "dumpsys battery") else {
             continue;
         };
+        if !named.contains_key(&serial)
+            // The phone's own name ("S23 Ultra пользователя IVAN"), its owner left out.
+            && let Some(name) = server.run(&serial, "settings get global device_name")
+            // Two phones of one name are two; one seen both by cable and by Wi-Fi is one.
+            && let Some(own) = server.run(&serial, "getprop ro.serialno")
+        {
+            let name = short_name(name.trim());
+            let name = if name.is_empty() || name == "null" {
+                model.clone()
+            } else {
+                name
+            };
+            named.insert(serial.clone(), (name, own.trim().to_owned()));
+        }
+        // Not said yet: told of once it is, not under another name first.
+        let Some((name, own)) = named.get(&serial) else {
+            continue;
+        };
+        let phone = adb_phone(name, own, &battery);
         // Wireless debugging shows a phone twice (by address and by its mDNS name): once is enough.
-        let model = parts
-            .find_map(|p| p.strip_prefix("model:"))
-            .map(|m| m.replace('_', " "))
-            .unwrap_or_else(|| "Android".to_owned());
-        // The phone's own name ("S23 Ultra пользователя IVAN"), its owner left out.
-        let model = adb_run(
-            adb,
-            &[
-                "-s",
-                serial,
-                "shell",
-                "settings",
-                "get",
-                "global",
-                "device_name",
-            ],
-        )
-        .map(|name| short_name(name.trim()))
-        .filter(|name| !name.is_empty() && name != "null")
-        .unwrap_or(model);
-        let Some(battery) = adb_run(adb, &["-s", serial, "shell", "dumpsys", "battery"]) else {
-            continue;
-        };
-        let phone = adb_phone(&model, &battery);
-        if found.iter().any(|d: &Device| d.id == phone.id) {
+        if found.iter().any(|device| device.id == phone.id) {
             continue;
         }
         found.push(phone);
@@ -977,7 +1063,7 @@ fn phones(adb: &Path) -> Vec<Device> {
 
 /// The phone named `model`, with what `dumpsys battery` says. Its id is the same on the charger and off it: another
 /// id would be another device, told of as one gone and one come.
-fn adb_phone(model: &str, battery: &str) -> Device {
+fn adb_phone(model: &str, serial: &str, battery: &str) -> Device {
     let value = |key: &str| {
         battery
             .lines()
@@ -988,7 +1074,12 @@ fn adb_phone(model: &str, battery: &str) -> Device {
         .filter(|l| *l <= 100);
     let charging = value("status:").is_some_and(|s| s == "2");
     Device {
-        id: format!("adb-{}", model.to_lowercase().replace(' ', "-")),
+        id: format!(
+            "adb-{}",
+            if serial.is_empty() { model } else { serial }
+                .to_lowercase()
+                .replace(' ', "-")
+        ),
         name: model.to_owned(),
         charging,
         icon: device_icon("phone"),
@@ -1034,10 +1125,13 @@ fn phone_link() -> Option<Device> {
             .iter()
             .any(|not| text.contains(not));
     let model = short_name(name);
+    // The card is as old as its file: what it says is the level of then.
+    let age = crate::devices::age(age.as_secs(), PHONE_FRESH_SECS)?;
     Some(Device {
         id: "phone-link".into(),
         name: model,
-        charging,
+        charging: charging && age.is_none(),
+        age,
         icon: device_icon("phone"),
         battery: Some(level),
         ..Default::default()
@@ -1087,10 +1181,82 @@ mod hub_tests {
     }
 
     #[test]
+    fn a_level_is_the_one_now_only_while_its_device_is_on_the_line() {
+        use super::{Phone, Remote, put, told_shown};
+        const MINUTE: i64 = 60_000;
+        let now = 1_000 * MINUTE;
+        let remote = |id: &str, phone, minutes: i64, online| Remote {
+            id: id.into(),
+            name: id.into(),
+            phone,
+            level: 42,
+            charging: true,
+            heard: now - minutes * MINUTE,
+            online,
+        };
+        let shown = |remote: Remote| {
+            told_shown(&[remote], None, now)
+                .pop()
+                .map(|device| (device.battery, device.age, device.charging))
+        };
+        // On the line it tells each change: an hour without one is an hour at that level.
+        assert_eq!(
+            shown(remote("pc", false, 60, Some(true))),
+            Some((Some(42), None, true))
+        );
+        // Gone: its level is of then, whether it charges is not known, and after a while it is not here at all.
+        assert_eq!(
+            shown(remote("pc", false, 7, Some(false))),
+            Some((Some(42), Some(5), false))
+        );
+        assert_eq!(shown(remote("pc", false, 10, Some(false))), None);
+        assert_eq!(
+            shown(remote("phone", true, 125, Some(false))),
+            Some((Some(42), Some(120), false))
+        );
+        assert_eq!(shown(remote("phone", true, 180, Some(false))), None);
+
+        // Two phones are two, each with its own level; a new reading takes the old one's place.
+        let mut all = vec![remote("one", true, 7, Some(false))];
+        put(&mut all, remote("two", true, 0, Some(true)));
+        put(
+            &mut all,
+            Remote {
+                level: 80,
+                ..remote("one", true, 0, Some(true))
+            },
+        );
+        let own = Some(Phone {
+            level: 3,
+            heard: std::time::Instant::now(),
+        });
+        let devices = told_shown(&all, own, now);
+        let said: Vec<_> = devices
+            .iter()
+            .map(|d| (d.name.as_str(), d.battery, d.age))
+            .collect();
+        assert_eq!(said, [("one", Some(80), None), ("two", Some(42), None)]);
+        // The phone that tells this computer itself shows where the hub knows of none.
+        assert_eq!(told_shown(&[], own, now)[0].battery, Some(3));
+    }
+
+    #[test]
+    fn two_phones_of_one_name_are_two() {
+        use super::adb_phone;
+        let of = |serial| adb_phone("S23 Ultra", serial, "  level: 41\n");
+        assert_ne!(of("R5").id, of("R6").id);
+        assert_eq!(of("R5").id, of("r5").id);
+        // None told: its name has to do. A level it did not say is none.
+        assert_eq!(of("").id, "adb-s23-ultra");
+        assert_eq!(adb_phone("A", "", "  level: -1\n").battery, None);
+        assert_eq!(adb_phone("A", "", "  level: 0\n").battery, Some(0));
+    }
+
+    #[test]
     fn a_phone_put_on_the_charger_is_the_same_phone() {
         use super::adb_phone;
-        let off = adb_phone("S23 Ultra", "  status: 3\n  level: 41\n");
-        let on = adb_phone("S23 Ultra", "  status: 2\n  level: 42\n");
+        let off = adb_phone("S23 Ultra", "R5", "  status: 3\n  level: 41\n");
+        let on = adb_phone("S23 Ultra", "R5", "  status: 2\n  level: 42\n");
         assert_eq!((off.name.as_str(), off.battery), ("S23 Ultra", Some(41)));
         assert_eq!((on.name.as_str(), on.battery), ("S23 Ultra", Some(42)));
         assert!(on.charging);
@@ -1099,5 +1265,205 @@ mod hub_tests {
         seen.update(0, &[off], true);
         assert!(seen.update(1, std::slice::from_ref(&on), true).is_empty());
         assert!(seen.update(10_000, &[on], true).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::*;
+    use crate::win::adb::tests::told;
+
+    fn phone_server() -> (Server, Arc<Mutex<Vec<String>>>) {
+        told(|question| {
+            Some(
+                match question {
+                    "host:devices-l" => "R5CT device model:SM_S908B\n10.0.0.5:4000 device\n",
+                    "shell:dumpsys battery" => "  status: 2\r\n  level: 64\r\n",
+                    "shell:settings get global device_name" => "S23 Ultra пользователя X\r\n",
+                    "shell:getprop ro.serialno" => "R5CT\r\n",
+                    _ => "",
+                }
+                .to_owned(),
+            )
+        })
+    }
+
+    #[test]
+    fn a_phone_is_asked_its_name_once_and_its_battery_each_time() {
+        let (server, asked) = phone_server();
+        let mut named = Named::new();
+        for _ in 0..3 {
+            let found = phones(server, &mut named);
+            // By cable and by Wi-Fi: one phone.
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                (found[0].name.as_str(), found[0].battery, found[0].charging),
+                ("S23 Ultra", Some(64), true)
+            );
+            assert_eq!(found[0].id, "adb-r5ct");
+        }
+        let count = |what: &str| {
+            let asked = asked.lock().unwrap();
+            asked.iter().filter(|q| q.contains(what)).count()
+        };
+        assert_eq!(count("device_name"), 2);
+        assert_eq!(count("dumpsys battery"), 6);
+    }
+
+    #[test]
+    fn only_a_receiver_known_here_has_the_devices_opened() {
+        let list = |ids: &[&str]| -> Vec<u16> {
+            ids.iter()
+                .flat_map(|id| {
+                    format!("\\\\?\\HID#{id}#8&1&0&0000#{{x}}\0")
+                        .encode_utf16()
+                        .collect::<Vec<_>>()
+                })
+                .chain([0])
+                .collect()
+        };
+        assert!(!has_receiver(&list(&[])));
+        assert!(!has_receiver(&list(&[
+            "VID_046D&PID_C52B&MI_00",
+            "VID_379A&PID_0001"
+        ])));
+        assert!(has_receiver(&list(&[
+            "VID_046D&PID_C52B",
+            "VID_379A&PID_3907&MI_01&Col05"
+        ])));
+        assert!(has_receiver(&list(&["vid_0c45&pid_fefe&mi_03"])));
+    }
+
+    /// The thread's own processor time, in microseconds.
+    fn spent() -> u64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let mut times = [FILETIME::default(); 4];
+        let [made, ended, kernel, user] = &mut times;
+        unsafe { GetThreadTimes(GetCurrentThread(), made, ended, kernel, user) }.unwrap();
+        let of =
+            |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) / 10;
+        of(&times[2]) + of(&times[3])
+    }
+
+    /// Handles and private bytes of the whole process.
+    fn held() -> [u64; 2] {
+        use windows::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+        let mut handles = 0;
+        unsafe {
+            GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                std::ptr::from_mut(&mut memory).cast::<PROCESS_MEMORY_COUNTERS>(),
+                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            )
+            .unwrap();
+            GetProcessHandleCount(GetCurrentProcess(), &mut handles).unwrap();
+        }
+        [u64::from(handles), memory.PrivateUsage as u64]
+    }
+
+    /// Alone in its process. What one look costs by parts, and that looking again and again keeps nothing. No receiver
+    /// is asked anything: its program in use would get no answer.
+    #[test]
+    #[ignore = "measures this computer"]
+    fn looking_at_the_devices_costs_little_and_keeps_nothing() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let each = |what: &str, times: u32, work: &mut dyn FnMut()| {
+            let (cpu, clock) = (spent(), Instant::now());
+            (0..times).for_each(|_| work());
+            let cpu = (spent() - cpu) / u64::from(times);
+            println!(
+                "{what}: {cpu} us of the processor, {} us in all",
+                clock.elapsed().as_micros() / u128::from(times)
+            );
+            cpu
+        };
+        let mut api = HidApi::new().unwrap();
+        each("every HID device opened (before)", 40, &mut || {
+            let _ = api.refresh_devices();
+        });
+        drop(api);
+        let list = each("the HID list read (now)", 400, &mut || {
+            assert!(hid_list().is_some());
+        });
+        each("the radios", 40, &mut || {
+            read_radios();
+        });
+        let (server, _) = phone_server();
+        let mut named = Named::new();
+        each("two phones asked", 100, &mut || {
+            assert_eq!(phones(server, &mut named).len(), 1);
+        });
+        assert!(list < 2_000, "{list} us");
+
+        let apart: [(&str, &dyn Fn()); 3] = [
+            ("list", &|| {
+                hid_list();
+            }),
+            ("radios", &|| {
+                read_radios();
+            }),
+            // The phone away and back: asked anew.
+            ("phones", &|| {
+                phones(server, &mut Named::new());
+            }),
+        ];
+        for (what, work) in apart {
+            (0..200).for_each(|_| work());
+            let held: Vec<_> = (0..3)
+                .map(|_| {
+                    (0..200).for_each(|_| work());
+                    held()
+                })
+                .collect();
+            println!("{what}, handles and bytes held: {held:?}");
+            let (before, after) = (held[0], held[2]);
+            assert!(after[0] <= before[0] + 8);
+            assert!(after[1] <= before[1] + (1 << 19));
+        }
+    }
+
+    /// Asks a receiver plugged in once, as the program does.
+    #[test]
+    #[ignore = "looks at this computer's own devices"]
+    fn nothing_is_looked_at_until_wanted_and_then_at_once() {
+        let on = Arc::new(AtomicBool::new(false));
+        let (shown, looked) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::<AtomicBool>::default(),
+        );
+        let poller = {
+            let (on, shown, looked) = (on.clone(), shown.clone(), looked.clone());
+            thread::spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let (radios, phone) = (Mutex::default(), Mutex::new(None));
+                poll(&on, &shown, &radios, &phone, &looked, &|| ());
+            })
+        };
+        thread::sleep(Duration::from_millis(500));
+        assert!(!looked.load(Ordering::Relaxed));
+        let asked = Instant::now();
+        on.store(true, Ordering::Relaxed);
+        poller.thread().unpark();
+        while !looked.load(Ordering::Relaxed) {
+            assert!(asked.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        on.store(false, Ordering::Relaxed);
+        println!(
+            "looked after {} ms; a receiver here: {}; devices: {:?}",
+            asked.elapsed().as_millis(),
+            hid_list().is_some_and(|list| has_receiver(&list)),
+            shown
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|d| (&d.name, d.battery, d.link))
+                .collect::<Vec<_>>()
+        );
     }
 }

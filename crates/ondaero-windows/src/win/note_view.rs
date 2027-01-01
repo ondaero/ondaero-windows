@@ -207,7 +207,7 @@ impl Shown {
     }
 
     /// The caret's line at byte `at`: its left, its top and how tall it is.
-    fn caret(&self, at: usize) -> Option<(f64, f64, f64)> {
+    pub(super) fn caret(&self, at: usize) -> Option<(f64, f64, f64)> {
         let rows = self.rows.borrow();
         let row = rows
             .iter()
@@ -351,13 +351,13 @@ impl TasksWindow {
             })
         };
         Some(Types {
-            body: typed(0, p.g.system_text((14.0 * s) as f32, 400.0))?,
+            body: typed(0, p.g.system_text((blocks::BODY * s) as f32, 400.0))?,
             heads: [
-                typed(1, head(24.0))?,
-                typed(2, head(19.0))?,
-                typed(3, head(16.0))?,
+                typed(1, head(blocks::TITLE))?,
+                typed(2, head(blocks::TASK))?,
+                typed(3, head(blocks::HEADING))?,
             ],
-            strong: typed(4, p.g.system_text((14.0 * s) as f32, 600.0))?,
+            strong: typed(4, p.g.system_text((blocks::BODY * s) as f32, 600.0))?,
             code: typed(5, code())?,
         })
     }
@@ -815,7 +815,7 @@ impl TasksWindow {
                         a: 0.35,
                         ..ui.accent
                     };
-                    p.fill(r, 10.0 * s, tint);
+                    p.fill(r, blocks::ROW_RADIUS * s, tint);
                 }
                 continue;
             };
@@ -849,7 +849,7 @@ impl TasksWindow {
                     let under = if last { 0.0 } else { 12.0 * s };
                     p.clip_inner(r, || {
                         let whole = [r[0], r[1] - over, r[2], r[3] + over + under];
-                        p.fill(whole, 10.0 * s, ui.island);
+                        p.fill(whole, blocks::ROW_RADIUS * s, ui.island);
                     });
                 }
                 Line::Cell(line, column, wide) => {
@@ -1078,6 +1078,7 @@ impl TasksWindow {
     pub(super) fn open_pad(&mut self, note: &str) {
         let mut pad = NoteEdit::new(note);
         pad.changed = false;
+        self.pad_from = note.to_owned();
         self.pad = Some(pad);
         self.noted.reveal.set(true);
         self.note_link = false;
@@ -1086,6 +1087,7 @@ impl TasksWindow {
 
     /// What was typed in the note so far, into its task.
     pub(super) fn save_pad(&mut self) {
+        self.meet_note();
         if let Some(pad) = &mut self.pad
             && std::mem::take(&mut pad.changed)
             && let Side::Task(id) = self.side
@@ -1094,7 +1096,38 @@ impl TasksWindow {
             let note = pad.write();
             if let Some(task) = self.board.task_mut(id) {
                 task.note = note;
+                self.pad_from.clone_from(&task.note);
             }
+        }
+    }
+
+    /// The open note changed elsewhere meanwhile: what came goes into it, beside what is being typed.
+    pub(super) fn meet_note(&mut self) {
+        let Side::Task(id) = self.side else {
+            return;
+        };
+        let (Some(pad), Some(task)) = (&mut self.pad, self.board.task(id)) else {
+            return;
+        };
+        if task.note == self.pad_from {
+            return;
+        }
+        let base = std::mem::replace(&mut self.pad_from, task.note.clone());
+        // The same but for the spaces at its end, which the hub may take off.
+        if task.note.trim_end() == base.trim_end() {
+            return;
+        }
+        if pad.changed {
+            let (met, both) = crate::note_edit::meet(&base, &pad.write(), &task.note);
+            pad.replace(&met);
+            pad.changed = true;
+            if both {
+                self.toast = Some(tr(
+                    "This note was changed on another device too. Both versions are kept: remove what is not needed.",
+                ));
+            }
+        } else {
+            pad.replace(&task.note);
         }
     }
 
@@ -1246,9 +1279,8 @@ impl TasksWindow {
             Tool::File => {
                 if let Side::Task(id) = self.side
                     && self.board.online
-                    && let Some(path) = pick_file(self.hwnd)
                 {
-                    self.attach(id, vec![path.to_string_lossy().into_owned()], true);
+                    self.wants_pick = Some(Pick::Attach(id, true));
                 }
                 return;
             }
@@ -1472,7 +1504,9 @@ impl TasksWindow {
 
     /// After a drawing: whether to draw again, for the caret to be in sight or a part that became shorter.
     pub fn settle_sight(&mut self) -> bool {
-        let before = (self.panel_scroll, self.talk_scroll);
+        let before = (self.panel_scroll, self.talk_scroll, self.scroll);
+        // The page shorter than where it was left, or than before something went from it.
+        self.scroll = self.scroll.min(self.most_scroll.get());
         self.panel_scroll = self.panel_scroll.min(self.most_panel.get());
         self.talk_scroll = self.talk_scroll.min(self.most_talk.get());
         if self.noted.reveal.take()
@@ -1496,7 +1530,7 @@ impl TasksWindow {
             let to = self.panel_scroll + if over > 0.0 { -over } else { under };
             self.panel_scroll = to.clamp(0.0, self.most_panel.get().max(self.panel_scroll));
         }
-        before != (self.panel_scroll, self.talk_scroll)
+        before != (self.panel_scroll, self.talk_scroll, self.scroll)
     }
 
     /// The pictures shown for the first time, to be fetched.
@@ -1512,9 +1546,15 @@ impl TasksWindow {
     // Files.
 
     /// A file put on the task `task` for its note: shown in its words, where the caret is or at their end.
-    pub fn file_came(&mut self, task: &str, file: planner::Attachment) {
-        // It is there to be seen: no more "Sending".
-        self.toast = None;
+    pub fn file_came(&mut self, one: &crate::uploads::Upload, file: planner::Attachment) {
+        let task = one.task.as_str();
+        let open = matches!(self.side, Side::Task(id) if self.board.task_by_hub(task) == Some(id));
+        // In the open card it is there to be seen: no more "Sending".
+        self.toast =
+            (!open).then(|| format!("{} \u{201C}{}\u{201D}", tr("File added:"), file.name));
+        if !one.note {
+            return;
+        }
         if self.edit == Some(Edit::Note)
             && let Some(id) = self.board.task_by_hub(task)
             && self.side == Side::Task(id)
@@ -1592,6 +1632,7 @@ impl TasksWindow {
             zoom: 1.0,
             ..Viewer::default()
         };
+        self.over_from = self.focus;
         self.over = Some(Over::Viewer);
         self.focus = Some(Hit::Viewer(Viewing::Close));
     }
@@ -1599,7 +1640,7 @@ impl TasksWindow {
     fn view_press(&mut self, what: Viewing) {
         match what {
             Viewing::Picture => {}
-            Viewing::Close => self.over = None,
+            Viewing::Close => self.close_over(false),
             Viewing::Turn(next) => {
                 let count = self.viewer.all.len().max(1);
                 let step = if next { 1 } else { count - 1 };
@@ -1751,7 +1792,7 @@ impl TasksWindow {
                 (true, "isle-chevron-right-symbolic", w - 56.0 * s),
             ] {
                 let r = [x, y, 44.0 * s, 44.0 * s];
-                p.fill(r, 22.0 * s, p.sheet_ink());
+                p.fill(r, blocks::BLOCK_RADIUS * s, p.sheet_ink());
                 p.button_icon(r, icon, Hit::Viewer(Viewing::Turn(next)));
             }
         }
@@ -1847,6 +1888,39 @@ impl TasksWindow {
         });
         with_app(App::tasks_tell);
         run_for(500);
+        // A big file let go on its way does not get to the task, and the one after it does.
+        let big = home.join("Видео.mp4");
+        std::fs::write(&big, vec![7u8; 24 << 20]).unwrap();
+        let after = home.join("Смета.txt");
+        std::fs::write(&after, "1").unwrap();
+        window(&mut |w| {
+            w.activate(Hit::UploadStop(0), false);
+            let files = [&big, &after].map(|path| path.to_string_lossy().into_owned());
+            assert!(w.attach(id, files.into(), false));
+        });
+        with_app(App::tasks_tell);
+        window(&mut |w| {
+            let hub = w.board.task(id).unwrap().hub.clone();
+            let number = w.board.uploads.of(&hub).next().unwrap().number;
+            w.activate(Hit::UploadStop(number), false);
+        });
+        with_app(App::tasks_tell);
+        let named = |w: &TasksWindow, name: &str| {
+            let files = &w.board.task(id).unwrap().attachments;
+            files.iter().any(|file| file.name == name)
+        };
+        assert!(wait(
+            &|w| named(w, "Смета.txt") && w.board.uploads.is_empty()
+        ));
+        run_for(1500);
+        window(&mut |w| {
+            assert!(!named(w, "Видео.mp4"));
+            // Taken off after a yes.
+            w.activate(Hit::FileRemove(0), false);
+            w.activate(Hit::DialogYes, false);
+        });
+        with_app(App::tasks_tell);
+        assert!(wait(&|w| !named(w, "Витрина (1).jpg")));
     }
 
     /// A card put in the finished column is done at the test hub too, and open again out of it.
@@ -1883,6 +1957,570 @@ impl TasksWindow {
         window(&mut |w| assert_eq!(w.board.put_in_column(ids[1], 0), Some(false)));
         tell();
         window(&mut |w| assert!(w.board.task(ids[0]).unwrap().done));
+    }
+
+    /// The first task made here; then a browser (told of in a file) signs in with the same e-mail, is allowed here once
+    /// its number is the same, sees the task, and a task made there comes here.
+    pub fn a_second_device_comes(home: &std::path::Path, email: &str) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        use crate::onboarding::Act;
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        run_for(900);
+        window(&mut |w| {
+            let list = w.capture_list().unwrap();
+            w.board.add("Первая задача", list, 0, None, false).unwrap();
+            w.go(View::MyDay);
+        });
+        with_app(App::tasks_tell);
+        run_for(1500);
+        if let Some(hwnd) = with_app(|app| app.shell.as_ref().map(|s| s.hwnd)).unwrap() {
+            picture("7-empty-day", hwnd);
+        }
+        std::fs::write(home.join("second"), email).unwrap();
+        let asked = (0..300).any(|_| {
+            run_for(100);
+            !crate::panel::hub_note().approvals.is_empty()
+        });
+        assert!(asked, "nobody asked to come in");
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        run_for(900);
+        picture("7-second-asks", hwnd);
+        let check = crate::panel::hub_note().approvals[0].check.clone();
+        std::fs::write(home.join("check"), check).unwrap();
+        super::super::onboarding::press(Act::Allow);
+        let came = (0..300).any(|_| {
+            run_for(100);
+            let mut there = false;
+            window(&mut |w| there = w.board.tasks.iter().any(|t| t.title == "Задача с сайта"));
+            there
+        });
+        assert!(came, "the browser's task did not come");
+        picture("8-second-in", hwnd);
+    }
+
+    /// A space the same person hides on the web leaves this window; brought back and left out of All tasks here, it is
+    /// so there. Its task keeps its reminder and who has it all along.
+    pub fn what_the_web_hides_is_hidden(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        use crate::visibility::{Kind as What, Switch};
+        const SPACE: &str = "Склад на Подоле";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, is: &dyn Fn(&mut TasksWindow) -> bool| {
+            let came = (0..250).any(|_| {
+                run_for(100);
+                let mut so = false;
+                window(&mut |w| so = is(w));
+                so
+            });
+            assert!(came, "{what}");
+        };
+        let space = |w: &TasksWindow| {
+            let space = w.board.spaces.iter().find(|s| s.name == SPACE);
+            space.map(|s| s.id.clone())
+        };
+        let task = |w: &TasksWindow| {
+            let task = w.board.tasks.iter().find(|t| t.title == "Сверить остатки");
+            task.cloned()
+        };
+        std::fs::write(home.join("hiding"), "go").unwrap();
+        wait("no space came", &|w| {
+            space(w).is_some() && task(w).is_some_and(|t| t.remind.is_some())
+        });
+        let mut before = None;
+        window(&mut |w| {
+            assert!(w.board.seen.is_some());
+            w.go(View::All);
+            before = task(w);
+            assert!(w.visible_task(before.as_ref().unwrap(), now().day));
+        });
+        std::fs::write(home.join("hide"), "go").unwrap();
+        wait("still in sight", &|w| {
+            space(w).is_some_and(|id| w.board.space_hidden(&id))
+        });
+        with_app(App::draw_tasks);
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        run_for(600);
+        picture("vis-hidden", hwnd);
+        window(&mut |w| {
+            assert!(!w.visible_task(before.as_ref().unwrap(), now().day));
+            // Whoever it is assigned to still finds it among their own.
+            assert_eq!(task(w), before);
+            let id = space(w).unwrap();
+            w.board.turn_seen(What::Space, &id, Switch::Hidden, false);
+            w.board.turn_seen(What::Space, &id, Switch::InAll, false);
+        });
+        with_app(App::tasks_tell);
+        std::fs::write(home.join("back"), "go").unwrap();
+        wait("the hub did not answer", &|w| {
+            w.board.seen_told() && !w.board.space_hidden(&space(w).unwrap())
+        });
+        wait("the web did not see it", &|_| home.join("seen").exists());
+        window(&mut |w| assert_eq!(task(w), before));
+    }
+
+    /// Out of the space joined above with the page of its list open, back in by a new invitation, then off a board shared
+    /// alone. The other side (files tell it) sees that the work stays, with nobody gone on it.
+    pub fn a_space_and_a_board_are_left(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const SPACE: &str = "Пекарня на Садовой";
+        const BOARD: &str = "Меню на февраль";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, came: &dyn Fn(&TasksWindow) -> bool| {
+            let there = (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            });
+            assert!(there, "{what}");
+        };
+        let named = |w: &TasksWindow, name: &str| {
+            let spaces = w.board.shared_spaces();
+            let all: Vec<_> = (0..spaces.len())
+                .filter(|i| spaces[*i].name == name)
+                .collect();
+            assert!(all.len() < 2, "{name} twice");
+            all.first().copied()
+        };
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let leave = |name: &str, shot: &str| {
+            window(&mut |w| {
+                let i = named(w, name).unwrap();
+                let id = w.board.shared_spaces()[i].id.clone();
+                let list = w.board.lists.iter().find(|l| l.space == id).unwrap().id;
+                w.go(View::List(list));
+                w.activate(Hit::LeaveSpace(i), false);
+                assert_eq!(w.focus, Some(Hit::DialogNo), "Enter does not leave");
+            });
+            with_app(App::draw_tasks);
+            run_for(700);
+            picture(shot, hwnd);
+            window(&mut |w| w.activate(Hit::DialogYes, false));
+            with_app(App::tasks_tell);
+            wait("still in", &|w| {
+                named(w, name).is_none() && w.toast.is_some()
+            });
+            run_for(300);
+            window(&mut |w| {
+                assert!(w.dialog.is_none() && w.team_request.is_none());
+                assert!(!matches!(w.view, View::List(l) if w.board.list(l).is_none()));
+            });
+            with_app(App::draw_tasks);
+            run_for(700);
+            picture(&format!("{shot}-done"), hwnd);
+        };
+        std::fs::write(home.join("assign"), "").unwrap();
+        wait("no task came", &|w| {
+            let mine = |t: &planner::Task| {
+                t.title == "Заказать муку" && t.assignees == [w.board.me.0.clone()]
+            };
+            w.board.tasks.iter().any(mine)
+        });
+        leave(SPACE, "14-leave");
+        window(&mut |w| assert!(w.board.tasks.iter().all(|t| t.title != "Заказать муку")));
+        std::fs::write(home.join("left"), "").unwrap();
+        wait("no new invitations", &|w| w.board.invites.items.len() == 2);
+        for left in [1, 0] {
+            window(&mut |w| w.activate(Hit::AcceptInvite(0), false));
+            with_app(App::tasks_tell);
+            wait("not accepted", &|w| w.board.invites.items.len() == left);
+        }
+        wait("not back in", &|w| {
+            named(w, SPACE).is_some() && w.board.lists.iter().any(|l| l.name == BOARD)
+        });
+        let mut board = String::new();
+        window(&mut |w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD).unwrap();
+            board = w.board.space_name(&list.space);
+            assert!(list.space.starts_with("board:"));
+        });
+        leave(&board, "15-leave-board");
+        window(&mut |w| {
+            assert!(named(w, SPACE).is_some());
+            assert!(w.board.lists.iter().all(|l| l.name != BOARD));
+        });
+        std::fs::write(home.join("left-board"), "").unwrap();
+        assert!((0..100).any(|_| {
+            run_for(100);
+            home.join("all-well").exists()
+        }));
+    }
+
+    /// A viewer on one board is then asked into its whole space as an editor: the space is there once, with its board
+    /// and the task, and another space of the same name stays another one. So it is after connecting again.
+    pub fn a_guest_joins_the_whole_space(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const SPACE: &str = "Склад";
+        const BOARD: &str = "Меню на февраль";
+        const TASK: &str = "Сверить меню";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, came: &dyn Fn(&TasksWindow) -> bool| {
+            let there = (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            });
+            assert!(there, "{what}");
+        };
+        let accept = || {
+            window(&mut |w| w.activate(Hit::AcceptInvite(0), false));
+            with_app(App::tasks_tell);
+            wait("not accepted", &|w| w.board.invites.items.is_empty());
+        };
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        std::fs::write(home.join("guest"), "").unwrap();
+        wait("no board's invitation", &|w| {
+            w.board.invites.items.len() == 1
+        });
+        accept();
+        wait("no board", &|w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD);
+            list.is_some_and(|l| l.space.starts_with("board:") && !w.board.writable(l.id))
+                && w.board.tasks.iter().any(|t| t.title == TASK)
+        });
+        let mut old = String::new();
+        window(&mut |w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD).unwrap();
+            old = list.space.clone();
+            let id = list.id;
+            w.go(View::List(id));
+        });
+        for invited in ["whole", "twin"] {
+            std::fs::write(home.join(invited), "").unwrap();
+            wait("no space's invitation", &|w| {
+                w.board.invites.items.len() == 1
+            });
+            accept();
+        }
+        let count = |w: &TasksWindow| {
+            let spaces = w.board.spaces.iter();
+            spaces.filter(|s| s.name == SPACE).count()
+        };
+        wait("the spaces did not come", &|w| count(w) == 2);
+        let well = |w: &TasksWindow| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD);
+            count(w) == 2
+                && w.board.spaces.iter().all(|s| s.id != old)
+                && w.board.members.iter().all(|m| m.space != old)
+                && list.is_some_and(|l| {
+                    w.board.space_name(&l.space) == SPACE
+                        && w.board.role(&l.space) == "editor"
+                        && w.board.writable(l.id)
+                        && w.board
+                            .tasks
+                            .iter()
+                            .any(|t| t.title == TASK && t.list == l.id)
+                })
+        };
+        wait("seen twice, or something is gone", &well);
+        window(&mut |w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD).unwrap().id;
+            assert_eq!(w.view, View::List(list), "the open page stays");
+        });
+        with_app(App::draw_tasks);
+        run_for(700);
+        picture("16-once", hwnd);
+        std::fs::write(home.join("well"), "").unwrap();
+        run_for(1500);
+        window(&mut |w| assert!(well(w)));
+        picture("16-once-more", hwnd);
+    }
+
+    /// This person's own space: somebody from another one is invited, may only look, then is taken out and their work
+    /// handed on, and comes back; an invitation mailed is taken back. The web says what it sees of each.
+    pub fn a_member_is_managed(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const SPACE: &str = "Кондитерская";
+        const TASK: &str = "Испечь торт";
+        const MAILED: &str = "nobody@example.invalid";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, came: &dyn Fn(&TasksWindow) -> bool| {
+            let there = (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            });
+            let mut seen = String::new();
+            window(&mut |w| {
+                let space = w.board.spaces.iter().find(|s| s.name == SPACE);
+                let task = w.board.tasks.iter().find(|t| t.title == TASK);
+                let of = task.map(|t| (&t.hub, &t.assignees, w.board.marks(t)));
+                let here = |m: &&planner::Member| space.is_some_and(|s| s.id == m.space);
+                let members: Vec<_> = w.board.members.iter().filter(here).collect();
+                seen = format!("online {}, {of:?}, {members:?}", w.board.online);
+            });
+            assert!(there, "{what}: {seen}");
+        };
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let shot = |name: &str| {
+            with_app(App::draw_tasks);
+            run_for(700);
+            picture(name, hwnd);
+        };
+        let press = |hit: Hit| {
+            window(&mut |w| w.activate(hit, false));
+            with_app(App::tasks_tell);
+        };
+        let of = |w: &TasksWindow| {
+            let space = w.board.spaces.iter().find(|s| s.name == SPACE);
+            space.map(|s| s.id.clone())
+        };
+        let list = |w: &TasksWindow| {
+            let space = of(w)?;
+            let list = w.board.lists.iter().find(|l| l.space == space);
+            list.map(|l| (l.id, l.hub.clone()))
+        };
+        let member = |w: &TasksWindow| {
+            let (space, me) = (of(w)?, w.board.me.0.clone());
+            let of = |m: &&planner::Member| m.space == space && m.person != me;
+            w.board
+                .members
+                .iter()
+                .find(of)
+                .map(|m| (m.person.clone(), m.role.clone()))
+        };
+        let quiet = |w: &TasksWindow| w.team_request.is_none() && w.mailed_ask.is_none();
+        window(&mut |w| {
+            w.start_edit(Edit::NewWorkspace, SPACE.into());
+            w.commit();
+        });
+        with_app(App::tasks_tell);
+        wait("no space of their own", &|w| of(w).is_some());
+        window(&mut |w| {
+            let space = of(w).unwrap();
+            if list(w).is_none() {
+                w.board.add_to_space(&space, "Заказы").unwrap();
+            }
+        });
+        with_app(App::tasks_tell);
+        wait("no list", &|w| list(w).is_some_and(|l| !l.1.is_empty()));
+        // Invited as somebody known from another space.
+        let invite = || {
+            window(&mut |w| {
+                let id = list(w).unwrap().0;
+                let person = w.board.members.iter().find(|m| m.name.starts_with("Анна"));
+                let person = person.unwrap().person.clone();
+                w.open_team(id, false, true);
+                w.recipient = Some(person);
+                w.activate(Hit::SendInvite, false);
+            });
+            with_app(App::tasks_tell);
+            wait("not invited", &|w| quiet(w) && w.over.is_none());
+        };
+        invite();
+        std::fs::write(home.join("member"), "").unwrap();
+        wait("no member", &|w| {
+            member(w).is_some_and(|m| m.1 == "editor")
+                && w.board
+                    .tasks
+                    .iter()
+                    .any(|t| t.title == TASK && !t.assignees.is_empty())
+        });
+        // Its priority goes to the hub, which says it back to every device.
+        let urgent = |w: &TasksWindow| {
+            let task = w.board.tasks.iter().find(|t| t.title == TASK).unwrap();
+            (task.id, task.hub.clone(), w.board.marks(task).0)
+        };
+        window(&mut |w| {
+            let (id, ..) = urgent(w);
+            w.board.prioritize(id, Some(1));
+        });
+        with_app(App::tasks_tell);
+        window(&mut |w| {
+            let (_, hub, now) = urgent(w);
+            assert_eq!(now, Some(1));
+            w.board.mark_priority(&hub, None);
+        });
+        wait("the hub did not take the priority", &|w| {
+            urgent(w).2 == Some(1)
+        });
+        let mut anchor = 0;
+        window(&mut |w| {
+            anchor = list(w).unwrap().0;
+            w.go(View::List(anchor));
+            w.open_team(anchor, false, true);
+            w.start_edit(Edit::InviteEmail(anchor), MAILED.into());
+            w.activate(Hit::SendInvite, false);
+        });
+        with_app(App::tasks_tell);
+        wait("not mailed", &|w| quiet(w) && w.over.is_none());
+        window(&mut |w| w.open_team(anchor, false, false));
+        with_app(App::tasks_tell);
+        wait("the mailed one is not listed", &|w| {
+            w.line_count(anchor) == 3
+        });
+        shot("15-people");
+        press(Hit::TeamLine(2));
+        shot("15-invited");
+        press(Hit::MemberOut);
+        wait("not taken back", &|w| quiet(w) && w.line_count(anchor) == 2);
+        let line = || {
+            let mut at = 0;
+            window(&mut |w| {
+                let space = of(w).unwrap();
+                let here = w.board.members.iter().filter(|m| m.space == space);
+                at = here
+                    .enumerate()
+                    .find(|(_, m)| m.person != w.board.me.0)
+                    .unwrap()
+                    .0;
+            });
+            Hit::TeamLine(at)
+        };
+        press(line());
+        press(Hit::MemberRole(true));
+        wait("still an editor", &|w| {
+            quiet(w) && member(w).is_some_and(|m| m.1 == "viewer")
+        });
+        shot("15-viewer");
+        std::fs::write(home.join("looks"), "").unwrap();
+        wait("the web did not say so", &|_| home.join("looked").exists());
+        press(Hit::MemberOut);
+        press(Hit::NextHands(1));
+        shot("15-take-out");
+        press(Hit::MemberOutYes);
+        wait("still in, or the task is nobody's", &|w| {
+            let me = [w.board.me.0.clone()];
+            quiet(w)
+                && member(w).is_none()
+                && w.board
+                    .tasks
+                    .iter()
+                    .any(|t| t.title == TASK && t.assignees == me)
+        });
+        shot("15-out");
+        window(&mut |w| w.close_over(false));
+        // Invited again: there once.
+        invite();
+        std::fs::write(home.join("again"), "").unwrap();
+        wait("not back in", &|w| {
+            member(w).is_some_and(|m| m.1 == "editor")
+        });
+        window(&mut |w| {
+            let space = of(w).unwrap();
+            assert_eq!(
+                w.board.members.iter().filter(|m| m.space == space).count(),
+                2
+            );
+        });
+        std::fs::write(home.join("managed"), "").unwrap();
+    }
+
+    /// This person, Claude and Codex write under one task, all with this account (the two from outside, once the files
+    /// ask them to): three writers are seen, whoever has the task then.
+    pub fn three_write_in_one_task(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const TITLE: &str = "Первая задача";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        // Who wrote each comment as it is shown, and who has the task.
+        let seen = || {
+            let mut seen = (Vec::new(), None);
+            window(&mut |w| {
+                let task = w.board.tasks.iter().find(|t| t.title == TITLE).unwrap();
+                let held = w.board.holder(task, super::super::tasks_hub::now_ms());
+                let by = |c: &planner::Comment| {
+                    c.agent
+                        .as_ref()
+                        .map_or("me".to_owned(), |agent| agent.name.clone())
+                };
+                let said = w.board.comments.get(&task.id);
+                seen = (
+                    said.into_iter().flatten().map(by).collect(),
+                    held.map(|held| held.name.clone()),
+                );
+            });
+            seen
+        };
+        let wait = |who: &[&str], held: Option<&str>| {
+            let came = (0..250).any(|_| {
+                run_for(100);
+                let (said, holds) = seen();
+                said == who && holds.as_deref() == held
+            });
+            assert!(came, "{:?}, not {who:?} {held:?}", seen());
+        };
+        let open = || {
+            let mut hub = String::new();
+            window(&mut |w| {
+                let task = w.board.tasks.iter().find(|t| t.title == TITLE).unwrap();
+                hub = task.hub.clone();
+                w.panel_scroll = 1e6;
+            });
+            with_app(|app| app.open_task_window(Some(&hub)));
+            window(&mut |w| w.go(View::All));
+            window(&mut |w| {
+                let id = w.board.tasks.iter().find(|t| t.hub == hub).unwrap().id;
+                w.open_task(id, None);
+            });
+            with_app(App::tasks_tell);
+        };
+        // A window nobody sees does not fade: the last view's picture would stay over this one's.
+        let picture = |name: &str, hwnd| {
+            window(&mut |w| w.ghost.visual.SetIsVisible(false).unwrap());
+            run_for(300);
+            picture(name, hwnd);
+        };
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        open();
+        run_for(800);
+        window(&mut |w| {
+            let Side::Task(id) = w.side else {
+                panic!("no task open")
+            };
+            w.text = "Начинайте со склада на Подоле.".into();
+            w.post_comment(id);
+        });
+        with_app(App::tasks_tell);
+        wait(&["me"], None);
+        std::fs::write(home.join("claude"), "go").unwrap();
+        wait(&["me", "Claude"], Some("Claude"));
+        // The island has heard of it too.
+        let island = || {
+            let work = with_app(|app| app.island.reminders.work().to_vec()).unwrap();
+            let mut work = work.into_iter().filter(|one| one.title == TITLE);
+            work.next().map(|one| one.holder.name)
+        };
+        assert_eq!(island().as_deref(), Some("Claude"));
+        run_for(900);
+        picture("9-claude", hwnd);
+        std::fs::write(home.join("codex"), "go").unwrap();
+        wait(&["me", "Claude", "Codex"], Some("Codex"));
+        // Closed and opened again, its comments asked of the hub anew.
+        window(&mut |w| w.close_side(false));
+        run_for(500);
+        open();
+        wait(&["me", "Claude", "Codex"], Some("Codex"));
+        run_for(900);
+        picture("9-codex", hwnd);
+        std::fs::write(home.join("free"), "go").unwrap();
+        wait(&["me", "Claude", "Codex", "me"], None);
+        assert_eq!(island(), None);
+        run_for(900);
+        picture("9-free", hwnd);
     }
 
     /// Someone on the test hub invites this account (asked for in a file) to a space and to a board: both are told of
@@ -1931,6 +2569,90 @@ impl TasksWindow {
                     .any(|s| s.name == "Пекарня на Садовой")
             );
             assert!(w.board.lists.iter().all(|l| l.name != "Меню на февраль"));
+        });
+    }
+
+    /// The space joined above is offered to this account twice (asked for in files): declined, then taken; then handed
+    /// back from here: taken back once, and offered again until the other side says yes.
+    pub fn a_space_changes_hands(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |came: &dyn Fn(&TasksWindow) -> bool| {
+            (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            })
+        };
+        let tell = || {
+            with_app(App::tasks_tell);
+        };
+        let mut space = String::new();
+        window(&mut |w| {
+            let of = |s: &&planner::Space| s.name == "Пекарня на Садовой";
+            space = w.board.spaces.iter().find(of).unwrap().id.clone();
+        });
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        for (file, hit) in [
+            ("offer-1", Hit::DeclineInvite as fn(usize) -> Hit),
+            ("offer-2", Hit::AcceptInvite),
+        ] {
+            std::fs::write(home.join(file), "").unwrap();
+            assert!(wait(&|w| w.board.invites.items.iter().any(|i| i.owner)));
+            with_app(|app| app.open_invites());
+            run_for(900);
+            picture(&format!("10-{file}"), hwnd);
+            window(&mut |w| w.activate(hit(0), false));
+            tell();
+            assert!(wait(&|w| w.board.invites.items.is_empty()));
+        }
+        assert!(wait(&|w| w.board.role(&space) == "owner"));
+        window(&mut |w| w.close_over(false));
+        for taken_back in [true, false] {
+            window(&mut |w| {
+                w.open_hand_over(&space);
+                w.activate(Hit::DialogPick(0), false);
+                w.activate(Hit::DialogSure, false);
+            });
+            run_for(600);
+            picture("11-hand-over", hwnd);
+            window(&mut |w| w.activate(Hit::DialogYes, false));
+            tell();
+            assert!(wait(&|w| w.board.invites.given_for(&space).is_some()));
+            window(&mut |w| assert!(w.over.is_none() && w.dialog.is_none() && w.toast.is_some()));
+            run_for(600);
+            if taken_back {
+                window(&mut |w| w.open_hand_over(&space));
+                run_for(600);
+                picture("12-offered", hwnd);
+                window(&mut |w| w.activate(Hit::DialogYes, false));
+                tell();
+                assert!(wait(&|w| w.board.invites.given_for(&space).is_none()));
+            }
+        }
+        std::fs::write(home.join("take-it"), "").unwrap();
+        assert!(wait(&|w| w.board.role(&space) == "editor"));
+        run_for(900);
+        window(&mut |w| {
+            assert!(w.over.is_none() && w.dialog.is_none());
+            assert!(
+                w.board
+                    .feed
+                    .iter()
+                    .any(|n| n.text.contains("Пекарня на Садовой"))
+            );
+        });
+        // Drawn by what the hub said, with nothing pressed here.
+        window(&mut |w| assert!(!w.focusable().contains(&Hit::DialogYes)));
+        picture("13-editor-again", hwnd);
+        window(&mut |w| {
+            assert!(!w.may_hand_over(&space) && w.board.invites.given_for(&space).is_none())
         });
     }
 }

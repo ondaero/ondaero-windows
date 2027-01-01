@@ -1170,6 +1170,10 @@ impl Island {
                 rows
             };
         }
+        // A tall tab has the room already.
+        if state == State::Open && self.page == Kind::Timer && !self.upright() {
+            target.height += self.timer.growth();
+        }
         // The Calendar page as tall as its time row or edit form needs, within the display's top half.
         if state == State::Open && self.page == Kind::Calendar {
             let page = &self.calendar;

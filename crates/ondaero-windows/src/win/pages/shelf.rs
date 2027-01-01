@@ -1513,6 +1513,7 @@ fn wrapped(cx: &Cx, words: &str, format: &Format, width: f64) -> Option<Text> {
             width,
             height: f64::from(metrics.height),
             baseline: f64::from(first[0].baseline),
+            words: Box::default(),
         })
     }
 }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 zickrian
 
 mod account;
+mod adb;
 pub mod agents;
 mod alert;
 mod apps;
@@ -20,6 +21,7 @@ mod connectivity;
 mod copies;
 mod decision;
 mod desk;
+mod desktop_link;
 mod devices;
 pub(crate) mod dongles;
 mod field;
@@ -53,7 +55,7 @@ mod privacy;
 mod reminders;
 mod remote;
 mod report;
-mod ru;
+pub(crate) mod ru;
 
 /// Whether Ondaero's words are in Russian now (Settings' Language, else Windows' display language).
 pub(crate) fn russian() -> bool {
@@ -68,12 +70,14 @@ mod shortcuts;
 #[cfg(test)]
 mod side_tests;
 mod space;
+mod spoken;
 mod sync;
 mod tasks_hub;
 mod tasks_window;
 mod text;
 mod theme;
 mod toasts;
+mod touch;
 mod tray;
 mod updates;
 mod usage;
@@ -121,9 +125,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
-    WM_GETMINMAXINFO, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
     WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
@@ -308,6 +312,10 @@ struct App {
     unsent_writable: bool,
     /// What the file of changes the hub hasn't taken yet holds now.
     unsent_saved: Option<crate::unsent::Unsent>,
+    /// A finger dragging Ondaero's page.
+    finger: touch::Finger,
+    /// What the file of drafts holds.
+    drafts_saved: crate::drafts::Drafts,
     local_move: bool,
     /// Sent to every window when Explorer starts again, its taskbar new and empty.
     taskbar_created: u32,
@@ -387,8 +395,7 @@ pub fn run() {
     }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        // One Isle at a time: a second start asks the first to open Settings (as an app in the notification area does
-        // when started again), and goes.
+        // One Ondaero at a time: a second start asks the first to open Tasks, and goes.
         let guard = CreateMutexW(None, true, w!("Local\\Ondaero.app"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(first) = FindWindowW(w!("OndaeroIsland"), PCWSTR::null()) {
@@ -396,12 +403,7 @@ pub fn run() {
                 GetWindowThreadProcessId(first, Some(&raw mut process));
                 // This start was the user's: the first may come to the front.
                 let _ = AllowSetForegroundWindow(process);
-                let _ = PostMessageW(
-                    Some(first),
-                    AGAIN_MESSAGE,
-                    WPARAM(usize::from(tasks_asked())),
-                    LPARAM(0),
-                );
+                let _ = PostMessageW(Some(first), AGAIN_MESSAGE, WPARAM(0), LPARAM(0));
             }
             return;
         }
@@ -435,7 +437,7 @@ pub fn run() {
         with_app(|app| app.tick_clock());
         with_app(App::welcome_first_run);
         if tasks_asked() {
-            with_app(App::open_tasks);
+            with_app(App::started_by_hand);
         }
         run_loop();
         // Quit (the tray's Quit, or the window gone): what is unsaved written, then all let go (the icon, the hot
@@ -501,6 +503,7 @@ unsafe fn start() -> windows::core::Result<App> {
     // Windows' own looks, the island's from its first frame: the accent (the user's, or the one chosen in Settings),
     // and menus dark with Windows.
     nav::set_color(settings.window_color);
+    frame::set_zoom(settings.window_zoom);
     theme::follow_looks();
     if !settings_writable {
         crate::report::trouble(
@@ -563,7 +566,7 @@ unsafe fn start() -> windows::core::Result<App> {
     let phonecall = phonecall::Service::start(hwnd);
     let sync = sync::Service::start(hwnd, &dir);
     // This computer's own tasks (with no hub, at least an empty list to write in), and what its file holds now.
-    let (planner, local_saved, unsent_saved, local_writable, unsent_writable) = {
+    let (planner, local_saved, unsent_saved, drafts_saved, local_writable, unsent_writable) = {
         let today = tasks_hub::today();
         let mut board = crate::planner::Board::empty();
         let local = crate::local_tasks::load(&dir);
@@ -575,12 +578,28 @@ unsafe fn start() -> windows::core::Result<App> {
         );
         let saved = board.local_file(today);
         let unsent = crate::unsent::load(&dir);
-        let unsent_writable = unsent.is_ok();
+        // With a hub that can't be read, what is unsent stays in its file until it can.
+        let unsent_writable = unsent.is_ok()
+            && (!dir.join("hub.json").exists() || crate::line::Hub::load(&dir).is_some());
         let unsent = unsent.unwrap_or_default();
         if crate::line::Hub::load(&dir).is_some() {
             board.keep_unsent(unsent.clone());
         }
-        (board, saved, unsent, local_writable, unsent_writable)
+        let drafts = crate::drafts::load(&dir).ok().flatten().unwrap_or_default();
+        // Without a hub nothing typed for one can go back in its place.
+        board.take_drafts(if dir.join("hub.json").exists() {
+            drafts.clone()
+        } else {
+            drafts.clone().own()
+        });
+        (
+            board,
+            saved,
+            unsent,
+            drafts,
+            local_writable,
+            unsent_writable,
+        )
     };
     let apps = apps::Service::start(hwnd, &dir);
     let devices = devices::Service::start(hwnd, &dir);
@@ -638,6 +657,8 @@ unsafe fn start() -> windows::core::Result<App> {
         planner: Some(planner),
         local_saved,
         unsent_saved,
+        drafts_saved,
+        finger: touch::Finger::default(),
         local_writable,
         unsent_writable,
         local_move: false,
@@ -666,6 +687,7 @@ unsafe fn start() -> windows::core::Result<App> {
         _queue: queue,
     };
     app.island.shelf.transfers = app.sync.transfers.list.clone();
+    app.sync_timer_begins();
     app.follow_fullscreen();
     app.follow_monitor();
     app.follow_top();
@@ -680,6 +702,7 @@ unsafe fn start() -> windows::core::Result<App> {
     app.usage_settings();
     app.lyrics_settings();
     app.assistant_shortcut();
+    app.routine_starts();
     // The assistant as it looks in Settings, beside an alert that asks too.
     decision::set_bot_look(&app.settings);
     // A phase that ran out while Isle was off ends now; one still running ends on time.
@@ -758,6 +781,15 @@ unsafe extern "system" fn main_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // A screen reader asks at any time; its answer is ready without the app.
+    if message == WM_GETOBJECT
+        && let Some(answer) = spoken::answer(hwnd, wparam, lparam)
+    {
+        return answer;
+    }
+    if message == WM_DESTROY {
+        spoken::forget(hwnd);
+    }
     // The frame is asked of while the app is busy (the window made, moved, maximized) too.
     if message == WM_NCCALCSIZE && wparam.0 != 0 {
         return frame::calc(hwnd, wparam, lparam);
@@ -832,6 +864,8 @@ fn settings_later(asked: Asked) {
                 // connected) stays, as do the user's reminders, events, clipboard and files.
                 let next = crate::settings::Settings {
                     agents_announced: app.settings.agents_announced.clone(),
+                    onboarding_done: app.settings.onboarding_done,
+                    hub_skipped: app.settings.hub_skipped,
                     ..crate::settings::Settings::default()
                 };
                 app.adopt(next);
@@ -846,6 +880,21 @@ fn settings_later(asked: Asked) {
             with_app(|app| app.apps_clear());
         }
         Asked::Press(key) => settings_asks::press(key),
+        Asked::Pick(pick) => {
+            let Some(owner) = with_app(|app| app.tasks_window.as_ref().map(|w| w.hwnd)).flatten()
+            else {
+                return;
+            };
+            if let Some(path) = nested(|| pick.ask(owner)) {
+                with_app(|app| {
+                    if let Some(window) = &mut app.tasks_window {
+                        window.picked(pick, path);
+                    }
+                    app.tasks_tell();
+                    app.draw_tasks();
+                });
+            }
+        }
         _ => {}
     }
 }
@@ -1566,7 +1615,8 @@ impl App {
                 done
             }
             WM_KEYDOWN | WM_CHAR => {
-                if (message == WM_KEYDOWN && self.island_key(wparam.0 as u16))
+                if (message == WM_KEYDOWN
+                    && self.island_key(wparam.0 as u16, lparam.0 & 1 << 30 != 0))
                     || self.assistant_key(message, wparam)
                 {
                     done
@@ -1581,6 +1631,10 @@ impl App {
                     self.keys_inactive();
                 }
                 (None, Then::Nothing)
+            }
+            WM_TIMER if wparam.0 == tasks_hub::TIME_TIMER => {
+                self.time_minute();
+                done
             }
             WM_TIMER if notifications::TIMERS.contains(&wparam.0) => {
                 self.notifications_timer(wparam.0);
@@ -1766,11 +1820,7 @@ impl App {
                 done
             }
             AGAIN_MESSAGE => {
-                if wparam.0 == 1 {
-                    self.open_tasks();
-                } else {
-                    self.open_settings();
-                }
+                self.started_by_hand();
                 done
             }
             REDRAW_MESSAGE => {
@@ -1946,10 +1996,15 @@ impl App {
                     self.tick_timer();
                     self.replace();
                 }
+                // Woken by the person, not by a job of its own.
+                if message == WM_POWERBROADCAST && wparam.0 as u32 == PBT_APMRESUMESUSPEND {
+                    self.routine_signal(crate::my_routine::Signal::Resume);
+                }
                 // Signing out or shutting down: Windows ends Isle once this returns, so what is unsaved is
                 // written now.
                 if message == WM_ENDSESSION && wparam.0 != 0 {
                     self.finish();
+                    self.routine_ends(lparam.0 as u32);
                     // Asked to close for an update or an uninstall (Restart Manager, ENDSESSION_CLOSEAPP): Isle
                     // ends itself, its icon and the rest let go.
                     if lparam.0 as u32 & 0x1 != 0 {
@@ -2116,6 +2171,11 @@ impl App {
             Action::Invites => {
                 self.alert_done();
                 self.open_invites();
+            }
+            Action::MyTime(what) => self.time_ask(what),
+            Action::Approvals => {
+                self.alert_done();
+                self.open_approvals();
             }
             Action::Capture => {
                 self.escape_pressed();
@@ -2779,6 +2839,7 @@ impl App {
         let tasks =
             (next.window_theme, next.tasks) != (self.settings.window_theme, self.settings.tasks);
         let recolored = next.window_color != self.settings.window_color;
+        let zoomed = next.window_zoom != self.settings.window_zoom;
         let before = std::mem::replace(&mut self.settings, next);
         if recolored {
             nav::set_color(self.settings.window_color);
@@ -2799,6 +2860,14 @@ impl App {
             if let Some(window) = &mut self.settings_window {
                 window.theme();
             }
+            self.draw_frame();
+        }
+        if zoomed {
+            frame::set_zoom(self.settings.window_zoom);
+            if let Some(hwnd) = self.shell.as_ref().map(|shell| shell.hwnd) {
+                frame::make_room(hwnd, least_window());
+            }
+            self.resize_views();
             self.draw_frame();
         }
         if bot {
@@ -2832,7 +2901,7 @@ impl App {
         self.call_adopted();
         self.follow_ticks();
         self.draw_settings();
-        if language || tasks {
+        if language || tasks || zoomed {
             self.draw_tasks();
         }
         self.agents_adopted(&before);
@@ -2913,10 +2982,7 @@ impl App {
                 .welcome_window
                 .as_ref()
                 .is_some_and(|window| window.free_at(x, y)),
-            _ => {
-                let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell.hwnd) };
-                y < frame::BUTTON.1 * f64::from(dpi.max(96)) / 96.0
-            }
+            _ => y < frame::BUTTON.1 * frame::scale(shell.hwnd),
         }
     }
 
@@ -3020,25 +3086,22 @@ impl App {
             shell.mode = mode;
         }
         // One navigation for both halves: the one shown collapsed as the other was.
-        let collapsed = match mode {
-            Mode::Settings => self.tasks_window.as_ref().map(TasksWindow::collapsed),
-            Mode::Tasks => self.settings_window.as_ref().map(SettingsWindow::collapsed),
-            Mode::Welcome => None,
-        };
-        if let Some(collapsed) = collapsed {
-            match mode {
-                Mode::Settings => {
-                    if let Some(window) = &mut self.settings_window {
-                        window.set_collapsed(collapsed);
-                    }
+        let panels = self.settings.window_panels;
+        match mode {
+            Mode::Settings => {
+                if let Some(window) = &mut self.settings_window {
+                    window.set_collapsed(panels.folded);
                 }
-                Mode::Tasks => {
-                    if let Some(window) = &mut self.tasks_window {
-                        window.set_collapsed(collapsed);
-                    }
-                }
-                Mode::Welcome => {}
             }
+            Mode::Tasks => {
+                if let Some(window) = &mut self.tasks_window {
+                    window.set_panels(panels);
+                    window.groupings.clone_from(&self.settings.window_groups);
+                    window.saved.clone_from(&self.settings.window_views);
+                    window.set_period(self.settings.window_days);
+                }
+            }
+            Mode::Welcome => {}
         }
         if let Some(window) = &self.settings_window {
             window.set_shown(mode == Mode::Settings);
@@ -3136,6 +3199,36 @@ impl App {
             return (Some(answer), None);
         }
         match message {
+            spoken::MESSAGE => {
+                let hwnd = self
+                    .shell
+                    .as_ref()
+                    .map_or_else(HWND::default, |shell| shell.hwnd);
+                let mut later = None;
+                for ask in spoken::asked(hwnd) {
+                    match mode {
+                        Mode::Tasks => {
+                            if let Some(window) = &mut self.tasks_window {
+                                window.obey(ask);
+                            }
+                            self.tasks_tell();
+                        }
+                        Mode::Settings => {
+                            let starts = tray::starts_with_windows();
+                            let asked = self
+                                .settings_window
+                                .as_mut()
+                                .map(|window| window.obey(ask, &self.settings, starts));
+                            if let Some(asked) = asked {
+                                later = self.settings_asked(asked);
+                            }
+                        }
+                        Mode::Welcome => {}
+                    }
+                }
+                self.draw_current_view();
+                return (done, later);
+            }
             WM_SIZE | REDRAW_MESSAGE => {
                 self.resize_views();
                 self.draw_current_view();
@@ -3146,18 +3239,8 @@ impl App {
                     .shell
                     .as_ref()
                     .map_or_else(HWND::default, |shell| shell.hwnd);
-                let scale =
-                    f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
-                        / 96.0;
-                let least = (
-                    settings_window::LEAST.0.max(tasks_window::LEAST.0),
-                    settings_window::LEAST.1.max(tasks_window::LEAST.1),
-                );
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: (least.0 * scale) as i32,
-                    y: (least.1 * scale) as i32,
-                };
+                info.ptMinTrackSize = frame::least(hwnd, least_window());
                 return (done, None);
             }
             WM_CLOSE => {
@@ -3186,6 +3269,13 @@ impl App {
                     self.draw_tasks();
                 }
                 return (done, None);
+            }
+            WM_TIMER if wparam.0 == tasks_window::REST_TIMER => {
+                if let Some(window) = self.tasks_window.as_mut()
+                    && window.rest()
+                {
+                    self.draw_tasks();
+                }
             }
             WM_TIMER if wparam.0 == tasks_window::UNDO_TIMER => {
                 if let Some(window) = &mut self.tasks_window
@@ -3231,11 +3321,52 @@ impl App {
             }
             _ => {}
         }
+        // Ctrl with + and − (the digits' side too) and 0: larger, smaller, as it was; as in a browser.
+        if message == WM_KEYDOWN
+            && field::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL)
+            && !field::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU)
+            && let Some(step) = match wparam.0 as u16 {
+                0xBB | 0x6B => Some(1),
+                0xBD | 0x6D => Some(-1),
+                0x30 | 0x60 => Some(0),
+                _ => None,
+            }
+        {
+            let mut next = self.settings.clone();
+            next.window_zoom = crate::panel::zoom_step(next.window_zoom, step);
+            if next != self.settings {
+                self.adopt(next);
+            }
+            return (done, None);
+        }
+        if let Some((ahead, keyboard)) = travel_asked(message, wparam) {
+            match mode {
+                Mode::Tasks => {
+                    if let Some(window) = &mut self.tasks_window {
+                        window.travel(ahead, keyboard);
+                    }
+                    self.tasks_tell();
+                    self.draw_tasks();
+                    return (done, None);
+                }
+                // From Settings, Back is to the tasks, unless the keys are being set as a shortcut.
+                Mode::Settings
+                    if self
+                        .settings_window
+                        .as_ref()
+                        .is_some_and(|w| w.recording.is_none()) =>
+                {
+                    return (done, (!ahead).then_some(Asked::Tasks));
+                }
+                _ => {}
+            }
+        }
         let answer = match mode {
             Mode::Settings => self.settings_message(message, wparam, lparam),
             Mode::Tasks => (self.tasks_message(message, wparam, lparam), None),
             Mode::Welcome => self.welcome_message(message, wparam, lparam),
         };
+        self.keep_panels(mode);
         if message == WM_DPICHANGED {
             // The half shown placed the window at the new scale; the other follows.
             self.resize_views();
@@ -3271,6 +3402,13 @@ impl App {
             self.adopt(next);
             self.draw_tasks();
         }
+        if let Some(pick) = self
+            .tasks_window
+            .as_mut()
+            .and_then(|window| window.wants_pick.take())
+        {
+            return (answer.0, Some(Asked::Pick(pick)));
+        }
         if let Some((true, devices, _)) = asked {
             self.show_mode(Mode::Settings);
             if devices && let Some(window) = &mut self.settings_window {
@@ -3279,6 +3417,38 @@ impl App {
             }
         }
         answer
+    }
+
+    /// The menu folded, or an edge moved: so again the next time, on this computer.
+    fn keep_panels(&mut self, mode: Mode) {
+        let mut panels = self.settings.window_panels;
+        match (mode, &self.tasks_window, &self.settings_window) {
+            (Mode::Tasks, Some(window), _) if !window.widening() => panels = window.panels(),
+            (Mode::Settings, _, Some(window)) => panels.folded = window.collapsed(),
+            _ => {}
+        }
+        if panels != self.settings.window_panels {
+            self.settings.window_panels = panels;
+            self.save_soon();
+        }
+        if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
+            && window.groupings != self.settings.window_groups
+        {
+            self.settings.window_groups.clone_from(&window.groupings);
+            self.save_soon();
+        }
+        if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
+            && window.saved != self.settings.window_views
+        {
+            self.settings.window_views.clone_from(&window.saved);
+            self.save_soon();
+        }
+        if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
+            && window.period() != self.settings.window_days
+        {
+            self.settings.window_days = window.period();
+            self.save_soon();
+        }
     }
 
     /// The settings written a moment from now: many changes close together (a slider dragged) write once.
@@ -3368,6 +3538,7 @@ impl App {
             tasks_window::tell_island(board);
         }
         let starts = tray::starts_with_windows();
+        crate::panel::ON_DESKTOP.store(desktop_link::there(), std::sync::atomic::Ordering::Relaxed);
         if let Some(window) = &mut self.settings_window {
             let _ = window.draw(&self.graphics, &self.settings, starts);
         }
@@ -3476,6 +3647,20 @@ impl App {
                 }
                 (Some(LRESULT(1)), None)
             }
+            windows::Win32::UI::WindowsAndMessaging::WM_GESTURENOTIFY => {
+                let (x, y) = touch::down(window.hwnd, lparam);
+                touch::pans(window.hwnd, window.finger_pans(x, y, &self.settings));
+                (None, None)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_GESTURE => {
+                let Some(pan) = self.finger.gesture(window.hwnd, lparam) else {
+                    return (None, None);
+                };
+                if window.scroll_by(f64::from(pan.by.1), &self.settings) {
+                    self.draw_settings();
+                }
+                (done, None)
+            }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 if window.wheel(delta, &self.settings) {
@@ -3517,14 +3702,8 @@ impl App {
                 (None, None)
             }
             WM_GETMINMAXINFO => {
-                let scale = f64::from(
-                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd) }.max(96),
-                ) / 96.0;
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: (settings_window::LEAST.0 * scale) as i32,
-                    y: (settings_window::LEAST.1 * scale) as i32,
-                };
+                info.ptMinTrackSize = frame::least(window.hwnd, settings_window::LEAST);
                 (done, None)
             }
             WM_CLOSE => {
@@ -3574,6 +3753,19 @@ impl App {
             Asked::Settings(next) => self.adopt(next),
             Asked::StartWithWindows(on) => {
                 tray::set_starts_with_windows(on);
+                self.draw_settings();
+            }
+            Asked::DesktopShortcut(on) => {
+                if !desktop_link::set(on) {
+                    self.tray.say(
+                        "Ondaero",
+                        &ru::tr(if on {
+                            "The shortcut could not be put on the desktop"
+                        } else {
+                            "The shortcut could not be taken off the desktop"
+                        }),
+                    );
+                }
                 self.draw_settings();
             }
             Asked::Nothing => self.draw_settings(),
@@ -3693,9 +3885,20 @@ fn settings_path() -> PathBuf {
     paths::roaming().join("settings.json")
 }
 
+/// What the shortcuts start Ondaero with: signing in to Windows starts it without, and opens no window.
+const TASKS_ARGUMENT: &str = "--tasks";
+
 /// Whether this start asked for the Tasks window (`ondaero.exe --tasks`).
 fn tasks_asked() -> bool {
-    std::env::args().skip(1).any(|arg| arg == "--tasks")
+    std::env::args().skip(1).any(|arg| arg == TASKS_ARGUMENT)
+}
+
+/// The least the window may be, at scale 1: both its halves fit.
+fn least_window() -> (f64, f64) {
+    (
+        settings_window::LEAST.0.max(tasks_window::LEAST.0),
+        settings_window::LEAST.1.max(tasks_window::LEAST.1),
+    )
 }
 
 /// Ondaero's window, for Tasks and Settings: an ordinary one, with Windows' title bar and Mica, Ondaero's icon, in the
@@ -3749,6 +3952,15 @@ unsafe fn main_window_handle() -> windows::core::Result<HWND> {
 
 impl App {
     /// Ondaero's window showing Tasks: opened where it was last, or brought to the front.
+    /// Started by the person: Tasks, or Welcome while it is still to be answered.
+    fn started_by_hand(&mut self) {
+        self.open_main(if self.welcome_shown() {
+            Mode::Welcome
+        } else {
+            Mode::Tasks
+        });
+    }
+
     fn open_tasks(&mut self) {
         self.open_main(Mode::Tasks);
     }
@@ -3820,7 +4032,7 @@ impl App {
     /// A message to the Tasks window; its answer, if it was the window's to take.
     fn tasks_message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         use windows::Win32::UI::WindowsAndMessaging::{
-            IDC_IBEAM, SetCursor, WM_MOUSEHWHEEL, WM_RBUTTONDOWN,
+            IDC_IBEAM, SetCursor, WM_GESTURE, WM_GESTURENOTIFY, WM_MOUSEHWHEEL, WM_RBUTTONDOWN,
         };
         let window = self.tasks_window.as_mut()?;
         let done = Some(LRESULT(0));
@@ -3875,14 +4087,23 @@ impl App {
                 let (x, y) = point(lparam);
                 window.context(x, y)
             }
+            // Windows draws what is being composed: where the caret is, not in the window's corner.
+            windows::Win32::UI::WindowsAndMessaging::WM_IME_STARTCOMPOSITION
+            | windows::Win32::UI::WindowsAndMessaging::WM_IME_COMPOSITION => {
+                if let Some(area) = window.caret_area() {
+                    field::ime_at(window.hwnd, area);
+                }
+                return None;
+            }
             WM_CHAR => {
                 if window.swallow() {
                     return done;
                 }
-                if !window.typing() {
+                if window.typing() {
+                    window.typed_unit(wparam.0 as u16);
+                } else if !char::from_u32(wparam.0 as u32).is_some_and(|c| window.menu_letter(c)) {
                     return done;
                 }
-                window.typed_unit(wparam.0 as u16);
                 true
             }
             WM_KEYDOWN => {
@@ -3892,6 +4113,15 @@ impl App {
                     return None;
                 }
                 true
+            }
+            WM_GESTURENOTIFY => {
+                let (x, y) = touch::down(window.hwnd, lparam);
+                touch::pans(window.hwnd, window.finger_pans(x, y));
+                return None;
+            }
+            WM_GESTURE => {
+                let pan = self.finger.gesture(window.hwnd, lparam)?;
+                window.finger(pan)
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
@@ -3928,14 +4158,8 @@ impl App {
                 return None;
             }
             WM_GETMINMAXINFO => {
-                let scale = f64::from(
-                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd) }.max(96),
-                ) / 96.0;
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: (tasks_window::LEAST.0 * scale) as i32,
-                    y: (tasks_window::LEAST.1 * scale) as i32,
-                };
+                info.ptMinTrackSize = frame::least(window.hwnd, tasks_window::LEAST);
                 return done;
             }
             WM_CLOSE => {
@@ -3956,6 +4180,27 @@ impl App {
             self.draw_tasks();
         }
         done
+    }
+}
+
+/// Back (`false`) or Forward (`true`) asked as in a browser, and whether with the keys: Alt with an arrow, the
+/// keyboard's own two keys, the mouse's side buttons.
+fn travel_asked(message: u32, wparam: WPARAM) -> Option<(bool, bool)> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_SHIFT};
+    use windows::Win32::UI::WindowsAndMessaging::WM_XBUTTONUP;
+    match (message, wparam.0) {
+        (WM_SYSKEYDOWN, key @ (0x25 | 0x27))
+            if !field::key_down(VK_CONTROL) && !field::key_down(VK_SHIFT) =>
+        {
+            Some((key == 0x27, true))
+        }
+        (WM_KEYDOWN, key @ (0xA6 | 0xA7)) => Some((key == 0xA7, true)),
+        (WM_XBUTTONUP, buttons) => match (buttons >> 16) & 0xFFFF {
+            1 => Some((false, false)),
+            2 => Some((true, false)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

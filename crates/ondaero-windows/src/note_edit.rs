@@ -42,6 +42,68 @@ pub struct NoteEdit {
     pub changed: bool,
 }
 
+/// `base` changed in two places at once, here (`mine`) and elsewhere (`theirs`): both changes in one note, line by
+/// line. Where they changed the same lines both versions stand, mine first, and the second value is true.
+pub fn meet(base: &str, mine: &str, theirs: &str) -> (String, bool) {
+    fn same<'a>(
+        a: impl Iterator<Item = &'a &'a str>,
+        b: impl Iterator<Item = &'a &'a str>,
+    ) -> usize {
+        a.zip(b).take_while(|(a, b)| a == b).count()
+    }
+    if mine == base || mine == theirs {
+        return (theirs.to_owned(), false);
+    }
+    if theirs == base {
+        return (mine.to_owned(), false);
+    }
+    let [base, mine, theirs]: [Vec<&str>; 3] =
+        [base, mine, theirs].map(|text| text.split('\n').collect());
+    // The lines of `base` each changed: from, to.
+    let span = |new: &[&str]| {
+        let start = same(base.iter(), new.iter());
+        let end = same(base[start..].iter().rev(), new[start..].iter().rev());
+        (start, base.len() - end)
+    };
+    let (m, t) = (span(&mine), span(&theirs));
+    // What stands in a version in place of `base`'s lines from `a` to `b`.
+    fn part<'a>(new: &[&'a str], a: usize, left: usize) -> Vec<&'a str> {
+        new[a..new.len() - left].to_vec()
+    }
+    let left = |b: usize| base.len() - b;
+    let mut out: Vec<&str> = Vec::new();
+    let mut both = false;
+    if m.1 < t.0 || t.1 < m.0 {
+        let (first, one, second, two) = if m.1 < t.0 {
+            (m, &mine, t, &theirs)
+        } else {
+            (t, &theirs, m, &mine)
+        };
+        out.extend(&base[..first.0]);
+        out.extend(part(one, first.0, left(first.1)));
+        out.extend(&base[first.1..second.0]);
+        out.extend(part(two, second.0, left(second.1)));
+        out.extend(&base[second.1..]);
+    } else {
+        let (a, b) = (m.0.min(t.0), m.1.max(t.1));
+        out.extend(&base[..a]);
+        let here = part(&mine, a, left(b));
+        let there = part(&theirs, a, left(b));
+        // One of them only went on from the other.
+        if here.starts_with(&there) {
+            out.extend(here);
+        } else if there.starts_with(&here) {
+            out.extend(there);
+        } else {
+            out.extend(here);
+            out.extend(there);
+            both = true;
+        }
+        out.extend(&base[b..]);
+    }
+    (out.join("\n"), both)
+}
+
 fn chars(text: &str) -> usize {
     text.chars().count()
 }
@@ -113,6 +175,26 @@ impl NoteEdit {
     fn chosen(&self) -> Range<usize> {
         let at = self.selection();
         self.line_of(at.start)..self.line_of(at.end) + 1
+    }
+
+    /// `note` put in place of the words here, the caret staying by the words it is at.
+    pub fn replace(&mut self, note: &str) {
+        let old = std::mem::take(&mut self.note.text);
+        let caret = self.caret.min(old.len());
+        *self = Self::new(note);
+        self.changed = false;
+        let new = &self.note.text;
+        let before = old
+            .bytes()
+            .zip(new.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let at = if caret <= before {
+            caret
+        } else {
+            new.len().saturating_sub(old.len() - caret)
+        };
+        self.place(at, false);
     }
 
     pub fn place(&mut self, at: usize, extend: bool) {
@@ -1334,6 +1416,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_note_changed_in_two_places_keeps_both() {
+        let base = "one\ntwo\nthree\nfour";
+        let met = |mine: &str, theirs: &str| meet(base, mine, theirs);
+        assert_eq!(met(base, "one\n2"), ("one\n2".into(), false));
+        assert_eq!(met("one\n2", base), ("one\n2".into(), false));
+        // Different lines: each in its place, whichever is above.
+        for (a, b) in [
+            ("ONE\ntwo\nthree\nfour", "one\ntwo\nthree\nfour\nfive"),
+            ("one\ntwo\nthree\nfour\nfive", "ONE\ntwo\nthree\nfour"),
+        ] {
+            let both = "ONE\ntwo\nthree\nfour\nfive";
+            assert_eq!(met(a, b), (both.into(), false));
+        }
+        // A line gone there, another changed here.
+        assert_eq!(
+            met("one\ntwo\nthree\n4", "two\nthree\nfour"),
+            ("two\nthree\n4".into(), false)
+        );
+        // The same line: both, and it is said.
+        assert_eq!(
+            met("one\nmine\nthree\nfour", "one\ntheirs\nthree\nfour"),
+            ("one\nmine\ntheirs\nthree\nfour".into(), true)
+        );
+        // Written in an empty note on both.
+        assert_eq!(meet("", "a", "b"), ("a\nb".into(), true));
+        // Lines added at the end on both, and the same lines twice.
+        let (words, both) = met(
+            "one\ntwo\nthree\nfour\nmine",
+            "one\ntwo\nthree\nfour\ntheirs",
+        );
+        assert!(both && words.contains("mine") && words.contains("theirs"));
+        assert_eq!(meet("a\na", "a\na\na", "a\na"), ("a\na\na".into(), false));
+    }
+
+    #[test]
+    fn the_caret_stays_by_its_words_when_the_note_is_replaced() {
+        let mut edit = NoteEdit::new("first\n\nпривет мир");
+        let at = edit.note.text.find(" мир").unwrap();
+        edit.place(at, false);
+        edit.replace("before\n\nfirst\n\nпривет мир");
+        assert!(edit.note.text[edit.caret..].starts_with(" мир"));
+        edit.replace("before\n\nfirst\n\nпривет мир\n\nafter");
+        assert!(edit.note.text[edit.caret..].starts_with(" мир"));
+        edit.replace("");
+        assert_eq!(edit.caret, 0);
     }
 
     #[test]
