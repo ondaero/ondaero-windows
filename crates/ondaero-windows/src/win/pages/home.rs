@@ -539,7 +539,13 @@ fn reminders(cx: &Cx, body: Rect, page: &RemindersPage) {
     };
     for item in open.iter().take(shown) {
         let most = if spare > 0 { 2 } else { 1 };
-        let title = wrap(cx, &item.title, Style::RowBody, body.right() - x, most);
+        let title = wrap(
+            cx,
+            &crate::win::ru::own(&item.title),
+            Style::RowBody,
+            body.right() - x,
+            most,
+        );
         spare -= title.1.saturating_sub(1);
         // Ticked here as on the Reminders page: the dot pops in, the words are struck through and dim, it lingers
         // (a second tap undoes it), then fades and the rows below close up.
@@ -669,7 +675,13 @@ fn notifications(cx: &Cx, body: Rect, page: &NotificationsPage) {
         } else {
             item.body.as_str()
         };
-        let title = wrap(cx, &item.title, Style::Small, body.w, 2);
+        let title = wrap(
+            cx,
+            &crate::win::ru::own(&item.title),
+            Style::Small,
+            body.w,
+            2,
+        );
         let said = wrap(cx, line, Style::SmallQuiet, body.w, 2);
         let height: f64 = [&title, &said]
             .iter()

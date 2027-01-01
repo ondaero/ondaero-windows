@@ -8,6 +8,7 @@
 //! the reminders.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows::UI::Composition::{
@@ -557,7 +558,6 @@ pub struct TasksWindow {
     pub wants_settings: bool,
     /// And on its Tasks page (the gear in Tasks' top bar).
     /// Asked for in the page's menu, and kept with the settings: done tasks shown, the view Tasks opens on.
-    pub wants_done: Option<bool>,
     pub wants_start: Option<View>,
     /// The window's theme, chosen in the person's menu.
     pub wants_theme: Option<Theme>,
@@ -629,6 +629,13 @@ pub struct TasksWindow {
     /// The hub's id of the column being typed in: its place among the others may change meanwhile.
     edit_column: String,
     filter: Filter,
+    /// Only tasks with this tag.
+    tag: Option<String>,
+    /// How the other pages were left: each has a filter of its own, while the program runs.
+    sifts: HashMap<View, Sift>,
+    /// Which pages were told to show their done tasks or not, and whose choice it is.
+    pages_done: HashMap<String, bool>,
+    pages_of: Option<String>,
     // None includes all workspaces. An empty id denotes personal lists.
     scope: Option<String>,
     // Empty person id denotes unassigned tasks.
@@ -706,6 +713,11 @@ fn at_of_ms(ms: i64) -> Option<At> {
     let wall = super::calendar::wall_at_ms(ms)?;
     let (day, hour, minute, ..) = calendar::civil(wall);
     Some(At::new(day, hour, minute))
+}
+
+/// The day of a moment (ms UTC) on the clock here.
+pub(super) fn day_of_ms(ms: i64) -> Option<Day> {
+    at_of_ms(ms).map(|at| at.day)
 }
 
 /// A file's size in words: "740 KB", "3.2 MB".
@@ -848,6 +860,12 @@ const SYMBOLS: [&str; 8] = ["🚀 ", "📌 ", "🎨 ", "💻 ", "📦 ", "💡 "
 
 fn tr(words: &str) -> String {
     super::ru::tr(words).into_owned()
+}
+
+/// What a toast says of a task done, or open again.
+fn finished_words(done: bool, title: &str) -> String {
+    let what = if done { "Completed" } else { "Open again" };
+    format!("{} \u{201C}{title}\u{201D}", tr(what))
 }
 
 /// How long a workspace request waits for the hub's answer, as Hub chat's do; then it is given up
@@ -1033,7 +1051,6 @@ impl TasksWindow {
             files: files_view::State::default(),
             hwnd,
             wants_settings: false,
-            wants_done: None,
             wants_start: None,
             wants_theme: None,
             agenda: Vec::new(),
@@ -1089,6 +1106,10 @@ impl TasksWindow {
             step_id: String::new(),
             edit_column: String::new(),
             filter: Filter::Everything,
+            tag: None,
+            sifts: HashMap::new(),
+            pages_done: HashMap::new(),
+            pages_of: None,
             scope: None,
             assignee: None,
             destination: None,
@@ -1160,12 +1181,18 @@ impl TasksWindow {
         if let Some(person) = &self.menu_of
             && let Some(dir) = super::sync::dir()
         {
-            crate::own_menu::save(&dir, person, self.turned.iter().cloned().collect());
+            crate::own_menu::save(
+                &dir,
+                crate::own_menu::FILE,
+                person,
+                self.turned.iter().cloned().collect(),
+            );
         }
     }
 
     /// The hub said how the person keeps their menu: the spaces start folded, or as they were left.
     pub fn menu_came(&mut self) {
+        self.pages_came();
         let whose = self.board.menu.is_some().then(|| self.board.me.0.clone());
         if self.menu_of == whose {
             return;
@@ -1175,7 +1202,7 @@ impl TasksWindow {
             && menu.remember_open
             && let Some(dir) = super::sync::dir()
         {
-            self.turned = crate::own_menu::load(&dir, &self.board.me.0)
+            self.turned = crate::own_menu::load(&dir, crate::own_menu::FILE, &self.board.me.0)
                 .into_iter()
                 .collect();
         }
@@ -1564,7 +1591,7 @@ impl TasksWindow {
         actions.push((
             "Show completed tasks",
             PageAction::ShowDone,
-            self.board.prefs.show_done,
+            self.board.shows_done(),
         ));
         if matches!(self.view, View::MyDay | View::Next7 | View::All) {
             actions.push((
@@ -1573,12 +1600,9 @@ impl TasksWindow {
                 self.board.prefs.start_view == self.view,
             ));
         }
-        if !matches!(self.view, View::Calendar | View::Next7) {
-            actions.push((
-                "Filter\u{2026}",
-                PageAction::Filter,
-                self.filter != Filter::Everything,
-            ));
+        // My day is what was picked by hand: nothing is left out of it.
+        if !matches!(self.view, View::MyDay | View::Calendar | View::Next7) {
+            actions.push(("Filter\u{2026}", PageAction::Filter, self.filtered()));
         }
         if let View::List(id) = self.view {
             actions.extend(
@@ -1864,7 +1888,11 @@ impl TasksWindow {
             View::All if self.mine() => tr("Assigned to me"),
             View::All => tr("All tasks"),
             View::Calendar => tr("Calendar"),
-            View::List(id) => self.board.list(id).map(|l| tr(&l.name)).unwrap_or_default(),
+            View::List(id) => self
+                .board
+                .list(id)
+                .map(|l| super::ru::list_name(&l.name))
+                .unwrap_or_default(),
             View::Custom(id) => self
                 .board
                 .views
@@ -1999,7 +2027,14 @@ impl TasksWindow {
         planner::passes(&self.filter, t, today) && self.matches_scope(t)
     }
 
+    fn filtered(&self) -> bool {
+        self.filter != Filter::Everything || self.tag.is_some()
+    }
+
     fn matches_scope(&self, t: &planner::Task) -> bool {
+        if self.tag.as_ref().is_some_and(|tag| !t.tags.contains(tag)) {
+            return false;
+        }
         if self.scoped() && self.scope.is_some() {
             return self
                 .board
@@ -2140,7 +2175,13 @@ impl TasksWindow {
         }
     }
 
-    fn filter_options(&self) -> impl Iterator<Item = Filter> {
+    /// What the page can be narrowed to: everything, one state of a task, or one of the tags it has here.
+    fn filter_options(&self) -> Vec<(Filter, Option<String>)> {
+        // All tasks has buttons for these two.
+        let own = |tag: &String| {
+            self.view != View::All || !matches!(tag.as_str(), "ondaero-pc" | "ondaero-phone")
+        };
+        let tags = self.board.tags_in(self.view, now().day);
         [
             Filter::Everything,
             Filter::Open,
@@ -2149,7 +2190,13 @@ impl TasksWindow {
             Filter::NoDate,
         ]
         .into_iter()
-        .chain(self.board.tags().into_iter().map(Filter::Tag))
+        .map(|filter| (filter, None))
+        .chain(
+            tags.into_iter()
+                .filter(own)
+                .map(|tag| (Filter::Everything, Some(tag))),
+        )
+        .collect()
     }
 
     fn pop_items(&self, kind: &PopKind, lang: Lang, twelve: bool) -> Vec<(String, String, bool)> {
@@ -2205,7 +2252,7 @@ impl TasksWindow {
                         String::new()
                     };
                     (
-                        format!("{indent}{}", tr(&l.name)),
+                        format!("{indent}{}", super::ru::list_name(&l.name)),
                         String::new(),
                         task.is_some_and(|t| t.list == l.id),
                     )
@@ -2353,13 +2400,16 @@ impl TasksWindow {
             },
             PopKind::Filter => self
                 .filter_options()
-                .map(|option| {
-                    let label = if option == Filter::Everything {
-                        tr("Everything")
-                    } else {
-                        filter_name(&option)
+                .into_iter()
+                .map(|(filter, tag)| {
+                    let (label, on) = match tag {
+                        Some(tag) => (tag_label(&tag), self.tag.as_ref() == Some(&tag)),
+                        None if filter == Filter::Everything => {
+                            (tr("Everything"), !self.filtered())
+                        }
+                        None => (filter_name(&filter), filter == self.filter),
                     };
-                    (label, String::new(), option == self.filter)
+                    (label, String::new(), on)
                 })
                 .collect(),
         }
@@ -2380,7 +2430,7 @@ impl TasksWindow {
             PopKind::List => Some("Move to"),
             PopKind::Repeat => Some("Repeat"),
             PopKind::Tag => Some("Tags"),
-            PopKind::Filter => Some("Filter"),
+            PopKind::Filter => Some("Filter of this page"),
             PopKind::Page => Some("This page"),
             PopKind::Stage => Some("Column"),
             PopKind::Assign => Some("Assigned to"),
@@ -3141,7 +3191,10 @@ impl TasksWindow {
                     "\u{201C}{}\u{201D}. {} {}.\n{}",
                     match view {
                         View::List(id) => {
-                            self.board.list(id).map(|l| tr(&l.name)).unwrap_or_default()
+                            self.board
+                                .list(id)
+                                .map(|l| super::ru::list_name(&l.name))
+                                .unwrap_or_default()
                         }
                         _ => self.view_name(),
                     },
@@ -3195,7 +3248,7 @@ impl TasksWindow {
                         if short.len() < line.len() {
                             short.push('\u{2026}');
                         }
-                        short
+                        super::ru::own(&short)
                     })
                     .unwrap_or_default(),
                 "Start",
@@ -3298,7 +3351,7 @@ impl TasksWindow {
                     .board
                     .first_list()
                     .and_then(|l| self.board.list(l))
-                    .map(|l| tr(&l.name))
+                    .map(|l| super::ru::list_name(&l.name))
                     .unwrap_or_default();
                 p.text(
                     &format!("{} \u{ab}{}\u{bb}", tr("Goes to"), list),
@@ -3601,7 +3654,7 @@ impl TasksWindow {
             let icon = if board { "isle-board" } else { list.icon };
             p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
             let words = inner - 28.0 * s;
-            let name = tr(&list.name);
+            let name = super::ru::list_name(&list.name);
             p.text(&name, &p.f.body, x + 28.0 * s, y + 4.0 * s, ui.text, words);
             let sub = if board {
                 self.board.space_name(&list.space)
@@ -3624,14 +3677,16 @@ impl TasksWindow {
             }
             let ink = if task.done { ui.muted } else { ui.text };
             p.text(
-                &task.title,
+                &super::ru::own(&task.title),
                 &p.f.body,
                 x + 28.0 * s,
                 y + 4.0 * s,
                 ink,
                 inner - 180.0 * s,
             );
-            let mut sub = list.map(|l| tr(&l.name)).unwrap_or_default();
+            let mut sub = list
+                .map(|l| super::ru::list_name(&l.name))
+                .unwrap_or_default();
             if task.done {
                 sub = format!("{sub} \u{2022} {}", tr("Completed"));
             }
@@ -4257,12 +4312,25 @@ impl TasksWindow {
         if self.view != view {
             self.fresh.clear();
         }
-        self.assignee = None;
         self.pages = [0; 2];
+        // "Assigned to me" is All tasks as the menu asks for it, not as the person left it.
+        if !self.mine() {
+            let sift = Sift {
+                filter: std::mem::take(&mut self.filter),
+                tag: self.tag.take(),
+                assignee: self.assignee.take(),
+                scope: self.scope.take(),
+            };
+            self.sifts.insert(self.view, sift);
+        }
+        let sift = self.sifts.remove(&view).unwrap_or_default();
+        (self.filter, self.tag) = (sift.filter, sift.tag);
+        (self.assignee, self.scope) = (sift.assignee, sift.scope);
+        self.destination = None;
         self.view = view;
+        self.show_page_done();
         self.pan.set(0.);
         self.scroll = 0.0;
-        self.filter = Filter::Everything;
         if self.side == Side::Suggestions && view != View::MyDay {
             self.side = Side::Nothing;
         }
@@ -4274,10 +4342,92 @@ impl TasksWindow {
         }
     }
 
+    /// The page's name in the file of pages.
+    fn page_name(&self) -> String {
+        match self.view {
+            View::MyDay => "my_day".into(),
+            View::Next7 => "next7".into(),
+            View::All => "all".into(),
+            View::Calendar => "calendar".into(),
+            View::Custom(id) => format!("view-{id}"),
+            View::List(id) => match self.board.list(id).map(|l| l.hub.as_str()) {
+                Some(hub) if !hub.is_empty() => hub.to_owned(),
+                _ => format!("list-{id}"),
+            },
+        }
+    }
+
+    fn show_page_done(&mut self) {
+        self.board.page_done = self.pages_done.get(&self.page_name()).copied();
+    }
+
+    /// Done tasks shown or not on the page in sight alone, also at the next start.
+    fn set_page_done(&mut self, on: bool) {
+        self.pages_done.insert(self.page_name(), on);
+        self.keep_pages();
+    }
+
+    fn keep_pages(&mut self) {
+        self.show_page_done();
+        if let Some(person) = &self.pages_of
+            && let Some(dir) = super::sync::dir()
+        {
+            let mark =
+                |(page, on): (&String, &bool)| format!("{}{page}", if *on { '+' } else { '-' });
+            let pages = self.pages_done.iter().map(mark).collect();
+            crate::own_menu::save(&dir, crate::own_menu::PAGES, person, pages);
+        }
+    }
+
+    /// What this person chose for their pages; the filters of whoever was here before go.
+    fn pages_came(&mut self) {
+        let whose = Some(self.board.me.0.clone());
+        if self.pages_of == whose {
+            return;
+        }
+        self.pages_of = whose;
+        self.sifts.clear();
+        if let Some(dir) = super::sync::dir() {
+            self.pages_done = crate::own_menu::load(&dir, crate::own_menu::PAGES, &self.board.me.0)
+                .iter()
+                .filter_map(|page| {
+                    let on = page.starts_with('+');
+                    Some((page.get(1..)?.to_owned(), on))
+                })
+                .collect();
+        }
+        self.show_page_done();
+    }
+
+    /// Every task of the page in sight again.
+    fn clear_filters(&mut self) {
+        if self.scoped() {
+            self.scope = None;
+            self.destination = None;
+        }
+        self.assignee = None;
+        self.filter = Filter::Everything;
+        self.tag = None;
+        self.pages = [0; 2];
+    }
+
+    /// What was just written is seen: a filter that leaves it out goes.
+    fn show_added(&mut self, id: u32) {
+        let seen = |t: &planner::Task| self.visible_task(t, now().day);
+        if !self.mine() && self.board.task(id).is_some_and(|t| !seen(t)) {
+            self.clear_filters();
+        }
+    }
+
     /// Settings' Theme and Tasks page as they are now: the window light or dark, its week, its morning hour.
     pub fn set_prefs(&mut self, prefs: planner::Prefs) {
         if prefs == self.board.prefs {
             return;
+        }
+        // Changed for every page at once: no page keeps its own.
+        if prefs.show_done != self.board.prefs.show_done && !self.pages_done.is_empty() {
+            self.pages_done.clear();
+            self.keep_pages();
         }
         self.board.prefs = prefs;
         self.cal_start = self.period_start(now().day);
@@ -4826,10 +4976,11 @@ impl TasksWindow {
                     Some(id) => {
                         self.text.clear();
                         self.error = None;
+                        self.show_added(id);
                         let name = self
                             .board
                             .list(list)
-                            .map(|l| tr(&l.name))
+                            .map(|l| super::ru::list_name(&l.name))
                             .unwrap_or_default();
                         self.toast = Some(format!("{} {name}", tr("Added to")));
                         if matches!(self.view, View::List(_) | View::All) && !self.panel_over() {
@@ -4866,6 +5017,7 @@ impl TasksWindow {
                     match added {
                         Some(id) => {
                             self.fresh.push(id);
+                            self.show_added(id);
                             self.text.clear();
                             self.error = None;
                         }
@@ -5209,7 +5361,7 @@ impl TasksWindow {
                 format!(
                     "{} \u{201C}{}\u{201D}: {when}. {}",
                     tr("Reminder set for"),
-                    tr(&title),
+                    title,
                     tr("The hub reminds you on your devices.")
                 ),
                 Some(id),
@@ -5325,7 +5477,7 @@ impl TasksWindow {
                     let name = self
                         .board
                         .list(list)
-                        .map(|l| tr(&l.name))
+                        .map(|l| super::ru::list_name(&l.name))
                         .unwrap_or_default();
                     self.toast = Some(format!("{} {name}", tr("Moved to")));
                 }
@@ -5352,8 +5504,23 @@ impl TasksWindow {
                 }
             }
             PopKind::Filter => {
-                let filter = self.filter_options().nth(index).unwrap_or_default();
-                self.filter = filter;
+                // One state and one tag at once; pressed again, either is off.
+                match self.filter_options().into_iter().nth(index) {
+                    Some((_, Some(tag))) => {
+                        self.tag = (self.tag.as_ref() != Some(&tag)).then_some(tag);
+                    }
+                    Some((Filter::Everything, None)) | None => {
+                        self.filter = Filter::Everything;
+                        self.tag = None;
+                    }
+                    Some((filter, None)) => {
+                        self.filter = if self.filter == filter {
+                            Filter::Everything
+                        } else {
+                            filter
+                        };
+                    }
+                }
                 self.scroll = 0.0;
             }
             PopKind::Row(id) => self.quick_action(id, index),
@@ -5401,7 +5568,7 @@ impl TasksWindow {
             }
             PopKind::Person => self.own_action(index, keyboard),
             PopKind::Page => match self.page_actions().get(index).map(|(_, action, _)| *action) {
-                Some(PageAction::ShowDone) => self.wants_done = Some(!self.board.prefs.show_done),
+                Some(PageAction::ShowDone) => self.set_page_done(!self.board.shows_done()),
                 Some(PageAction::Start) => self.wants_start = Some(self.view),
                 Some(PageAction::Suggestions) => self.activate(Hit::Suggest, keyboard),
                 Some(PageAction::Period(n)) => self.activate(Hit::CalPeriod(n), keyboard),
@@ -5421,9 +5588,9 @@ impl TasksWindow {
                         .board
                         .list(task.list)
                         .is_some_and(|l| index < l.columns.len())
-                    && let Some(t) = self.board.task_mut(task.id)
+                    && let Some(done) = self.board.put_in_column(task.id, index)
                 {
-                    t.column = index;
+                    self.toast = Some(finished_words(done, &task.title));
                 }
             }
             PopKind::Assign => {
@@ -5505,13 +5672,22 @@ impl TasksWindow {
                 }
             }
             (8, true) => {
-                self.board.shift(id, true);
+                self.shift_card(id, true);
             }
             (9, true) => {
-                self.board.shift(id, false);
+                self.shift_card(id, false);
             }
             (8, false) | (10, true) => self.delete_tasks(&[id], "Task deleted"),
             _ => {}
+        }
+    }
+
+    /// A card one column over; what that did to its being done is said.
+    fn shift_card(&mut self, id: u32, right: bool) {
+        let was = self.board.task(id).map(|t| t.done);
+        self.board.shift(id, right);
+        if let Some(task) = self.board.task(id).filter(|t| Some(t.done) != was) {
+            self.toast = Some(finished_words(task.done, &task.title));
         }
     }
 
@@ -5580,7 +5756,16 @@ impl TasksWindow {
             Hit::Nav(view) => self.go(view),
             Hit::Mine => {
                 self.go(View::All);
-                self.scope = None;
+                if !self.mine() {
+                    // As All tasks was left, for when it is opened again.
+                    let left = Sift {
+                        filter: std::mem::take(&mut self.filter),
+                        tag: self.tag.take(),
+                        assignee: self.assignee.take(),
+                        scope: self.scope.take(),
+                    };
+                    self.sifts.insert(View::All, left);
+                }
                 self.assignee = Some(self.board.me.0.clone());
             }
             Hit::NewTask => self.new_task(keyboard),
@@ -5944,11 +6129,7 @@ impl TasksWindow {
                     task.done = !task.done;
                     if task.done {
                         let title = task.title.clone();
-                        self.toast = Some(format!(
-                            "{} \u{201C}{}\u{201D}",
-                            tr("Completed"),
-                            tr(&title)
-                        ));
+                        self.toast = Some(finished_words(true, &title));
                     }
                 }
             }
@@ -6052,26 +6233,14 @@ impl TasksWindow {
                         };
                         self.assignee = (self.assignee.as_ref() != Some(&who)).then_some(who);
                     }
-                    _ => {
-                        if self.scoped() {
-                            self.scope = None;
-                            self.destination = None;
-                        }
-                        self.assignee = None;
-                        self.filter = Filter::Everything;
-                        self.pages = [0; 2];
-                    }
+                    _ => self.clear_filters(),
                 }
                 self.scroll = 0.;
             }
             Hit::DeviceFilter(pc) => {
-                let filter = Filter::Tag(if pc { "ondaero-pc" } else { "ondaero-phone" }.into());
+                let tag = if pc { "ondaero-pc" } else { "ondaero-phone" };
                 self.finish_edit(true);
-                self.filter = if self.filter == filter {
-                    Filter::Everything
-                } else {
-                    filter
-                };
+                self.tag = (self.tag.as_deref() != Some(tag)).then(|| tag.to_owned());
                 self.scroll = 0.;
             }
             Hit::Device(pc) => {
@@ -6704,7 +6873,7 @@ impl TasksWindow {
                 if let Some(Hit::Row(id)) = self.focus
                     && self.board_shown().is_some()
                 {
-                    self.board.shift(id, k == VK_RIGHT.0);
+                    self.shift_card(id, k == VK_RIGHT.0);
                     if let Some(task) = self.board.task(id) {
                         let strip = self.strip.get();
                         let start = task.column as f64 * strip.pitch;
@@ -6875,6 +7044,15 @@ fn tag_label(tag: &str) -> String {
     }
 }
 
+/// What one page was narrowed to.
+#[derive(Default)]
+struct Sift {
+    filter: Filter,
+    tag: Option<String>,
+    assignee: Option<String>,
+    scope: Option<String>,
+}
+
 fn filter_name(filter: &Filter) -> String {
     match filter {
         Filter::Everything => tr("Filter"),
@@ -6882,7 +7060,6 @@ fn filter_name(filter: &Filter) -> String {
         Filter::Completed => tr("Completed only"),
         Filter::Overdue => tr("Overdue"),
         Filter::NoDate => tr("No date"),
-        Filter::Tag(tag) => tag_label(tag),
     }
 }
 
@@ -7317,7 +7494,7 @@ impl Painter<'_> {
                     ui.text,
                 );
             }
-        } else if let Ok(t) = Text::new(self.g, text, &self.f.body, 0.0) {
+        } else if let Ok(t) = Text::new(self.g, &super::ru::own(text), &self.f.body, 0.0) {
             let (caret, anchor) = self.typing_in(text, active);
             // The caret stays in view.
             let most = r[2] - 24.0 * s;
@@ -7948,6 +8125,14 @@ mod layout_tests {
             w.activate(Hit::FilterButton, false);
             shot(&mut w, "23-filter");
             w.close_over(false);
+            let options = w.filter_options();
+            let tagged = options.iter().position(|(_, tag)| tag.is_some());
+            for index in [Some(1), tagged].into_iter().flatten() {
+                w.activate(Hit::FilterButton, false);
+                w.activate(Hit::Pop(index), false);
+            }
+            shot(&mut w, "23-filtered");
+            w.clear_filters();
             w.board.feed = vec![planner::Note {
                 text: "Ольга поручила вам задачу \u{ab}Ответить поставщику муки\u{bb}".into(),
                 task: None,
@@ -8529,9 +8714,15 @@ mod layout_tests {
             let found = w.page_actions().iter().position(|(_, a, _)| *a == action);
             Hit::Pop(found.expect("offered"))
         };
-        let shown = w.board.prefs.show_done;
+        let shown = w.board.shows_done();
         w.activate(pick(&w, PageAction::ShowDone), false);
-        assert_eq!(w.wants_done.take(), Some(!shown));
+        // Of this page alone.
+        assert_eq!(w.board.shows_done(), !shown);
+        w.go(View::All);
+        assert_eq!(w.board.shows_done(), shown);
+        w.go(View::List(id));
+        assert_eq!(w.board.shows_done(), !shown);
+        w.set_page_done(shown);
         w.activate(Hit::Gear, false);
         w.activate(pick(&w, PageAction::List(ListAction::Rename)), false);
         assert_eq!(w.edit, Some(Edit::HeadName(id)));
@@ -8758,7 +8949,10 @@ mod layout_tests {
         let today = now().day;
         assert!(!w.visible_task(w.board.task(private).unwrap(), today));
         assert!(w.visible_task(w.board.task(first).unwrap(), today));
+        // What All tasks is narrowed to is its own.
         w.go(View::Next7);
+        assert!(w.scope.is_none());
+        w.activate(Hit::Scope(2), true);
         w.start_edit(Edit::QuickDay(today.number()), "Team only".into());
         w.commit();
         assert!(
@@ -8793,8 +8987,41 @@ mod layout_tests {
         w.activate(Hit::PersonFilter(0), true);
         assert!(w.visible_task(w.board.task(first).unwrap(), today));
         assert!(!w.visible_task(w.board.task(second).unwrap(), today));
+        // The filter is this page's: another has none of it, and it is as it was left on coming back.
+        w.go(View::All);
+        assert!(w.assignee.is_none() && !w.filtered());
+        w.tag = Some("ondaero-pc".into());
+        w.go(View::List(id));
+        assert!(w.assignee.is_some() && w.tag.is_none());
+        w.go(View::All);
+        assert_eq!(w.tag.as_deref(), Some("ondaero-pc"));
+        w.activate(Hit::ResetFilters, true);
+        w.go(View::List(id));
         w.activate(Hit::PersonFilter(0), true);
         assert!(w.visible_task(w.board.task(second).unwrap(), today));
+        // A state and a tag together; only the tags of this page are offered.
+        w.board.task_mut(first).unwrap().tags = vec!["here".into()];
+        w.board.task_mut(private).unwrap().tags = vec!["elsewhere".into()];
+        let offered = w.filter_options();
+        assert!(
+            offered
+                .iter()
+                .any(|(_, tag)| tag.as_deref() == Some("here"))
+        );
+        assert!(
+            !offered
+                .iter()
+                .any(|(_, tag)| tag.as_deref() == Some("elsewhere"))
+        );
+        w.tag = Some("here".into());
+        w.filter = Filter::Completed;
+        assert!(!w.visible_task(w.board.task(first).unwrap(), today));
+        w.filter = Filter::Open;
+        assert!(w.visible_task(w.board.task(first).unwrap(), today));
+        assert!(!w.visible_task(w.board.task(second).unwrap(), today));
+        // What was just added is not left out of sight.
+        w.show_added(second);
+        assert!(!w.filtered());
         w.activate(Hit::PersonFilter(usize::MAX), true);
         assert!(!w.visible_task(w.board.task(first).unwrap(), today));
         w.board.task_mut(first).unwrap().done = true;

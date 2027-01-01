@@ -1849,6 +1849,42 @@ impl TasksWindow {
         run_for(500);
     }
 
+    /// A card put in the finished column is done at the test hub too, and open again out of it.
+    pub fn a_card_is_done_by_its_column(title: &str) {
+        use super::super::shelf::tests::run_for;
+        use super::super::{App, with_app};
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let mut ids = [0; 2];
+        window(&mut |w| {
+            let list = w.capture_list().unwrap();
+            for name in ["Сделать", "В работе", "Готово"] {
+                assert!(w.board.add_column(list, name));
+            }
+            ids = ["in", "out"].map(|end| {
+                let title = format!("{title} {end}");
+                w.board.add(&title, list, 0, None, false).unwrap()
+            });
+        });
+        let tell = || {
+            with_app(App::tasks_tell);
+            run_for(1500);
+        };
+        tell();
+        window(&mut |w| {
+            for id in ids {
+                let list = w.board.task(id).unwrap().list;
+                let last = w.board.list(list).unwrap().columns.len() - 1;
+                assert_eq!(w.board.put_in_column(id, last), Some(true));
+            }
+        });
+        tell();
+        window(&mut |w| assert_eq!(w.board.put_in_column(ids[1], 0), Some(false)));
+        tell();
+        window(&mut |w| assert!(w.board.task(ids[0]).unwrap().done));
+    }
+
     /// Someone on the test hub invites this account (asked for in a file) to a space and to a board: both are told of
     /// and wait under the bell; one is accepted, the other declined.
     pub fn invitations_are_answered(home: &std::path::Path, email: &str) {

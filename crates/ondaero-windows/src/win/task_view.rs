@@ -5,6 +5,7 @@
 
 use super::page_view::GAP;
 use super::*;
+use crate::win::ru::{list_name, own};
 
 /// The panel's sides, its first line, and how it starts from the panel's top.
 const SIDE: f64 = 24.0;
@@ -141,6 +142,12 @@ impl TasksWindow {
             y = sheet(p, [x, y, inner], |p, at| self.task_properties(p, task, at)) + gap;
         }
         y = self.task_note(p, task, [x, y, inner], full) + gap;
+        // Above the steps: under a long list of them the files would be out of sight.
+        y = after(
+            y,
+            gap,
+            sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
+        );
         y = sheet(p, [x, y, inner], |p, at| self.task_steps(p, task, at)) + gap;
         y = after(
             y,
@@ -148,11 +155,6 @@ impl TasksWindow {
             sheet(p, [x, y, inner], |p, [x, y, inner]| {
                 self.draw_given(p, id, x, y, inner)
             }),
-        );
-        y = after(
-            y,
-            gap,
-            sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
         );
         if second.is_none() {
             y = after(
@@ -202,7 +204,7 @@ impl TasksWindow {
             p.button_small([right, r[1] + 2.0 * s, 32.0 * s, 32.0 * s], icon, hit);
         }
         let list = self.board.list(task.list);
-        let name = list.map(|l| tr(&l.name)).unwrap_or_default();
+        let name = list.map(|l| list_name(&l.name)).unwrap_or_default();
         let place = match list {
             Some(l) if l.kind == Kind::Board => {
                 format!("{} \u{b7} {name}", self.board.space_name(&l.space))
@@ -255,15 +257,17 @@ impl TasksWindow {
                 .trim()
                 .split_once('\n')
                 .unwrap_or((&task.title, ""));
+            let has_body = !body.trim().is_empty();
+            let (headline, body) = (own(headline.trim_end()), own(body.trim()));
             let ink = if task.done { ui.muted } else { ui.text };
             let font = if full { &p.f.big } else { &p.f.title };
             let r = |used: f64| [at - 8.0 * s, y - 4.0 * s, room + 16.0 * s, used + 8.0 * s];
-            let tall = p.wrapped_height(headline.trim_end(), font, room);
+            let tall = p.wrapped_height(&headline, font, room);
             p.ink().tint(r(tall), 10.0 * s, p.state(Hit::Title));
-            let mut used = p.wrapped(headline.trim_end(), font, at, y, room, ink);
-            if !body.trim().is_empty() {
+            let mut used = p.wrapped(&headline, font, at, y, room, ink);
+            if has_body {
                 used += 8.0 * s;
-                used += p.wrapped(body.trim(), &p.f.body, at, y + used, room, ink);
+                used += p.wrapped(&body, &p.f.body, at, y + used, room, ink);
             }
             p.hit(r(used), Hit::Title);
             p.ring_if(Hit::Title, r(used), 10.0 * s);
@@ -576,11 +580,11 @@ impl TasksWindow {
                 y += 8.0 * s;
             } else {
                 let words = if draft.is_empty() {
-                    "Add subtask"
+                    "Add subtask".to_owned()
                 } else {
-                    draft
+                    own(draft)
                 };
-                self.task_adder(p, [x, y, inner], "isle-plus-symbolic", words, Hit::SubAdd);
+                self.task_adder(p, [x, y, inner], "isle-plus-symbolic", &words, Hit::SubAdd);
             }
             y += STEP * s;
         }
@@ -618,7 +622,7 @@ impl TasksWindow {
         } else {
             let ink = if sub.done { ui.muted } else { ui.text };
             let most = inner - (WORDS + 26.0) * s;
-            p.text_mid(&sub.title, &p.f.body, x + WORDS * s, r, ink, most);
+            p.text_mid(&own(&sub.title), &p.f.body, x + WORDS * s, r, ink, most);
         }
         if !writable {
             return;
@@ -668,7 +672,14 @@ impl TasksWindow {
             let right = x + inner - if writable { 26.0 * s } else { 0.0 };
             let room = right - sw - 12.0 * s - x - WORDS * s;
             let words = x + WORDS * s;
-            p.text_mid(&file.name, &p.f.body, words, r, ui.text, room.max(40.0 * s));
+            p.text_mid(
+                &own(&file.name),
+                &p.f.body,
+                words,
+                r,
+                ui.text,
+                room.max(40.0 * s),
+            );
             p.text_mid(&size, &p.f.small, right - sw, r, ui.muted, sw + 2.0 * s);
             p.hit(r, hit);
             p.ring_if(hit, r, r[3] / 2.0);
@@ -749,7 +760,7 @@ impl TasksWindow {
                 p.remove_button(bin, Hit::CommentRemove(i));
             }
             y += 20.0 * s;
-            y += p.wrapped(&comment.text, &p.f.body, from, y, room, ui.text) + 14.0 * s;
+            y += p.wrapped(&own(&comment.text), &p.f.body, from, y, room, ui.text) + 14.0 * s;
         }
         if self.board.task_writable(id) && self.board.online {
             let r = [x, y, inner, 40.0 * s];
@@ -766,8 +777,8 @@ impl TasksWindow {
                 p.ink().tint(r, radius, p.state(hit));
                 let draft = self.board.comment_drafts.get(&id);
                 let ink = if draft.is_some() { ui.text } else { ui.muted };
-                let words = draft.map_or("Write a comment", String::as_str);
-                p.text_mid(words, &p.f.body, x + 16.0 * s, r, ink, inner - 32.0 * s);
+                let words = draft.map_or_else(|| "Write a comment".into(), |d| own(d));
+                p.text_mid(&words, &p.f.body, x + 16.0 * s, r, ink, inner - 32.0 * s);
                 p.ring_if(hit, r, radius);
             }
             y += 48.0 * s;

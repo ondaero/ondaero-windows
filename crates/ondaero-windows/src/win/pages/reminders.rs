@@ -573,7 +573,12 @@ impl RemindersPage {
                     _ => {
                         let height = cx
                             .texts
-                            .wrapped(cx.graphics, &item.title, Style::ReminderTitle, title_width)
+                            .wrapped(
+                                cx.graphics,
+                                &crate::win::ru::own(&item.title),
+                                Style::ReminderTitle,
+                                title_width,
+                            )
                             .map_or(line, |t| t.height);
                         heights.of.insert(item.id, (item.title.clone(), height));
                         height
@@ -691,10 +696,12 @@ impl RemindersPage {
                 }
                 // Laid out only for the rows on screen.
                 _ => {
-                    if let Ok(title) =
-                        cx.texts
-                            .wrapped(cx.graphics, &item.title, Style::ReminderTitle, width)
-                    {
+                    if let Ok(title) = cx.texts.wrapped(
+                        cx.graphics,
+                        &crate::win::ru::own(&item.title),
+                        Style::ReminderTitle,
+                        width,
+                    ) {
                         let ink = super::mix(cx.text(), cx.muted(), part(TITLE_PART));
                         let _ = title.draw(cx.context, words.x, words.y, ink);
                         // Struck from the left, as wide as the words (or the box, cut short).

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0
+
+- A card moved into a board's column for finished work is done, and open again once it is moved out.
+- A task finished today stays in sight until the day ends, also where completed tasks are hidden.
+- Each board and page has a filter of its own, kept while the program runs. It offers the tags of that page alone, and
+  a state and a tag can be chosen together. "Show completed tasks" in a page's menu changes that page only. My day has
+  no filter.
+- In the open task the files stand above the subtasks.
+- Russian: about 50 messages that were still in English, and the same words as on the site. Names of tasks and lists are
+  no longer translated.
+
 ## 0.11.0
 
 - Notes are written as in a word processor: headings, bold, italic, underlined, struck through and highlighted words,

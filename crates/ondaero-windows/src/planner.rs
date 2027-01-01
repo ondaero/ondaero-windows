@@ -303,6 +303,12 @@ pub struct Column {
 }
 
 impl Column {
+    /// Whether it is the one for finished work, by its name (the hub's own names for it, `work::column_for`).
+    pub fn finished(&self) -> bool {
+        let name = self.name.to_lowercase().replace(['_', '-'], " ");
+        ["done", "готово", "сделано", "выполнено"].contains(&name.trim())
+    }
+
     #[cfg(test)]
     fn new(name: &str) -> Self {
         Self {
@@ -340,7 +346,7 @@ fn columns_of(value: &Value) -> Option<Vec<Column>> {
 }
 
 /// What the middle of the window shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum View {
     MyDay,
     Next7,
@@ -365,7 +371,6 @@ pub enum BoardLook {
 pub enum Filter {
     #[default]
     Everything,
-    Tag(String),
     Overdue,
     NoDate,
     Open,
@@ -418,6 +423,10 @@ pub struct Board {
     /// Invitations that wait for this person's answer.
     pub invites: crate::invites::Invites,
     pub prefs: Prefs,
+    /// Whether the page in sight shows its done tasks, where that was chosen for it; else `prefs` say.
+    pub page_done: Option<bool>,
+    /// The day on the clock here of a moment (ms UTC); the app gives its own, with the time zone.
+    pub day_of_ms: fn(i64) -> Option<Day>,
     next: u32,
     /// This person, as the hub knows them: their id and name.
     pub me: (String, String),
@@ -928,15 +937,34 @@ impl Board {
         self.tasks_for_filter(view, today, &Filter::Everything)
     }
 
+    /// Whether a task has a place in the lists. Done ones may be hidden, but not those of today: a task just ticked
+    /// would seem to be lost. One not stamped yet was ticked a moment ago.
+    fn shows(&self, task: &Task, today: Day) -> bool {
+        let day = || task.done_at_ms.and_then(self.day_of_ms);
+        self.shows_done() || !task.done || day().is_none_or(|day| day >= today)
+    }
+
+    /// Whether the page in sight shows its done tasks of any day.
+    pub fn shows_done(&self) -> bool {
+        self.page_done.unwrap_or(self.prefs.show_done)
+    }
+
+    /// The tags of a page's own tasks, by name.
+    pub fn tags_in(&self, view: View, today: Day) -> Vec<String> {
+        let here = self.tasks.iter().filter(|t| Self::in_view(t, view, today));
+        let mut tags: Vec<String> = here.flat_map(|t| t.tags.iter().cloned()).collect();
+        tags.sort_by_key(|tag| tag.to_lowercase());
+        tags.dedup();
+        tags
+    }
+
     pub fn tasks_for_filter(&self, view: View, today: Day, filter: &Filter) -> Vec<&Task> {
         // An explicit completed-only filter temporarily overrides the display preference.
-        let show_done = self.prefs.show_done || *filter == Filter::Completed;
+        let show_done = |t: &Task| *filter == Filter::Completed || self.shows(t, today);
         let mut tasks: Vec<&Task> = self
             .tasks
             .iter()
-            .filter(|t| {
-                Self::in_view(t, view, today) && (show_done || !t.done) && passes(filter, t, today)
-            })
+            .filter(|t| Self::in_view(t, view, today) && show_done(t) && passes(filter, t, today))
             .collect();
         // My day by what matters first, as on the web; without a priority a task is an ordinary one.
         let weight = |t: &Task| match view {
@@ -1123,7 +1151,7 @@ impl Board {
         let mut tasks: Vec<&Task> = self
             .tasks
             .iter()
-            .filter(|t| (self.prefs.show_done || !t.done) && t.due.is_some())
+            .filter(|t| self.shows(t, today) && t.due.is_some())
             .filter(|t| {
                 let due = t.due.map(|d| d.day).unwrap_or(day);
                 due == day || (day == today && due < today && !t.done)
@@ -1539,8 +1567,26 @@ impl Board {
         if to >= columns {
             return false;
         }
-        task.column = to;
+        self.put_in_column(id, to);
         true
+    }
+
+    /// A card into a column of its board. Into the one for finished work it is done with it, out of it open again;
+    /// between the others that stays as it was. What its being done changed to, if it did.
+    pub fn put_in_column(&mut self, id: u32, to: usize) -> Option<bool> {
+        let task = self.task(id)?;
+        let (from, was) = (task.column, task.done);
+        let columns = &self.list(task.list)?.columns;
+        let finished = |at: usize| columns.get(at).is_some_and(Column::finished);
+        let done = match (finished(from), finished(to)) {
+            (_, true) if from != to => true,
+            (true, false) => false,
+            _ => was,
+        };
+        let task = self.task_mut(id)?;
+        task.column = to;
+        task.done = done;
+        (done != was).then_some(done)
     }
 
     /// Moves a task to another list: a board's first column, its date and reminder kept.
@@ -1845,6 +1891,8 @@ impl Board {
             feed: Vec::new(),
             invites: crate::invites::Invites::default(),
             prefs: Prefs::default(),
+            page_done: None,
+            day_of_ms: |ms| Some(Day::from_number(ms.div_euclid(86_400_000))),
             next: 1,
             me: (String::new(), String::new()),
             spaces: Vec::new(),
@@ -3850,6 +3898,8 @@ impl Board {
         let local = self.local_file(today);
         *self = Self {
             prefs: self.prefs.clone(),
+            page_done: self.page_done,
+            day_of_ms: self.day_of_ms,
             next: self.next,
             ..Self::empty()
         };
@@ -3965,7 +4015,6 @@ pub fn step_lines(words: &str) -> impl Iterator<Item = String> + '_ {
 pub fn passes(filter: &Filter, task: &Task, today: Day) -> bool {
     match filter {
         Filter::Everything => true,
-        Filter::Tag(tag) => task.tags.contains(tag),
         Filter::Overdue => !task.done && task.due.is_some_and(|d| d.day < today),
         Filter::NoDate => task.due.is_none(),
         Filter::Open => !task.done,
@@ -4632,6 +4681,38 @@ mod tests {
                 .iter()
                 .all(|t| t.due.unwrap().day == today().add(1))
         );
+    }
+
+    #[test]
+    fn a_card_in_the_done_column_is_done_and_open_again_out_of_it() {
+        let mut board = Board::demo(today());
+        let list = board.add_list("Plan").unwrap();
+        board
+            .lists
+            .iter_mut()
+            .find(|l| l.id == list)
+            .unwrap()
+            .columns = ["To do", "Doing", " Готово "].map(Column::new).to_vec();
+        let id = board.add("Buy a map", list, 0, None, false).unwrap();
+        let now = |board: &Board| {
+            let task = board.task(id).unwrap();
+            (task.column, task.done)
+        };
+        assert_eq!(board.put_in_column(id, 1), None);
+        assert_eq!(board.put_in_column(id, 2), Some(true));
+        assert_eq!(now(&board), (2, true));
+        // Opened again by hand where it is: left so.
+        board.task_mut(id).unwrap().done = false;
+        assert_eq!(board.put_in_column(id, 2), None);
+        assert_eq!(now(&board), (2, false));
+        assert_eq!(board.put_in_column(id, 1), None);
+        assert!(board.shift(id, true));
+        assert_eq!(now(&board), (2, true));
+        assert_eq!(board.put_in_column(id, 0), Some(false));
+        // Done among the unfinished: a move between those leaves it done.
+        board.task_mut(id).unwrap().done = true;
+        assert_eq!(board.put_in_column(id, 1), None);
+        assert_eq!(now(&board), (1, true));
     }
 
     #[test]
@@ -5547,10 +5628,15 @@ mod tests {
                     .iter()
                     .all(|t| !t.done)
             );
-            assert_eq!(
-                board.tasks_in(view, today()).iter().any(|t| t.id == id),
-                show
-            );
+            let seen = |board: &Board| board.tasks_in(view, today()).iter().any(|t| t.id == id);
+            let day = today().number() * 86_400_000;
+            // Ticked a moment ago, or today: it stays. Before today: as chosen.
+            board.task_mut(id).unwrap().done_at_ms = None;
+            assert!(seen(&board));
+            board.task_mut(id).unwrap().done_at_ms = Some(day);
+            assert!(seen(&board));
+            board.task_mut(id).unwrap().done_at_ms = Some(day - 1);
+            assert_eq!(seen(&board), show);
         }
     }
 

@@ -63,7 +63,32 @@ fn words() -> &'static HashMap<&'static str, &'static str> {
 }
 
 /// `text` as Isle shows it in Russian; as it is where there is no translation.
+/// Before a person's own words (a task's name, a comment): they are drawn as written, never translated. A word
+/// joiner, which nobody types; `tr` takes it out again.
+const OWN: char = '\u{2060}';
+
+/// A person's own words, to be drawn as they are: a task called "Home" stays "Home".
+pub fn own(words: &str) -> String {
+    format!("{OWN}{words}")
+}
+
+/// A list's name: Ondaero's own first lists in the language now, a person's as written.
+pub fn list_name(name: &str) -> String {
+    match name {
+        "Tasks" | "Personal" | crate::planner::KEPT_LIST => tr(name).into_owned(),
+        _ => own(name),
+    }
+}
+
 pub fn tr(text: &str) -> Cow<'_, str> {
+    if let Some(words) = text.strip_prefix(OWN)
+        && !words.contains(OWN)
+    {
+        return Cow::Borrowed(words);
+    }
+    if text.contains(OWN) {
+        return Cow::Owned(text.replace(OWN, ""));
+    }
     if !on() || text.is_empty() {
         return Cow::Borrowed(text);
     }
@@ -241,6 +266,36 @@ fn fill(text: &str, english: &str, russian: &str) -> Option<String> {
 
 /// Lines with a name or number in them: `{}` stands for each, in the same order in both.
 const PATTERNS: &[(&str, &str)] = &[
+    (
+        "Couldn\u{2019}t turn on {} alerts",
+        "Не удалось включить уведомления {}",
+    ),
+    ("Using {} for now", "Пока отвечает {}"),
+    ("Charge as of {}", "Заряд на {}"),
+    ("Enjoy a {}-minute break", "Перерыв, минут: {}"),
+    ("From Codex, {}", "Из Codex, {}"),
+    (
+        "Couldn\u{2019}t start sharing: {}",
+        "Не удалось начать передачу: {}",
+    ),
+    (
+        "Ports {}\u{2013}{} are all in use \u{b7} try again later",
+        "Порты {}–{} заняты · попробуйте позже",
+    ),
+    ("Allow {} \u{2014} code {}?", "Разрешить {} — код {}?"),
+    ("Allow {}?", "Разрешить {}?"),
+    (
+        "Ondaero {} didn\u{2019}t install: {}",
+        "Ondaero {} не установилась: {}",
+    ),
+    (
+        "Ondaero couldn\u{2019}t change {}\u{2019}s settings. Try again.",
+        "Не удалось изменить настройки {}. Попробуйте ещё раз.",
+    ),
+    (
+        "Couldn\u{2019}t list {}\u{2019}s models",
+        "Не удалось получить список моделей {}",
+    ),
     ("+{} more", "Ещё {}"),
     ("{} is no longer connected", "{}: больше не подключено"),
     ("\u{2713} {} disconnected", "\u{2713} {}: отключено"),
@@ -323,21 +378,21 @@ const PATTERNS: &[(&str, &str)] = &[
     ("{} \u{2022} Certificate {}", "{} \u{2022} Сертификат {}"),
     (
         "{} \u{2022} New hub \u{2014} needs setup",
-        "{} \u{2022} Новый хаб \u{2014} нужна настройка",
+        "{} \u{2022} Новый сервер \u{2014} нужна настройка",
     ),
-    ("Set up {}", "Настройка хаба {}"),
-    ("Sign in to {}", "Вход в хаб {}"),
-    ("Connected to {}.", "Подключено к хабу {}."),
+    ("Set up {}", "Настройка сервера {}"),
+    ("Sign in to {}", "Вход на сервер {}"),
+    ("Connected to {}.", "Подключено к серверу {}."),
     (
         "Move {} tasks from this device to the hub?",
-        "Перенести задачи с этого устройства в хаб ({})?",
+        "Перенести задачи с этого устройства на сервер ({})?",
     ),
     (
         "{} wants to join. It shows {}.",
         "{} хочет подключиться. На нём показано {}.",
     ),
     ("A new device \u{2022} {}", "Новое устройство \u{2022} {}"),
-    ("Signed in to {} as {}", "Вход в хаб {} выполнен: {}"),
+    ("Signed in to {} as {}", "Вход на сервер {} выполнен: {}"),
     (
         "Confirm on your other device: it shows {}",
         "Подтвердите на другом устройстве: там показано {}",
@@ -487,6 +542,143 @@ const DATE_WORDS: &[(&str, &str)] = &[
 ];
 
 const LINES: &[(&str, &str)] = &[
+    (
+        "Use HH:MM in 24-hour time",
+        "Введите время как ЧЧ:ММ, например 14:30",
+    ),
+    (
+        "Use YYYY-MM-DD for the date",
+        "Введите дату как ГГГГ-ММ-ДД, например 2027-01-15",
+    ),
+    (
+        "The clipboard history couldn\u{2019}t be read; its pictures are kept as they are",
+        "Историю буфера обмена не удалось прочитать; её картинки остались на месте",
+    ),
+    (
+        "Turn them on in Ondaero\u{2019}s settings",
+        "Включите их в настройках Ondaero",
+    ),
+    (
+        "Can\u{2019}t reach the lyrics",
+        "Не удалось загрузить текст песни",
+    ),
+    (
+        "Check your connection \u{b7} trying again soon",
+        "Проверьте интернет · скоро попробуем ещё раз",
+    ),
+    (
+        "The list is full: remove one to add another",
+        "Список заполнен: удалите что-нибудь, чтобы добавить новое",
+    ),
+    (
+        "Links and files online can\u{2019}t be kept",
+        "Ссылки и файлы из интернета здесь не хранятся",
+    ),
+    (
+        "The Shelf\u{2019}s list couldn\u{2019}t be read; its files are kept as they are",
+        "Список Полки не удалось прочитать; сами файлы остались на месте",
+    ),
+    (
+        "Open Claude Code to refresh its sign-in",
+        "Откройте Claude Code, чтобы обновить вход",
+    ),
+    (
+        "Sign in again with Claude Code",
+        "Войдите в Claude Code заново",
+    ),
+    (
+        "Could not reach Claude; showing the last numbers",
+        "Claude не отвечает; показаны последние данные",
+    ),
+    (
+        "Reading from Antigravity…",
+        "Получаем данные из Antigravity…",
+    ),
+    (
+        "Run agy in a terminal to sign in to Antigravity",
+        "Чтобы войти в Antigravity, запустите agy в терминале",
+    ),
+    (
+        "Antigravity didn’t answer; open this page again in a few minutes",
+        "Antigravity не ответил; откройте эту страницу ещё раз через несколько минут",
+    ),
+    (
+        "Read from Antigravity when this page opens, at most every 30 minutes",
+        "Данные берутся из Antigravity, когда эта страница открыта, не чаще раза в 30 минут",
+    ),
+    (
+        "Ondaero wants to run this \u{b7} asks for your password",
+        "Ondaero хочет выполнить это · понадобится ваш пароль",
+    ),
+    (
+        "Could not open Snipping Tool",
+        "Не удалось открыть «Ножницы»",
+    ),
+    (
+        "Check that Snipping Tool is installed",
+        "Проверьте, что «Ножницы» установлены",
+    ),
+    (
+        "Click the blinking shield on the taskbar",
+        "Нажмите на мигающий щит на панели задач",
+    ),
+    (
+        "Windows could not open its screenshot tool",
+        "Windows не смогла открыть программу для снимков экрана",
+    ),
+    ("Windows did not lock", "Windows не заблокировалась"),
+    (
+        "Windows has no app that opens it",
+        "В Windows нет программы, которая это откроет",
+    ),
+    (
+        "Windows kept another window in front; it flashes in the taskbar",
+        "Windows оставила впереди другое окно; нужное мигает на панели задач",
+    ),
+    (
+        "Windows asked it, but it stayed as it was",
+        "Windows передала просьбу, но окно не изменилось",
+    ),
+    (
+        "Couldn\u{2019}t save to Downloads",
+        "Не удалось сохранить в «Загрузки»",
+    ),
+    (
+        "Pins full \u{b7} unpin one",
+        "Закреплено максимум · открепите что-нибудь",
+    ),
+    ("Couldn\u{2019}t copy", "Не удалось скопировать"),
+    ("It can\u{2019}t be read", "Не удалось прочитать"),
+    (
+        "Downloads can\u{2019}t be written to",
+        "Нет доступа на запись в «Загрузки»",
+    ),
+    (
+        "Too many files of that name in Downloads",
+        "В «Загрузках» слишком много файлов с таким именем",
+    ),
+    (
+        "Not on a network \u{b7} connect to Wi-Fi first",
+        "Нет сети · сначала подключитесь к Wi-Fi",
+    ),
+    (
+        "From your phone \u{b7} on the Shelf",
+        "С телефона · на Полке",
+    ),
+    (
+        "This computer\u{2019}s network changed",
+        "Сеть этого компьютера изменилась",
+    ),
+    ("Asking to run it\u{2026}", "Просим разрешение на запуск…"),
+    (
+        "Ondaero couldn\u{2019}t reach GitHub to look for a new version",
+        "Не удалось связаться с GitHub, чтобы проверить новую версию",
+    ),
+    (
+        "The settings couldn\u{2019}t all be read; the rest are as Ondaero came, the file kept beside them",
+        "Прочитались не все настройки: остальные сброшены, прежний файл сохранён рядом",
+    ),
+    ("Second screen only", "Только второй экран"),
     ("Views", "Виды"),
     ("Theme: as in Windows", "Тема: как в Windows"),
     ("Theme: light", "Тема: светлая"),
@@ -541,7 +733,7 @@ const LINES: &[(&str, &str)] = &[
     ("Your day is clear", "На сегодня дел нет"),
     (
         "Only this board. The person must already have an account on this hub.",
-        "Доступ только к этой доске. У человека уже должен быть аккаунт на этом хабе.",
+        "Доступ только к этой доске. У человека уже должен быть аккаунт на этом сервере.",
     ),
     ("Also due today:", "Срок сегодня, но не в «Моём дне»:"),
     ("Overdue tasks:", "Просрочено:"),
@@ -728,11 +920,11 @@ const LINES: &[(&str, &str)] = &[
     ("Type a time like 9:30", "Введите время, например 9:30"),
     (
         "No connection to the hub. Changes are sent once it is back.",
-        "Нет связи с хабом. Изменения уйдут, когда она вернётся.",
+        "Нет связи с сервером. Изменения уйдут, когда она вернётся.",
     ),
     (
         "No connection to the hub yet. Your tasks show here once it is there.",
-        "Связи с хабом пока нет. Задачи появятся, когда она будет.",
+        "Связи с сервером пока нет. Задачи появятся, когда она будет.",
     ),
     ("Delete list", "Удалить список"),
     (
@@ -783,7 +975,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "No contacts from other spaces. Email invitations are disabled on this hub.",
-        "В других пространствах пока нет контактов. Приглашения по почте на этом хабе отключены.",
+        "В других пространствах пока нет контактов. Приглашения по почте на этом сервере отключены.",
     ),
     ("Members", "Участники"),
     ("Owner", "Владелец"),
@@ -797,23 +989,23 @@ const LINES: &[(&str, &str)] = &[
     ("Invitation sent.", "Приглашение отправлено."),
     (
         "The hub did not confirm the invitation.",
-        "Хаб не подтвердил приглашение.",
+        "Сервер не подтвердил приглашение.",
     ),
     ("From other spaces", "Из других пространств"),
-    ("Connect a hub", "Подключить хаб"),
+    ("Connect a hub", "Подключить сервер"),
     (
         "Connect a hub to create spaces and invite people.",
-        "Подключите хаб, чтобы создавать пространства и приглашать людей.",
+        "Подключите сервер, чтобы создавать пространства и приглашать людей.",
     ),
     (
         "This hub does not support shared spaces.",
-        "Этот хаб не поддерживает общие пространства.",
+        "Этот сервер не поддерживает общие пространства.",
     ),
     ("Invite by email", "Пригласить по email"),
     ("Email address", "Адрес почты"),
     (
         "Email invites are not available on this hub",
-        "Этот хаб пока не поддерживает приглашения по email",
+        "Этот сервер пока не поддерживает приглашения по email",
     ),
     (
         "Enter your teammate's email address",
@@ -835,7 +1027,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The hub did not confirm the email invitation.",
-        "Хаб не подтвердил приглашение по email.",
+        "Сервер не подтвердил приглашение по email.",
     ),
     (
         "The email invitation could not be queued.",
@@ -845,16 +1037,16 @@ const LINES: &[(&str, &str)] = &[
         "This invitation code could not be accepted.",
         "Не удалось принять приглашение по этому коду.",
     ),
-    ("Self-hosted mail", "Почта своего хаба"),
+    ("Self-hosted mail", "Почта своего сервера"),
     ("Email invitations", "Приглашения по email"),
-    ("SMTP is enabled on the hub", "SMTP настроен на хабе"),
+    ("SMTP is enabled on the hub", "SMTP настроен на сервере"),
     (
         "Set up SMTP on the hub server. Never enter SMTP credentials here.",
-        "Настройте SMTP на сервере хаба. Не вводите пароль SMTP здесь.",
+        "Настройте SMTP на самом сервере. Не вводите пароль SMTP здесь.",
     ),
     (
         "Waiting for the hub to queue the invitation…",
-        "Ждём подтверждения хаба…",
+        "Ждём подтверждения сервера…",
     ),
     (
         "Checking the invitation code…",
@@ -864,30 +1056,30 @@ const LINES: &[(&str, &str)] = &[
         "Too many invitations. Try again later.",
         "Слишком много приглашений. Попробуйте позже.",
     ),
-    ("Hub chat", "Чат на хабе"),
-    ("Hub assistant", "Ассистент хаба"),
-    ("Write to Hub chat", "Сообщение в чат хаба"),
+    ("Hub chat", "Чат на сервере"),
+    ("Hub assistant", "Ассистент сервера"),
+    ("Write to Hub chat", "Сообщение в чат сервера"),
     ("Copy answer", "Копировать ответ"),
-    ("Waiting for the hub…", "Ждём ответа хаба…"),
+    ("Waiting for the hub…", "Ждём ответа сервера…"),
     (
         "No reply from the hub. Reopen chat to check history before sending again.",
-        "Хаб не ответил. Откройте чат снова и проверьте историю перед повтором.",
+        "Сервер не ответил. Откройте чат снова и проверьте историю перед повтором.",
     ),
     (
         "Only the text you type is sent to Hub chat. Local files are not attached.",
-        "В чат хаба отправляется только введённый текст. Локальные файлы не прикрепляются.",
+        "В чат сервера отправляется только введённый текст. Локальные файлы не прикрепляются.",
     ),
     (
         "Hub chat is unavailable on this hub",
-        "Чат на этом хабе недоступен",
+        "Чат на этом сервере недоступен",
     ),
     (
         "Hub chat is limited to devices with hub owner access.",
-        "Чат хаба доступен только устройствам владельца.",
+        "Чат сервера доступен только устройствам владельца.",
     ),
     (
         "Hub chat is busy. Try again later.",
-        "Чат хаба занят. Попробуйте позже.",
+        "Чат сервера занят. Попробуйте позже.",
     ),
     (
         "Hub chat messages are limited to 4,000 bytes.",
@@ -895,27 +1087,27 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The hub could not reach the chat provider.",
-        "Хаб не смог связаться с провайдером чата.",
+        "Сервер не смог связаться с провайдером чата.",
     ),
     (
         "The hub did not accept this chat request.",
-        "Хаб не принял запрос чата.",
+        "Сервер не принял запрос чата.",
     ),
     (
         "The hub did not return chat history.",
-        "Хаб не вернул историю чата.",
+        "Сервер не вернул историю чата.",
     ),
     (
         "Connection lost. Check Hub chat before sending again.",
         "Связь потеряна. Проверьте историю чата перед повтором.",
     ),
-    ("Connect to your Hub", "Подключиться к своему хабу"),
+    ("Connect to your Hub", "Подключиться к своему серверу"),
     (
         "Get the code from a device already paired with this Hub",
-        "Возьмите код на устройстве, которое уже подключено к этому хабу",
+        "Возьмите код на устройстве, которое уже подключено к этому серверу",
     ),
-    ("Self-hosted Hub address", "Адрес своего хаба"),
-    ("Continue without a Hub", "Продолжить без хаба"),
+    ("Self-hosted Hub address", "Адрес своего сервера"),
+    ("Continue without a Hub", "Продолжить без сервера"),
     ("Continue", "Продолжить"),
     (
         "Host or host:port. Blank: search this network",
@@ -923,54 +1115,54 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "Enter the hub\u{2019}s host or host:port",
-        "Введите имя хаба или имя:порт",
+        "Введите имя сервера или имя:порт",
     ),
     (
         "Forget the old hub configuration",
-        "Забыть прежние настройки хаба",
+        "Забыть прежние настройки сервера",
     ),
     (
         "Needed before joining a hub again",
-        "Нужно перед новым подключением к хабу",
+        "Нужно перед новым подключением к серверу",
     ),
     ("Forget\u{2026}", "Забыть\u{2026}"),
     ("Forget", "Забыть"),
     (
         "Forget the old hub configuration?",
-        "Забыть прежние настройки хаба?",
+        "Забыть прежние настройки сервера?",
     ),
     (
         "Its address and token here are deleted",
         "Адрес и токен на этом компьютере будут удалены",
     ),
-    ("Hub", "Хаб"),
-    ("Not connected to a Hub", "Хаб не подключён"),
+    ("Hub", "Сервер"),
+    ("Not connected to a Hub", "Сервер не подключён"),
     (
         "Local tools only. Connect to sync your devices",
-        "Только локальные функции. Подключите хаб для синхронизации",
+        "Только локальные функции. Подключите сервер для синхронизации",
     ),
     ("Connect", "Подключить"),
     ("You", "Вы"),
     ("Send", "Отправить"),
     (
         "No reply from the hub. Try again later.",
-        "Хаб не ответил. Попробуйте позже.",
+        "Сервер не ответил. Попробуйте позже.",
     ),
     (
         "No reply from the hub. Check the invitation before sending it again.",
-        "Хаб не ответил. Проверьте приглашение перед повторной отправкой.",
+        "Сервер не ответил. Проверьте приглашение перед повторной отправкой.",
     ),
     (
         "No reply from the hub. Check your workspaces before trying again.",
-        "Хаб не ответил. Перед повтором проверьте список пространств.",
+        "Сервер не ответил. Перед повтором проверьте список пространств.",
     ),
     (
         "Local tools remain available. Hub synchronization is off.",
-        "Локальные инструменты доступны. Синхронизация с хабом выключена.",
+        "Локальные инструменты доступны. Синхронизация с сервером выключена.",
     ),
     (
         "This computer already has a hub configuration; it was not changed",
-        "На этом компьютере уже настроен хаб. Настройки не изменены.",
+        "На этом компьютере уже настроен сервер. Настройки не изменены.",
     ),
     ("Manage workspace", "Управление пространством"),
     ("Delete workspace", "Удалить пространство"),
@@ -999,17 +1191,20 @@ const LINES: &[(&str, &str)] = &[
     ("Workspace invitations", "Приглашения в пространства"),
     (
         "Update the hub to invite people to this board.",
-        "Обновите хаб, чтобы приглашать на эту доску.",
+        "Обновите сервер, чтобы приглашать на эту доску.",
     ),
     (
         "If the account exists, the invitation appears in the app.",
         "Если аккаунт существует, приглашение появится в приложении.",
     ),
     ("Incoming invitations", "Входящие приглашения"),
-    ("Connect to your hub first", "Сначала подключитесь к хабу"),
+    (
+        "Connect to your hub first",
+        "Сначала подключитесь к серверу",
+    ),
     (
         "The hub did not create the workspace.",
-        "Хаб не создал пространство.",
+        "Сервер не создал пространство.",
     ),
     (
         "Connection lost. Check your workspaces before trying again.",
@@ -1025,7 +1220,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The hub did not accept this workspace action.",
-        "Хаб отклонил действие с пространством.",
+        "Сервер отклонил действие с пространством.",
     ),
     (
         "No pending workspace invitations.",
@@ -1086,6 +1281,7 @@ const LINES: &[(&str, &str)] = &[
     ("Filter\u{2026}", "Фильтр\u{2026}"),
     ("3 days", "3 дня"),
     ("Filter", "Фильтр"),
+    ("Filter of this page", "Фильтр этой страницы"),
     ("Add a task to My day", "Добавить задачу в «Мой день»"),
     (
         "Add a task · tomorrow 09:30 #work @pc",
@@ -1259,7 +1455,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "Not connected to the hub. Changes made now are sent once it is back.",
-        "Нет связи с хабом. Изменения уйдут, когда она вернётся.",
+        "Нет связи с сервером. Изменения уйдут, когда она вернётся.",
     ),
     ("People:", "Участников:"),
     ("Pin", "Закрепить"),
@@ -1364,7 +1560,7 @@ const LINES: &[(&str, &str)] = &[
     ("Reminder set for", "Напоминание для"),
     (
         "The hub reminds you on your devices.",
-        "Хаб напомнит на ваших устройствах.",
+        "Сервер напомнит на ваших устройствах.",
     ),
     (
         "The file is too big for the hub: 25 MB a file, 100 MB a task.",
@@ -1376,9 +1572,9 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The hub could not be reached. Try again when it is back.",
-        "Хаб недоступен. Попробуйте, когда связь вернётся.",
+        "Сервер недоступен. Попробуйте, когда связь вернётся.",
     ),
-    ("The hub did not take the file.", "Хаб не принял файл."),
+    ("The hub did not take the file.", "Сервер не принял файл."),
     ("Assigned to you:", "Вам назначили:"),
     ("Mark as done", "Выполнено"),
     ("Mark as not done", "Не выполнено"),
@@ -1464,6 +1660,7 @@ const LINES: &[(&str, &str)] = &[
         "Попробуйте другие слова.",
     ),
     ("Completed", "Выполнено"),
+    ("Open again", "Снова открыта"),
     ("Nothing new", "Ничего нового"),
     ("Theme", "Тема"),
     ("As Windows", "Как в Windows"),
@@ -1490,8 +1687,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Show completed tasks", "Показывать выполненные"),
     (
-        "Off: done tasks leave the lists",
-        "Если выключено, выполненные задачи исчезают из списков",
+        "Off: done tasks stay until the day ends, then leave the lists",
+        "Если выключено, выполненные видны до конца дня, потом скрываются",
     ),
     ("Task deleted", "Задача удалена"),
     ("Tasks deleted:", "Удалено задач:"),
@@ -1509,15 +1706,15 @@ const LINES: &[(&str, &str)] = &[
     ("This list can't be deleted", "Этот список нельзя удалить"),
     (
         "The hub did not delete the list: only its space's editors may",
-        "Хаб не удалил список: это могут только редакторы пространства",
+        "Сервер не удалил список: это могут только редакторы пространства",
     ),
     (
         "The hub did not delete the list: it is your default list",
-        "Хаб не удалил список: это ваш список по умолчанию",
+        "Сервер не удалил список: это ваш список по умолчанию",
     ),
     (
         "The hub could not delete the list. It is back as it was.",
-        "Хаб не смог удалить список. Он вернулся как был.",
+        "Сервер не смог удалить список. Он вернулся как был.",
     ),
     ("Completed tasks cleared:", "Выполненных удалено:"),
     ("View created", "Подборка создана"),
@@ -1621,6 +1818,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     // Pages and tabs.
     ("Home", "Главная"),
+    ("Home server", "Домашний сервер"),
     ("Lyrics", "Текст песни"),
     ("Assistant", "Ассистент"),
     ("AI Assistant", "ИИ-ассистент"),
@@ -1823,7 +2021,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The hub did not do it. Try again later.",
-        "Хаб этого не сделал. Попробуйте позже.",
+        "Сервер этого не сделал. Попробуйте позже.",
     ),
     ("Shelf", "Полка"),
     ("Devices", "Устройства"),
@@ -2782,7 +2980,7 @@ const LINES: &[(&str, &str)] = &[
     // The language switch ("System" is the Alerts group's word too).
     (
         "System follows Windows\u{2019} display language",
-        "\u{201C}Система\u{201D} \u{2014} язык интерфейса Windows",
+        "«Система» \u{2014} язык интерфейса Windows",
     ),
     // The tray's menu.
     ("Settings\u{2026}", "Настройки\u{2026}"),
@@ -2808,7 +3006,7 @@ const LINES: &[(&str, &str)] = &[
     ("On the clipboard: text from", "В буфере обмена текст от"),
     ("Left for today:", "Осталось на сегодня:"),
     // The Devices page and its questions.
-    ("Your hub", "Ваш хаб"),
+    ("Your hub", "Ваш сервер"),
     (
         "Connected \u{2022} you can add and remove devices",
         "Подключено \u{2022} можно добавлять и удалять устройства",
@@ -2839,14 +3037,14 @@ const LINES: &[(&str, &str)] = &[
         "Приложением Ondaero на телефоне",
     ),
     ("Remove\u{2026}", "Удалить\u{2026}"),
-    ("Leave this hub", "Покинуть этот хаб"),
+    ("Leave this hub", "Покинуть этот сервер"),
     (
         "This computer stops syncing; join again with a new code",
         "Компьютер перестанет синхронизироваться; вернуться можно с новым кодом",
     ),
     ("Leave\u{2026}", "Покинуть\u{2026}"),
     ("Leave", "Покинуть"),
-    ("Leave this hub?", "Покинуть этот хаб?"),
+    ("Leave this hub?", "Покинуть этот сервер?"),
     (
         "This computer stops syncing with your other devices",
         "Компьютер перестанет синхронизироваться с другими вашими устройствами",
@@ -2862,8 +3060,11 @@ const LINES: &[(&str, &str)] = &[
     ("Invite code", "Код приглашения"),
     ("Joined", "Подключено"),
     ("Joining\u{2026}", "Подключаюсь\u{2026}"),
-    ("Looks for the hub on this network", "Ищет хаб в этой сети"),
-    ("Looking for the hub\u{2026}", "Ищу хаб\u{2026}"),
+    (
+        "Looks for the hub on this network",
+        "Ищет сервер в этой сети",
+    ),
+    ("Looking for the hub\u{2026}", "Ищу сервер\u{2026}"),
     (
         "Type the 12-letter code first",
         "Сначала введите 12-буквенный код",
@@ -2874,7 +3075,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The hub did not answer at that address",
-        "Хаб не ответил по этому адресу",
+        "Сервер не ответил по этому адресу",
     ),
     (
         "That code is wrong or has expired",
@@ -3166,20 +3367,20 @@ const LINES: &[(&str, &str)] = &[
     // Tasks on this computer, without a hub.
     (
         "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Devices.",
-        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите хаб в Настройки \u{2192} Устройства.",
+        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите сервер в Настройки \u{2192} Устройства.",
     ),
     ("This computer", "Этот компьютер"),
     ("On this device", "На этом устройстве"),
     // Onboarding, profile, approvals and person invites (onboarding-spec.md: the words table first).
-    ("Set up a new hub", "Настроить новый хаб"),
-    ("Join a hub", "Подключиться к хабу"),
+    ("Set up a new hub", "Настроить новый сервер"),
+    ("Join a hub", "Подключиться к серверу"),
     ("Use on this device only", "Только на этом устройстве"),
     ("Setup code", "Код настройки"),
     ("Code from another device", "Код с другого устройства"),
     ("Code by e-mail", "Код по e-mail"),
     ("Your name", "Ваше имя"),
     ("E-mail (optional)", "E-mail (необязательно)"),
-    ("Hub name", "Имя хаба"),
+    ("Hub name", "Имя сервера"),
     (
         "Workspace (optional)",
         "Рабочее пространство (необязательно)",
@@ -3201,12 +3402,12 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "Everything stays here. You can connect a hub later.",
-        "Всё останется здесь. Хаб можно подключить позже.",
+        "Всё останется здесь. Сервер можно подключить позже.",
     ),
     ("Choose", "Выбрать"),
     (
         "Sign in to a hub you or your family already use.",
-        "Войдите в хаб, которым уже пользуетесь вы или ваша семья.",
+        "Войдите на сервер, которым уже пользуетесь вы или ваша семья.",
     ),
     (
         "Run Ondaero Hub on a home server, a Raspberry Pi or a NAS.",
@@ -3223,9 +3424,9 @@ const LINES: &[(&str, &str)] = &[
     ("3. Note the setup code", "3. Найдите код настройки"),
     (
         "Shown in the hub\u{2019}s log: docker compose logs hub",
-        "Он есть в журнале хаба: docker compose logs hub",
+        "Он есть в журнале сервера: docker compose logs hub",
     ),
-    ("Is it running?", "Хаб запущен?"),
+    ("Is it running?", "Сервер запущен?"),
     (
         "Then find it on this network",
         "Тогда найдите его в этой сети",
@@ -3233,9 +3434,12 @@ const LINES: &[(&str, &str)] = &[
     ("Next", "Далее"),
     (
         "Looking for hubs on this network\u{2026}",
-        "Ищу хабы в этой сети\u{2026}",
+        "Ищу серверы в этой сети\u{2026}",
     ),
-    ("No hub found on this network", "В этой сети хаб не найден"),
+    (
+        "No hub found on this network",
+        "В этой сети сервер не найден",
+    ),
     (
         "Check that it is running, or enter its address",
         "Проверьте, что он запущен, или введите его адрес",
@@ -3243,9 +3447,9 @@ const LINES: &[(&str, &str)] = &[
     ("Search again", "Искать снова"),
     (
         "Hubs on this network answer by themselves",
-        "Хабы в этой сети отвечают сами",
+        "Серверы в этой сети отвечают сами",
     ),
-    ("Find your hub", "Найдите свой хаб"),
+    ("Find your hub", "Найдите свой сервер"),
     ("Or enter it yourself", "Или введите его сами"),
     ("Enter address", "Введите адрес"),
     (
@@ -3275,7 +3479,7 @@ const LINES: &[(&str, &str)] = &[
     ("Set up", "Настроить"),
     (
         "This computer becomes the hub\u{2019}s first device",
-        "Этот компьютер станет первым устройством хаба",
+        "Этот компьютер станет первым устройством сервера",
     ),
     (
         "On a device already connected, open Devices \u{2192} Add a device.",
@@ -3283,7 +3487,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "A code goes to the e-mail you gave this hub",
-        "Код придёт на e-mail, указанный на этом хабе",
+        "Код придёт на e-mail, указанный на этом сервере",
     ),
     ("I was invited", "Меня пригласили"),
     (
@@ -3308,7 +3512,7 @@ const LINES: &[(&str, &str)] = &[
     ("Send code", "Отправить код"),
     (
         "If this e-mail belongs to someone on this hub, a code is on its way",
-        "Если этот e-mail есть на хабе, код уже в пути",
+        "Если этот e-mail есть на сервере, код уже в пути",
     ),
     ("Code from the e-mail", "Код из письма"),
     (
@@ -3395,7 +3599,7 @@ const LINES: &[(&str, &str)] = &[
     ("Connect to my server", "Подключиться к своему серверу"),
     (
         "The hub is already running at home or at work.",
-        "Хаб уже работает дома или на работе.",
+        "Сервер уже работает дома или на работе.",
     ),
     ("Install a new server", "Установить новый сервер"),
     ("Restart this PC", "Перезагрузить компьютер"),
@@ -3419,18 +3623,18 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices",
-        "Мешает старая настройка хаба. Удалите её в Настройки \u{2192} Устройства",
+        "Мешает старая настройка сервера. Удалите её в Настройки \u{2192} Устройства",
     ),
     ("Get Ondaero Hub", "Скачайте Ondaero Hub"),
     ("Start it", "Запустите его"),
     ("Note the setup code", "Найдите код настройки"),
     (
         "No hub found on this network. Check that it is running, or enter its address.",
-        "В этой сети хаб не найден. Проверьте, что он запущен, или введите его адрес.",
+        "В этой сети сервер не найден. Проверьте, что он запущен, или введите его адрес.",
     ),
     (
         "New hub \u{2014} needs setup",
-        "Новый хаб \u{2014} нужна настройка",
+        "Новый сервер \u{2014} нужна настройка",
     ),
     ("Waiting for approval", "Ждём подтверждения"),
     ("Waiting for approval\u{2026}", "Ждём подтверждения\u{2026}"),
@@ -3440,7 +3644,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "Moved, they go to your Tasks list on the hub. Kept, they stay in an \u{201C}On this device\u{201D} list.",
-        "Перенесённые попадут в ваш список «Задачи» на хабе, оставленные \u{2014} в список «На этом устройстве».",
+        "Перенесённые попадут в ваш список «Задачи» на сервере, оставленные \u{2014} в список «На этом устройстве».",
     ),
     ("Open Tasks", "Открыть задачи"),
     (
@@ -3449,11 +3653,11 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "Move 1 task from this device to the hub?",
-        "Перенести 1 задачу с этого устройства в хаб?",
+        "Перенести 1 задачу с этого устройства на сервер?",
     ),
     (
         "They go to your Tasks list on the hub",
-        "Они попадут в ваш список «Задачи» на хабе",
+        "Они попадут в ваш список «Задачи» на сервере",
     ),
     ("Move", "Перенести"),
     ("Keep on this device", "Оставить на этом устройстве"),
@@ -3485,16 +3689,16 @@ const LINES: &[(&str, &str)] = &[
     ("unknown system", "неизвестная система"),
     ("Just now", "Только что"),
     ("Save profile", "Сохранить профиль"),
-    ("Sign out of this hub", "Выйти из этого хаба"),
+    ("Sign out of this hub", "Выйти с этого сервера"),
     (
         "Your tasks stay on the hub; this computer stops syncing them",
-        "Задачи останутся на хабе; этот компьютер перестанет их синхронизировать",
+        "Задачи останутся на сервере; этот компьютер перестанет их синхронизировать",
     ),
     ("Sign out\u{2026}", "Выйти\u{2026}"),
-    ("Sign out of this hub?", "Выйти из этого хаба?"),
+    ("Sign out of this hub?", "Выйти с этого сервера?"),
     (
         "Your tasks stay on the hub. This computer stops syncing and keeps only its own",
-        "Задачи останутся на хабе. Этот компьютер перестанет синхронизироваться и сохранит только свои",
+        "Задачи останутся на сервере. Этот компьютер перестанет синхронизироваться и сохранит только свои",
     ),
     ("Sign out", "Выйти"),
     ("Invite a person", "Пригласить человека"),
@@ -3517,7 +3721,7 @@ const LINES: &[(&str, &str)] = &[
     ("Invite\u{2026}", "Пригласить\u{2026}"),
     (
         "The hub sends them the code, if it sends mail",
-        "Хаб пришлёт код письмом, если почта настроена",
+        "Сервер пришлёт код письмом, если почта настроена",
     ),
     ("They can edit its tasks", "Сможет изменять его задачи"),
     ("Create invite", "Создать приглашение"),
@@ -3527,7 +3731,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "The hub did not answer. Check the address and try again",
-        "Хаб не ответил. Проверьте адрес и попробуйте снова",
+        "Сервер не ответил. Проверьте адрес и попробуйте снова",
     ),
     (
         "That code is wrong or has expired. Get a new one",
@@ -3539,19 +3743,19 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "This hub is already set up \u{2014} sign in instead",
-        "Этот хаб уже настроен \u{2014} войдите в него",
+        "Этот сервер уже настроен \u{2014} войдите на него",
     ),
     (
         "This hub can\u{2019}t send codes by e-mail. Use a code from another device",
-        "Этот хаб не отправляет коды по e-mail. Возьмите код с другого устройства",
+        "Этот сервер не отправляет коды по e-mail. Возьмите код с другого устройства",
     ),
     (
         "Someone on this hub already has this e-mail",
-        "Этот e-mail уже есть у кого-то на хабе",
+        "Этот e-mail уже есть у кого-то на сервере",
     ),
     (
         "Check your name, e-mail and the hub name",
-        "Проверьте имя, e-mail и имя хаба",
+        "Проверьте имя, e-mail и имя сервера",
     ),
     (
         "Copied: paste it on the server",
@@ -3571,7 +3775,7 @@ const LINES: &[(&str, &str)] = &[
         "Type the 12 letters and digits of the code",
         "Введите 12 букв и цифр кода",
     ),
-    ("Choose a hub first", "Сначала выберите хаб"),
+    ("Choose a hub first", "Сначала выберите сервер"),
     ("Signing in\u{2026}", "Вхожу\u{2026}"),
     (
         "Type the 12 letters and digits of the setup code",
@@ -3585,7 +3789,10 @@ const LINES: &[(&str, &str)] = &[
         "Check the e-mail, or leave it empty",
         "Проверьте e-mail или оставьте поле пустым",
     ),
-    ("The hub name is up to 40 letters", "Имя хаба — до 40 букв"),
+    (
+        "The hub name is up to 40 letters",
+        "Имя сервера — до 40 букв",
+    ),
     ("Setting up\u{2026}", "Настраиваю\u{2026}"),
     ("Check the e-mail", "Проверьте e-mail"),
     ("Saving\u{2026}", "Сохраняю\u{2026}"),
@@ -3599,7 +3806,7 @@ const LINES: &[(&str, &str)] = &[
     ("Check the name and e-mail", "Проверьте имя и e-mail"),
     (
         "The hub could not save it. Try again",
-        "Хаб не смог сохранить. Попробуйте снова",
+        "Сервер не смог сохранить. Попробуйте снова",
     ),
     (
         "Your account has as many devices as it may. Remove one below, then allow it",
@@ -3607,23 +3814,23 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "That person is not on the hub any more",
-        "Этого человека больше нет на хабе",
+        "Этого человека больше нет на сервере",
     ),
     (
         "Only the hub\u{2019}s owners can let devices in",
-        "Впускать устройства могут только владельцы хаба",
+        "Впускать устройства могут только владельцы сервера",
     ),
     (
         "The hub did not answer. Try again",
-        "Хаб не ответил. Попробуйте снова",
+        "Сервер не ответил. Попробуйте снова",
     ),
     (
         "Only the hub\u{2019}s owners invite people",
-        "Приглашать людей могут только владельцы хаба",
+        "Приглашать людей могут только владельцы сервера",
     ),
     (
         "The hub did not make the invite. Try again",
-        "Хаб не создал приглашение. Попробуйте снова",
+        "Сервер не создал приглашение. Попробуйте снова",
     ),
     // An Ondaero account (a cloud hub): signing in by e-mail, waiting for another device, the Devices page.
     ("Sending\u{2026}", "Отправляю\u{2026}"),
@@ -3907,6 +4114,15 @@ mod tests {
                 "\"{english}\" is not English"
             );
         }
+    }
+
+    #[test]
+    fn a_persons_own_words_are_never_translated() {
+        assert!(lines().contains_key("Home"));
+        assert_eq!(tr(&own("Home")), "Home");
+        assert_eq!(tr(&format!("2. {}", own("Home"))), "2. Home");
+        assert_eq!(tr(&list_name("Home")), "Home");
+        assert_eq!(tr(&own("")), "");
     }
 
     #[test]

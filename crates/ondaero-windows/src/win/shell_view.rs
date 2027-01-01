@@ -542,7 +542,7 @@ impl TasksWindow {
             return;
         }
         for list in self.board.lists.iter().filter(|l| l.kind == Kind::Personal) {
-            self.rail_list(p, column, list, &tr(&list.name));
+            self.rail_list(p, column, list, &crate::win::ru::list_name(&list.name));
         }
         if self.edit == Some(Edit::NewList) {
             self.rail_field(p, column, Edit::NewList, "List name");
