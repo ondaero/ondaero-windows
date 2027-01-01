@@ -47,6 +47,39 @@ pub struct Event {
     pub title: String,
 }
 
+/// Where the things of one day go beside each other, each `(top, bottom)`: its place from the left, and how many
+/// share the width there.
+fn lanes(spans: &[(f64, f64)]) -> Vec<(usize, usize)> {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by(|a, b| spans[*a].0.total_cmp(&spans[*b].0));
+    let mut places = vec![(0, 1); spans.len()];
+    let mut group: Vec<usize> = Vec::new();
+    // The bottom of the last thing in each place, of those that touch.
+    let mut ends: Vec<f64> = Vec::new();
+    for i in order {
+        let (top, bottom) = spans[i];
+        if ends.iter().all(|end| *end <= top) {
+            for one in group.drain(..) {
+                places[one].1 = ends.len();
+            }
+            ends.clear();
+        }
+        let free = ends.iter().position(|end| *end <= top);
+        let at = free.unwrap_or(ends.len());
+        if free.is_some() {
+            ends[at] = bottom;
+        } else {
+            ends.push(bottom);
+        }
+        places[i].0 = at;
+        group.push(i);
+    }
+    for one in group {
+        places[one].1 = ends.len();
+    }
+    places
+}
+
 /// A small thing said of a task: its icon, its words, their ink.
 struct Bit {
     icon: Option<&'static str>,
@@ -140,12 +173,14 @@ impl TasksWindow {
         (left, right)
     }
 
-    /// The days whose events the page shows in black.
+    /// The days whose events the page shows: beside it in black, and in the calendar itself.
     pub fn agenda_days(&self) -> Vec<Day> {
         let today = now().day;
         match self.view {
             View::MyDay => vec![today, today.add(1)],
-            View::Calendar => vec![self.agenda_day(today)],
+            View::Calendar => (0..i64::from(self.period.max(1)))
+                .map(|i| self.cal_start.add(i))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -228,7 +263,10 @@ impl TasksWindow {
     fn page_sub(&self, p: &Painter, title: &str) -> String {
         match self.view {
             View::MyDay => sentence(&planner::long_date(p.now.day, p.lang)),
-            View::Calendar => planner::month_title(self.cal_start, p.lang),
+            View::Calendar => {
+                let last = self.cal_start.add(i64::from(self.period.max(1)) - 1);
+                planner::months_title(self.cal_start, last, p.lang)
+            }
             View::Next7 => {
                 let today = p.now.day;
                 let to = today.add(6);
@@ -1727,6 +1765,13 @@ impl TasksWindow {
                     .is_some_and(|d| d.day >= start && d.day < start.add(period))
             })
             .collect();
+        // The calendars' events too, only to see what the time is taken by; a board's calendar has its tasks alone.
+        let events = |day: Day| {
+            self.events_of(day)
+                .filter(|_| only.is_none())
+                .into_iter()
+                .flatten()
+        };
         // All day.
         let shown = if period == 1 { 10 } else { 3 };
         let mut band = 0usize;
@@ -1737,7 +1782,8 @@ impl TasksWindow {
                     t.due
                         .is_some_and(|d| d.day == start.add(i) && d.minute.is_none())
                 })
-                .count();
+                .count()
+                + events(start.add(i)).filter(|e| e.start.is_none()).count();
             band = band.max(if n > shown { shown + 1 } else { n });
         }
         let band_top = top + 56.0 * s;
@@ -1764,12 +1810,19 @@ impl TasksWindow {
                 self.chip(p, task, r, None);
                 y += 28.0 * s;
             }
-            if list.len() > shown {
+            let whole: Vec<&Event> = events(day).filter(|e| e.start.is_none()).collect();
+            for event in whole.iter().take(shown.saturating_sub(list.len())) {
+                let r = [cx + 3.0 * s, y, col_w - 6.0 * s, 25.0 * s];
+                self.event_chip(p, event, r, beside.then_some(Hit::CalDay(day.number())));
+                y += 28.0 * s;
+            }
+            let all = list.len() + whole.len();
+            if all > shown {
                 // The rest of the day's, a press away.
                 let hit = Hit::CalMore(day.number());
                 let r = [cx + 3.0 * s, y, col_w - 6.0 * s, 25.0 * s];
-                let more = list.len() - shown;
-                let words = format!("{} {more}", tr("More tasks:"));
+                let more = all - shown;
+                let words = format!("{} {more}", tr("More:"));
                 let words = if p.measure(&words, &p.f.small) > r[2] - 18.0 * s {
                     format!("+{more}")
                 } else {
@@ -1791,7 +1844,18 @@ impl TasksWindow {
             .filter_map(|t| t.due.and_then(|d| d.minute))
             .map(|m| m / 60);
         let first = hours.clone().min().unwrap_or(7).min(7);
-        let last = if hours.max() >= Some(23) { 24 } else { 23 };
+        let taken = || {
+            (0..period)
+                .flat_map(|i| events(start.add(i)))
+                .filter_map(|e| e.start.map(|from| (from, e.end.unwrap_or(from))))
+        };
+        let first = taken().map(|(from, _)| from / 60).fold(first, u32::min);
+        let late = taken().any(|(from, to)| from >= 23 * 60 || to > 23 * 60);
+        let last = if late || hours.max() >= Some(23) {
+            24
+        } else {
+            23
+        };
         let hour_h = ((bottom - grid_top - 16.0 * s) / f64::from(last - first)).max(44.0 * s);
         // Room for the first hour's words above its line.
         let gy = grid_top + 10.0 * s - self.scroll;
@@ -1824,24 +1888,46 @@ impl TasksWindow {
             let cx = x + gutter + i as f64 * col_w;
             p.fill([cx, grid[1], s, grid[3]], 0.0, ui.line);
         }
-        for task in &tasks {
-            let Some(Due {
-                day,
-                minute: Some(minute),
-            }) = task.due
-            else {
-                continue;
-            };
-            let i = day.number() - start.number();
-            let cx = x + gutter + i as f64 * col_w;
-            let y = gy + (f64::from(minute) / 60.0 - f64::from(first)) * hour_h;
-            let r = [
-                cx + 3.0 * s,
-                y + 1.0 * s,
-                col_w - 6.0 * s,
-                (hour_h - 3.0 * s).clamp(26.0 * s, 42.0 * s),
-            ];
-            self.chip(p, task, r, Some(minute));
+        let y_of = |minute: u32| gy + (f64::from(minute) / 60.0 - f64::from(first)) * hour_h;
+        for i in 0..period {
+            let day = start.add(i);
+            let timed: Vec<(u32, &planner::Task)> = tasks
+                .iter()
+                .filter_map(|t| {
+                    let due = t.due.filter(|due| due.day == day)?;
+                    due.minute.map(|minute| (minute, *t))
+                })
+                .collect();
+            let met: Vec<(u32, &Event)> = events(day)
+                .filter_map(|e| e.start.map(|from| (from, e)))
+                .collect();
+            let tall = (hour_h - 3.0 * s).clamp(26.0 * s, 42.0 * s);
+            let mut spans: Vec<(f64, f64)> = met
+                .iter()
+                .map(|(from, event)| {
+                    let top = y_of(*from) + s;
+                    let end = event.end.map_or(top, |to| y_of(to) - 2.0 * s);
+                    (top, end.max(top + 26.0 * s))
+                })
+                .collect();
+            spans.extend(timed.iter().map(|(minute, _)| {
+                let top = y_of(*minute) + s;
+                (top, top + tall)
+            }));
+            let cx = x + gutter + i as f64 * col_w + 3.0 * s;
+            let places = lanes(&spans);
+            let rects = spans.iter().zip(places).map(|((top, end), (at, of))| {
+                let wide = (col_w - 6.0 * s) / of as f64;
+                let gap = if at + 1 < of { 2.0 * s } else { 0.0 };
+                [cx + at as f64 * wide, *top, wide - gap, end - top]
+            });
+            let rects: Vec<[f64; 4]> = rects.collect();
+            for ((_, event), r) in met.iter().zip(&rects) {
+                self.event_chip(p, event, *r, beside.then_some(Hit::CalDay(day.number())));
+            }
+            for ((minute, task), r) in timed.iter().zip(&rects[met.len()..]) {
+                self.chip(p, task, *r, Some(*minute));
+            }
         }
         // Now: a line across today.
         if today >= start && today < start.add(period) {
@@ -1899,6 +1985,38 @@ impl TasksWindow {
         }
         p.hit(r, hit);
         p.ring_if(hit, r, radius);
+    }
+
+    /// An event of the person's calendars: outlined, for it is no task and opens nowhere here; a press shows its day
+    /// beside the page.
+    fn event_chip(&self, p: &Painter, event: &Event, r: [f64; 4], hit: Option<Hit>) {
+        let s = p.s;
+        let ui = p.ui;
+        let radius = 8.0 * s;
+        p.fill(r, radius, ui.surface);
+        p.stroke(r, radius, ui.muted);
+        let x = r[0] + 9.0 * s;
+        let room = r[2] - 14.0 * s;
+        match event.start.filter(|_| r[3] >= 38.0 * s) {
+            Some(start) => {
+                p.text(
+                    &own(&event.title),
+                    &p.f.small,
+                    x,
+                    r[1] + 3.0 * s,
+                    ui.text,
+                    room,
+                );
+                let words = planner::time_words(start, p.twelve);
+                p.text(&words, &p.f.small, x, r[1] + 20.0 * s, ui.muted, room);
+            }
+            None => {
+                p.text_mid(&own(&event.title), &p.f.small, x, r, ui.text, room);
+            }
+        }
+        if let Some(hit) = hit {
+            p.hit(r, hit);
+        }
     }
 
     fn events_of(&self, day: Day) -> Option<&Vec<Event>> {
@@ -2185,6 +2303,18 @@ impl Painter<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_at_one_hour_stands_side_by_side() {
+        assert_eq!(lanes(&[]), []);
+        assert_eq!(lanes(&[(0., 10.), (10., 20.)]), [(0, 1), (0, 1)]);
+        assert_eq!(lanes(&[(0., 10.), (0., 10.)]), [(0, 2), (1, 2)]);
+        // The third begins when the first has ended, while the second goes on.
+        assert_eq!(
+            lanes(&[(10., 20.), (0., 10.), (5., 30.), (40., 50.)]),
+            [(0, 2), (0, 2), (1, 2), (0, 1)]
+        );
+    }
 
     #[test]
     fn a_row_s_parts_stand_in_order_and_the_times_go_first_in_a_narrow_block() {

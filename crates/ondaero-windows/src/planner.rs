@@ -4339,6 +4339,26 @@ pub fn month_title(day: Day, lang: Lang) -> String {
     }
 }
 
+/// The months from `first` to `last`: "December 2026", "May \u{2013} June 2026", "December 2026 \u{2013} January 2027".
+pub fn months_title(first: Day, last: Day, lang: Lang) -> String {
+    if (first.year, first.month) == (last.year, last.month) {
+        return month_title(first, lang);
+    }
+    let end = month_title(last, lang);
+    let (from, end) = match lang {
+        Lang::En => (MONTHS_LONG_EN[first.month as usize - 1], end),
+        Lang::Ru => (
+            MONTHS_TITLE_RU[first.month as usize - 1],
+            end.to_lowercase(),
+        ),
+    };
+    if first.year == last.year {
+        format!("{from} \u{2013} {end}")
+    } else {
+        format!("{from} {} \u{2013} {end}", first.year)
+    }
+}
+
 /// A day near today in words: "Today", "Tomorrow", "Yesterday", else "Fri, Dec 18" (and the year if another).
 pub fn day_words(day: Day, today: Day, lang: Lang) -> String {
     let near = match (day.number() - today.number(), lang) {

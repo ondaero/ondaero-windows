@@ -286,7 +286,7 @@ impl Problem {
             Self::AccountExists => "This e-mail already has an account. Sign in to it",
             Self::Disabled => "This account is disabled",
             Self::DeviceLimit => {
-                "Your account has as many devices as it may. Remove one in Settings \u{2192} Devices on another"
+                "Your account has as many devices as it may. Remove one in Settings \u{2192} Account and devices on another"
             }
             Self::Denied => "Your other device said no",
             Self::Expired => "Nobody allowed it in time. Ask for a new code and try again",

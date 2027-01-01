@@ -679,7 +679,7 @@ const LINES: &[(&str, &str)] = &[
         "Прочитались не все настройки: остальные сброшены, прежний файл сохранён рядом",
     ),
     ("Second screen only", "Только второй экран"),
-    ("Views", "Виды"),
+    ("Views", "Подборки"),
     ("Theme: as in Windows", "Тема: как в Windows"),
     ("Theme: light", "Тема: светлая"),
     ("Theme: dark", "Тема: тёмная"),
@@ -1367,7 +1367,47 @@ const LINES: &[(&str, &str)] = &[
     ("What Antigravity answers with", "Чем отвечает Antigravity"),
     ("Codex\u{2019}s default", "Как в Codex"),
     ("Antigravity\u{2019}s default", "Как в Antigravity"),
-    ("More tasks:", "Ещё задач:"),
+    ("More:", "Ещё:"),
+    (
+        "On: drag tasks into any order. Press to sort by date again",
+        "Включено: перетаскивайте задачи как удобно. Нажмите, чтобы вернуть порядок по сроку",
+    ),
+    (
+        "Arrange the tasks yourself by dragging them",
+        "Расставить задачи самому, перетаскивая их",
+    ),
+    (
+        "Overdue and upcoming tasks to choose for today",
+        "Просроченные и ближайшие задачи: выберите, что сделать сегодня",
+    ),
+    (
+        "Tasks shown when you unlock a PC",
+        "Задачи, которые показываются при входе на ПК",
+    ),
+    (
+        "Tasks shown when you unlock a phone",
+        "Задачи, которые показываются при разблокировке телефона",
+    ),
+    (
+        "Shows this task when you unlock a PC",
+        "Показывать эту задачу при входе на ПК",
+    ),
+    (
+        "Shows this task when you unlock a phone",
+        "Показывать эту задачу при разблокировке телефона",
+    ),
+    (
+        "Your plan for today. The due date stays as it is",
+        "План на сегодня. Срок задачи не меняется",
+    ),
+    (
+        "Keeps the task at the top of its list and in My day",
+        "Держит задачу вверху списка и в «Моём дне»",
+    ),
+    (
+        "New view: your own choice of tasks",
+        "Новая подборка: свой отбор задач",
+    ),
     ("Only you see these lists", "Эти списки видите только вы"),
     (
         "Your own order: drag the tasks to where you want them",
@@ -1680,7 +1720,7 @@ const LINES: &[(&str, &str)] = &[
         "Light or dark for Tasks and Settings",
         "Светлые или тёмные «Задачи» и «Настройки»",
     ),
-    ("Open on", "Открывать"),
+    ("Start page", "Начальная страница"),
     (
         "The view Tasks shows first",
         "Что «Задачи» показывают при открытии",
@@ -2070,7 +2110,8 @@ const LINES: &[(&str, &str)] = &[
     ("Ondaero Assistant", "Ассистент Ondaero"),
     ("Ondaero Calendar", "Календарь Ondaero"),
     ("Alerts", "Оповещения"),
-    ("Pages", "Страницы"),
+    ("Island pages", "Страницы острова"),
+    ("Account and devices", "Аккаунт и устройства"),
     ("Look", "Внешний вид"),
     ("Behaviour", "Поведение"),
     ("Shortcuts", "Сочетания клавиш"),
@@ -2212,7 +2253,7 @@ const LINES: &[(&str, &str)] = &[
     ("Opacity", "Прозрачность"),
     ("Layout", "Расположение"),
     ("Tabs", "Вкладки"),
-    ("Shortcut", "Сочетание"),
+    ("Keyboard shortcut", "Сочетание клавиш"),
     ("Set shortcut", "Задать сочетание"),
     ("Limit", "Лимит"),
     ("Sessions", "Сессии"),
@@ -2246,7 +2287,7 @@ const LINES: &[(&str, &str)] = &[
         "Its own space: windows stay below the island, as below a notch",
         "Своё место: окна остаются под островом, как под вырезом",
     ),
-    ("Taller page", "Высокая страница"),
+    ("Taller Notifications page", "Высокая страница уведомлений"),
     ("Speakers", "Динамики"),
     ("Desktop", "Рабочий стол"),
     ("Documents", "Документы"),
@@ -3285,8 +3326,8 @@ const LINES: &[(&str, &str)] = &[
         "Если на LRCLIB нет; отправляет название и исполнителя на music.163.com",
     ),
     (
-        "Leave notifications to Windows\u{2019} own banners",
-        "Оставить уведомления баннерам Windows",
+        "Notifications shown by Windows, not the island",
+        "Уведомления показывает Windows, а не остров",
     ),
     (
         "Read from Windows\u{2019} own notification list on this PC; nothing leaves it",
@@ -3385,8 +3426,8 @@ const LINES: &[(&str, &str)] = &[
     ("Press keys\u{2026}", "Нажмите клавиши\u{2026}"),
     // Tasks on this computer, without a hub.
     (
-        "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Devices.",
-        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите сервер в Настройки \u{2192} Устройства.",
+        "Your tasks are on this computer only. To sync them, connect a hub in Settings \u{2192} Account and devices.",
+        "Задачи хранятся только на этом компьютере. Чтобы синхронизировать их, подключите сервер в Настройки \u{2192} Аккаунт и устройства.",
     ),
     ("This computer", "Этот компьютер"),
     ("On this device", "На этом устройстве"),
@@ -3641,8 +3682,8 @@ const LINES: &[(&str, &str)] = &[
         "Пошаговая инструкция: Docker, Raspberry Pi или NAS.",
     ),
     (
-        "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices",
-        "Мешает старая настройка сервера. Удалите её в Настройки \u{2192} Устройства",
+        "An old hub configuration is in the way. Forget it in Settings \u{2192} Account and devices",
+        "Мешает старая настройка сервера. Удалите её в Настройки \u{2192} Аккаунт и устройства",
     ),
     ("Get Ondaero Hub", "Скачайте Ondaero Hub"),
     ("Start it", "Запустите его"),
@@ -4079,8 +4120,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("This account is disabled", "Этот аккаунт отключён"),
     (
-        "Your account has as many devices as it may. Remove one in Settings \u{2192} Devices on another",
-        "В аккаунте уже максимум устройств. Удалите одно в Настройки \u{2192} Устройства на другом",
+        "Your account has as many devices as it may. Remove one in Settings \u{2192} Account and devices on another",
+        "В аккаунте уже максимум устройств. Удалите одно в Настройки \u{2192} Аккаунт и устройства на другом",
     ),
     ("Your other device said no", "Другое устройство отказало"),
     (

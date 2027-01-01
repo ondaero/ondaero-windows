@@ -545,6 +545,9 @@ struct ColumnDrag {
 }
 
 pub const COLUMN_TIMER: usize = 991;
+/// The pointer rested on a thing: what it does is said (`TasksWindow::explain`).
+pub const REST_TIMER: usize = 993;
+const REST: u32 = 600;
 
 pub struct TasksWindow {
     hub_chat: hosted_chat::Chat,
@@ -678,6 +681,8 @@ pub struct TasksWindow {
     /// The note's words are being selected with the pointer.
     selecting: bool,
     column_drag: Option<ColumnDrag>,
+    /// The pointer has rested on one thing long enough to say what it does.
+    rested: bool,
     pointer: (f64, f64),
     focus: Option<Hit>,
     ringed: bool,
@@ -1157,6 +1162,7 @@ impl TasksWindow {
             stage: Cell::new(None),
             selecting: false,
             column_drag: None,
+            rested: false,
             pointer: (0.0, 0.0),
             focus: None,
             ringed: false,
@@ -1837,9 +1843,28 @@ impl TasksWindow {
             Hit::Collapse if self.menu_width() == 0.0 => "Show the lists",
             Hit::Collapse => "Hide the lists",
             Hit::NewList | Hit::NewTeamList(_) | Hit::EmptyList(_) => "New list",
-            Hit::CreateView => "Create a view",
+            Hit::CreateView => "New view: your own choice of tasks",
             Hit::ListsHead => "Only you see these lists",
             _ => Self::note_tip(hit)?,
+        };
+        Some(tr(words))
+    }
+
+    /// What a button does, where its own words name it and no more.
+    fn explain(&self, hit: Hit) -> Option<String> {
+        let words = match hit {
+            Hit::OwnOrder if self.board.by_hand(self.view) => {
+                "On: drag tasks into any order. Press to sort by date again"
+            }
+            Hit::OwnOrder => "Arrange the tasks yourself by dragging them",
+            Hit::Suggest => "Overdue and upcoming tasks to choose for today",
+            Hit::DeviceFilter(true) => "Tasks shown when you unlock a PC",
+            Hit::DeviceFilter(false) => "Tasks shown when you unlock a phone",
+            Hit::Device(true) => "Shows this task when you unlock a PC",
+            Hit::Device(false) => "Shows this task when you unlock a phone",
+            Hit::MyDayButton => "Your plan for today. The due date stays as it is",
+            Hit::PinButton => "Keeps the task at the top of its list and in My day",
+            _ => return None,
         };
         Some(tr(words))
     }
@@ -1854,15 +1879,19 @@ impl TasksWindow {
         let Some(hit) = self.hover.or(p.focus) else {
             return;
         };
-        let Some(words) = self.tip(hit) else {
-            return;
-        };
         let s = p.s;
         let at = self.rect_of(hit);
-        // A button that has its words on it needs no others.
-        if at[2] <= 1.0 || at[2] > 48.0 * s {
+        // A button that has its words on it needs none at once, but may need what it does.
+        let words = if at[2] <= 48.0 * s {
+            self.tip(hit)
+        } else if self.rested && self.hover == Some(hit) {
+            self.explain(hit)
+        } else {
+            None
+        };
+        let Some(words) = words.filter(|_| at[2] > 1.0) else {
             return;
-        }
+        };
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         let wide = (p.measure(&words, &p.f.small) + 20.0 * s).min(w - 16.0 * s);
         let tall = 26.0 * s;
@@ -3999,10 +4028,31 @@ impl TasksWindow {
         let hover = self.hit_at(x, y);
         let changed = hover != self.hover;
         self.hover = hover;
+        if changed {
+            self.rested = false;
+            use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+            // Safety: this window's own timer.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), REST_TIMER);
+                if hover.is_some_and(|hit| self.explain(hit).is_some()) {
+                    SetTimer(Some(self.hwnd), REST_TIMER, REST, None);
+                }
+            }
+        }
         changed
     }
 
+    /// `REST_TIMER` came: whether there is something to say of what the pointer is on.
+    pub fn rest(&mut self) -> bool {
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(self.hwnd), REST_TIMER)
+        };
+        self.rested = self.hover.is_some_and(|hit| self.explain(hit).is_some());
+        self.rested
+    }
+
     pub fn leave(&mut self) -> bool {
+        self.rested = false;
         self.hover.take().is_some()
     }
 
@@ -4025,6 +4075,8 @@ impl TasksWindow {
             });
         }
         self.press_at = (x, y);
+        // Pressed, so known: nothing over what it opens.
+        self.rested = false;
         self.pan_start = self.pan.get();
         self.ringed = false;
         // The note is typed in where it is pressed, and selected by going on with the button held.
@@ -7986,7 +8038,11 @@ mod layout_tests {
             }
             w.hover = Some(Hit::Row(task(&w, "p1")));
             shot(&mut w, "02-my-day");
-            w.hover = None;
+            // What a button does is said once the pointer has rested on it.
+            w.hover = Some(Hit::OwnOrder);
+            assert!(w.rest());
+            shot(&mut w, "02-hint");
+            assert!(w.leave() && !w.rested);
             w.activate(Hit::Person, false);
             shot(&mut w, "26-person-menu");
             w.close_over(false);

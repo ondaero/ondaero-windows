@@ -3192,6 +3192,13 @@ impl App {
                 }
                 return (done, None);
             }
+            WM_TIMER if wparam.0 == tasks_window::REST_TIMER => {
+                if let Some(window) = self.tasks_window.as_mut()
+                    && window.rest()
+                {
+                    self.draw_tasks();
+                }
+            }
             WM_TIMER if wparam.0 == tasks_window::UNDO_TIMER => {
                 if let Some(window) = &mut self.tasks_window
                     && window.undo_expired()

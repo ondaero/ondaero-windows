@@ -44,11 +44,11 @@ impl Section {
             Self::Island => "General",
             Self::Calendar => "Calendar",
             Self::Tasks => "Tasks",
-            Self::Pages => "Pages",
+            Self::Pages => "Island pages",
             Self::Alerts => "Alerts",
             Self::Usage => "AI Usage",
             Self::Assistant => "Assistant",
-            Self::Devices => "Devices",
+            Self::Devices => "Account and devices",
             Self::About => "About",
         }
     }
@@ -760,7 +760,7 @@ fn assistant(settings: &Settings) -> Vec<Group> {
                 },
                 Row {
                     key: Key::VoiceShortcut,
-                    title: "Shortcut",
+                    title: "Keyboard shortcut",
                     subtitle: keys_line(
                         ASSISTANT_KEYS,
                         "Opens the assistant. There Ctrl+C stops it, Esc closes it",
@@ -2771,13 +2771,13 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
             let mut notifications = vec![Row {
                 key: Key::WindowsBanners,
                 // GNOME's `gnome-banners`, in its own words.
-                title: "Leave notifications to Windows\u{2019} own banners",
+                title: "Notifications shown by Windows, not the island",
                 subtitle: "No alerts in the island; its Notifications page still lists them",
                 control: Control::Switch,
             }];
             notifications.push(Row {
                 key: Key::TallNotifications,
-                title: "Taller page",
+                title: "Taller Notifications page",
                 subtitle: "Show up to three more notifications within the top half of the display",
                 control: Control::Switch,
             });
@@ -2892,7 +2892,7 @@ fn tasks_groups() -> Vec<Group> {
         rows: vec![
             Row {
                 key: Key::TasksOpens,
-                title: "Open on",
+                title: "Start page",
                 subtitle: "The view Tasks shows first",
                 control: Control::Choice(&["My day", "Next 7 days", "All tasks"]),
             },
@@ -3771,10 +3771,10 @@ mod tests {
             titles(&settings),
             [
                 (
-                    "Leave notifications to Windows\u{2019} own banners",
+                    "Notifications shown by Windows, not the island",
                     Key::WindowsBanners
                 ),
-                ("Taller page", Key::TallNotifications),
+                ("Taller Notifications page", Key::TallNotifications),
                 ("Only as tall as needed", Key::TallNotificationsFit),
             ]
         );
@@ -3783,10 +3783,10 @@ mod tests {
             titles(&off),
             [
                 (
-                    "Leave notifications to Windows\u{2019} own banners",
+                    "Notifications shown by Windows, not the island",
                     Key::WindowsBanners
                 ),
-                ("Taller page", Key::TallNotifications),
+                ("Taller Notifications page", Key::TallNotifications),
             ]
         );
         // The Look group as 1.8.3 had it (the island, the glass, the shape), then what came since: the capture

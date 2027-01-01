@@ -224,7 +224,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
             ]);
             if state.stale {
                 parts.push(Part::Error(
-                    "An old hub configuration is in the way. Forget it in Settings \u{2192} Devices".into(),
+                    "An old hub configuration is in the way. Forget it in Settings \u{2192} Account and devices".into(),
                 ));
             }
         }
