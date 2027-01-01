@@ -176,6 +176,11 @@ impl App {
         }
         let mut told: Option<(&'static str, String, String, String)> = None;
         let board = self.planner_mut();
+        // Without the hub nothing is known to be answered.
+        let awaited = match text("t").as_str() {
+            "welcome" | "offline" => Vec::new(),
+            _ => board.awaited(),
+        };
         let mut refused = None;
         let mut offered = None;
         let mut came = None;
@@ -460,6 +465,11 @@ impl App {
                 );
             }
             _ => return,
+        }
+        // Answered here or elsewhere, or taken back: the island asks for it no more.
+        let still = self.planner_mut().awaited();
+        for (key, id) in awaited.into_iter().filter(|one| !still.contains(one)) {
+            self.notifications_unalert(key, &id);
         }
         if let Some((file, person)) = offered {
             let why = self.planner_mut().files.trouble;

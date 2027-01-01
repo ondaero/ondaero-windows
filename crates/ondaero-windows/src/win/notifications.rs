@@ -564,7 +564,7 @@ impl App {
     }
 
     /// Takes `key`'s alert `id` away; the one on show gives way to the next, or the island closes.
-    fn notifications_unalert(&mut self, key: &'static str, id: &str) {
+    pub(super) fn notifications_unalert(&mut self, key: &'static str, id: &str) {
         if self.island.alerts.remove(key, id) && self.island.state == State::Alert {
             self.alert_done();
         }

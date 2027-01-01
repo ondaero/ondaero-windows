@@ -37,6 +37,8 @@
   Space silences.
 - A task's reminder on the island can be answered there: "Done" ticks the task (and "Undo" takes it back), "In 10 minutes"
   tells of it again.
+- What an assistant asks of you, an invitation and an offered file leave the island once answered, here or on another
+  device. They went on showing, and news waited behind them.
 - "Filter" can narrow by priority, and views made on the site by person, priority or when it was done show here the same.
 
 ## 0.13.0

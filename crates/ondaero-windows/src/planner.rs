@@ -4636,6 +4636,18 @@ impl Board {
         }
     }
 
+    /// What waits for this person's answer, by the key of the island's alert that asks for it.
+    pub fn awaited(&self) -> Vec<(&'static str, String)> {
+        let asked = self.approvals.waiting.iter().map(|one| &one.id);
+        let invited = self.invites.items.iter().map(|one| &one.id);
+        let files = self.files.items.iter().filter(|item| item.waits());
+        asked
+            .map(|id| ("approval", id.clone()))
+            .chain(invited.map(|id| ("invite", id.clone())))
+            .chain(files.map(|item| ("people-file", item.id.clone())))
+            .collect()
+    }
+
     pub fn hub_gone(&mut self) {
         self.views_out.clear();
         self.sent_views.clear();

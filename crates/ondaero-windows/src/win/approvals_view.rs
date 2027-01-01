@@ -527,6 +527,9 @@ impl TasksWindow {
         wait("not kept", &|w| w.board.approvals.decided.len() == 4);
         run_for(600);
         picture("12-decided", hwnd);
+        // All answered: the island does not go on asking, nor keep anything else waiting behind it.
+        let left = with_app(|app| app.island.alerts.keys()).unwrap();
+        assert!(!left.contains(&"approval"), "{left:?}");
         window(&mut |w| w.close_over(false));
     }
 }

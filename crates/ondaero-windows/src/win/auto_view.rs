@@ -592,7 +592,21 @@ impl TasksWindow {
             })
             .unwrap()
         });
-        assert!(said, "nothing was said");
+        let runs = ask_hub(
+            "GET",
+            &format!("/api/v1/rules/{moved}/runs"),
+            None,
+            &json!({}),
+        );
+        let island = with_app(|app| {
+            let island = &app.island;
+            (
+                format!("{:?}", island.state),
+                island.hidden,
+                island.alerts.keys(),
+            )
+        });
+        assert!(said, "nothing was said: {island:?}, the hub: {runs}");
         // Opened anew it says when it last worked.
         window(&mut |w| w.close_over(false));
         window(&mut |w| w.activate(Hit::Auto(Press::Task), false));
