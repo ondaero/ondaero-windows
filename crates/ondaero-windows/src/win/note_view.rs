@@ -2115,6 +2115,90 @@ impl TasksWindow {
         }));
     }
 
+    /// A viewer on one board is then asked into its whole space as an editor: the space is there once, with its board
+    /// and the task, and another space of the same name stays another one. So it is after connecting again.
+    pub fn a_guest_joins_the_whole_space(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const SPACE: &str = "Склад";
+        const BOARD: &str = "Меню на февраль";
+        const TASK: &str = "Сверить меню";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, came: &dyn Fn(&TasksWindow) -> bool| {
+            let there = (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            });
+            assert!(there, "{what}");
+        };
+        let accept = || {
+            window(&mut |w| w.activate(Hit::AcceptInvite(0), false));
+            with_app(App::tasks_tell);
+            wait("not accepted", &|w| w.board.invites.items.is_empty());
+        };
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        std::fs::write(home.join("guest"), "").unwrap();
+        wait("no board's invitation", &|w| {
+            w.board.invites.items.len() == 1
+        });
+        accept();
+        wait("no board", &|w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD);
+            list.is_some_and(|l| l.space.starts_with("board:") && !w.board.writable(l.id))
+                && w.board.tasks.iter().any(|t| t.title == TASK)
+        });
+        let mut old = String::new();
+        window(&mut |w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD).unwrap();
+            old = list.space.clone();
+            let id = list.id;
+            w.go(View::List(id));
+        });
+        for invited in ["whole", "twin"] {
+            std::fs::write(home.join(invited), "").unwrap();
+            wait("no space's invitation", &|w| {
+                w.board.invites.items.len() == 1
+            });
+            accept();
+        }
+        let count = |w: &TasksWindow| {
+            let spaces = w.board.spaces.iter();
+            spaces.filter(|s| s.name == SPACE).count()
+        };
+        wait("the spaces did not come", &|w| count(w) == 2);
+        let well = |w: &TasksWindow| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD);
+            count(w) == 2
+                && w.board.spaces.iter().all(|s| s.id != old)
+                && w.board.members.iter().all(|m| m.space != old)
+                && list.is_some_and(|l| {
+                    w.board.space_name(&l.space) == SPACE
+                        && w.board.role(&l.space) == "editor"
+                        && w.board.writable(l.id)
+                        && w.board
+                            .tasks
+                            .iter()
+                            .any(|t| t.title == TASK && t.list == l.id)
+                })
+        };
+        wait("seen twice, or something is gone", &well);
+        window(&mut |w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD).unwrap().id;
+            assert_eq!(w.view, View::List(list), "the open page stays");
+        });
+        with_app(App::draw_tasks);
+        run_for(700);
+        picture("16-once", hwnd);
+        std::fs::write(home.join("well"), "").unwrap();
+        run_for(1500);
+        window(&mut |w| assert!(well(w)));
+        picture("16-once-more", hwnd);
+    }
+
     /// This person, Claude and Codex write under one task, all with this account (the two from outside, once the files
     /// ask them to): three writers are seen, whoever has the task then.
     pub fn three_write_in_one_task(home: &std::path::Path) {
