@@ -2802,6 +2802,15 @@ const LINES: &[(&str, &str)] = &[
     ("Start with Windows", "Запускать вместе с Windows"),
     ("Shortcut on the desktop", "Ярлык на рабочем столе"),
     ("Opens Tasks", "Открывает задачи"),
+    ("Zoom", "Масштаб"),
+    (
+        "Of this window; also Ctrl + and Ctrl \u{2212}",
+        "Текст и кнопки в этом окне; ещё Ctrl + и Ctrl \u{2212}",
+    ),
+    (
+        "This note was changed on another device too. Both versions are kept: remove what is not needed.",
+        "Эту заметку изменили и на другом устройстве. Сохранены обе версии: уберите лишнее.",
+    ),
     (
         "The shortcut could not be put on the desktop",
         "Не удалось положить ярлык на рабочий стол",

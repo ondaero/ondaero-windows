@@ -230,6 +230,8 @@ pub struct Settings {
     pub window_theme: WindowTheme,
     /// The colour of its buttons, marks and tints, and of the Dock's.
     pub window_color: WindowColor,
+    /// How large its words and controls are, in hundredths of Windows' own size.
+    pub window_zoom: u32,
     pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
@@ -410,6 +412,7 @@ impl Default for Settings {
             language: Language::System,
             window_theme: WindowTheme::System,
             window_color: WindowColor::Ondaero,
+            window_zoom: 100,
             tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,
@@ -559,6 +562,7 @@ impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::read(without_bom(text));
         settings.glass_tint = settings.glass_tint.min(100);
+        settings.window_zoom = settings.window_zoom.clamp(80, 150);
         settings.top_bar_opacity = top_bar(settings.top_bar_opacity);
         // The schema's ranges.
         settings.hover_delay_ms = settings.hover_delay_ms.clamp(60, 1000);

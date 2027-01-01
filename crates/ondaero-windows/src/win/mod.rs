@@ -496,6 +496,7 @@ unsafe fn start() -> windows::core::Result<App> {
     // Windows' own looks, the island's from its first frame: the accent (the user's, or the one chosen in Settings),
     // and menus dark with Windows.
     nav::set_color(settings.window_color);
+    frame::set_zoom(settings.window_zoom);
     theme::follow_looks();
     if !settings_writable {
         crate::report::trouble(
@@ -827,6 +828,8 @@ fn settings_later(asked: Asked) {
                 // connected) stays, as do the user's reminders, events, clipboard and files.
                 let next = crate::settings::Settings {
                     agents_announced: app.settings.agents_announced.clone(),
+                    onboarding_done: app.settings.onboarding_done,
+                    hub_skipped: app.settings.hub_skipped,
                     ..crate::settings::Settings::default()
                 };
                 app.adopt(next);
@@ -841,6 +844,21 @@ fn settings_later(asked: Asked) {
             with_app(|app| app.apps_clear());
         }
         Asked::Press(key) => settings_asks::press(key),
+        Asked::Pick(pick) => {
+            let Some(owner) = with_app(|app| app.tasks_window.as_ref().map(|w| w.hwnd)).flatten()
+            else {
+                return;
+            };
+            if let Some(path) = nested(|| pick.ask(owner)) {
+                with_app(|app| {
+                    if let Some(window) = &mut app.tasks_window {
+                        window.picked(pick, path);
+                    }
+                    app.tasks_tell();
+                    app.draw_tasks();
+                });
+            }
+        }
         _ => {}
     }
 }
@@ -2770,6 +2788,7 @@ impl App {
         let tasks =
             (next.window_theme, next.tasks) != (self.settings.window_theme, self.settings.tasks);
         let recolored = next.window_color != self.settings.window_color;
+        let zoomed = next.window_zoom != self.settings.window_zoom;
         let before = std::mem::replace(&mut self.settings, next);
         if recolored {
             nav::set_color(self.settings.window_color);
@@ -2790,6 +2809,14 @@ impl App {
             if let Some(window) = &mut self.settings_window {
                 window.theme();
             }
+            self.draw_frame();
+        }
+        if zoomed {
+            frame::set_zoom(self.settings.window_zoom);
+            if let Some(hwnd) = self.shell.as_ref().map(|shell| shell.hwnd) {
+                frame::make_room(hwnd, least_window());
+            }
+            self.resize_views();
             self.draw_frame();
         }
         if bot {
@@ -2823,7 +2850,7 @@ impl App {
         self.call_adopted();
         self.follow_ticks();
         self.draw_settings();
-        if language || tasks {
+        if language || tasks || zoomed {
             self.draw_tasks();
         }
         self.agents_adopted(&before);
@@ -2904,10 +2931,7 @@ impl App {
                 .welcome_window
                 .as_ref()
                 .is_some_and(|window| window.free_at(x, y)),
-            _ => {
-                let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell.hwnd) };
-                y < frame::BUTTON.1 * f64::from(dpi.max(96)) / 96.0
-            }
+            _ => y < frame::BUTTON.1 * frame::scale(shell.hwnd),
         }
     }
 
@@ -3137,18 +3161,8 @@ impl App {
                     .shell
                     .as_ref()
                     .map_or_else(HWND::default, |shell| shell.hwnd);
-                let scale =
-                    f64::from(unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }.max(96))
-                        / 96.0;
-                let least = (
-                    settings_window::LEAST.0.max(tasks_window::LEAST.0),
-                    settings_window::LEAST.1.max(tasks_window::LEAST.1),
-                );
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: (least.0 * scale) as i32,
-                    y: (least.1 * scale) as i32,
-                };
+                info.ptMinTrackSize = frame::least(hwnd, least_window());
                 return (done, None);
             }
             WM_CLOSE => {
@@ -3222,6 +3236,24 @@ impl App {
             }
             _ => {}
         }
+        // Ctrl with + and − (the digits' side too) and 0: larger, smaller, as it was; as in a browser.
+        if message == WM_KEYDOWN
+            && field::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL)
+            && !field::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU)
+            && let Some(step) = match wparam.0 as u16 {
+                0xBB | 0x6B => Some(1),
+                0xBD | 0x6D => Some(-1),
+                0x30 | 0x60 => Some(0),
+                _ => None,
+            }
+        {
+            let mut next = self.settings.clone();
+            next.window_zoom = crate::panel::zoom_step(next.window_zoom, step);
+            if next != self.settings {
+                self.adopt(next);
+            }
+            return (done, None);
+        }
         let answer = match mode {
             Mode::Settings => self.settings_message(message, wparam, lparam),
             Mode::Tasks => (self.tasks_message(message, wparam, lparam), None),
@@ -3261,6 +3293,13 @@ impl App {
             }
             self.adopt(next);
             self.draw_tasks();
+        }
+        if let Some(pick) = self
+            .tasks_window
+            .as_mut()
+            .and_then(|window| window.wants_pick.take())
+        {
+            return (answer.0, Some(Asked::Pick(pick)));
         }
         if let Some((true, devices, _)) = asked {
             self.show_mode(Mode::Settings);
@@ -3509,14 +3548,8 @@ impl App {
                 (None, None)
             }
             WM_GETMINMAXINFO => {
-                let scale = f64::from(
-                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd) }.max(96),
-                ) / 96.0;
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: (settings_window::LEAST.0 * scale) as i32,
-                    y: (settings_window::LEAST.1 * scale) as i32,
-                };
+                info.ptMinTrackSize = frame::least(window.hwnd, settings_window::LEAST);
                 (done, None)
             }
             WM_CLOSE => {
@@ -3704,6 +3737,14 @@ const TASKS_ARGUMENT: &str = "--tasks";
 /// Whether this start asked for the Tasks window (`ondaero.exe --tasks`).
 fn tasks_asked() -> bool {
     std::env::args().skip(1).any(|arg| arg == TASKS_ARGUMENT)
+}
+
+/// The least the window may be, at scale 1: both its halves fit.
+fn least_window() -> (f64, f64) {
+    (
+        settings_window::LEAST.0.max(tasks_window::LEAST.0),
+        settings_window::LEAST.1.max(tasks_window::LEAST.1),
+    )
 }
 
 /// Ondaero's window, for Tasks and Settings: an ordinary one, with Windows' title bar and Mica, Ondaero's icon, in the
@@ -3945,14 +3986,8 @@ impl App {
                 return None;
             }
             WM_GETMINMAXINFO => {
-                let scale = f64::from(
-                    unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(window.hwnd) }.max(96),
-                ) / 96.0;
                 let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: (tasks_window::LEAST.0 * scale) as i32,
-                    y: (tasks_window::LEAST.1 * scale) as i32,
-                };
+                info.ptMinTrackSize = frame::least(window.hwnd, tasks_window::LEAST);
                 return done;
             }
             WM_CLOSE => {

@@ -236,8 +236,9 @@ impl Caret {
                     pressed.changed = self.remove(text, self.selection());
                 }
             }
+            // Nothing to paste (a picture copied, the clipboard busy): what is selected stays.
             Key::Paste(words) => {
-                pressed.changed = self.insert(text, &words, lines, max, false);
+                pressed.changed = !words.is_empty() && self.insert(text, &words, lines, max, false);
             }
             Key::Undo => {
                 if let Some((before, at)) = self.undo.pop() {

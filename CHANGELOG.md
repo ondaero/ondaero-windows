@@ -5,6 +5,15 @@
 - Started from its shortcut, Ondaero opens Tasks, not Settings; also when it runs already.
 - Settings → General can put a shortcut on the desktop and take it away.
 
+- Settings → General → Zoom makes the words and buttons of Tasks and Settings larger or smaller, from 80 to 150%; so do
+  Ctrl + and Ctrl −, and Ctrl 0 puts it back.
+- A board's column keeps its name and "Add task" in sight while its tasks scroll.
+- A note changed here and on another device at once keeps both changes.
+- Words being typed are kept when Search, Suggestions, the calendar or another look of the board is opened, and a title
+  only looked at no longer undoes a rename made elsewhere.
+- Picking a file no longer stops the island, its reminders and its alerts while Windows' dialog is open.
+- Pasting with nothing to paste leaves the chosen words.
+
 ## 0.12.0
 
 - A card moved into a board's column for finished work is done, and open again once it is moved out.

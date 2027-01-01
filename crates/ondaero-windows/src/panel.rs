@@ -121,6 +121,7 @@ pub enum Key {
     Language,
     /// The window light or dark (Tasks and Settings).
     WindowTheme,
+    WindowZoom,
     WindowColor,
     TasksOpens,
     TasksCompleted,
@@ -2232,6 +2233,20 @@ const SHORTCUT_PAGES: [(&str, &str); 9] = [
     ("usage", "Usage"),
 ];
 
+/// How large the window's contents can be, in hundredths of Windows' own size.
+const ZOOMS: [u32; 7] = [80, 90, 100, 110, 125, 140, 150];
+const ZOOM_NAMES: [&str; 7] = ["80%", "90%", "100%", "110%", "125%", "140%", "150%"];
+
+/// The size after `now`: larger (1), smaller (-1), or Windows' own (0).
+pub fn zoom_step(now: u32, step: i32) -> u32 {
+    let at = nearest(&ZOOMS, now);
+    match step {
+        0 => 100,
+        1 => ZOOMS[(at + 1).min(ZOOMS.len() - 1)],
+        _ => ZOOMS[at.saturating_sub(1)],
+    }
+}
+
 /// The choice nearest `value` in `choices`.
 fn nearest(choices: &[u32], value: u32) -> usize {
     (0..choices.len())
@@ -2534,6 +2549,12 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                             title: "Theme",
                             subtitle: "Light or dark for Tasks and Settings",
                             control: Control::Choice(&["As Windows", "Light", "Dark"]),
+                        },
+                        Row {
+                            key: Key::WindowZoom,
+                            title: "Zoom",
+                            subtitle: "Of this window; also Ctrl + and Ctrl \u{2212}",
+                            control: Control::Choice(&ZOOM_NAMES),
                         },
                         Row {
                             key: Key::WindowColor,
@@ -3265,6 +3286,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
             crate::settings::WindowTheme::Light => 1,
             crate::settings::WindowTheme::Dark => 2,
         }),
+        Key::WindowZoom => Value::Chosen(nearest(&ZOOMS, settings.window_zoom)),
         Key::WindowColor => Value::Chosen(
             crate::settings::WINDOW_COLORS
                 .iter()
@@ -3486,6 +3508,9 @@ pub fn set(settings: &Settings, key: Key, value: Value) -> Settings {
                 crate::settings::WindowTheme::Light,
                 crate::settings::WindowTheme::Dark,
             ][i.min(2)];
+        }
+        (Key::WindowZoom, Value::Chosen(i)) => {
+            next.window_zoom = ZOOMS[i.min(ZOOMS.len() - 1)];
         }
         (Key::WindowColor, Value::Chosen(i)) => {
             let colors = crate::settings::WINDOW_COLORS;

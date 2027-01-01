@@ -11,7 +11,6 @@ use windows::UI::Composition::{
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1DeviceContext5};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
     VK_TAB, VK_UP,
@@ -123,7 +122,7 @@ impl WelcomeWindow {
         if let Some(scale) = super::graphics::pictures::scale() {
             return scale;
         }
-        f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
+        super::frame::scale(self.hwnd)
     }
 
     /// Its title bar and backdrop as Windows has them now.

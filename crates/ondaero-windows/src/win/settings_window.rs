@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE,
     VK_TAB, VK_UP,
@@ -313,6 +313,8 @@ pub enum Asked {
     Settings(Settings),
     StartWithWindows(bool),
     DesktopShortcut(bool),
+    /// A file or folder for Tasks, picked in Windows' own dialog.
+    Pick(super::tasks_window::Pick),
     /// A link, opened in the browser.
     Open(&'static str),
     /// A row's button: what it does, once Isle is free (it may ask first).
@@ -577,7 +579,7 @@ impl SettingsWindow {
         if let Some(scale) = super::graphics::pictures::scale() {
             return scale;
         }
-        f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
+        super::frame::scale(self.hwnd)
     }
 
     /// The lines laid out so far let go (the language changed: they are made again in the new one).
@@ -1335,11 +1337,9 @@ impl SettingsWindow {
             return Asked::Nothing;
         }
         let spot = self.spot(f64::from(x), f64::from(y), settings);
-        if spot.is_none() || spot != pressed {
-            return Asked::Nothing;
-        }
         match spot {
-            Some(spot) => self.activate(spot, settings, starts_with_windows),
+            Some(hit) if spot == pressed => self.activate(hit, settings, starts_with_windows),
+            Some(_) => Asked::Nothing,
             None => {
                 // Clicked away: the shortcut stays as it was.
                 self.recording = None;

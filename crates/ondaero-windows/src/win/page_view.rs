@@ -1413,12 +1413,12 @@ impl TasksWindow {
                 .map(|task| self.lay_card(p, task, column_width))
                 .collect();
             let height = column_height(name_h + add_h, laid.iter().map(|c| c.at.height), s);
-            // Short columns stay at the top when their taller neighbour scrolls.
-            let top = top
-                - self
-                    .scroll
-                    .min((height + 16.0 * s - (bottom - top)).max(0.0));
-            let col = [cx, top, column_width, height];
+            // The cards go by under the column's name and the row that adds, which stay; short columns keep still when
+            // their taller neighbour scrolls.
+            let gone = self
+                .scroll
+                .min((height + 16.0 * s - (bottom - top)).max(0.0));
+            let col = [cx, top, column_width, height - gone];
             let dropping = destination == Some(i);
             self.zone(p, col, Zone::Column(i));
             p.ink().block(col);
@@ -1436,7 +1436,7 @@ impl TasksWindow {
                 } else {
                     cx + column_width - 5.0 * s
                 };
-                let line = [edge, top + 22.0 * s, 3.0 * s, height - 44.0 * s];
+                let line = [edge, top + 22.0 * s, 3.0 * s, col[3] - 44.0 * s];
                 p.fill(line, 1.5 * s, ui.accent);
             }
             p.hit(col, Hit::Column(i));
@@ -1474,6 +1474,9 @@ impl TasksWindow {
                 self.adder(p, add, from, from + 26.0 * s, words, hit);
             }
             y += add_h;
+            let under = p.clip_within([cx, y, column_width, (bottom - y).max(0.0)]);
+            let edge = y;
+            y -= gone;
             for (n, (&task, card)) in cards.iter().zip(&laid).enumerate() {
                 let r = [cx, y, column_width, card.at.height];
                 y += r[3];
@@ -1481,6 +1484,15 @@ impl TasksWindow {
                 if p.in_clip(r).is_some() {
                     self.draw_card(p, task, r, card, n + 1 == cards.len());
                 }
+            }
+            p.clip_back(under);
+            if gone > 0.0 {
+                let side = COLUMN_SIDE * s;
+                p.fill(
+                    [cx + side, edge, column_width - 2.0 * side, s],
+                    0.0,
+                    ui.line,
+                );
             }
             most = most.max(height);
         }

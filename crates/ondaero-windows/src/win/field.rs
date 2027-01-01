@@ -641,7 +641,7 @@ fn taken(place: Place, typed: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn key_down(key: VIRTUAL_KEY) -> bool {
+pub(super) fn key_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(i32::from(key.0)) < 0 }
 }
 

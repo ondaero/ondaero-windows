@@ -22,7 +22,6 @@ use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::UI::Controls::MARGINS;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
     VK_UP,
@@ -556,6 +555,8 @@ pub struct TasksWindow {
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
     pub wants_settings: bool,
+    /// Windows' own dialog asked for, shown once the app is free (settings_asks.rs).
+    pub wants_pick: Option<Pick>,
     /// And on its Tasks page (the gear in Tasks' top bar).
     /// Asked for in the page's menu, and kept with the settings: done tasks shown, the view Tasks opens on.
     pub wants_start: Option<View>,
@@ -667,6 +668,10 @@ pub struct TasksWindow {
     note_click: Option<(Instant, f64, f64, u8)>,
     /// What was last copied from a note, as it looked, with its plain words.
     pad_copy: Option<(String, crate::note_edit::Piece)>,
+    /// The note as its task had it when `pad` was opened or last kept.
+    pad_from: String,
+    /// What the field being typed in held at first.
+    edit_from: String,
     viewer: note_view::Viewer,
     /// What the window showed when it was last drawn: another page comes in softly.
     stage: Cell<Option<Stage>>,
@@ -733,7 +738,26 @@ fn size_words(size: u64) -> String {
     }
 }
 
-/// A file picked in Windows' own Open dialog, if one was.
+/// What is picked in Windows' own dialog, and what for.
+pub(super) enum Pick {
+    /// A file for a task; in its note (`true`).
+    Attach(u32, bool),
+    /// A file to send to a person: their id and name.
+    Send(String, String),
+    /// The folder an assistant works in.
+    Folder,
+}
+
+impl Pick {
+    /// Shows the dialog, which runs its own loop of messages.
+    pub(super) fn ask(&self, owner: HWND) -> Option<std::path::PathBuf> {
+        match self {
+            Self::Folder => pick_folder(owner),
+            _ => pick_kind_of_file(owner, None),
+        }
+    }
+}
+
 /// A folder, in Windows' own dialog.
 fn pick_folder(owner: HWND) -> Option<std::path::PathBuf> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
@@ -756,11 +780,7 @@ fn pick_folder(owner: HWND) -> Option<std::path::PathBuf> {
     }
 }
 
-fn pick_file(owner: HWND) -> Option<std::path::PathBuf> {
-    pick_kind_of_file(owner, None)
-}
-
-/// The same, showing only files of a kind: its name and its pattern ("*.exe").
+/// A file picked in Windows' own Open dialog, if one was; with `only`, showing only files of a kind: its name and its pattern ("*.exe").
 pub(super) fn pick_kind_of_file(
     owner: HWND,
     only: Option<(&str, &str)>,
@@ -1051,6 +1071,7 @@ impl TasksWindow {
             files: files_view::State::default(),
             hwnd,
             wants_settings: false,
+            wants_pick: None,
             wants_start: None,
             wants_theme: None,
             agenda: Vec::new(),
@@ -1130,6 +1151,8 @@ impl TasksWindow {
             note_goal: None,
             note_click: None,
             pad_copy: None,
+            pad_from: String::new(),
+            edit_from: String::new(),
             viewer: note_view::Viewer::default(),
             stage: Cell::new(None),
             selecting: false,
@@ -1219,7 +1242,7 @@ impl TasksWindow {
         if let Some(scale) = super::graphics::pictures::scale() {
             return scale;
         }
-        f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
+        super::frame::scale(self.hwnd)
     }
 
     /// Light or dark as Tasks' Theme has it: the whole window's (Settings draws in it too).
@@ -1667,6 +1690,7 @@ impl TasksWindow {
             self.focus = Some(Hit::Nav(View::MyDay));
         }
         self.follow_column();
+        self.meet_note();
         if let Some(error) = refused {
             let words = match error {
                 "forbidden" => "The hub did not delete the list: only its space's editors may",
@@ -4542,6 +4566,16 @@ impl TasksWindow {
             .unwrap_or([self.pointer.0, self.pointer.1, 0.0, 0.0])
     }
 
+    pub(super) fn picked(&mut self, pick: Pick, path: std::path::PathBuf) {
+        match pick {
+            Pick::Attach(id, note) => {
+                self.attach(id, vec![path.to_string_lossy().into_owned()], note);
+            }
+            Pick::Send(to, name) => self.board.offer_file(to, name, path, false),
+            Pick::Folder => self.folder_picked(path),
+        }
+    }
+
     fn start_edit(&mut self, edit: Edit, text: String) {
         self.finish_edit(true);
         self.edit = Some(edit);
@@ -4550,6 +4584,7 @@ impl TasksWindow {
             self.error = None;
             return;
         }
+        self.edit_from.clone_from(&text);
         self.text = text;
         self.edit_column = match edit {
             Edit::QuickColumn(i) | Edit::RenameColumn(i) => self
@@ -4651,6 +4686,12 @@ impl TasksWindow {
             Side::Task(id) => Some(id),
             _ => None,
         };
+        // Nothing typed: what came from the hub meanwhile stays.
+        if matches!(edit, Edit::Title | Edit::HeadName(_) | Edit::RenameStep(_))
+            && text == self.edit_from
+        {
+            return;
+        }
         if edit == Edit::Title && !task.is_some_and(|id| self.board.task_writable(id)) {
             return;
         }
@@ -5018,6 +5059,8 @@ impl TasksWindow {
                         Some(id) => {
                             self.fresh.push(id);
                             self.show_added(id);
+                            // The new card is the column's first.
+                            self.scroll = 0.0;
                             self.text.clear();
                             self.error = None;
                         }
@@ -5118,7 +5161,9 @@ impl TasksWindow {
                 if name.is_empty() {
                     self.error = Some((edit, "Type a name first"));
                 } else {
-                    if let Some(list) = self.board.lists.iter_mut().find(|l| l.id == id) {
+                    if self.text != self.edit_from
+                        && let Some(list) = self.board.lists.iter_mut().find(|l| l.id == id)
+                    {
                         list.name = name;
                     }
                     self.edit = None;
@@ -6050,6 +6095,7 @@ impl TasksWindow {
                 }
             }
             Hit::Search => {
+                self.finish_edit(true);
                 self.over = Some(Over::Search);
                 self.edit = Some(Edit::Search);
                 self.text.clear();
@@ -6074,8 +6120,6 @@ impl TasksWindow {
             Hit::QuickDay(n) => self.start_edit(Edit::QuickDay(n), String::new()),
             Hit::QuickColumn(i) => {
                 self.start_edit(Edit::QuickColumn(i), String::new());
-                // Where it is typed is at the column's top.
-                self.scroll = 0.;
             }
             Hit::Pan(right) => {
                 self.pan_column(right);
@@ -6105,6 +6149,7 @@ impl TasksWindow {
                     self.start_edit(Edit::Column, String::new());
                 }
                 View::List(id) if self.board.columns_editable(id) => {
+                    self.finish_edit(true);
                     self.dialog = Some(Dialog::NewColumn(id));
                     self.edit = Some(Edit::Dialog);
                     self.text.clear();
@@ -6163,6 +6208,7 @@ impl TasksWindow {
                 if self.side == Side::Suggestions {
                     self.close_side(keyboard);
                 } else {
+                    self.finish_edit(true);
                     self.side = Side::Suggestions;
                     self.opened_from = Some(Hit::Suggest);
                 }
@@ -6179,6 +6225,8 @@ impl TasksWindow {
                 }
             }
             Hit::Look(look) => {
+                // Before the page it is typed on changes.
+                self.finish_edit(true);
                 if let View::List(list) = self.view {
                     self.board.choose_layout(list, look);
                     self.pan.set(0.);
@@ -6291,6 +6339,7 @@ impl TasksWindow {
                 self.toast = Some(tr("Your tasks show here once this computer reaches it."));
             }
             Hit::CalAdd => {
+                self.finish_edit(true);
                 self.dialog = Some(Dialog::NewTask(Due {
                     day: today,
                     minute: None,
@@ -6300,6 +6349,7 @@ impl TasksWindow {
                 self.over = Some(Over::Dialog);
             }
             Hit::CalSlot(n, hour) => {
+                self.finish_edit(true);
                 self.dialog = Some(Dialog::NewTask(Due {
                     day: Day::from_number(n),
                     minute: Some(hour * 60),
@@ -6388,20 +6438,8 @@ impl TasksWindow {
                 self.open_pop(PopKind::Assign, under, Some(hit));
             }
             Hit::FileAdd => {
-                if let Side::Task(id) = self.side
-                    && let Some(path) = pick_file(self.hwnd)
-                    && let Some(task) = self.board.task(id).map(|t| t.hub.clone())
-                {
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    self.board.asks.push(Ask::Upload {
-                        task,
-                        path,
-                        note: false,
-                    });
-                    self.toast = Some(format!("{} \u{201C}{name}\u{201D}\u{2026}", tr("Sending")));
+                if let Side::Task(id) = self.side {
+                    self.wants_pick = Some(Pick::Attach(id, false));
                 }
             }
             Hit::FileOpen(i) => {
@@ -6937,7 +6975,6 @@ impl TasksWindow {
                 if k == 0x4E {
                     self.new_task(true);
                     // The N itself isn't typed.
-                    self.text.clear();
                     self.swallow_char = true;
                     return true;
                 }
@@ -7367,6 +7404,19 @@ impl Painter<'_> {
     fn unclip(&self) {
         unsafe { self.c.PopAxisAlignedClip() };
         self.clip.set(None);
+    }
+
+    /// A clip inside the one there is; what `clip_back` takes to end it.
+    fn clip_within(&self, r: [f64; 4]) -> Option<[f64; 4]> {
+        let outer = self.clip.get();
+        let inner = self.in_clip(r).unwrap_or([r[0], r[1], 0.0, 0.0]);
+        self.clip(inner);
+        outer
+    }
+
+    fn clip_back(&self, outer: Option<[f64; 4]>) {
+        self.unclip();
+        self.clip.set(outer);
     }
 
     /// What is wrong with what was typed, on its line `r` under the field.
@@ -7982,6 +8032,14 @@ mod layout_tests {
             w.hover = Some(Hit::Row(task(&w, "t5")));
             shot(&mut w, "09-board");
             w.hover = None;
+            // A window too low for its cards, scrolled.
+            let whole = w.size;
+            w.size.1 = (430.0 * scale) as u32;
+            w.draw(&g, false).unwrap();
+            w.scroll = 60.0 * scale;
+            shot(&mut w, "09-board-down");
+            w.size = whole;
+            w.scroll = 0.0;
             w.activate(Hit::QuickColumn(1), false);
             shot(&mut w, "10-board-add");
             w.finish_edit(false);
@@ -9447,6 +9505,22 @@ mod layout_tests {
         }
         w.draw(&g, false).unwrap();
         let foot = w.rect_of(Hit::Column(0));
+        // The column's name and the row that adds stay in sight, over the cards.
+        assert!(w.scroll > 0.0);
+        let add = w.rect_of(Hit::QuickColumn(0));
+        assert!((add[1] - w.rect_of(Hit::QuickColumn(1))[1]).abs() < 0.01);
+        assert!(w.rect_of(Hit::ColumnMenu(0))[2] > 1.0 && add[1] < foot[1] + 100.0 * w.scale());
+        assert!(
+            w.targets
+                .borrow()
+                .iter()
+                .all(|(r, hit)| !matches!(hit, Hit::Row(_)) || r[1] >= add[1] + add[3])
+        );
+        let scrolled = w.scroll;
+        w.activate(Hit::QuickColumn(0), false);
+        assert!((w.scroll - scrolled).abs() < 0.01);
+        w.finish_edit(false);
+        w.draw(&g, false).unwrap();
         let gap = f64::from(w.size.1) - foot[1] - foot[3];
         assert!((gap - 16.0 * w.scale()).abs() < 0.01, "{gap}");
         super::super::graphics::pictures::display(None, false);
@@ -9621,6 +9695,39 @@ mod layout_tests {
         w.activate(Hit::CommentAdd, false);
         assert_eq!(w.text, "Not sent");
         w.draw(&g, false)?;
+        // Search, suggestions and a board's other look leave it as a click elsewhere does.
+        w.finish_edit(true);
+        w.close_side(false);
+        for away in [Hit::Search, Hit::Look(BoardLook::Rows), Hit::Suggest] {
+            w.board.layouts.insert(list, BoardLook::Columns);
+            w.go(View::List(list));
+            w.start_edit(Edit::QuickColumn(0), "Kept".into());
+            w.activate(away, false);
+            w.over = None;
+            w.side = Side::Nothing;
+            w.edit = None;
+            w.board.layouts.insert(list, BoardLook::Columns);
+            assert_eq!(w.draft(Edit::QuickColumn(0)), "Kept", "{away:?}");
+        }
+        // The N key goes on with it.
+        w.key(0x4E, false, false);
+        assert_eq!(w.text, "Kept");
+        w.finish_edit(false);
+        // A title opened and not typed in leaves the name given elsewhere.
+        w.open_task(task, None);
+        w.activate(Hit::Title, false);
+        w.board.task_mut(task).unwrap().title = "Renamed there".into();
+        w.finish_edit(true);
+        assert_eq!(w.board.task(task).unwrap().title, "Renamed there");
+        // A note changed elsewhere while it is typed in here.
+        w.board.task_mut(task).unwrap().note = "one\n\ntwo".into();
+        w.start_edit(Edit::Note, "one\n\ntwo".into());
+        w.note_letter('!');
+        w.board.task_mut(task).unwrap().note = "zero\n\none\n\ntwo".into();
+        w.meet_note();
+        w.note_letter('?');
+        w.finish_edit(true);
+        assert_eq!(w.board.task(task).unwrap().note, "zero\n\none\n\ntwo!?");
         Ok(())
     }
 

@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use super::{Dialog, Edit, Hit, Over, Painter, RADIUS, Side, TasksWindow, pick_folder, tr};
+use super::{Dialog, Edit, Hit, Over, Painter, Pick, RADIUS, Side, TasksWindow, tr};
 use crate::agents::{Agent, agent_icon};
 use crate::handoff::{self, Run, Stands};
 use crate::planner;
@@ -347,12 +347,14 @@ impl TasksWindow {
         self.close_over(false);
     }
 
+    pub(super) fn folder_picked(&mut self, folder: std::path::PathBuf) {
+        self.error = runs::refused(&folder).map(|why| (Edit::Dialog, why));
+        self.give.folder = Some(folder);
+    }
+
     pub(super) fn given(&mut self, press: Press) {
         if press == Press::Folder {
-            if let Some(folder) = pick_folder(self.hwnd) {
-                self.error = runs::refused(&folder).map(|why| (Edit::Dialog, why));
-                self.give.folder = Some(folder);
-            }
+            self.wants_pick = Some(Pick::Folder);
             return;
         }
         let Side::Task(id) = self.side else {

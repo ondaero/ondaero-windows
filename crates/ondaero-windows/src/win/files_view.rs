@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 
-use super::{Hit, Over, Painter, TasksWindow, blocks, pick_file, size_words, tr};
+use super::{Hit, Over, Painter, Pick, TasksWindow, blocks, size_words, tr};
 use crate::people_files::{Answer, Item, key};
 use crate::planner::Ask;
 
@@ -117,10 +117,7 @@ impl TasksWindow {
                     self.board.offer_text(to, name, text, false);
                     return;
                 }
-                let Some(path) = pick_file(self.hwnd) else {
-                    return;
-                };
-                self.board.offer_file(to, name, path, false);
+                self.wants_pick = Some(Pick::Send(to, name));
             }
             Press::Take(at) => {
                 if let Some(item) = self.board.files.by_key(at).cloned() {

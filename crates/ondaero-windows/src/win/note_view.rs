@@ -1078,6 +1078,7 @@ impl TasksWindow {
     pub(super) fn open_pad(&mut self, note: &str) {
         let mut pad = NoteEdit::new(note);
         pad.changed = false;
+        self.pad_from = note.to_owned();
         self.pad = Some(pad);
         self.noted.reveal.set(true);
         self.note_link = false;
@@ -1086,6 +1087,7 @@ impl TasksWindow {
 
     /// What was typed in the note so far, into its task.
     pub(super) fn save_pad(&mut self) {
+        self.meet_note();
         if let Some(pad) = &mut self.pad
             && std::mem::take(&mut pad.changed)
             && let Side::Task(id) = self.side
@@ -1094,7 +1096,38 @@ impl TasksWindow {
             let note = pad.write();
             if let Some(task) = self.board.task_mut(id) {
                 task.note = note;
+                self.pad_from.clone_from(&task.note);
             }
+        }
+    }
+
+    /// The open note changed elsewhere meanwhile: what came goes into it, beside what is being typed.
+    pub(super) fn meet_note(&mut self) {
+        let Side::Task(id) = self.side else {
+            return;
+        };
+        let (Some(pad), Some(task)) = (&mut self.pad, self.board.task(id)) else {
+            return;
+        };
+        if task.note == self.pad_from {
+            return;
+        }
+        let base = std::mem::replace(&mut self.pad_from, task.note.clone());
+        // The same but for the spaces at its end, which the hub may take off.
+        if task.note.trim_end() == base.trim_end() {
+            return;
+        }
+        if pad.changed {
+            let (met, both) = crate::note_edit::meet(&base, &pad.write(), &task.note);
+            pad.replace(&met);
+            pad.changed = true;
+            if both {
+                self.toast = Some(tr(
+                    "This note was changed on another device too. Both versions are kept: remove what is not needed.",
+                ));
+            }
+        } else {
+            pad.replace(&task.note);
         }
     }
 
@@ -1246,9 +1279,8 @@ impl TasksWindow {
             Tool::File => {
                 if let Side::Task(id) = self.side
                     && self.board.online
-                    && let Some(path) = pick_file(self.hwnd)
                 {
-                    self.attach(id, vec![path.to_string_lossy().into_owned()], true);
+                    self.wants_pick = Some(Pick::Attach(id, true));
                 }
                 return;
             }
