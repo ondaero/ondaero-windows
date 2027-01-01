@@ -210,7 +210,7 @@ const WINDOWS_11: u32 = 22000;
 const WINDOWS_10: u32 = 19041;
 
 /// The slider held and dragged: the song's place, or the volume.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Slide {
     Seek,
     Level,
@@ -230,6 +230,8 @@ struct App {
     pressed: Option<(pages::Rect, pages::Action)>,
     /// A slider held and dragged (the song's place, the volume): it follows the pointer until let go.
     slide: Option<Slide>,
+    /// The output the sound slider held was pressed on.
+    slide_on: Option<String>,
     /// The island pressed where it can be dragged by, and dragged since.
     grab: Option<Grab>,
     /// What a click on the notification area's last message does (with the island off).
@@ -692,6 +694,7 @@ unsafe fn start() -> windows::core::Result<App> {
         grab: None,
         tray_does: None,
         slide: None,
+        slide_on: None,
         logos_found: std::sync::Arc::default(),
         logos_asked: Vec::new(),
         space: space::Space::new(),
@@ -1217,18 +1220,7 @@ impl App {
             }
             WM_CAPTURECHANGED if self.slide.is_some() => {
                 // Taken away mid-drag (the screen locked): the song stays where it was.
-                self.slide = None;
-                self.pressed = None;
-                self.island.music.scrub = None;
-                self.redraw();
-                // No leave is told of for a pointer that went while it was held: the island closes as it would then.
-                if !self.pointer_on_island() {
-                    self.tracking = false;
-                    self.over = false;
-                    unsafe {
-                        SetTimer(Some(self.island.hwnd), LEAVE_TIMER, LEAVE_MS, None);
-                    }
-                }
+                self.slide_lost();
                 done
             }
             // Picking the assistant's words: the end of what is picked follows the pointer.
@@ -1419,6 +1411,7 @@ impl App {
                 {
                     // Held: it follows the pointer from here, off the slider and off the island too.
                     self.slide = Some(held);
+                    self.slide_on = audio::output_id();
                     unsafe {
                         SetCapture(self.island.hwnd);
                     }
@@ -2769,9 +2762,38 @@ impl App {
         unsafe { GetCursorPos(&mut at) }.ok().map(|()| (at.x, at.y))
     }
 
+    /// The held slider is let go of where it is.
+    fn slide_lost(&mut self) {
+        self.slide = None;
+        self.pressed = None;
+        self.island.music.scrub = None;
+        self.redraw();
+        // No leave is told of for a pointer that went while it was held: the island closes as it would then.
+        if !self.pointer_on_island() {
+            self.tracking = false;
+            self.over = false;
+            unsafe {
+                SetTimer(Some(self.island.hwnd), LEAVE_TIMER, LEAVE_MS, None);
+            }
+        }
+    }
+
     /// The held slider follows the pointer to `x` (the window's pixels): the volume changes as it goes, the song's
     /// place shows under the pointer and is asked for once, when let go (`released`), as GNOME's sliders do.
     fn slide_to(&mut self, x: i32, released: bool) {
+        // Another output meanwhile (headphones plugged in): what was set for the one before is not put on it.
+        if self
+            .slide
+            .as_ref()
+            .is_some_and(|slide| *slide != Slide::Seek)
+            && self.slide_on != audio::output_id()
+        {
+            self.slide_lost();
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            return;
+        }
         match self.slide.clone() {
             Some(Slide::Mixer(who)) => {
                 let level = self.island.mixer.level_at(&who, f64::from(x));

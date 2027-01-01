@@ -595,6 +595,9 @@ impl App {
                 let _ = self.island.draw(&self.graphics);
             }
         }
+        if volume.is_some() || outputs {
+            self.mixer_timer();
+        }
         if !self.settings.replace_osd {
             return;
         }

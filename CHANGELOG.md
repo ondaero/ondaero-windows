@@ -44,6 +44,8 @@
   leaves Home (a click opens it), and a page just opened no longer turns on to the next one as its tab opens out.
 - A file from a phone is saved to Downloads under its own name only once it is whole: Ondaero closed halfway leaves a file
   that ends in ".part", not one that looks complete. The Shelf's hint is no longer cut short in Russian.
+- The mixer follows the volume and the output at once. Headphones connected while a sound slider is held no longer get the
+  level meant for the speakers: the slider is let go of. An app is no longer shown under the name of one closed before it.
 
 ## 0.13.0
 

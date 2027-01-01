@@ -118,6 +118,11 @@ fn text_of(device: &IMMDevice, key: &PROPERTYKEY) -> String {
     .unwrap_or_default()
 }
 
+/// The default output's id.
+pub fn output_id() -> Option<String> {
+    id_of(&unsafe { enumerator()?.GetDefaultAudioEndpoint(eRender, eConsole) }.ok()?)
+}
+
 /// The outputs Windows has on now, the default first marked; none where it can't say.
 pub fn outputs() -> Vec<Output> {
     let Some(enumerator) = enumerator() else {
@@ -268,6 +273,12 @@ fn sessions() -> Vec<(u32, bool, windows::Win32::Media::Audio::ISimpleAudioVolum
 
 type Program = (String, String, Option<std::sync::Arc<super::call::Icon>>);
 
+thread_local! {
+    /// The programs with sessions now, by process.
+    static NAMES: std::cell::RefCell<std::collections::HashMap<u32, Option<Program>>> =
+        std::cell::RefCell::default();
+}
+
 fn program_of(pid: u32, system: bool) -> Option<(String, String)> {
     program(pid, system).map(|(key, name, _)| (key, name))
 }
@@ -276,20 +287,12 @@ fn program(pid: u32, system: bool) -> Option<Program> {
     if system {
         return Some(("system".to_owned(), "System sounds".to_owned(), None));
     }
-    thread_local! {
-        static NAMES: std::cell::RefCell<std::collections::HashMap<u32, Option<Program>>> =
-            std::cell::RefCell::default();
-    }
     if let Some(known) = NAMES.with(|names| names.borrow().get(&pid).cloned()) {
         return known;
     }
     let found = program_named(pid);
     NAMES.with(|names| {
-        let mut names = names.borrow_mut();
-        if names.len() > 256 {
-            names.clear();
-        }
-        names.insert(pid, found.clone());
+        names.borrow_mut().insert(pid, found.clone());
     });
     found
 }
@@ -316,7 +319,13 @@ fn program_named(pid: u32) -> Option<Program> {
 /// The apps playing on the default output (or that did since they started), each once, the system's sounds last.
 pub fn app_volumes() -> Vec<AppVolume> {
     let mut apps: Vec<AppVolume> = Vec::new();
-    for (pid, system, volume) in sessions() {
+    let sessions = sessions();
+    // Windows gives a closed program's number to another: one that is gone is forgotten.
+    NAMES.with(|names| {
+        let there = |pid: u32| sessions.iter().any(|(one, ..)| *one == pid);
+        names.borrow_mut().retain(|pid, _| there(*pid));
+    });
+    for (pid, system, volume) in sessions {
         let Some((key, name, icon)) = program(pid, system) else {
             continue;
         };
@@ -362,6 +371,42 @@ pub fn set_app_muted(key: &str, muted: bool) {
             unsafe {
                 let _ = volume.SetMute(muted, std::ptr::null());
             }
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// The volume of each session of the app `key`.
+    pub fn levels_of(key: &str) -> Vec<f64> {
+        sessions()
+            .into_iter()
+            .filter(|(pid, system, _)| program_of(*pid, *system).is_some_and(|(k, _)| k == key))
+            .map(|(.., volume)| f64::from(unsafe { volume.GetMasterVolume() }.unwrap()))
+            .collect()
+    }
+
+    /// A program of its own for `side_tests::apps_come_to_the_mixer_and_go`: it has sound open, silent, until its
+    /// input ends.
+    #[test]
+    #[ignore = "started by another test"]
+    fn a_silent_program() {
+        use windows::Win32::Media::Audio::{AUDCLNT_SHAREMODE_SHARED, IAudioClient};
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+            let device = enumerator()
+                .unwrap()
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .unwrap();
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+            let format = client.GetMixFormat().unwrap();
+            client
+                .Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, format, None)
+                .unwrap();
+            let _ = std::io::read_to_string(std::io::stdin());
         }
     }
 }

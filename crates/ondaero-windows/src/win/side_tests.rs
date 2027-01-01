@@ -794,3 +794,230 @@ fn a_reminder_is_answered_on_the_island() {
 fn the_shelf_takes_and_gives_files() {
     super::shelf::tests::files_come_and_go(started);
 }
+
+/// Real programs with sound (silent ones, started here) come to the mixer and go while it shows: one row each, at the
+/// level Windows has; changed elsewhere, the page follows; one gone under a held slider harms nothing; what is set for
+/// one output never lands on another. This computer's own apps are left as they are, its volume put back.
+#[test]
+#[ignore = "opens the island on this computer, and starts programs with silent sound"]
+fn apps_come_to_the_mixer_and_go() {
+    use super::pages::Action;
+    use super::pages::mixer::{Ask, Who};
+    use super::shelf::tests::{find, picture, run_for};
+    use super::{PRETEND, audio, with_app};
+    use crate::layout::State;
+    use crate::win::pages::Kind;
+    use std::process::{Child, Command, Stdio};
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+
+    const ONE: &str = "ondaero-sound-one.exe";
+    const TWO: &str = "ondaero-sound-two.exe";
+    let home = started("top");
+    let (Some(was), Some(_)) = (audio::volume(), audio::output_id()) else {
+        eprintln!("no sound output here");
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        return;
+    };
+    let run = |name: &str| -> Child {
+        let exe = home.join(name);
+        if !exe.exists() {
+            std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        }
+        Command::new(exe)
+            .args([
+                "--ignored",
+                "--exact",
+                "win::audio::tests::a_silent_program",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let quit = |mut child: Child| {
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    };
+    let rows = || {
+        with_app(|app| {
+            let apps = app.island.mixer.apps.iter();
+            apps.map(|a| (a.key.clone(), a.level, a.muted))
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    let row = |key: &str| {
+        let all = rows();
+        let mut of = all.into_iter().filter(|(k, ..)| k == key);
+        let first = of.next();
+        assert!(of.next().is_none(), "{key} twice");
+        first.map(|(_, level, muted)| (level, muted))
+    };
+    let others = || {
+        let mut all = rows();
+        all.retain(|(key, ..)| key != ONE && key != TWO);
+        all
+    };
+    // Without asking for it: the page looks by itself.
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..30 {
+            if done() {
+                return;
+            }
+            run_for(100);
+        }
+        panic!("{what}: {:?}", rows());
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 0.011;
+    let open = || with_app(|app| (app.island.state, app.island.page())).unwrap();
+    // The pointer, made up, rests on the island, so that it stays.
+    let show = || {
+        with_app(|app| app.open_on(Kind::Mixer));
+        run_for(900);
+        assert_eq!(open(), (State::Open, Kind::Mixer));
+    };
+    show();
+    let mine = others();
+
+    let (one, two) = (run(ONE), run(TWO));
+    until("not come", &|| row(ONE).is_some() && row(TWO).is_some());
+    let again = run(ONE);
+    until("not both", &|| audio::tests::levels_of(ONE).len() == 2);
+    run_for(1700);
+    assert!(row(ONE).is_some());
+    assert_eq!(others(), mine);
+    // Its level is set for both of its processes, and for nobody else.
+    with_app(|app| app.mixer_ask(Ask::Level(Who::App(ONE.into()), 0.4)));
+    assert!(near(row(ONE).unwrap().0, 0.4));
+    assert!(audio::tests::levels_of(ONE).iter().all(|l| near(*l, 0.4)));
+    // Changed elsewhere (Windows' own mixer): followed.
+    audio::set_app_level(TWO, 0.3);
+    until("not followed", &|| near(row(TWO).unwrap().0, 0.3));
+    with_app(|app| app.mixer_ask(Ask::Mute(Who::App(TWO.into()))));
+    assert!(row(TWO).unwrap().1);
+    with_app(|app| app.mixer_ask(Ask::Mute(Who::App(TWO.into()))));
+    let (level, muted) = row(TWO).unwrap();
+    assert!(near(level, 0.3) && !muted, "its level was kept");
+    assert_eq!(others(), mine);
+
+    let send = |message: u32, at: (i32, i32), held: usize| {
+        PRETEND.with(|cursor| cursor.set(Some(at)));
+        with_app(|app| {
+            let mut to = POINT { x: at.0, y: at.1 };
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                PostMessageW(Some(app.island.hwnd), message, WPARAM(held), place).unwrap();
+            }
+        });
+        run_for(60);
+    };
+    // Chosen by the keys, its row is on show.
+    let choose = |key: &str| {
+        with_app(|app| {
+            app.island.mixer.unchoose();
+            for _ in 0..=app.island.mixer.apps.len() {
+                app.island.mixer.choose_next(true);
+                if app.island.mixer.chosen_or_first() == Who::App(key.into()) {
+                    break;
+                }
+            }
+            app.redraw();
+        });
+        run_for(200);
+        assert_eq!(
+            with_app(|app| app.island.mixer.chosen_or_first()),
+            Some(Who::App(key.into()))
+        );
+    };
+    let slider = |who: Who| {
+        let at = find(|action| matches!(action, Action::Mixer(Ask::Level(w, _)) if *w == who));
+        at.map(|at| (at.x + 40, at.y + 8))
+            .unwrap_or_else(|| panic!("{who:?}: no slider, {:?}", open()))
+    };
+    // Gone while its slider is held and while the keys are on it.
+    choose(ONE);
+    picture("mixer-apps", with_app(|app| app.island.hwnd).unwrap());
+    show();
+    choose(ONE);
+    let at = slider(Who::App(ONE.into()));
+    send(WM_MOUSEMOVE, at, 0);
+    send(WM_LBUTTONDOWN, at, 1);
+    let set = row(ONE).unwrap().0;
+    assert!(!near(set, 0.4), "the slider did not move it");
+    quit(one);
+    quit(again);
+    for step in 0..30 {
+        send(WM_MOUSEMOVE, (at.0 + step, at.1), 1);
+    }
+    until("not gone", &|| row(ONE).is_none());
+    send(WM_LBUTTONUP, at, 0);
+    assert_eq!(open(), (State::Open, Kind::Mixer));
+    assert_eq!(
+        with_app(|app| app.island.mixer.chosen_or_first()),
+        Some(Who::Output)
+    );
+    assert!(near(row(TWO).unwrap().0, 0.3));
+    assert_eq!(others(), mine);
+
+    // The output's own: changed elsewhere it is followed at once. (Muted, it would be heard again.)
+    if !was.muted && was.level > 0.05 {
+        audio::set_level(was.level - 0.02);
+        run_for(400);
+        let now = with_app(|app| app.island.mixer.master.unwrap().level).unwrap();
+        audio::set_level(was.level);
+        assert!(near(now, was.level - 0.02), "{now} {}", was.level);
+        run_for(400);
+    }
+    // Held as another output takes over: the slider is let go of, and the new one is not touched.
+    let from = slider(Who::Output);
+    let level = if was.muted { 0.0 } else { was.level };
+    let here = (from.0 - 600..from.0 + 600).min_by_key(|x| {
+        let at = with_app(|app| {
+            let x = app.island.screen_to_inner(POINT { x: *x, y: from.1 }).x;
+            app.island.mixer.level_at(&Who::Output, f64::from(x))
+        });
+        (
+            ((at.unwrap() - level).abs() * 1e6) as i64,
+            (x - from.0).abs(),
+        )
+    });
+    let here = (here.unwrap(), from.1);
+    send(WM_MOUSEMOVE, here, 0);
+    send(WM_LBUTTONDOWN, here, 1);
+    let held = audio::volume().unwrap();
+    let kept = with_app(|app| {
+        app.slide_on = Some("another output".into());
+        app.slide.is_some()
+    });
+    send(WM_MOUSEMOVE, from, 1);
+    let after = audio::volume().unwrap();
+    let let_go = with_app(|app| app.slide.is_none());
+    send(WM_LBUTTONUP, from, 0);
+    audio::set_level(was.level);
+    audio::set_muted(was.muted);
+    assert_eq!((kept, let_go), (Some(true), Some(true)));
+    assert_eq!(after, held);
+    assert!(near(held.level, was.level) || was.muted);
+
+    // Back to what a new program has, and gone.
+    audio::set_app_level(TWO, 1.0);
+    let one = run(ONE);
+    until("not come again", &|| row(ONE).is_some());
+    audio::set_app_level(ONE, 1.0);
+    quit(one);
+    quit(two);
+    until("left behind", &|| row(ONE).is_none() && row(TWO).is_none());
+    assert_eq!(others(), mine);
+    PRETEND.with(|cursor| cursor.set(None));
+    with_app(super::App::finish);
+    super::APP.with(|slot| slot.borrow_mut().take());
+    run_for(600);
+    for name in [ONE, TWO] {
+        std::fs::remove_file(home.join(name)).unwrap();
+    }
+}

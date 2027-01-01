@@ -48,6 +48,8 @@ const SPACING: f64 = 12.0;
 const NAME_SHARE: f64 = 0.3;
 const PERCENT: f64 = 36.0;
 const SPEAKER: f64 = 28.0;
+/// How far the outline of the one the keys change reaches past its row.
+const AROUND: f64 = 6.0;
 
 #[derive(Default)]
 pub struct MixerPage {
@@ -210,7 +212,10 @@ impl MixerPage {
         self.view.set(view.h);
         let scrolled = self.scrolled.get().clamp(0.0, most);
         self.scrolled.set(scrolled);
-        faded(cx, view, scrolled > 0.0, scrolled < most, || {
+        // As wide as the chosen row's outline.
+        let side = cx.px(AROUND + 1.0);
+        let shown = Rect::new(view.x - side, view.y, view.w + 2.0 * side, view.h);
+        faded(cx, shown, scrolled > 0.0, scrolled < most, || {
             for (index, app) in self.apps.iter().enumerate() {
                 let y = view.y + index as f64 * (row + gap) - scrolled;
                 if y + row < view.y || y > view.bottom() {
@@ -254,8 +259,10 @@ impl MixerPage {
     ) {
         let middle = rect.y + rect.h / 2.0;
         if self.chosen.borrow().as_ref() == Some(&who) {
-            let edge = [rect.x - cx.px(6.0), rect.y, rect.w + cx.px(12.0), rect.h];
-            let _ = paint::outline_pill(cx.context, edge, rect.h / 2.0, cx.text(), cx.px(1.5));
+            let (side, inset) = (cx.px(AROUND), cx.px(1.0));
+            let (w, h) = (rect.w + 2.0 * side, rect.h - 2.0 * inset);
+            let edge = [rect.x - side, rect.y + inset, w, h];
+            let _ = paint::outline_pill(cx.context, edge, h / 2.0, cx.text(), cx.px(1.5));
         }
         let ink = if volume.muted { cx.muted() } else { cx.text() };
         // The icon: the app's own, or a speaker for the output and an app without one.
