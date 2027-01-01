@@ -1,31 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 zickrian
 
-use crate::spring::{Config, Spring, Surge};
+use crate::look::{ORANGE, RED};
+use crate::spring::{Config, Spring};
 
-/// The system colours it flows in (palette.js), and CYAN.
-const BLUE: [f64; 3] = [0x0a as f64 / 255.0, 0x84 as f64 / 255.0, 1.0];
-const INDIGO: [f64; 3] = [
-    0x5e as f64 / 255.0,
-    0x5c as f64 / 255.0,
-    0xe6 as f64 / 255.0,
-];
-const RED: [f64; 3] = [1.0, 0x45 as f64 / 255.0, 0x3a as f64 / 255.0];
-const ORANGE: [f64; 3] = [1.0, 0x9f as f64 / 255.0, 0x0a as f64 / 255.0];
 const WHITE: [f64; 3] = [1.0, 1.0, 1.0];
-const CYAN: [f64; 3] = [0.39, 0.82, 1.0];
-const SHELF: [[f64; 3]; 3] = [BLUE, CYAN, INDIGO];
 const REFUSED: [[f64; 3]; 3] = [RED, ORANGE, RED];
+
+/// Its colours with no file's own to show: the island's accent.
+fn plain() -> [[f64; 3]; 3] {
+    [crate::look::accent(); 3]
+}
 /// A little bounce on the swell, so the light answers the file like something alive (SWELL).
 const SWELL: Config = Config {
     stiffness: 90.0,
     damping: 11.0,
 };
-/// How high the light bursts up the island (0..1): a breath as a file comes over the zone, more as it is let go,
-/// all the way as it lands (BURST).
-const BURST_OVER: f64 = 0.3;
-const BURST_LANDING: f64 = 0.45;
-const BURST_LANDED: f64 = 1.0;
 /// A landing kicks the swell this hard, and it may swell this far past full: the light a moment wider (KICK, PEAK).
 const KICK: f64 = 9.0;
 const PEAK: f64 = 1.4;
@@ -94,8 +84,6 @@ pub struct DropLight {
     /// Seconds it has flowed, and how bright it is.
     time: f64,
     level: Spring,
-    /// Its burst up the island as its state changes.
-    burst: Surge,
     timer: Option<(Timer, f64)>,
     /// Moving, and the last frame's time.
     running: bool,
@@ -108,12 +96,11 @@ impl Default for DropLight {
     fn default() -> Self {
         Self {
             state: None,
-            colors: SHELF,
-            target: SHELF,
+            colors: plain(),
+            target: plain(),
             file_colors: None,
             time: 0.0,
             level: Spring::new(0.0, SWELL),
-            burst: Surge::default(),
             timer: None,
             running: false,
             last: None,
@@ -144,11 +131,6 @@ impl DropLight {
         (self.time, (self.level.value / UNIT).clamp(0.0, PEAK))
     }
 
-    /// How far up the island it bursts now (0..1).
-    pub fn burst(&self) -> f64 {
-        self.burst.value
-    }
-
     /// How strong the tint is at `now` (0..1), eased out.
     pub fn strength(&self, now: f64) -> f64 {
         let (from, to, start, length) = self.fade;
@@ -162,7 +144,7 @@ impl DropLight {
         self.running || now - self.fade.2 < self.fade.3
     }
 
-    /// The dragged files' colours, or none: the light flows in them, else in the shelf's blues.
+    /// The dragged files' colours, or none: the light flows in them, else in the accent.
     pub fn set_file_colors(&mut self, colors: &[[f64; 3]]) {
         self.file_colors = match colors {
             [] => None,
@@ -171,7 +153,7 @@ impl DropLight {
             [first, second, third, ..] => Some([*first, *second, *third]),
         };
         if self.state == Some(State::Over) {
-            self.target = self.file_colors.unwrap_or(SHELF);
+            self.target = self.file_colors.unwrap_or_else(plain);
         }
     }
 
@@ -184,7 +166,7 @@ impl DropLight {
             let (state, colors) = if full {
                 (State::Full, REFUSED)
             } else {
-                (State::Over, self.file_colors.unwrap_or(SHELF))
+                (State::Over, self.file_colors.unwrap_or_else(plain))
             };
             self.set(state, colors, now);
         } else {
@@ -194,13 +176,13 @@ impl DropLight {
 
     /// Let go over the island: bright until the file lands, or it gives up.
     pub fn release(&mut self, now: f64) {
-        self.set(State::Landing, self.file_colors.unwrap_or(SHELF), now);
+        self.set(State::Landing, self.file_colors.unwrap_or_else(plain), now);
         self.timer = Some((Timer::Off, now + LANDING_MS));
     }
 
     /// The file landed: a flare in its colour, then the light sinks.
     pub fn land(&mut self, color: Option<[f64; 3]>, now: f64) {
-        let rgb = color.unwrap_or(CYAN);
+        let rgb = color.unwrap_or_else(crate::look::accent);
         self.set(
             State::Landed,
             [rgb, mix(rgb, WHITE, 0.55), mix(rgb, WHITE, 0.2)],
@@ -225,14 +207,6 @@ impl DropLight {
     fn set(&mut self, state: State, colors: [[f64; 3]; 3], now: f64) {
         self.timer = None;
         let was_on = self.state.is_some();
-        if self.state != Some(state) {
-            self.burst.kick(match state {
-                State::Over => BURST_OVER,
-                State::Full => 0.0,
-                State::Landing => BURST_LANDING,
-                State::Landed => BURST_LANDED,
-            });
-        }
         self.state = Some(state);
         self.target = colors;
         // Lit afresh, it starts in these colours; already lit, it eases to them.
@@ -281,7 +255,6 @@ impl DropLight {
             0.0
         });
         self.level.step(dt);
-        self.burst.step(dt);
         self.time += dt * look.speed;
         let k = 1.0 - (-dt / COLOR_EASE).exp();
         for (shown, target) in self.colors.iter_mut().zip(self.target) {
@@ -310,25 +283,11 @@ mod tests {
         assert_eq!(light.colors(), None);
         assert!(!light.busy(0.0));
         light.approach(true, false, 0.0);
-        assert_eq!(light.colors(), Some(SHELF));
+        assert_eq!(light.colors(), Some(plain()));
         run(&mut light, 0.0, 1500.0);
         let (time, level) = light.motion();
         assert!(time > 1.0 && (0.5..=0.7).contains(&level), "{level}");
         assert!((light.strength(1500.0) - 1.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn it_bursts_up_as_a_file_comes_and_most_as_it_lands() {
-        let mut light = DropLight::default();
-        light.approach(true, false, 0.0);
-        run(&mut light, 0.0, 150.0);
-        let over = light.burst();
-        assert!(over > 0.1 && over <= BURST_OVER, "{over}");
-        run(&mut light, 150.0, 3000.0);
-        assert_eq!(light.burst(), 0.0);
-        light.land(None, 3000.0);
-        run(&mut light, 3000.0, 3150.0);
-        assert!(light.burst() > 0.5, "{}", light.burst());
     }
 
     #[test]

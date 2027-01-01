@@ -132,8 +132,7 @@ pub struct FieldLook {
     pub radius: f64,
     pub padding: (f64, f64),
     pub ring: Option<([f64; 3], f64)>,
-    /// The placeholder's opacity, and how far in from the words' start it begins.
-    pub placeholder: f64,
+    /// How far in from the words' start its placeholder begins.
     pub indent: f64,
     pub caret: [f64; 3],
     pub selection: ([f64; 3], f64),
@@ -157,7 +156,6 @@ impl FieldLook {
             radius: 0.0,
             padding: (0.0, 0.0),
             ring: None,
-            placeholder: if glass { 0.72 } else { 0.45 },
             indent: 0.0,
             caret: WHITE,
             selection: if glass { (accent, 0.6) } else { (WHITE, 0.28) },
@@ -166,27 +164,20 @@ impl FieldLook {
         }
     }
 
-    /// `.isle-entry` (the Calendar's field, with its own padding: `.isle-cal-add`'s 0 12 0 11): a pill, #1c1c1e and
-    /// #2c2c2e typed in; on glass white at 0.1 and 0.14 with a ring in the accent 2 px inside.
+    /// A field with its own padding: a field's surface, round, with a ring in the accent 2 px inside while typed in.
     pub fn entry(glass: bool, style: Style, padding: (f64, f64)) -> Self {
         let rest = if glass {
-            (WHITE, 0.1)
+            (WHITE, 0.08)
         } else {
-            ([0.11, 0.11, 0.118], 1.0)
-        };
-        let typed = if glass {
-            (WHITE, 0.14)
-        } else {
-            ([0.173, 0.173, 0.18], 1.0)
+            (crate::look::FIELD, 1.0)
         };
         let accent = crate::look::accent();
         Self {
             style,
-            fill: [Some(rest), Some(rest), Some(typed)],
+            fill: [Some(rest); 3],
             radius: 999.0,
             padding,
-            ring: glass.then_some((accent, 0.7)),
-            placeholder: if glass { 0.72 } else { 0.45 },
+            ring: Some((accent, 1.0)),
             indent: 6.0,
             caret: accent,
             selection: (accent, 0.5),
@@ -209,7 +200,6 @@ impl FieldLook {
             radius: 6.0,
             padding: (crate::calendar::FIELD_INSET, crate::calendar::FIELD_INSET),
             ring: None,
-            placeholder: if glass { 0.72 } else { 0.45 },
             indent: 0.0,
             caret: if glass { accent } else { WHITE },
             selection: if glass { (accent, 0.5) } else { (WHITE, 0.28) },
@@ -399,16 +389,11 @@ impl Field {
             }
             match &text {
                 Some(text) => {
-                    let _ = text.draw(cx.context, x, y, cx.white(1.0));
+                    let _ = text.draw(cx.context, x, y, cx.text());
                 }
                 None if !self.placeholder.get().is_empty() && !self.composing => {
                     if let Some(hint) = cx.line(self.placeholder.get(), look.style) {
-                        let _ = hint.draw(
-                            cx.context,
-                            inner.x + cx.px(look.indent),
-                            y,
-                            cx.white(look.placeholder),
-                        );
+                        let _ = hint.draw(cx.context, inner.x + cx.px(look.indent), y, cx.muted());
                     }
                 }
                 None => {}

@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 
 use super::{Action, Cx, Rect};
@@ -35,21 +35,19 @@ const CONTENT_TOP: f64 = 6.0;
 const HEAD_SPACING: f64 = 8.0;
 /// A row's texts at its left and right stay this far apart.
 const TEXTS_APART: f64 = 12.0;
-const LIMITS_SPACING: f64 = 11.0;
-const LIMITS_COMPACT: f64 = 9.0;
-const LIMIT_SPACING: f64 = 5.0;
+/// Between one plan's limits side by side, and a share's room before its words on a tall tab.
+const FIGURES_SPACING: f64 = 24.0;
+const FIGURE_ROOM: f64 = 64.0;
+const LIMITS_COMPACT: f64 = 10.0;
+const LIMIT_SPACING: f64 = 4.0;
 const LINE_SPACING: f64 = 10.0;
-const PERCENT_WIDTH: f64 = 40.0;
 /// A logo 18 px by the name, 16 with every plan on the page; a plan without one, a 10 px dot of its colour
 /// (`.isle-usage-mark`).
-const LOGO: f64 = 18.0;
+const LOGO: f64 = 16.0;
 const LOGO_SMALL: f64 = 16.0;
 const MARK: f64 = 10.0;
-/// The plan's pill: 1 px above and below its word, 7 at its sides (`.isle-usage-plan`).
-const PLAN_PADDING: (f64, f64) = (1.0, 7.0);
-/// A bar: 5 tall, round (`.isle-usage-track`, `.isle-usage-fill`).
-const BAR: f64 = 5.0;
-const BAR_RADIUS: f64 = 3.0;
+/// A bar: 6 tall, round.
+const BAR: f64 = 6.0;
 /// Rows: 18 px apart (22 with room), 16 from the name to the limits, the limits 18 apart (`.isle-usage-rows`,
 /// `.isle-usage-row`, `.isle-usage-meters`); columns 28 apart, 14 from the top, 12 from the head to the limits.
 const ROWS_SPACING: [f64; 2] = [18.0, 22.0];
@@ -64,10 +62,6 @@ const DOTS_PADDING: f64 = 14.0;
 const DOT: f64 = 6.0;
 const DOT_SHOWN: f64 = 16.0;
 const DOT_SPACING: f64 = 6.0;
-/// Red, and red lifted for glass (`.isle-usage-percent.critical`, `#ff968d` on `.isle-translucent`).
-const RED: [f64; 3] = [1.0, 0x45 as f64 / 255.0, 0x3a as f64 / 255.0];
-const RED_ON_GLASS: [f64; 3] = [1.0, 0x96 as f64 / 255.0, 0x8d as f64 / 255.0];
-
 /// What a click on the page asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
@@ -328,12 +322,11 @@ impl UsagePage {
                 h + cx.px(DOT_SPACING),
             );
             let fill = if i == index {
-                cx.white(1.0)
+                cx.text()
             } else {
                 // Brighter under the pointer, eased (`.isle-usage-dot`'s 200 ms).
                 let lit = cx.hover(target, std::time::Duration::from_millis(200));
-                let (rest, under) = if cx.glass { (0.3, 0.55) } else { (0.22, 0.45) };
-                cx.white(rest + (under - rest) * lit)
+                super::mix(cx.hairline(), cx.muted(), lit)
             };
             cx.pill(dot, cx.px(DOT / 2.0), fill);
             if i != index {
@@ -360,7 +353,6 @@ struct Page<'a> {
 /// without room to say when it resets.
 #[derive(Clone, Copy, PartialEq)]
 enum Where {
-    Single,
     Row,
     RowRoomy,
     Column,
@@ -369,6 +361,8 @@ enum Where {
 
 impl Page<'_> {
     /// One plan's card: logo, name, plan and freshness, then up to three limits (`_content`).
+    ///
+    /// Each limit leads with its share, big: side by side on the wide page, one under another on a tall tab.
     fn single(&self, provider: &Provider, card: Rect, dy: f64) {
         let cx = self.cx;
         let windows: Vec<&Window> = provider.windows.iter().take(3).collect();
@@ -380,17 +374,91 @@ impl Page<'_> {
             self.empty(provider, Rect::new(card.x, y, card.w, self.empty_height()));
             return;
         }
-        let accent = usage::accent(&provider.id);
-        for window in windows {
-            let h = self.limit_height(Where::Single);
-            self.limit(
-                window,
-                accent,
-                Where::Single,
-                Rect::new(card.x, y, card.w, h),
-            );
-            y += h + cx.px(LIMITS_SPACING);
+        let count = windows.len() as f64;
+        let gap = cx.px(FIGURES_SPACING);
+        let width = if cx.upright {
+            card.w
+        } else {
+            // As wide as a third at most: one or two limits stay columns, not bars across the page.
+            ((card.w - gap * (count - 1.0)) / count).min((card.w - gap) / 2.0)
+        };
+        for (at, window) in windows.into_iter().enumerate() {
+            if cx.upright {
+                y += self.figure_beside(window, Rect::new(card.x, y, width, 0.0))
+                    + cx.px(CONTENT_SPACING);
+            } else {
+                let x = card.x + at as f64 * (width + gap);
+                self.figure(window, Rect::new(x, y, width, card.bottom() - y));
+            }
         }
+    }
+
+    /// A limit's own ink: the island's white, amber as it runs out, red when nearly used up.
+    fn ink(&self, window: &Window) -> (u32, D2D1_COLOR_F) {
+        let (shown, level) = usage::level(window.percent, self.warn, self.critical);
+        let ink = match level {
+            Level::Critical => self.cx.tone(crate::look::RED),
+            Level::Warn => self.cx.tone(crate::look::ORANGE),
+            Level::Normal => self.cx.text(),
+        };
+        (shown, ink)
+    }
+
+    fn resets(&self, window: &Window, short: bool) -> String {
+        if window.resets_at_ms > 0 {
+            usage::resets(window.resets_at_ms, short, self.now_ms)
+        } else {
+            String::new()
+        }
+    }
+
+    /// A limit as a column: its share, its bar, its name and when it starts again.
+    fn figure(&self, window: &Window, area: Rect) {
+        let cx = self.cx;
+        let (shown, ink) = self.ink(window);
+        let mut y = area.y;
+        if let Some(figure) = cx.line(&format!("{shown}%"), Style::Figure) {
+            let _ = figure.draw(cx.context, area.x, y, ink);
+            y += figure.height + cx.px(LIMIT_SPACING);
+        }
+        let track = Rect::new(area.x, y.round(), area.w, cx.px(BAR));
+        cx.bar(track, window.percent / 100.0 * self.sweep, ink);
+        y += cx.px(BAR + 2.0 * LIMIT_SPACING);
+        if let Some(name) = cx.fitted(&window.label, Style::UsageWindow, area.w) {
+            let _ = name.draw(cx.context, area.x, y, cx.text());
+            y += name.height;
+        }
+        if let Some(reset) = cx.fitted(&self.resets(window, false), Style::UsageSmall, area.w) {
+            let _ = reset.draw(cx.context, area.x, y, cx.muted());
+        }
+    }
+
+    /// The same as a row, its share at the left; its height.
+    fn figure_beside(&self, window: &Window, area: Rect) -> f64 {
+        let cx = self.cx;
+        let (shown, ink) = self.ink(window);
+        let left = cx.px(FIGURE_ROOM);
+        let words = area.w - left;
+        let figure = cx.line(&format!("{shown}%"), Style::TrackTitle);
+        let name = cx.fitted(&window.label, Style::UsageWindow, words);
+        let reset = cx.fitted(&self.resets(window, false), Style::UsageSmall, words);
+        let (Some(figure), Some(name), Some(reset)) = (figure, name, reset) else {
+            return 0.0;
+        };
+        let height = name.height + reset.height;
+        let row = Rect::new(area.x, area.y, area.w, height);
+        cx.at(&figure, area.x, row, ink);
+        let _ = name.draw(cx.context, area.x + left, area.y, cx.text());
+        let y = area.y + name.height;
+        let _ = reset.draw(cx.context, area.x + left, y, cx.muted());
+        let track = Rect::new(
+            area.x,
+            (row.bottom() + cx.px(LIMIT_SPACING)).round(),
+            area.w,
+            cx.px(BAR),
+        );
+        cx.bar(track, window.percent / 100.0 * self.sweep, ink);
+        track.bottom() - area.y
     }
 
     fn head_height(&self, provider: &Provider) -> f64 {
@@ -398,11 +466,7 @@ impl Page<'_> {
         let name = cx
             .line(&provider.name, Style::UsageName)
             .map_or(0.0, |t| t.height);
-        let plan = (!provider.plan.is_empty())
-            .then(|| cx.line(&provider.plan, Style::UsagePlan))
-            .flatten()
-            .map_or(0.0, |t| t.height + cx.px(2.0 * PLAN_PADDING.0));
-        name.max(plan).max(cx.px(LOGO))
+        name.max(cx.px(LOGO))
     }
 
     /// The plan, its name and pill, and how fresh the numbers are (or what is wrong) at the right.
@@ -412,30 +476,14 @@ impl Page<'_> {
         let mut x = row.x;
         x += self.mark(&provider.id, LOGO, x, middle) + cx.px(HEAD_SPACING);
         if let Some(name) = cx.line(&provider.name, Style::UsageName) {
-            let _ = name.draw(cx.context, x, middle - name.height / 2.0, cx.white(1.0));
+            let _ = name.draw(cx.context, x, middle - name.height / 2.0, cx.text());
             x += name.width + cx.px(HEAD_SPACING);
         }
         if !provider.plan.is_empty()
             && let Some(plan) = cx.line(&provider.plan, Style::UsagePlan)
         {
-            let pill = Rect::new(
-                x,
-                middle - plan.height / 2.0 - cx.px(PLAN_PADDING.0),
-                plan.width + cx.px(2.0 * PLAN_PADDING.1),
-                plan.height + cx.px(2.0 * PLAN_PADDING.0),
-            );
-            cx.pill(
-                pill,
-                pill.h / 2.0,
-                cx.white(if cx.glass { 0.14 } else { 0.1 }),
-            );
-            let _ = plan.draw(
-                cx.context,
-                x + cx.px(PLAN_PADDING.1),
-                middle - plan.height / 2.0,
-                cx.white(if cx.glass { 0.8 } else { 0.7 }),
-            );
-            x = pill.right() + cx.px(HEAD_SPACING);
+            let _ = plan.draw(cx.context, x, middle - plan.height / 2.0, cx.muted());
+            x += plan.width + cx.px(HEAD_SPACING);
         }
         let codex = usage::from_codex(&provider.note);
         let warning = !provider.note.is_empty() && !codex;
@@ -456,17 +504,15 @@ impl Page<'_> {
             && let Some(stamp) = cx.fitted(&stamp, Style::UsageSmall, room)
         {
             let ink = if warning {
-                0.8
-            } else if cx.glass {
-                0.7
+                cx.tone(crate::look::ORANGE)
             } else {
-                0.55
+                cx.muted()
             };
             let _ = stamp.draw(
                 cx.context,
                 row.right() - stamp.width,
                 middle - stamp.height / 2.0,
-                cx.white(ink),
+                ink,
             );
         }
     }
@@ -511,20 +557,17 @@ impl Page<'_> {
                 cx.context,
                 row.x,
                 row.y + (row.h - text.height) / 2.0,
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
+                cx.muted(),
             );
         }
     }
 
-    fn styles(at: Where) -> (Style, Style) {
-        match at {
-            Where::Single => (Style::UsageWindow, Style::UsagePercent),
-            _ => (Style::UsageWindowSmall, Style::UsagePercentSmall),
-        }
+    fn styles() -> (Style, Style) {
+        (Style::UsageWindowSmall, Style::UsagePercentSmall)
     }
 
-    fn line_height(&self, at: Where) -> f64 {
-        let (window, percent) = Self::styles(at);
+    fn line_height(&self) -> f64 {
+        let (window, percent) = Self::styles();
         let cx = self.cx;
         let h = |words: &str, style| cx.line(words, style).map_or(0.0, |t| t.height);
         h("5 hours", window)
@@ -541,94 +584,49 @@ impl Page<'_> {
         } else {
             0.0
         };
-        self.line_height(at) + cx.px(LIMIT_SPACING + BAR) + below
+        self.line_height() + cx.px(LIMIT_SPACING + BAR) + below
     }
 
     /// A limit: its name, then when it resets and its share; the bar below (`_limit`). With every plan on the page
     /// it is smaller, and says when it resets only with room: in a row under its bar, in a column beside its share.
-    fn limit(&self, window: &Window, accent: [f64; 3], at: Where, area: Rect) {
+    fn limit(&self, window: &Window, at: Where, area: Rect) {
         let cx = self.cx;
-        let (shown, level) = usage::level(window.percent, self.warn, self.critical);
-        let single = at == Where::Single;
-        let (title_style, percent_style) = Self::styles(at);
-        let line_h = self.line_height(at);
-        let middle = area.y + line_h / 2.0;
+        let (shown, ink) = self.ink(window);
+        let (title_style, percent_style) = Self::styles();
+        let line_h = self.line_height();
+        let line = Rect::new(area.x, area.y, area.w, line_h);
         let reset = (window.resets_at_ms > 0 && !matches!(at, Where::Row | Where::Column))
-            .then(|| usage::resets(window.resets_at_ms, !single, self.now_ms));
+            .then(|| self.resets(window, true));
         let mut right = area.right();
-        // Its share at the right, at least 40 px (one plan at a time), red when nearly used up.
         if let Some(percent) = cx.line(&format!("{shown}%"), percent_style) {
-            let width = if single {
-                percent.width.max(cx.px(PERCENT_WIDTH))
-            } else {
-                percent.width
-            };
-            let ink = if level == Level::Critical {
-                cx.rgba(if cx.glass { RED_ON_GLASS } else { RED }, 1.0)
-            } else {
-                cx.white(1.0)
-            };
-            let _ = percent.draw(
-                cx.context,
-                right - percent.width,
-                middle - percent.height / 2.0,
-                ink,
-            );
-            right -= width + cx.px(LINE_SPACING);
+            cx.at(&percent, right - percent.width, line, ink);
+            right -= percent.width + cx.px(LINE_SPACING);
         }
-        let ink = cx.white(if cx.glass { 0.7 } else { 0.55 });
         if let Some(reset) = reset.as_ref().filter(|_| at != Where::RowRoomy)
             && let Some(text) = cx.line(reset, Style::UsageSmall)
         {
-            let _ = text.draw(
-                cx.context,
-                right - text.width,
-                middle - text.height / 2.0,
-                ink,
-            );
+            cx.at(&text, right - text.width, line, cx.muted());
             right -= text.width + cx.px(LINE_SPACING);
         }
         if right > area.x
             && let Some(title) = cx.fitted(&window.label, title_style, right - area.x)
         {
-            let _ = title.draw(
-                cx.context,
-                area.x,
-                middle - title.height / 2.0,
-                cx.white(0.9),
-            );
+            cx.at(&title, area.x, line, cx.muted());
         }
-        // The bar: the share of its width, at least a round sliver, grown in with the page.
+        // The bar, grown in with the page.
         let bar = Rect::new(
             area.x,
             area.y + line_h + cx.px(LIMIT_SPACING),
             area.w,
             cx.px(BAR),
         );
-        cx.pill(
-            bar,
-            cx.px(BAR_RADIUS),
-            cx.white(if cx.glass { 0.16 } else { 0.1 }),
-        );
-        let share = window.percent.clamp(0.0, 100.0) / 100.0;
-        if share > 0.0 {
-            let filled = (bar.w * share * self.sweep).max(bar.h).round().min(bar.w);
-            let color = if level == Level::Critical {
-                RED
-            } else {
-                accent
-            };
-            cx.pill(
-                Rect::new(bar.x, bar.y, filled, bar.h),
-                cx.px(BAR_RADIUS),
-                cx.rgba(color, 1.0),
-            );
-        }
+        cx.bar(bar, window.percent / 100.0 * self.sweep, ink);
         if at == Where::RowRoomy
             && let Some(reset) = reset
             && let Some(text) = cx.line(&reset, Style::UsageSmall)
         {
-            let _ = text.draw(cx.context, area.x, bar.bottom() + cx.px(LIMIT_SPACING), ink);
+            let y = bar.bottom() + cx.px(LIMIT_SPACING);
+            let _ = text.draw(cx.context, area.x, y, cx.muted());
         }
     }
 
@@ -645,12 +643,11 @@ impl Page<'_> {
             self.empty(provider, Rect::new(area.x, area.y, area.w, h));
             return;
         }
-        let accent = usage::accent(&provider.id);
         let h = self.limit_height(at);
         if stacked {
             let mut y = area.y;
             for window in windows {
-                self.limit(window, accent, at, Rect::new(area.x, y, area.w, h));
+                self.limit(window, at, Rect::new(area.x, y, area.w, h));
                 y += h + spacing;
             }
             return;
@@ -659,12 +656,7 @@ impl Page<'_> {
         let w = (area.w - spacing * (n - 1.0)) / n;
         for (i, window) in windows.into_iter().enumerate() {
             let x = area.x + i as f64 * (w + spacing);
-            self.limit(
-                window,
-                accent,
-                at,
-                Rect::new(x, area.y + (area.h - h) / 2.0, w, h),
-            );
+            self.limit(window, at, Rect::new(x, area.y + (area.h - h) / 2.0, w, h));
         }
     }
 
@@ -706,19 +698,14 @@ impl Page<'_> {
             let who = self.who_height(provider, roomy);
             let mut ny = middle - who / 2.0;
             if let Some(name) = cx.fitted(&provider.name, Style::UsageNameSmall, room.max(1.0)) {
-                let _ = name.draw(cx.context, x, ny, cx.white(1.0));
+                let _ = name.draw(cx.context, x, ny, cx.text());
                 ny += name.height;
             }
             if roomy
                 && !provider.plan.is_empty()
                 && let Some(plan) = cx.fitted(&provider.plan, Style::UsageSmall, room.max(1.0))
             {
-                let _ = plan.draw(
-                    cx.context,
-                    x,
-                    ny,
-                    cx.white(if cx.glass { 0.7 } else { 0.55 }),
-                );
+                let _ = plan.draw(cx.context, x, ny, cx.muted());
             }
             let left = area.x + cx.px(NAME_WIDTH + ROW_SPACING);
             self.meters(
@@ -773,19 +760,14 @@ impl Page<'_> {
             if let Some(name) =
                 cx.fitted(&provider.name, Style::UsageNameSmall, (x0 + w - x).max(1.0))
             {
-                let _ = name.draw(cx.context, x, middle - name.height / 2.0, cx.white(1.0));
+                let _ = name.draw(cx.context, x, middle - name.height / 2.0, cx.text());
                 x += name.width + cx.px(HEAD_SPACING);
             }
             if !provider.plan.is_empty()
                 && x0 + w - x > 0.0
                 && let Some(plan) = cx.fitted(&provider.plan, Style::UsageSmall, x0 + w - x)
             {
-                let _ = plan.draw(
-                    cx.context,
-                    x,
-                    middle - plan.height / 2.0,
-                    cx.white(if cx.glass { 0.7 } else { 0.55 }),
-                );
+                let _ = plan.draw(cx.context, x, middle - plan.height / 2.0, cx.muted());
             }
             let y = top + head_h + cx.px(COLUMN_SPACING);
             self.meters(

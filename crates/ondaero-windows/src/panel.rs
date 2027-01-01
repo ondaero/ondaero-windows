@@ -4593,7 +4593,7 @@ mod tests {
         let most = |control: &Control| {
             let room = match control {
                 Control::Switch => 100.0,
-                Control::Ordered => 172.0,
+                Control::Ordered => 184.0,
                 Control::Listed(_) => 206.0,
                 Control::Recorder => 190.0,
                 Control::Slider(..) => 280.0,

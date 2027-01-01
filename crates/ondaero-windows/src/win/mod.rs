@@ -24,6 +24,7 @@ mod devices;
 pub(crate) mod dongles;
 mod field;
 mod focus;
+mod frame;
 mod fullscreen;
 mod gcal;
 mod glass;
@@ -33,6 +34,8 @@ mod http;
 mod icons;
 mod identity;
 mod island;
+#[cfg(test)]
+mod island_pictures;
 mod joining;
 mod lyrics;
 mod media;
@@ -118,10 +121,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
     WM_GETMINMAXINFO, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED, WM_TIMECHANGE, WM_TIMER,
-    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
+    WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -738,7 +741,9 @@ enum Mode {
 struct Shell {
     hwnd: HWND,
     _target: windows::UI::Composition::Desktop::DesktopWindowTarget,
+    /// Where the pages are, under the frame's buttons.
     root: windows::UI::Composition::ContainerVisual,
+    frame: frame::Frame,
     mode: Mode,
 }
 
@@ -749,6 +754,15 @@ unsafe extern "system" fn main_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // The frame is asked of while the app is busy (the window made, moved, maximized) too.
+    if message == WM_NCCALCSIZE && wparam.0 != 0 {
+        return frame::calc(hwnd, wparam, lparam);
+    }
+    if message == WM_NCHITTEST {
+        return frame::hit(hwnd, wparam, lparam, |x, y| {
+            with_app(|app| app.frame_at(x, y)).unwrap_or(false)
+        });
+    }
     let handled = with_app(|app| {
         // While the window is still being made, it isn't the app's yet.
         let answer = if app.shell.as_ref().is_some_and(|shell| shell.hwnd == hwnd) {
@@ -2777,6 +2791,7 @@ impl App {
             if let Some(window) = &mut self.settings_window {
                 window.theme();
             }
+            self.draw_frame();
         }
         if bot {
             self.island.voice.set_look(&self.settings);
@@ -2868,7 +2883,37 @@ impl App {
         }
     }
 
+    /// The frame's buttons as the window's size, scale and theme have them now.
+    fn draw_frame(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            let _ = shell.frame.update(&self.graphics);
+        }
+    }
+
+    /// Whether nothing of the page is at (`x`, `y`) of the window's top: the window is moved by it.
+    fn frame_at(&self, x: f64, y: f64) -> bool {
+        let Some(shell) = &self.shell else {
+            return false;
+        };
+        match (shell.mode, &self.tasks_window) {
+            (Mode::Tasks, Some(window)) => window.free_at(x, y),
+            (Mode::Settings, _) if self.settings_window.is_some() => self
+                .settings_window
+                .as_ref()
+                .is_some_and(|window| window.free_at(x, y)),
+            (Mode::Welcome, _) if self.welcome_window.is_some() => self
+                .welcome_window
+                .as_ref()
+                .is_some_and(|window| window.free_at(x, y)),
+            _ => {
+                let dpi = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell.hwnd) };
+                y < frame::BUTTON.1 * f64::from(dpi.max(96)) / 96.0
+            }
+        }
+    }
+
     fn draw_current_view(&mut self) {
+        self.draw_frame();
         match self.shell.as_ref().map(|s| s.mode) {
             Some(Mode::Tasks) => self.draw_tasks(),
             Some(Mode::Settings) => self.draw_settings(),
@@ -2885,12 +2930,16 @@ impl App {
         let made = (|| -> windows::core::Result<Shell> {
             let interop: ICompositorDesktopInterop = self.graphics.compositor.cast()?;
             let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
+            let whole = self.graphics.compositor.CreateContainerVisual()?;
+            target.SetRoot(&whole)?;
             let root = self.graphics.compositor.CreateContainerVisual()?;
-            target.SetRoot(&root)?;
+            whole.Children()?.InsertAtTop(&root)?;
+            let frame = frame::Frame::new(hwnd, &self.graphics, &whole)?;
             Ok(Shell {
                 hwnd,
                 _target: target,
                 root,
+                frame,
                 mode: Mode::Tasks,
             })
         })();
@@ -3072,6 +3121,11 @@ impl App {
             return (None, None);
         };
         let done = Some(LRESULT(0));
+        if let Some(shell) = &mut self.shell
+            && let Some(answer) = shell.frame.message(&self.graphics, message, wparam)
+        {
+            return (Some(answer), None);
+        }
         match message {
             WM_SIZE | REDRAW_MESSAGE => {
                 self.resize_views();
@@ -3163,6 +3217,7 @@ impl App {
                     window.theme();
                 }
                 self.draw_welcome();
+                self.draw_frame();
                 return (None, None);
             }
             _ => {}
@@ -3175,20 +3230,26 @@ impl App {
         if message == WM_DPICHANGED {
             // The half shown placed the window at the new scale; the other follows.
             self.resize_views();
+            self.draw_frame();
         }
         // Settings asked for from Tasks' menu.
         let asked = self.tasks_window.as_mut().map(|window| {
             (
                 std::mem::take(&mut window.wants_settings),
                 std::mem::take(&mut window.wants_devices),
-                (window.wants_done.take(), window.wants_start.take()),
+                (
+                    window.wants_done.take(),
+                    window.wants_start.take(),
+                    window.wants_theme.take(),
+                ),
             )
         });
         // What its page's menu set, kept as Settings' Tasks page keeps it.
-        if let Some((_, _, (done, start))) = asked
-            && (done.is_some() || start.is_some())
+        if let Some((_, _, (done, start, theme))) = asked
+            && (done.is_some() || start.is_some() || theme.is_some())
         {
-            use crate::{planner::View, settings::TasksOpens};
+            use crate::planner::{Theme, View};
+            use crate::settings::{TasksOpens, WindowTheme};
             let mut next = self.settings.clone();
             if let Some(done) = done {
                 next.tasks.show_completed = done;
@@ -3198,6 +3259,12 @@ impl App {
                 Some(View::Next7) => next.tasks.opens = TasksOpens::Next7,
                 Some(View::All) => next.tasks.opens = TasksOpens::All,
                 _ => {}
+            }
+            match theme {
+                Some(Theme::Auto) => next.window_theme = WindowTheme::System,
+                Some(Theme::Light) => next.window_theme = WindowTheme::Light,
+                Some(Theme::Dark) => next.window_theme = WindowTheme::Dark,
+                None => {}
             }
             self.adopt(next);
             self.draw_tasks();
@@ -3277,6 +3344,7 @@ impl App {
             window.forget();
         }
         self.draw_tasks();
+        self.draw_frame();
     }
 
     /// Settings drawn as it now is, and Welcome with it: both show what the hub says (`sync::refresh`).
@@ -3292,6 +3360,10 @@ impl App {
             if section == crate::panel::Section::Devices {
                 account::load_keys(false);
             }
+        }
+        let board = self.tasks_window.as_ref().map(TasksWindow::board);
+        if let Some(board) = board.or(self.planner.as_ref()) {
+            tasks_window::tell_island(board);
         }
         let starts = tray::starts_with_windows();
         if let Some(window) = &mut self.settings_window {
@@ -3506,9 +3578,34 @@ impl App {
             Asked::Tasks => {
                 self.show_mode(Mode::Tasks);
             }
+            // A place of the island pressed in Settings: Tasks opens there.
+            Asked::Go(go) => {
+                self.show_mode(Mode::Tasks);
+                if let Some(window) = &mut self.tasks_window {
+                    window.go_to(go);
+                }
+                self.draw_tasks();
+            }
             later => return Some(later),
         }
         None
+    }
+}
+
+/// A calendar's event as Tasks' black panel has it: when it starts and ends within `day`.
+fn agenda_event(
+    event: &crate::calendar::Listed,
+    day: crate::calendar::Day,
+) -> tasks_window::page_view::Event {
+    const MINUTE: i64 = 60_000;
+    let begin = day.start();
+    let minute = |at: i64| ((at - begin) / MINUTE).clamp(0, 24 * 60) as u32;
+    // Begun before the day: it goes on from its first minute.
+    let start = (!event.all_day).then(|| minute(event.start).min(24 * 60 - 1));
+    tasks_window::page_view::Event {
+        start,
+        end: start.and(event.end).map(minute),
+        title: event.title.to_owned(),
     }
 }
 
@@ -3629,7 +3726,7 @@ unsafe fn main_window_handle() -> windows::core::Result<HWND> {
         };
         RegisterClassExW(&wc);
         let (x, y, width, height) = tasks_window::first_place();
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,
             class,
             w!("Ondaero"),
@@ -3642,7 +3739,9 @@ unsafe fn main_window_handle() -> windows::core::Result<HWND> {
             None,
             Some(instance.into()),
             None,
-        )
+        )?;
+        frame::apply(hwnd);
+        Ok(hwnd)
     }
 }
 
@@ -3694,7 +3793,17 @@ impl App {
 
     fn draw_tasks(&mut self) {
         let twelve = twelve_hour(&self.settings);
-        if let Some(window) = &self.tasks_window {
+        if let Some(window) = &mut self.tasks_window {
+            let page = &self.island.calendar;
+            let days = window
+                .agenda_days()
+                .into_iter()
+                .map(|day| {
+                    let events = crate::calendar::events_on(day, &page.system, page.own.events());
+                    (day, events.iter().map(|e| agenda_event(e, day)).collect())
+                })
+                .collect();
+            window.set_agenda(days);
             let _ = window.draw(&self.graphics, twelve);
         }
     }

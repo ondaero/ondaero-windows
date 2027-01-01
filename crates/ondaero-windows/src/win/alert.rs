@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use super::decision::{self, Decision, Holes};
+use super::decision::{self, Decision};
 use super::osd::{self, Trail};
 use super::pages::{Action, Cx, Kind, Rect};
 use super::paint;
@@ -20,11 +20,8 @@ const BADGE: f64 = 32.0;
 const BADGE_ICON: f64 = 16.0;
 const COVER_RADIUS: f64 = 8.0;
 pub const MAX_WIDTH: f64 = crate::layout::ALERT_MAX_WIDTH;
-/// A level's ring round the badge (peek.js's Ring: 32 px, its line 3, its track 0.18 of its colour, half as bright
-/// again on glass) and the lit badge inside it (`.isle-peek-ring-badge`, 22 px).
+/// A level's line round its icon.
 const RING_LINE: f64 = 3.0;
-const RING_TRACK: f64 = 0.18;
-const RING_BADGE: f64 = 22.0;
 /// A logo inside the ring (an AI plan's): 12 px (ringIconSize).
 const RING_ICON: f64 = 12.0;
 /// The part below the screen's top: the badge and its room above and below (HEIGHT).
@@ -374,14 +371,14 @@ pub fn size(cx: &Cx, alert: &Alert) -> (f64, f64) {
 }
 
 /// Draws `alert` in its body, `body` the island's part below the screen's top (or a pill's gap), with `cover` the
-/// picture that leads it: the song's cover, or the app's logo. What its buttons cover of the island's light under it (one that asks).
+/// picture that leads it: the song's cover, or the app's logo.
 pub fn draw(
     cx: &Cx,
     alert: &Alert,
     body: Rect,
     cover: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
     logo: Option<&windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
-) -> Holes {
+) {
     if decision::decides(cx, alert) {
         return decision::draw(cx, alert, body, |x, y| {
             badge(cx, alert, x, y, (cover, logo))
@@ -407,13 +404,11 @@ pub fn draw(
         + subtitle.as_ref().map(|t| t.height).unwrap_or(0.0);
     let mut ty = middle - height / 2.0;
     if let Some(title) = title {
-        let _ = title.draw(cx.context, texts_x, ty, cx.white(1.0));
+        let _ = title.draw(cx.context, texts_x, ty, cx.text());
         ty += title.height;
     }
     if let Some(subtitle) = subtitle {
-        // A step brighter on glass (`.isle-translucent .isle-peek-subtitle`).
-        let quiet = if cx.glass { 0.67 } else { 0.5 };
-        let _ = subtitle.draw(cx.context, texts_x, ty, cx.white(quiet));
+        let _ = subtitle.draw(cx.context, texts_x, ty, cx.muted());
     }
     if let (Some((word, action)), Some((w, h))) = (&alert.action, at.button) {
         let rect = Rect::new(
@@ -422,27 +417,19 @@ pub fn draw(
             w,
             h,
         );
-        // A meeting's Join is the one to press (alerts.js's `primary`): in the accent (`.isle-pill-accent`), which
-        // is Windows' own, written on as Windows writes on it.
-        let accent = matches!(
+        // A meeting's Join is the one to press.
+        let main = matches!(
             action,
             Action::Calendar(super::pages::calendar::Ask::Join(_))
         );
-        let fill = cx.hover_fill(rect, |hover| match (accent, cx.glass, hover) {
-            (true, _, false) => cx.rgba(crate::look::accent(), 1.0),
-            (true, _, true) => cx.rgba(crate::look::accent_hover(), 1.0),
-            (false, true, false) => cx.white(0.14),
-            (false, true, true) => cx.white(0.2),
-            (false, false, false) => cx.rgba([0.173, 0.173, 0.18], 1.0),
-            (false, false, true) => cx.rgba([0.227, 0.227, 0.235], 1.0),
-        });
+        let lit = cx.hover(rect, super::pages::HOVER);
+        let (fill, ink) = if main {
+            (cx.solid(lit), cx.on_solid())
+        } else {
+            (cx.field(lit), cx.text())
+        };
         cx.pill(rect, h / 2.0, fill);
         if let Some(word) = cx.line(word, Style::PeekButton) {
-            let ink = if accent {
-                cx.rgba(crate::look::on_accent(), 1.0)
-            } else {
-                cx.white(1.0)
-            };
             let _ = word.draw(
                 cx.context,
                 rect.x + (w - word.width) / 2.0,
@@ -461,21 +448,18 @@ pub fn draw(
                 cx.context,
                 body.right() - cx.px(END_PADDING) - whole.width.max(now.width),
                 middle - now.height / 2.0,
-                cx.white(1.0),
+                cx.text(),
             );
         }
     } else if let Some(w) = at.trail {
-        let rgb = alert.tone.unwrap_or([1.0, 1.0, 1.0]);
-        let neutral = alert.tone.is_none();
         osd::draw_trail(
             cx,
             &alert.trail,
-            (rgb, neutral),
+            alert.tone.map_or(cx.text(), |rgb| cx.tone(rgb)),
             body.right() - cx.px(END_PADDING) - w,
             middle,
         );
     }
-    Holes::new()
 }
 
 /// A new alert's ring sweeps from empty to its level once the island made room (SWEEP_DELAY), over SWEEP, eased out
@@ -555,8 +539,8 @@ fn posed(cx: &Cx, alert: &Alert, (mx, my): (f64, f64), grown: f64, draw: impl Fn
     }
 }
 
-/// The badge at (`x`, `y`): the song's cover (or its player's `logo`), an app's logo, or the alert's icon lit from
-/// the top in its colour. `cover`: the song's cover, or the app's logo for an app's alert.
+/// The badge at (`x`, `y`): the song's cover (or its player's `logo`), an app's logo, or the alert's icon on a
+/// field, in its colour. `cover`: the song's cover, or the app's logo for an app's alert.
 fn badge(
     cx: &Cx,
     alert: &Alert,
@@ -623,10 +607,8 @@ fn badge(
             let glyph = cx.px(*size);
             let (ix, iy) = (rx - glyph / 2.0, ry - glyph / 2.0);
             posed(cx, alert, (rx, ry), grown, |cx| match alert.tone {
-                Some(rgb) => cx
-                    .icons
-                    .draw_colored(cx.context, icon, ix, iy, glyph, cx.alpha, rgb),
-                None => cx.icon(icon, ix, iy, glyph, 1.0),
+                Some(rgb) => cx.icon_in(icon, ix, iy, glyph, cx.tone(rgb)),
+                None => cx.icon_in(icon, ix, iy, glyph, cx.text()),
             });
         }
         (Lead::Gauge { icon, share, .. }, _) => {
@@ -638,25 +620,10 @@ fn badge(
             });
         }
         (lead, _) => {
-            // Lit from the top in the alert's colour, grey when neutral or behind a mark in its own colour; a
-            // hairline along its top.
-            let (rgb, top, bottom) = match alert.tone.filter(|_| !coloured_mark(lead)) {
-                Some(rgb) => (rgb, 0.34, 0.16),
-                None => ([1.0, 1.0, 1.0], 0.16, 0.08),
-            };
-            let _ = paint::gradient_pill(
-                cx.context,
-                [x, y, badge, badge],
+            cx.pill(
+                super::pages::Rect::new(x, y, badge, badge),
                 badge / 2.0,
-                cx.rgba(rgb, top),
-                cx.rgba(rgb, bottom),
-            );
-            let _ = paint::outline_pill(
-                cx.context,
-                [x, y, badge, badge],
-                badge / 2.0,
-                cx.white(0.06),
-                cx.scale,
+                cx.field(0.0),
             );
             let name = match lead {
                 Lead::Icon(name)
@@ -678,35 +645,23 @@ fn badge(
                     })
                 }
                 (_, Some(rgb)) => posed(cx, alert, middle, 1.0, |cx| {
-                    cx.icons
-                        .draw_colored(cx.context, name, ix, iy, size, cx.alpha, rgb)
+                    cx.icon_in(name, ix, iy, size, cx.tone(rgb))
                 }),
                 (_, None) => posed(cx, alert, middle, 1.0, |cx| {
-                    cx.icon(name, ix, iy, size, 1.0)
+                    cx.icon_in(name, ix, iy, size, cx.text())
                 }),
             }
         }
     }
 }
 
-/// Whether `lead` shows an AI's mark drawn in its own colour (`usage::coloured_mark`).
-fn coloured_mark(lead: &Lead) -> bool {
-    match lead {
-        Lead::Icon(name) | Lead::Gauge { icon: name, .. } | Lead::Ring { icon: name, .. } => {
-            crate::usage::coloured_mark(name)
-        }
-        _ => false,
-    }
-}
-
-/// A level's ring round (`rx`, `ry`) in the alert's colour (white when neutral), sweeping to it as a new alert shows,
-/// its badge inside lit from the top as the others are and popping in; its middle, and how far the badge has grown.
+/// A level's ring round (`rx`, `ry`) in the alert's colour (white when neutral), sweeping to it as a new alert shows;
+/// its middle, and how far the icon in it has grown.
 fn ring(cx: &Cx, alert: &Alert, rx: f64, ry: f64, level: f64) -> (f64, f64, f64) {
     let (swept, grown) = sweep(alert, cx.now);
-    let rgb = alert.tone.unwrap_or([1.0, 1.0, 1.0]);
+    let ink = alert.tone.map_or(cx.text(), |rgb| cx.tone(rgb));
     let badge = cx.px(BADGE);
     let line = cx.px(RING_LINE);
-    let track = RING_TRACK * if cx.glass { 1.5 } else { 1.0 };
     let _ = paint::ring(
         cx.context,
         rx,
@@ -714,22 +669,8 @@ fn ring(cx: &Cx, alert: &Alert, rx: f64, ry: f64, level: f64) -> (f64, f64, f64)
         badge / 2.0 - line / 2.0,
         line,
         level.clamp(0.0, 1.0) * swept,
-        cx.rgba(rgb, 1.0),
-        cx.rgba(rgb, track),
-    );
-    let inner = cx.px(RING_BADGE) * grown;
-    // The badge in the ring's colour, grey when neutral or behind a mark in its own colour.
-    let (lit, top, bottom) = if alert.tone.is_some() && !coloured_mark(&alert.lead) {
-        (rgb, 0.34, 0.16)
-    } else {
-        ([1.0, 1.0, 1.0], 0.16, 0.08)
-    };
-    let _ = paint::gradient_pill(
-        cx.context,
-        [rx - inner / 2.0, ry - inner / 2.0, inner, inner],
-        inner / 2.0,
-        cx.rgba(lit, top),
-        cx.rgba(lit, bottom),
+        ink,
+        cx.hairline(),
     );
     (rx, ry, grown)
 }

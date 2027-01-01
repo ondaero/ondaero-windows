@@ -1,5 +1,5 @@
-The calendar icons in ondaero.exe (and the filled one drawn after them)
-take their shape from Lucide's "calendar-days", https://lucide.dev, under this licence:
+The line icons of Ondaero's windows, and the calendar icons of its island (and the filled one drawn after them),
+are Lucide's, https://lucide.dev, under this licence:
 
 ISC License
 

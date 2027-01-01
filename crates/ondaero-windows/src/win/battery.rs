@@ -13,9 +13,10 @@ use crate::battery::{self, Fill, Place};
 const FIGURE_INK: f64 = 0.7;
 /// The bolt's square per pixel of the figure's size: its ink (0.79 of the square) as tall as the figures.
 const BOLT: f64 = 0.9;
-/// The outline and the empty cap, and the plain level.
-const EDGE: f64 = 0.4;
-const PLAIN: f64 = 0.92;
+/// The outline and the cap; how much of its colour the level has, on black and on glass, so the figure over it reads
+/// from end to end: a plain one, one charging or low.
+const EDGE: f64 = 0.5;
+const LEVEL: [[f64; 2]; 2] = [[0.34, 0.18], [0.5, 0.36]];
 
 /// How wide a battery is in pixels: its body, the gap and its cap.
 pub fn width(cx: &Cx, place: Place) -> f64 {
@@ -37,10 +38,11 @@ pub fn draw(cx: &Cx, place: Place, percent: f64, charging: bool, x: f64, middle:
         edge,
         shape.line,
     );
+    let glass = usize::from(cx.glass);
     let fill = match battery::fill(level, charging) {
-        Fill::Charging => cx.rgba(crate::look::GREEN, 1.0),
-        Fill::Low => cx.rgba(crate::look::RED, 1.0),
-        Fill::Plain => cx.white(PLAIN),
+        Fill::Charging => cx.rgba(crate::look::GREEN, LEVEL[1][glass]),
+        Fill::Low => cx.rgba(crate::look::RED, LEVEL[1][glass]),
+        Fill::Plain => cx.white(LEVEL[0][glass]),
     };
     let (ix, iy, iw, ih) = shape.inner;
     let inner = Rect::new(x + ix, top + iy, iw, ih);
@@ -50,19 +52,18 @@ pub fn draw(cx: &Cx, place: Place, percent: f64, charging: bool, x: f64, middle:
             cx.pill(inner, shape.inner_radius, fill)
         });
     }
-    // The cap, round only at its outer end; as the level when full.
+    // The cap, round only at its outer end.
     let (cap_x, cap_w, cap_h) = shape.cap;
     let cap_x = x + cap_x;
-    let cap_ink = if level >= 100 { fill } else { edge };
     clipped(cx, (cap_x, cap_x + cap_w), (top, top + h), || {
         cx.pill(
             Rect::new(cap_x - cap_w, middle - cap_h / 2.0, 2.0 * cap_w, cap_h),
             cap_w,
-            cap_ink,
+            edge,
         )
     });
 
-    // The figure, and the bolt after it, centred in the body together; cut out of the level, white past it.
+    // The figure, and the bolt after it, centred in the body together.
     let Some(figure) = cx.line(&level.to_string(), Style::Battery(place)) else {
         return;
     };
@@ -70,25 +71,10 @@ pub fn draw(cx: &Cx, place: Place, percent: f64, charging: bool, x: f64, middle:
     let bolt = if charging { size * BOLT } else { 0.0 };
     let left = (inner.x + (inner.w - figure.width - bolt) / 2.0).round();
     let figure_y = middle + size * FIGURE_INK / 2.0 - figure.baseline;
-    // Cut out in the island's own dark: black, or the darkest glass.
-    let cut = if cx.glass {
-        crate::look::DARK_SOLID
-    } else {
-        [0.0; 3]
-    };
-    let ink = |rgb: [f64; 3]| {
-        let _ = figure.draw(cx.context, left, figure_y, cx.rgba(rgb, 1.0));
-        if charging {
-            let at = (left + figure.width, middle - bolt / 2.0);
-            cx.icons
-                .draw_colored(cx.context, "isle-bolt", at.0, at.1, bolt, cx.alpha, rgb);
-        }
-    };
-    if level > 0 {
-        clipped(cx, (x, split), (top, top + h), || ink(cut));
-    }
-    if level < 100 {
-        clipped(cx, (split, x + w), (top, top + h), || ink([1.0; 3]));
+    let _ = figure.draw(cx.context, left, figure_y, cx.text());
+    if charging {
+        let at = (left + figure.width, middle - bolt / 2.0);
+        cx.icon_in("isle-bolt", at.0, at.1, bolt, cx.text());
     }
 }
 

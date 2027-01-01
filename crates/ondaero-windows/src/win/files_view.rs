@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 
-use super::{Errors, Hit, Over, Painter, TasksWindow, pick_file, size_words, tr};
+use super::{Hit, Over, Painter, TasksWindow, blocks, pick_file, size_words, tr};
 use crate::people_files::{Answer, Item, key};
 use crate::planner::Ask;
 
@@ -228,7 +228,7 @@ impl TasksWindow {
         };
         p.text_mid(
             title,
-            &p.f.head,
+            &p.f.title,
             left,
             [left, y, w, 32. * s],
             ui.text,
@@ -272,11 +272,11 @@ impl TasksWindow {
                 x,
                 y,
                 w,
-                ui.secondary,
+                ui.muted,
             ) + 10. * s;
         }
         if let Some(trouble) = book.trouble {
-            y += p.wrapped(trouble, &p.f.small, x, y, w, ui.accent_error()) + 10. * s;
+            y += p.wrapped(trouble, &p.f.small, x, y, w, ui.danger) + 10. * s;
         }
         if self.files.page == Page::Text {
             let words = crate::people_files::glimpse(&self.files.text, 200);
@@ -286,7 +286,7 @@ impl TasksWindow {
                 x,
                 y,
                 w,
-                ui.secondary,
+                ui.muted,
             ) + 12. * s;
         }
         let body = [x - 4. * s, y, w + 8. * s, r[1] + r[3] - 14. * s - y];
@@ -316,7 +316,7 @@ impl TasksWindow {
                         &p.f.body,
                         x,
                         y + 6. * s,
-                        ui.secondary,
+                        ui.muted,
                         w,
                     );
                 }
@@ -335,7 +335,7 @@ impl TasksWindow {
                         &p.f.small,
                         x + 6. * s,
                         y + 28. * s,
-                        ui.secondary,
+                        ui.muted,
                         w - 12. * s,
                     );
                     y += 56. * s;
@@ -359,19 +359,17 @@ impl TasksWindow {
                 x,
                 *y,
                 w,
-                p.ui.secondary,
+                p.ui.muted,
             );
         }
         for (id, name) in &people {
             let line = [x, *y, w, 40. * s];
             let hit = Hit::FilesPress(Press::To(key(id)));
-            if p.lit(hit) {
-                p.fill(line, 8. * s, p.ui.nav_hover);
-            }
+            p.ink().tint(line, blocks::FIELD_RADIUS * s, p.state(hit));
             p.avatar(name, [x + 6. * s, *y + 7. * s, 26. * s, 26. * s]);
             p.text_mid(name, &p.f.body, x + 42. * s, line, p.ui.text, w - 50. * s);
             p.hit(line, hit);
-            p.ring_if(hit, line, 8. * s);
+            p.ring_if(hit, line, blocks::FIELD_RADIUS * s);
             *y += 42. * s;
         }
     }
@@ -424,7 +422,7 @@ impl TasksWindow {
             about.push_str(" \u{b7} ");
             about.push_str(&item.place);
         }
-        p.text(&about, &p.f.small, inner, y + 30. * s, ui.secondary, room);
+        p.text(&about, &p.f.small, inner, y + 30. * s, ui.muted, room);
         let mut below = y + 48. * s;
         let words = if busy {
             Some(if item.incoming {
@@ -436,7 +434,7 @@ impl TasksWindow {
             book.words(item)
         };
         if let Some(words) = words {
-            p.text(words, &p.f.small, inner, below, ui.secondary, w - 36. * s);
+            p.text(words, &p.f.small, inner, below, ui.muted, w - 36. * s);
             below += 18. * s;
         }
         if let Some(words) = words_here {
@@ -467,7 +465,7 @@ impl TasksWindow {
                     &p.f.small,
                     inner,
                     below,
-                    ui.accent_error(),
+                    ui.danger,
                     w - 36. * s,
                 );
                 below += 18. * s;
@@ -509,7 +507,7 @@ impl TasksWindow {
                 x,
                 y,
                 w,
-                p.ui.secondary,
+                p.ui.muted,
             );
             return;
         };

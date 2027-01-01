@@ -19,9 +19,9 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::{Interface, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use super::{Image, ease_out, faded, progress, segment_checked};
+use super::{Image, ease_out, faded, progress};
 use crate::clips::{self as rules, ago, card_link, card_text, host_of, thumb_size, without_scheme};
-use crate::win::pages::{Action, Cx, Rect};
+use crate::win::pages::{Action, CAPSULE, Cx, Rect};
 use crate::win::paint::{self, Format, Text};
 use crate::win::shelf::previews::{Look, Made};
 use crate::win::text::Style;
@@ -52,8 +52,8 @@ const BADGE_PADDING: (f64, f64) = (2.0, 6.0);
 /// Its buttons (`.isle-clip-actions`, `.isle-clip-action`): 5 px in from the top right, 4 apart, an 11 px icon with
 /// 4 px round it; they fade in with the pointer.
 const ACTIONS_PADDING: f64 = 5.0;
-const ACTIONS_SPACING: f64 = 4.0;
-const ACTION_ICON: f64 = 11.0;
+const ACTIONS_SPACING: f64 = 1.0;
+const ACTION_ICON: f64 = 13.0;
 const ACTION_PADDING: f64 = 4.0;
 const ACTIONS_FADE: Duration = Duration::from_millis(120);
 /// "Copied" and friends over a card: an 18 px icon over its word, 4 px apart, this long (FEEDBACK_MS), then fading.
@@ -66,16 +66,10 @@ pub const REMOVE: Duration = Duration::from_millis(150);
 const FEEDBACK_FADE: Duration = Duration::from_millis(200);
 /// The strip fades out over 18 px at an end with more beyond it (`-st-hfade-offset`).
 const FADE: f64 = 18.0;
-/// The filters' icons (13 px, 5 px above and below and 7 at their sides) and the bar's buttons: Search's 13 px and the
-/// trash's 14, 6 px round (`.isle-button-small`); "Clear all" 5 px above and below, 12 at its sides.
-const FILTER_ICON: f64 = 13.0;
-const FILTER_PADDING: (f64, f64) = (5.0, 7.0);
-const TRASH_ICON: f64 = 14.0;
-const SMALL_PADDING: f64 = 6.0;
-const CONFIRM_PADDING: (f64, f64) = (5.0, 12.0);
+/// The filters and the bar's other buttons: their round room and the icon in it.
+const FILTER: f64 = 28.0;
+const BAR_ICON: f64 = 15.0;
 const CONFIRM: Duration = Duration::from_millis(3000);
-/// A button that can't be pressed (DISABLED_OPACITY, on glass DISABLED_OPACITY_SEE_THROUGH).
-const DISABLED: [f64; 2] = [90.0 / 255.0, 105.0 / 255.0];
 /// The kinds a filter shows, their icons and names (FILTERS).
 const FILTERS: [(&str, &str); 4] = [
     ("text", "isle-text"),
@@ -114,11 +108,10 @@ pub enum ClipAsk {
 
 /// The search (`.isle-shelf-field`): a field 29 px tall in place of its button, 12 px in either side, its 12 px glass
 /// at the left 6 px before the words; its button round, its icon 13; 8 px between the controls.
-const SEARCH_HEIGHT: f64 = 29.0;
+const SEARCH_HEIGHT: f64 = 28.0;
 const SEARCH_PADDING: f64 = 12.0;
 const SEARCH_ICON: f64 = 12.0;
 const SEARCH_ICON_GAP: f64 = 6.0;
-const SEARCH_BUTTON_ICON: f64 = 13.0;
 const CONTROLS_SPACING: f64 = 8.0;
 
 /// A picture or icon the view wants made, by its key.
@@ -657,54 +650,23 @@ impl ClipsView {
 
     /// The bar's controls after the tabs, from `left` to `right`, centred on `middle`: the filters, and at the end
     /// the trash or "Clear all".
-    pub fn draw_controls(&self, cx: &Cx, left: f64, right: f64, middle: f64, height: f64) {
-        // The filters: a segmented control of icons, as tall as the tabs.
-        let segment = (
-            cx.px(FILTER_ICON + 2.0 * FILTER_PADDING.1),
-            cx.px(FILTER_ICON + 2.0 * FILTER_PADDING.0),
-        );
-        let padding = (height - segment.1) / 2.0;
-        let width = 2.0 * padding
-            + FILTERS.len() as f64 * segment.0
-            + (FILTERS.len() - 1) as f64 * cx.px(2.0);
-        let control = Rect::new(left, middle - height / 2.0, width, height);
-        let channel = if cx.glass {
-            cx.white(0.08)
-        } else {
-            cx.rgba([0.11, 0.11, 0.118], 1.0)
-        };
-        cx.pill(control, height / 2.0, channel);
-        let mut x = control.x + padding;
+    pub fn draw_controls(&self, cx: &Cx, left: f64, right: f64, middle: f64) {
+        // The filters: plain icons, the chosen one solid.
+        let size = cx.px(FILTER);
+        let mut x = left;
         for (kind, icon) in FILTERS {
-            let rect = Rect::new(x, middle - segment.1 / 2.0, segment.0, segment.1);
+            let rect = Rect::new(x, middle - size / 2.0, size, size);
             let checked = self.filter == Some(kind);
-            if checked {
-                segment_checked(cx, rect);
-            } else {
-                // Lit under the pointer, eased (`.isle-segment`'s 120 ms).
-                let lit = cx.hover(rect, crate::win::pages::HOVER);
-                if lit > 0.0 {
-                    cx.pill(
-                        rect,
-                        rect.h / 2.0,
-                        cx.white(if cx.glass { 0.08 } else { 0.05 } * lit),
-                    );
-                }
-            }
-            // Drawn white; the ones not chosen dimmed while one is.
-            let opacity = if self.filter.is_none() || checked {
-                1.0
-            } else {
-                130.0 / 255.0
-            };
-            let size = cx.px(FILTER_ICON);
-            let (mx, my) = rect.middle();
-            cx.icon(icon, mx - size / 2.0, my - size / 2.0, size, opacity);
             let next = if checked { None } else { Some(kind) };
-            cx.target(rect, Action::Shelf(super::Ask::Clip(ClipAsk::Filter(next))));
-            x += segment.0 + cx.px(2.0);
+            let action = Action::Shelf(super::Ask::Clip(ClipAsk::Filter(next)));
+            if checked {
+                cx.main_button(rect, icon, BAR_ICON, action);
+            } else {
+                cx.flat_button(rect, icon, BAR_ICON, 1.0, true, action);
+            }
+            x += size;
         }
-        let filters_right = control.right();
+        let filters_right = x;
         // The trash, or "Clear all" while it waits for its click; the search before it.
         let end_left = self.draw_end(cx, right, middle);
         let gap = cx.px(CONTROLS_SPACING);
@@ -727,60 +689,35 @@ impl ClipsView {
             look.indent = 0.0;
             self.search.draw(cx, field, &look);
             let icon = cx.px(SEARCH_ICON);
-            cx.icon(
+            cx.icon_in(
                 "isle-search",
                 field.x + cx.px(SEARCH_PADDING),
                 middle - icon / 2.0,
                 icon,
-                if cx.glass { 0.72 } else { 0.55 },
+                cx.muted(),
             );
             cx.target(field, Action::Shelf(super::Ask::Clip(ClipAsk::Search)));
         } else {
-            let size = cx.px(SEARCH_BUTTON_ICON + 2.0 * SMALL_PADDING);
-            let rect = Rect::new(end_left - gap - size, middle - size / 2.0, size, size);
-            cx.pill(rect, size / 2.0, button_fill(cx, rect, true));
-            let icon = cx.px(SEARCH_BUTTON_ICON);
-            let (mx, my) = rect.middle();
-            cx.icon("isle-search", mx - icon / 2.0, my - icon / 2.0, icon, 1.0);
-            cx.target(rect, Action::Shelf(super::Ask::Clip(ClipAsk::SearchOpen)));
+            let rect = Rect::new(end_left - size, middle - size / 2.0, size, size);
+            let action = Action::Shelf(super::Ask::Clip(ClipAsk::SearchOpen));
+            cx.flat_button(rect, "isle-search", BAR_ICON, 1.0, true, action);
         }
     }
 
     /// The trash, or "Clear all" while it waits for its click, at `right`; where it starts.
     fn draw_end(&self, cx: &Cx, right: f64, middle: f64) -> f64 {
         if self.confirming(cx.now) {
-            let Some(label) = cx.line("Clear all", Style::Small) else {
-                return right;
-            };
-            let w = label.width + cx.px(2.0 * CONFIRM_PADDING.1);
-            let h = label.height.max(cx.px(14.5)) + cx.px(2.0 * CONFIRM_PADDING.0);
+            let (w, h) = (cx.capsule_width(false, "Clear all"), cx.px(CAPSULE));
             let rect = Rect::new(right - w, middle - h / 2.0, w, h);
-            let fill = button_fill(cx, rect, true);
-            cx.pill(rect, h / 2.0, fill);
-            let _ = label.draw(
-                cx.context,
-                rect.x + (w - label.width) / 2.0,
-                middle - label.height / 2.0,
-                cx.white(1.0),
-            );
-            cx.target(rect, Action::Shelf(super::Ask::Clip(ClipAsk::ClearAll)));
+            let action = Action::Shelf(super::Ask::Clip(ClipAsk::ClearAll));
+            cx.capsule(rect, None, "Clear all", false, true, action);
             rect.x
         } else {
-            let size = cx.px(TRASH_ICON + 2.0 * SMALL_PADDING);
+            let size = cx.px(FILTER);
             let rect = Rect::new(right - size, middle - size / 2.0, size, size);
             let enabled = self.items.iter().any(|item| !item.pinned);
-            let cx = if enabled {
-                faded(cx, 1.0)
-            } else {
-                faded(cx, DISABLED[usize::from(cx.glass)])
-            };
-            cx.pill(rect, size / 2.0, button_fill(&cx, rect, enabled));
-            let icon = cx.px(TRASH_ICON);
-            let (mx, my) = rect.middle();
-            cx.icon("isle-trash", mx - icon / 2.0, my - icon / 2.0, icon, 1.0);
-            if enabled {
-                cx.target(rect, Action::Shelf(super::Ask::Clip(ClipAsk::Clear)));
-            }
+            let action = Action::Shelf(super::Ask::Clip(ClipAsk::Clear));
+            cx.flat_button(rect, "isle-trash", BAR_ICON, 1.0, enabled, action);
             rect.x
         }
     }
@@ -901,7 +838,7 @@ impl ClipsView {
                     cx.context,
                     [rect.x, rect.y, rect.w, rect.h],
                     cx.px(CARD_RADIUS),
-                    cx.white(1.0),
+                    cx.text(),
                     cx.px(BORDER),
                 );
             }
@@ -935,51 +872,13 @@ impl ClipsView {
                 "Text, links, images and files you copy show up here",
             )
         };
-        let (Some(title), Some(hint)) = (
-            cx.line(title, Style::Title),
-            cx.lines(hint, Style::Hint, view.w),
-        ) else {
-            return;
-        };
-        let size = cx.px(24.0);
-        let spacing = cx.px(4.0);
-        let height = size + 2.0 * spacing + title.height + spacing + hint.height;
-        let (mx, my) = view.middle();
-        let mut y = my - height / 2.0;
-        cx.icon(
-            icon,
-            mx - size / 2.0,
-            y,
-            size,
-            if cx.glass { 0.56 } else { 0.35 },
-        );
-        y += size + 2.0 * spacing;
-        let _ = title.draw(cx.context, mx - title.width / 2.0, y, cx.white(1.0));
-        y += title.height + spacing;
-        hint.draw(
-            cx.context,
-            mx - hint.width / 2.0,
-            y,
-            cx.white(if cx.glass { 0.67 } else { 0.5 }),
-        );
+        cx.empty(view, icon, title, hint, 0.0);
     }
 
     /// One card: its body, its corner, its buttons, and a flash over it.
     fn draw_card(&self, cx: &Cx, card: Rect, view: Rect, item: &ClipItem) {
-        let fill = cx.hover_fill(meet(card, view), |hover| match (cx.glass, hover) {
-            (true, false) => cx.white(0.08),
-            (true, true) => cx.white(0.12),
-            (false, false) => cx.rgba([0.11, 0.11, 0.118], 1.0),
-            (false, true) => cx.rgba(
-                [
-                    0x24 as f64 / 255.0,
-                    0x24 as f64 / 255.0,
-                    0x26 as f64 / 255.0,
-                ],
-                1.0,
-            ),
-        });
-        cx.pill(card, cx.px(CARD_RADIUS), fill);
+        let lit = cx.hover(meet(card, view), crate::win::pages::HOVER);
+        cx.pill(card, cx.px(CARD_RADIUS), cx.field(lit));
         cx.target(
             meet(card, view),
             Action::Shelf(super::Ask::Clip(ClipAsk::Copy(item.id))),
@@ -1010,12 +909,6 @@ impl ClipsView {
     /// the bottom left.
     #[allow(clippy::too_many_arguments)]
     fn draw_picture(&self, cx: &Cx, inner: Rect, hash: &str, width: u32, height: u32) {
-        let grey = if cx.glass {
-            cx.white(0.1)
-        } else {
-            cx.rgba([0.173, 0.173, 0.18], 1.0)
-        };
-        cx.pill(inner, cx.px(CARD_RADIUS), grey);
         let bitmap = self
             .images
             .borrow_mut()
@@ -1048,7 +941,7 @@ impl ClipsView {
             && let Some(label) = self.words.line(
                 cx,
                 &format!("{width}\u{d7}{height}"),
-                11.0,
+                12.0,
                 600,
                 cx.px(CARD.0),
                 Cut::End,
@@ -1065,7 +958,7 @@ impl ClipsView {
                 cx.context,
                 badge.x + cx.px(BADGE_PADDING.1),
                 badge.y + cx.px(BADGE_PADDING.0),
-                cx.white(1.0),
+                cx.text(),
             );
         }
     }
@@ -1097,13 +990,13 @@ impl ClipsView {
             Some(bitmap) => {
                 let _ = paint::draw_cover(cx.context, &bitmap, body.x, body.y, size, 0.0, cx.alpha);
             }
-            None => cx.icon("isle-file", body.x, body.y, size, 0.7),
+            None => cx.icon_in("isle-file", body.x, body.y, size, cx.muted()),
         }
         // Only the first is named: a copy of a whole folder may hold a hundred thousand.
         let name = uris.first().map(|uri| file_name(uri)).unwrap_or_default();
         let mut y = body.y + size + cx.px(BODY_SPACING + 4.0);
         if let Some(name) = self.words.line(cx, &name, 12.0, 600, body.w, Cut::Middle) {
-            let _ = name.draw(cx.context, body.x, y, cx.white(1.0));
+            let _ = name.draw(cx.context, body.x, y, cx.text());
             y += name.height + cx.px(BODY_SPACING);
         }
         if uris.len() > 1
@@ -1113,12 +1006,7 @@ impl ClipsView {
                 body.w,
             )
         {
-            let _ = more.draw(
-                cx.context,
-                body.x,
-                y,
-                cx.white(if cx.glass { 0.67 } else { 0.5 }),
-            );
+            let _ = more.draw(cx.context, body.x, y, cx.muted());
         }
     }
 
@@ -1128,11 +1016,11 @@ impl ClipsView {
         let link = card_link(link);
         let Some(host) = self
             .words
-            .line(cx, &host_of(link), 13.0, 700, body.w, Cut::End)
+            .line(cx, &host_of(link), 14.0, 600, body.w, Cut::End)
         else {
             return;
         };
-        let _ = host.draw(cx.context, body.x, body.y, cx.white(1.0));
+        let _ = host.draw(cx.context, body.x, body.y, cx.text());
         let top = body.y + host.height + cx.px(BODY_SPACING);
         let lines = self.lines_in(cx, 12.0, false, body.bottom() - top);
         if lines > 0
@@ -1140,12 +1028,7 @@ impl ClipsView {
                 self.words
                     .wrapped(cx, without_scheme(link), 12.0, 400, false, body.w, lines)
         {
-            let _ = url.draw(
-                cx.context,
-                body.x,
-                top,
-                cx.white(if cx.glass { 0.7 } else { 0.55 }),
-            );
+            let _ = url.draw(cx.context, body.x, top, cx.muted());
         }
     }
 
@@ -1159,7 +1042,7 @@ impl ClipsView {
                 .words
                 .wrapped(cx, &shown, 12.0, 400, code, body.w, lines)
         {
-            let _ = text.draw(cx.context, body.x, body.y, cx.white(1.0));
+            let _ = text.draw(cx.context, body.x, body.y, cx.text());
         }
     }
 
@@ -1202,6 +1085,18 @@ impl ClipsView {
             width += cx.px(APP_ICON) + spacing;
         }
         let row = age.height.max(cx.px(APP_ICON));
+        // The buttons come in over it where the card has no room for both.
+        let buttons = 4.0 * (cx.px(ACTION_ICON + 2.0 * ACTION_PADDING + ACTIONS_SPACING));
+        let meets = cx.px(HEADER.1) + width + cx.px(HEADER_SPACING) + buttons > inner.w;
+        let lit = if meets {
+            self.lit_by_pointer(cx, item.id)
+        } else {
+            0.0
+        };
+        if lit >= 1.0 {
+            return;
+        }
+        let cx = &faded(cx, 1.0 - lit);
         let (mut x, middle) = if picture {
             let pill = Rect::new(
                 inner.x + cx.px(PILL_MARGIN),
@@ -1219,7 +1114,7 @@ impl ClipsView {
         };
         if item.pinned {
             let size = cx.px(PIN);
-            cx.icon("isle-pin-fill", x, middle - size / 2.0, size, 1.0);
+            cx.icon_in("isle-pin-fill", x, middle - size / 2.0, size, cx.text());
             x += size + spacing;
         }
         if let Some(app) = app {
@@ -1239,31 +1134,30 @@ impl ClipsView {
             cx.context,
             x,
             middle - age.height / 2.0,
-            if picture {
-                cx.white(0.8)
-            } else {
-                cx.white(if cx.glass { 0.67 } else { 0.5 })
-            },
+            if picture { cx.text() } else { cx.muted() },
         );
+    }
+
+    /// How far card `id`'s buttons have come in with the pointer (0 to 1).
+    fn lit_by_pointer(&self, cx: &Cx, id: u64) -> f64 {
+        let hover = self.hover.borrow();
+        let t = hover
+            .since
+            .map(|since| ease_out(progress(cx.now, since, ACTIONS_FADE)))
+            .unwrap_or(1.0);
+        if hover.now == Some(id) {
+            t
+        } else if hover.before == Some(id) {
+            1.0 - t
+        } else {
+            0.0
+        }
     }
 
     /// Pin, the hand-off to Files (a picture or files) or to Reminders (words, a link) and × at the top right,
     /// faded in with the pointer.
     fn draw_actions(&self, cx: &Cx, inner: Rect, view: Rect, item: &ClipItem) {
-        let opacity = {
-            let hover = self.hover.borrow();
-            let t = hover
-                .since
-                .map(|since| ease_out(progress(cx.now, since, ACTIONS_FADE)))
-                .unwrap_or(1.0);
-            if hover.now == Some(item.id) {
-                t
-            } else if hover.before == Some(item.id) {
-                1.0 - t
-            } else {
-                0.0
-            }
-        };
+        let opacity = self.lit_by_pointer(cx, item.id);
         let mut buttons: Vec<(&'static str, ClipAsk)> = vec![(
             if item.pinned {
                 "isle-pin-fill"
@@ -1283,33 +1177,23 @@ impl ClipsView {
         let mut x = inner.right() - cx.px(ACTIONS_PADDING) - size;
         let y = inner.y + cx.px(ACTIONS_PADDING);
         let cx = faded(cx, opacity);
+        // Over a picture the buttons need a ground of their own.
+        if opacity > 0.0 && matches!(item.clip, Clip::Image { .. }) {
+            let all = (size + cx.px(ACTIONS_SPACING)) * buttons.len() as f64;
+            let ground = Rect::new(inner.right() - cx.px(1.0) - all, y, all, size);
+            cx.pill(ground, size / 2.0, cx.rgba([0.0; 3], 0.7));
+        }
         for (icon, ask) in buttons.into_iter().rev() {
             let rect = Rect::new(x, y, size, size);
             if opacity > 0.0 {
-                let fill = cx.hover_fill(rect, |lit| match (cx.glass, lit) {
-                    (true, false) => cx.white(0.2),
-                    (true, true) => cx.white(0.28),
-                    (false, false) => cx.rgba(
-                        [
-                            0x3a as f64 / 255.0,
-                            0x3a as f64 / 255.0,
-                            0x3c as f64 / 255.0,
-                        ],
-                        1.0,
-                    ),
-                    (false, true) => cx.rgba(
-                        [
-                            0x4a as f64 / 255.0,
-                            0x4a as f64 / 255.0,
-                            0x4c as f64 / 255.0,
-                        ],
-                        1.0,
-                    ),
-                });
-                cx.pill(rect, size / 2.0, fill);
+                let lit = cx.hover(rect, crate::win::pages::HOVER);
+                if lit > 0.0 {
+                    cx.pill(rect, size / 2.0, cx.wash(3.0 * lit));
+                }
                 let glyph = cx.px(ACTION_ICON);
                 let (mx, my) = rect.middle();
-                cx.icon(icon, mx - glyph / 2.0, my - glyph / 2.0, glyph, 1.0);
+                let (gx, gy) = (mx - glyph / 2.0, my - glyph / 2.0);
+                cx.icon_in(icon, gx, gy, glyph, cx.text());
             }
             if view.contains(rect.x, rect.y)
                 && view.contains(rect.right() - 0.5, rect.bottom() - 0.5)
@@ -1337,40 +1221,24 @@ impl ClipsView {
             return;
         }
         let cx = faded(cx, opacity);
-        let back = if cx.glass {
-            cx.rgba([20.0 / 255.0, 20.0 / 255.0, 26.0 / 255.0], 0.9)
-        } else {
-            cx.rgba([28.0 / 255.0, 28.0 / 255.0, 30.0 / 255.0], 0.95)
-        };
-        cx.pill(inner, cx.px(CARD_RADIUS), back);
+        cx.pill(inner, cx.px(CARD_RADIUS), cx.rgba(crate::look::FIELD, 0.95));
         let size = cx.px(FEEDBACK_ICON);
         let label = self
             .words
-            .line(&cx, word, 12.0, 700, inner.w - cx.px(8.0), Cut::End);
+            .line(&cx, word, 12.0, 600, inner.w - cx.px(8.0), Cut::End);
         let height = size + label.as_ref().map_or(0.0, |l| cx.px(4.0) + l.height);
         let (mx, my) = inner.middle();
         let top = my - height / 2.0;
-        cx.icon(icon, mx - size / 2.0, top, size, 1.0);
+        cx.icon_in(icon, mx - size / 2.0, top, size, cx.text());
         if let Some(label) = label {
             let _ = label.draw(
                 cx.context,
                 mx - label.width / 2.0,
                 top + size + cx.px(4.0),
-                cx.white(1.0),
+                cx.text(),
             );
         }
     }
-}
-
-/// A round button's grey, or its frosted fill on glass (`.isle-button-round`, `.isle-pill-small`), lighter under the
-/// pointer.
-fn button_fill(cx: &Cx, rect: Rect, enabled: bool) -> D2D1_COLOR_F {
-    cx.hover_fill(rect, |hover| match (cx.glass, hover && enabled) {
-        (true, false) => cx.white(0.14),
-        (true, true) => cx.white(0.2),
-        (false, false) => cx.rgba([0.173, 0.173, 0.18], 1.0),
-        (false, true) => cx.rgba([0.227, 0.227, 0.235], 1.0),
-    })
 }
 
 /// `bitmap` covering `rect`, its corners `radius`, cut to its middle.

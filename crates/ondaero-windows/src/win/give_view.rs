@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use super::{Dialog, Edit, Errors, Hit, Over, Painter, RADIUS, Side, TasksWindow, pick_folder, tr};
+use super::{Dialog, Edit, Hit, Over, Painter, RADIUS, Side, TasksWindow, pick_folder, tr};
 use crate::agents::{Agent, agent_icon};
 use crate::handoff::{self, Run, Stands};
 use crate::planner;
@@ -68,21 +68,8 @@ impl TasksWindow {
                 return y;
             }
             let hit = Hit::Given(Press::Give);
-            let r = [x - 6.0 * s, y, inner + 12.0 * s, 30.0 * s];
-            if p.lit(hit) {
-                p.fill(r, 4.0 * s, ui.nav_hover);
-            }
-            p.icon("isle-play-symbolic", x, y + 7.0 * s, 16.0 * s, ui.accent);
-            p.text_mid(
-                "Give to Claude Code or Codex",
-                &p.f.body,
-                x + 26.0 * s,
-                r,
-                ui.accent,
-                inner - 26.0 * s,
-            );
-            p.hit(r, hit);
-            p.ring_if(hit, r, 4.0 * s);
+            let words = "Give to Claude Code or Codex";
+            self.task_adder(p, [x, y, inner], "isle-play-symbolic", words, hit);
             return y + 40.0 * s;
         };
         let open = runs::open(&run);
@@ -109,14 +96,7 @@ impl TasksWindow {
         );
         y += p.wrapped(&line, &p.f.body, x + text, y, inner - text, ui.text) + 2.0 * s;
         if !about.is_empty() {
-            y += p.wrapped(
-                &tr(about),
-                &p.f.small,
-                x + text,
-                y,
-                inner - text,
-                ui.secondary,
-            );
+            y += p.wrapped(&tr(about), &p.f.small, x + text, y, inner - text, ui.muted);
         }
         y += 6.0 * s;
         if stands == Stands::Working {
@@ -127,7 +107,7 @@ impl TasksWindow {
             if said.len() < run.said.len() {
                 said.push('\u{2026}');
             }
-            y += p.wrapped(&said, &p.f.small, x + text, y, inner - text, ui.secondary) + 8.0 * s;
+            y += p.wrapped(&said, &p.f.small, x + text, y, inner - text, ui.muted) + 8.0 * s;
             if open {
                 let words = tr("To add something, write to it in its window, which is still open");
                 y += p.wrapped(&words, &p.f.small, x + text, y, inner - text, ui.text) + 8.0 * s;
@@ -220,10 +200,7 @@ impl TasksWindow {
         for (i, agent) in Agent::ALL.into_iter().enumerate() {
             let c = [x + i as f64 * (half + 8.0 * s), y, half, 48.0 * s];
             let on = self.dialog_pick == i;
-            p.fill(c, RADIUS * s, if on { ui.nav_on } else { ui.control });
-            if on {
-                p.stroke(c, RADIUS * s, ui.accent);
-            }
+            p.choice(c, on);
             let ready = runs::ready(agent);
             let about = if !ready.installed {
                 "Not on this computer"
@@ -252,7 +229,7 @@ impl TasksWindow {
                 &p.f.small,
                 c[0] + 50.0 * s,
                 y + 26.0 * s,
-                ui.secondary,
+                ui.muted,
                 half - 60.0 * s,
             );
             p.hit(c, Hit::DialogPick(i));
@@ -294,14 +271,14 @@ impl TasksWindow {
         y += 42.0 * s;
         let agent = Agent::ALL[self.dialog_pick.min(1)];
         if let Some((Edit::Dialog, words)) = self.error {
-            y += p.wrapped(&tr(words), &p.f.small, x, y, inner, ui.accent_error());
+            y += p.wrapped(&tr(words), &p.f.small, x, y, inner, ui.danger);
         } else {
             let hint = if runs::hooked(agent) {
                 "It may change files in this folder. Its window opens, and it asks you there and on the island"
             } else {
                 "It may change files in this folder. Turn on its alerts in Settings, or Ondaero will not hear when it is done"
             };
-            y += p.wrapped(&tr(hint), &p.f.small, x, y, inner, ui.secondary);
+            y += p.wrapped(&tr(hint), &p.f.small, x, y, inner, ui.muted);
         }
         y += 10.0 * s;
         p.text("It will be told:", &p.f.small, x, y, ui.text, inner);
@@ -335,7 +312,7 @@ impl TasksWindow {
             p.fill(
                 [r[0] + r[2] - 7.0 * s, r[1] + 6.0 * s + at, 3.0 * s, thumb],
                 1.5 * s,
-                ui.secondary,
+                ui.muted,
             );
         }
     }

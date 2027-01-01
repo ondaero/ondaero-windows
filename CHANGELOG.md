@@ -1,0 +1,27 @@
+# Changelog
+
+## 0.10.0
+
+- A new look, "Island": the black island at the window's top holds the places (My day, 7 days, All tasks, Assigned to
+  me, Calendar), search, a new task, notifications and the person; Settings has it too.
+- Tasks: a board's columns and the lists are one block each with rows in it; the open task is a black panel with a row
+  for each property; My day and the calendar have the day's events and tasks at an hour beside them; the theme is chosen
+  in the person's menu.
+- The island's pages: one kind of row, choice, slider, switch and button on all of them, the main one white. The timer,
+  the music, the calendar and the limits are laid out anew: the time, the song, the day and the share lead. Every line
+  reads on glass over a white window too.
+- The shelf: sent and received files are rows; a clip's buttons take the place of its age instead of covering it.
+- Alerts, the assistant and a file being dropped: a plain line along the island's edge in place of the glow.
+- A battery's figure reads from end to end, whatever its level.
+- Fixed: at the screen's side the calendar's empty words and the timer's minutes ran past the island's edge.
+- Settings: sections in the rail at the left, a large title, one block for each group, round buttons, choices and
+  switches, new colours for light and dark, Lucide's icons. Back to Tasks is at the rail's top.
+- First steps and signing in: the same blocks and buttons; the number to compare stands on black.
+- Settings: what a question says will be deleted is always shown whole; ChatGPT's logo is seen in the light theme.
+- Settings and the first steps share one set of buttons, choices, fields and switches, each with its own look under the
+  pointer, pressed, in focus and when it can't be used. Buttons that delete or revoke are red.
+- Settings: long subtitles take a second line and the row grows, instead of being cut; a choice is as wide as its words.
+- The left menu's icons and words stand on one edge each, and its chosen item stays chosen under the pointer.
+- High contrast: words on what is chosen are readable, and what is under the pointer has an outline.
+- The title bar has the window's own colour (Windows 11).
+- Lines and boxes in windows are drawn on whole pixels at 125 and 150 %. Icons have one line thickness.

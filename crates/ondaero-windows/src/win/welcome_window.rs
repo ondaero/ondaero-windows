@@ -5,38 +5,32 @@
 //! cards to choose from, fields, and a primary button at the foot's right. What is pressed is done by onboarding.rs
 //! once the app is free (`Asked::Press`), as Settings' buttons are.
 
-use std::cell::RefCell;
-
 use windows::UI::Composition::{
     CompositionDrawingSurface, CompositionStretch, ContainerVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1Bitmap1, ID2D1DeviceContext5,
-};
+use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, ID2D1DeviceContext5};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
     VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
-use windows::core::{PCWSTR, Result};
+use windows::core::Result;
 use windows_numerics::Vector2;
 
 use super::graphics::Graphics;
 use super::icons::Icons;
+use super::nav::{self, Push, State, blocks};
 use super::paint::{self, Format, Text, color};
-use super::settings_window::{Asked, Palette, backdrop, extend_frame, ring};
+use super::settings_window::{Asked, Palette, backdrop, extend_frame, high_contrast, ring};
 use crate::onboarding::{CodeKind, Entry, Step};
 use crate::panel::{self, Key};
 use crate::welcome::{self, Measure, Part, Placed, Screen, Stop};
 
 /// How far a turn of the wheel scrolls, in pixels at 96 DPI.
 const WHEEL: f64 = 48.0;
-/// Corners: a card's, a field's and a button's.
-const CARD_RADIUS: f64 = 8.0;
-const RADIUS: f64 = 4.0;
 
 /// The fonts of the screens (Segoe UI Variable, as Windows 11's own setup screens).
 struct Fonts {
@@ -46,6 +40,7 @@ struct Fonts {
     body: Format,
     small: Format,
     label: Format,
+    button: Format,
     number: Format,
 }
 
@@ -53,9 +48,10 @@ impl Fonts {
     fn new(graphics: &Graphics, s: f64) -> Result<Self> {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         Ok(Self {
-            title: font(28.0, 600.0)?,
-            header: font(20.0, 600.0)?,
-            card: font(15.0, 600.0)?,
+            title: graphics.display_text((32.0 * s) as f32, 600.0)?,
+            header: graphics.display_text((26.0 * s) as f32, 600.0)?,
+            card: font(16.0, 600.0)?,
+            button: font(14.0, 500.0)?,
             body: font(14.0, 400.0)?,
             small: font(12.0, 400.0)?,
             label: font(13.0, 600.0)?,
@@ -69,8 +65,6 @@ pub struct WelcomeWindow {
     visual: SpriteVisual,
     surface: CompositionDrawingSurface,
     size: (u32, u32),
-    /// Mica behind it (Windows 11 22H2 on, without high contrast); else the window's own colour.
-    mica: bool,
     hover: Option<Stop>,
     /// What a press began on: a click is what it is let go on, if the same.
     pressed: Option<Stop>,
@@ -88,8 +82,6 @@ pub struct WelcomeWindow {
     screen: Option<Screen>,
     placed: Placed,
     icons: Icons,
-    /// Ondaero's icon as a bitmap, as big as it was last drawn.
-    logo: RefCell<Option<(u32, ID2D1Bitmap1)>>,
 }
 
 impl WelcomeWindow {
@@ -110,7 +102,6 @@ impl WelcomeWindow {
             visual,
             surface,
             size: (1, 1),
-            mica: false,
             hover: None,
             pressed: None,
             focus: None,
@@ -120,8 +111,7 @@ impl WelcomeWindow {
             error_at: None,
             screen: None,
             placed: Placed::default(),
-            icons: Icons::default(),
-            logo: RefCell::default(),
+            icons: Icons::window(),
         };
         window.theme();
         window.resize(graphics)?;
@@ -129,12 +119,16 @@ impl WelcomeWindow {
     }
 
     fn scale(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(scale) = super::graphics::pictures::scale() {
+            return scale;
+        }
         f64::from(unsafe { GetDpiForWindow(self.hwnd) }.max(96)) / 96.0
     }
 
     /// Its title bar and backdrop as Windows has them now.
     pub fn theme(&mut self) {
-        self.mica = backdrop(self.hwnd);
+        backdrop(self.hwnd);
     }
 
     /// Shown in the window, or kept behind Tasks or Settings.
@@ -164,7 +158,6 @@ impl WelcomeWindow {
     /// What was made on the graphics device let go (it was lost: graphics.rs's `recover`).
     pub fn forget(&self) {
         self.icons.forget();
-        self.logo.borrow_mut().take();
     }
 
     /// The screen now: a new one from its top, the focus in its first field (typing starts at once).
@@ -224,17 +217,11 @@ impl WelcomeWindow {
         };
         let placed = welcome::place(&screen, size, s, self.scroll, &measure);
         self.scroll = self.scroll.clamp(0.0, placed.most_scroll);
-        let dark = super::nav::dark();
         // The same colours as the window it stands before.
-        let ui = super::nav::window_colors(dark);
+        let ui = nav::window_colors(nav::dark());
         let pen = Pen {
             g: graphics,
             ui,
-            critical: if dark {
-                color(1.0, 0.6, 0.643, 1.0)
-            } else {
-                color(0.769, 0.169, 0.11, 1.0)
-            },
             s,
             f: &fonts,
             icons: &self.icons,
@@ -246,10 +233,35 @@ impl WelcomeWindow {
             ring: self.ringed && self.focus == Some(stop),
         };
         let focus = self.focus;
-        let (mica, logo) = (self.mica, &self.logo);
         graphics.draw(&self.surface, |c| {
-            if !mica {
-                let _ = paint::pill(c, 0.0, 0.0, size.0, size.1, 0.0, ui.background);
+            let _ = paint::pill(c, 0.0, 0.0, size.0, size.1, 0.0, ui.background);
+            // The page goes under the island as it scrolls.
+            let under = (welcome::TOP * s).round();
+            unsafe {
+                c.PushAxisAlignedClip(
+                    &D2D_RECT_F {
+                        left: 0.0,
+                        top: under as f32,
+                        right: size.0 as f32,
+                        bottom: size.1 as f32,
+                    },
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+            }
+            // Choices, and steps, one after another are the rows of one block.
+            let is_row = |part: &Part| matches!(part, Part::Card(_) | Part::Guide { .. });
+            let mut from = None;
+            for (i, (part, r)) in screen.parts.iter().zip(&placed.parts).enumerate() {
+                if !is_row(part) {
+                    continue;
+                }
+                let top = *from.get_or_insert(r[1]);
+                if !screen.parts.get(i + 1).is_some_and(is_row) {
+                    let pad = welcome::BLOCK_PAD * s;
+                    let end = r[1] + r[3] + pad;
+                    pen.block(c, [r[0], top - pad, r[2], end - top + pad]);
+                    from = None;
+                }
             }
             if let (Some(words), Some(r)) = (&screen.header, placed.header) {
                 pen.words_in(c, words, &fonts.header, r, ui.text);
@@ -260,11 +272,10 @@ impl WelcomeWindow {
             for (place, (part, r)) in screen.parts.iter().zip(&placed.parts).enumerate() {
                 let stop = Stop::Part(place);
                 match part {
-                    Part::Logo => pen.logo(c, *r, logo),
                     Part::Tick => pen.tick(c, *r),
-                    Part::Title(words) => pen.centred(c, words, &fonts.title, *r, ui.text, 0.0),
+                    Part::Title(words) => pen.words_in(c, words, &fonts.title, *r, ui.text),
                     Part::Subtitle(words) => {
-                        pen.centred(c, words, &fonts.body, *r, ui.secondary, 0.0);
+                        pen.words_in(c, words, &fonts.body, *r, ui.muted);
                     }
                     Part::Heading(words) => pen.words_in(c, words, &fonts.label, *r, ui.text),
                     Part::Card(card) => pen.card(c, card, *r, look(stop)),
@@ -293,7 +304,8 @@ impl WelcomeWindow {
                         let side = cell * (rows.len() + 8) as f64;
                         let x = (r[0] + (r[2] - side) / 2.0).round();
                         let y = (r[1] + (r[3] - side) / 2.0).round();
-                        pen.fill(c, [x, y, side, side], 0.0, color(1.0, 1.0, 1.0, 1.0));
+                        let white = color(1.0, 1.0, 1.0, 1.0);
+                        pen.fill(c, [x, y, side, side], nav::RADIUS * s, white);
                         for (i, line) in rows.iter().enumerate() {
                             for (j, pixel) in line.bytes().enumerate() {
                                 if pixel == b'1' {
@@ -312,11 +324,14 @@ impl WelcomeWindow {
                             }
                         }
                     }
+                    // What is live is on black.
                     Part::Number(words) => {
-                        pen.centred(c, words, &fonts.number, *r, ui.text, 4.0 * s)
+                        let black = ui.on_island();
+                        pen.black(c, *r);
+                        pen.centred(c, words, &fonts.number, *r, black.text, 6.0 * s);
                     }
                     Part::Link(_, words) => pen.link(c, words, *r, look(stop)),
-                    Part::Error(words) => pen.wrapped(c, words, &fonts.body, *r, pen.critical),
+                    Part::Error(words) => pen.wrapped(c, words, &fonts.body, *r, ui.danger),
                     Part::Status(words) => pen.wrapped(c, words, &fonts.body, *r, ui.secondary),
                 }
             }
@@ -326,15 +341,26 @@ impl WelcomeWindow {
             if let (Some((_, words)), Some(r)) = (&screen.primary, placed.primary) {
                 pen.button(c, words, r, true, look(Stop::Primary));
             }
+            unsafe { c.PopAxisAlignedClip() };
+            pen.island(c, size.0);
         })?;
         self.screen = Some(screen);
         self.placed = placed;
         Ok(())
     }
 
+    /// Whether nothing of the page is at (`x`, `y`) of the window's top: the window is moved by it.
+    pub(super) fn free_at(&self, _x: f64, y: f64) -> bool {
+        y < welcome::TOP * self.scale()
+    }
+
     /// The stop at the window's point (`x`, `y`).
     fn at(&self, x: i32, y: i32) -> Option<Stop> {
         let screen = self.screen.as_ref()?;
+        // What scrolled under the island's strip is out of sight.
+        if f64::from(y) < welcome::TOP * self.scale() {
+            return None;
+        }
         self.placed.hit(&screen.stops(), f64::from(x), f64::from(y))
     }
 
@@ -454,9 +480,10 @@ impl WelcomeWindow {
             return;
         };
         let margin = welcome::MARGIN * self.scale();
+        let above = margin + welcome::TOP * self.scale();
         let height = f64::from(self.size.1);
-        if r[1] < margin {
-            self.scroll -= margin - r[1];
+        if r[1] < above {
+            self.scroll -= above - r[1];
         } else if r[1] + r[3] > height - margin {
             self.scroll += r[1] + r[3] - (height - margin);
         }
@@ -574,8 +601,6 @@ struct Look {
 struct Pen<'a> {
     g: &'a Graphics,
     ui: Palette,
-    /// Windows 11's colour for what went wrong.
-    critical: D2D1_COLOR_F,
     s: f64,
     f: &'a Fonts,
     icons: &'a Icons,
@@ -665,16 +690,18 @@ impl Pen<'_> {
         }
     }
 
-    /// The lit fill of something pressed (a card's, a button's), under the pointer or pressed.
-    fn lit(&self, c: &ID2D1DeviceContext5, r: [f64; 4], radius: f64, look: Look) {
-        if self.busy {
-            return;
+    /// How what `look` says is drawn: at rest while the hub is asked.
+    fn state(&self, look: Look) -> State {
+        State {
+            hover: look.hover && !self.busy,
+            pressed: look.pressed && !self.busy,
+            ..State::default()
         }
-        if look.pressed {
-            self.fill(c, r, radius, self.ui.nav_on);
-        } else if look.hover {
-            self.fill(c, r, radius, self.ui.nav_hover);
-        }
+    }
+
+    /// The lit fill of something pressed without a box of its own (Back, a link); the ink on it.
+    fn lit(&self, c: &ID2D1DeviceContext5, r: [f64; 4], radius: f64, look: Look) -> D2D1_COLOR_F {
+        nav::lit(c, r, radius, self.state(look), &self.live(), self.s)
     }
 
     fn ring_if(&self, c: &ID2D1DeviceContext5, r: [f64; 4], radius: f64, look: Look) {
@@ -686,66 +713,70 @@ impl Pen<'_> {
     /// Back, at the header's left.
     fn back(&self, c: &ID2D1DeviceContext5, r: [f64; 4], look: Look) {
         let s = self.s;
-        self.lit(c, r, RADIUS * s, look);
-        let size = 18.0 * s;
+        let ink = self.lit(c, r, r[3] / 2.0, look);
+        let size = 20.0 * s;
         self.icon(
             c,
             "isle-chevron-left-symbolic",
             r[0] + (r[2] - size) / 2.0,
             r[1] + (r[3] - size) / 2.0,
             size,
-            self.live().text,
+            ink,
         );
-        self.ring_if(c, r, RADIUS * s, look);
+        self.ring_if(c, r, r[3] / 2.0, look);
     }
 
-    /// Ondaero's icon (its program's own, resource 1), in the middle of `r`.
-    fn logo(
-        &self,
-        c: &ID2D1DeviceContext5,
-        r: [f64; 4],
-        kept: &RefCell<Option<(u32, ID2D1Bitmap1)>>,
-    ) {
-        let side = r[3].min(r[2]);
-        let pixels = side.round().clamp(16.0, 256.0) as u32;
-        let mut kept = kept.borrow_mut();
-        if kept.as_ref().is_none_or(|(made, _)| *made != pixels)
-            && let Some(bitmap) = logo_bitmap(c, pixels)
-        {
-            *kept = Some((pixels, bitmap));
+    /// The island with the mark and the name: nothing to press yet, so nothing else on it.
+    fn island(&self, c: &ID2D1DeviceContext5, width: f64) {
+        let s = self.s;
+        let ui = self.ui.on_island();
+        let Ok(name) = Text::new(self.g, "Ondaero", &self.f.card, 0.0) else {
+            return;
+        };
+        let mark = 24.0 * s;
+        let w = name.width + mark + 58.0 * s;
+        let (h, up) = (blocks::ISLAND * s, blocks::ISLAND_RADIUS * s);
+        let x = ((width - w) / 2.0).round();
+        let body = [x, -up, w, h + up];
+        self.fill(c, body, up, ui.island);
+        if high_contrast() {
+            let _ = paint::outline_pill(c, body, up, ui.line, s);
         }
-        let at = [r[0] + (r[2] - side) / 2.0, r[1], side, side];
-        match kept.as_ref() {
-            Some((_, bitmap)) => {
-                let _ = paint::draw_cover_in(c, bitmap, at, 0.0, 1.0);
-            }
-            // No icon to be had: the accent's circle, a home in it.
-            None => {
-                let _ = paint::circle(
-                    c,
-                    at[0] + side / 2.0,
-                    at[1] + side / 2.0,
-                    side / 2.0,
-                    self.ui.accent,
-                );
-                let size = side * 0.5;
-                self.icon(
-                    c,
-                    "isle-home",
-                    at[0] + side / 4.0,
-                    at[1] + side / 4.0,
-                    size,
-                    self.ui.on_accent,
-                );
-            }
+        self.icon(
+            c,
+            "isle-mark",
+            x + 24.0 * s,
+            (h - mark) / 2.0,
+            mark,
+            ui.text,
+        );
+        let left = x + 34.0 * s + mark;
+        let _ = name.draw(c, left, (h - name.height) / 2.0, ui.text);
+    }
+
+    /// The block choices and steps are the rows of.
+    fn block(&self, c: &ID2D1DeviceContext5, r: [f64; 4]) {
+        let radius = blocks::BLOCK_RADIUS * self.s;
+        self.fill(c, r, radius, self.ui.surface);
+        if high_contrast() {
+            let _ = paint::outline_pill(c, r, radius, self.ui.line, self.s);
         }
     }
 
-    /// A tick in the accent's circle, in the middle of `r`.
+    /// A black panel, for what is live.
+    fn black(&self, c: &ID2D1DeviceContext5, r: [f64; 4]) {
+        let radius = blocks::ISLAND_RADIUS * self.s;
+        self.fill(c, r, radius, self.ui.island);
+        if high_contrast() {
+            let _ = paint::outline_pill(c, r, radius, self.ui.line, self.s);
+        }
+    }
+
+    /// A tick in a solid circle, at `r`'s left.
     fn tick(&self, c: &ID2D1DeviceContext5, r: [f64; 4]) {
         let side = r[3];
-        let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + side / 2.0);
-        let _ = paint::circle(c, cx, cy, side / 2.0, self.ui.accent);
+        let (cx, cy) = (r[0] + side / 2.0, r[1] + side / 2.0);
+        let _ = paint::circle(c, cx, cy, side / 2.0, self.ui.success);
         let size = side * 0.5;
         self.icon(
             c,
@@ -753,49 +784,46 @@ impl Pen<'_> {
             cx - size / 2.0,
             cy - size / 2.0,
             size,
-            self.ui.on_accent,
+            self.ui.background,
         );
     }
 
-    /// A large choice: its icon in a circle, its title (and a badge beside it), its line, a chevron; the whole card
-    /// lit under the pointer.
+    /// A choice, a row of its block: its icon, its title (and a word beside it), its line, a chevron.
     fn card(&self, c: &ID2D1DeviceContext5, card: &welcome::Card, r: [f64; 4], look: Look) {
         let s = self.s;
         let ui = self.live();
-        let radius = CARD_RADIUS * s;
-        self.fill(c, r, radius, ui.card);
-        let _ = paint::outline_pill(c, r, radius, ui.stroke, s);
-        if !self.busy && look.pressed {
-            self.fill(c, r, radius, ui.nav_on);
-        } else if !self.busy && look.hover {
-            self.fill(c, r, radius, ui.card_hover);
+        let state = self.state(look);
+        // What is lit is inside the block, clear of its corners.
+        let lit = [
+            r[0] + 8.0 * s,
+            r[1] + 2.0 * s,
+            r[2] - 16.0 * s,
+            r[3] - 4.0 * s,
+        ];
+        let radius = 14.0 * s;
+        if state.hover || state.pressed {
+            if high_contrast() {
+                let _ = paint::outline_pill(c, lit, radius, ui.accent, 2.0 * s);
+            } else {
+                let a = if state.pressed { 0.12 } else { 0.06 };
+                self.fill(c, lit, radius, D2D1_COLOR_F { a, ..ui.text });
+            }
         }
         let mid = r[1] + r[3] / 2.0;
-        let (cx, round) = (r[0] + 36.0 * s, 20.0 * s);
-        let _ = paint::circle(
-            c,
-            cx,
-            mid,
-            round,
-            D2D1_COLOR_F {
-                a: 0.14,
-                ..ui.accent
-            },
-        );
-        let glyph = 20.0 * s;
+        let glyph = 24.0 * s;
         self.icon(
             c,
             card.icon,
-            cx - glyph / 2.0,
+            r[0] + 24.0 * s,
             mid - glyph / 2.0,
             glyph,
-            ui.accent,
+            ui.text,
         );
-        let x = r[0] + 72.0 * s;
+        let x = r[0] + 66.0 * s;
         let right = r[0] + r[2] - 44.0 * s;
         let most = (right - x).max(1.0);
-        // The badge, a pill at the right of the title: the title is cut short before it rather than it left out.
-        let (pad, badge_gap) = (8.0 * s, 10.0 * s);
+        // The badge, a quiet word after the title: the title is cut short before it rather than it left out.
+        let (pad, badge_gap) = (0.0, 10.0 * s);
         let badge = card
             .badge
             .as_ref()
@@ -815,18 +843,8 @@ impl Pen<'_> {
                 let bx = x + title.width.min(title_most) + badge_gap;
                 let w = words.width + 2.0 * pad;
                 if bx + w <= right {
-                    let h = words.height + 4.0 * s;
-                    let by = top + (title.height - h) / 2.0;
-                    self.fill(
-                        c,
-                        [bx, by, w, h],
-                        h / 2.0,
-                        D2D1_COLOR_F {
-                            a: 0.16,
-                            ..ui.accent
-                        },
-                    );
-                    let _ = words.draw(c, bx + pad, by + 2.0 * s, ui.accent);
+                    let by = top + title.baseline - words.baseline;
+                    let _ = words.draw(c, bx, by, ui.muted);
                 }
             }
         }
@@ -834,16 +852,16 @@ impl Pen<'_> {
         self.icon(
             c,
             "isle-chevron-right-symbolic",
-            r[0] + r[2] - 28.0 * s,
+            r[0] + r[2] - 36.0 * s,
             mid - chevron / 2.0,
             chevron,
             ui.secondary,
         );
-        self.ring_if(c, r, radius, look);
+        self.ring_if(c, lit, radius, look);
     }
 
     /// A field: its label, its box with what is typed (or what goes there, greyed) and the caret while it has the
-    /// focus, its hint, and what is wrong with it.
+    /// focus, its hint, and what is wrong with it. Its outline says it has the keyboard, a ring round it would say it twice.
     fn field(
         &self,
         c: &ID2D1DeviceContext5,
@@ -859,32 +877,8 @@ impl Pen<'_> {
         self.words_in(c, &field.label, &self.f.label, label, ui.text);
         let top = r[1] + (welcome::LABEL + 6.0) * s;
         let b = [r[0], top, r[2], welcome::BOX * s];
-        let radius = RADIUS * s;
-        self.fill(c, b, radius, ui.control);
-        if look.hover && !focused {
-            self.fill(c, b, radius, ui.card_hover);
-        }
-        let _ = paint::outline_pill(c, b, radius, ui.stroke, s);
-        // Windows 11's underline: the accent's, thicker, while typed in; a hairline otherwise.
-        let (line, ink) = if field.error.is_some() {
-            (2.0 * s, self.critical)
-        } else if focused {
-            (2.0 * s, ui.accent)
-        } else {
-            (
-                s,
-                D2D1_COLOR_F {
-                    a: ui.secondary.a * 0.6,
-                    ..ui.secondary
-                },
-            )
-        };
-        self.fill(
-            c,
-            [b[0] + radius / 2.0, b[1] + b[3] - line, b[2] - radius, line],
-            0.0,
-            ink,
-        );
+        let state = (focused, field.error.is_some(), self.state(look).hover);
+        nav::field_box(c, b, state, &ui, s);
         let pad = 12.0 * s;
         let inner = [b[0] + pad, b[1], b[2] - 2.0 * pad, b[3]];
         unsafe {
@@ -906,10 +900,7 @@ impl Pen<'_> {
                     c,
                     inner[0],
                     inner[1] + (inner[3] - t.height) / 2.0,
-                    D2D1_COLOR_F {
-                        a: ui.secondary.a * 0.7,
-                        ..ui.secondary
-                    },
+                    ui.secondary,
                 );
             }
             if focused {
@@ -946,10 +937,9 @@ impl Pen<'_> {
                 error,
                 &self.f.small,
                 [r[0], y, r[2], welcome::LINE * s],
-                self.critical,
+                ui.danger,
             );
         }
-        self.ring_if(c, b, radius, look);
     }
 
     /// The caret at `x` in the box `b`.
@@ -959,7 +949,7 @@ impl Pen<'_> {
         self.fill(c, [x + s, b[1] + (b[3] - h) / 2.0, s, h], 0.0, self.ui.text);
     }
 
-    /// A step of setting up a hub: its number in the accent's circle, its title and line, and its button.
+    /// A step of setting up a hub, a row of its block: its number, its title and line, and its button.
     fn guide(
         &self,
         c: &ID2D1DeviceContext5,
@@ -971,21 +961,15 @@ impl Pen<'_> {
     ) {
         let s = self.s;
         let ui = self.ui;
-        let radius = CARD_RADIUS * s;
-        self.fill(c, r, radius, ui.card);
-        let _ = paint::outline_pill(c, r, radius, ui.stroke, s);
         let mid = r[1] + r[3] / 2.0;
-        let cx = r[0] + 30.0 * s;
-        let _ = paint::circle(c, cx, mid, 14.0 * s, ui.accent);
-        self.centred(
+        self.words_in(
             c,
             &number.to_string(),
-            &self.f.label,
-            [cx - 14.0 * s, mid - 14.0 * s, 28.0 * s, 28.0 * s],
-            ui.on_accent,
-            0.0,
+            &self.f.card,
+            [r[0] + 28.0 * s, r[1], 24.0 * s, r[3]],
+            ui.muted,
         );
-        let x = r[0] + 60.0 * s;
+        let x = r[0] + 56.0 * s;
         let right = button.map_or(r[0] + r[2] - 16.0 * s, |(at, _, _)| at[0] - 12.0 * s);
         let most = (right - x).max(1.0);
         if let (Ok(title), Ok(line)) = (
@@ -1005,93 +989,34 @@ impl Pen<'_> {
     /// A small button of words alone, in the accent.
     fn link(&self, c: &ID2D1DeviceContext5, words: &str, r: [f64; 4], look: Look) {
         let s = self.s;
-        self.lit(c, r, RADIUS * s, look);
+        let ink = self.lit(c, r, r[3] / 2.0, look);
+        let ink = if high_contrast() && look.pressed {
+            ink
+        } else {
+            self.live().accent
+        };
         self.words_in(
             c,
             words,
             &self.f.label,
             [r[0] + 8.0 * s, r[1], r[2] - 8.0 * s, r[3]],
-            self.live().accent,
+            ink,
         );
-        self.ring_if(c, r, RADIUS * s, look);
+        self.ring_if(c, r, r[3] / 2.0, look);
     }
 
     /// A button at the foot (or in a part): the primary in the accent, the other as Windows' standard one.
     fn button(&self, c: &ID2D1DeviceContext5, words: &str, r: [f64; 4], primary: bool, look: Look) {
-        let s = self.s;
-        let ui = self.live();
-        let radius = RADIUS * s;
-        let ink = if primary {
-            let mut fill = ui.accent;
-            if !self.busy && look.pressed {
-                fill.a *= 0.8;
-            }
-            self.fill(c, r, radius, fill);
-            if !self.busy && look.hover && !look.pressed {
-                self.fill(c, r, radius, color(1.0, 1.0, 1.0, 0.1));
-            }
-            ui.on_accent
-        } else {
-            self.fill(c, r, radius, ui.control);
-            let _ = paint::outline_pill(c, r, radius, ui.stroke, s);
-            if !self.busy && (look.hover || look.pressed) {
-                self.fill(
-                    c,
-                    r,
-                    radius,
-                    if look.pressed {
-                        ui.nav_on
-                    } else {
-                        ui.card_hover
-                    },
-                );
-            }
-            ui.text
-        };
-        self.centred(c, words, &self.f.body, r, ink, 0.0);
-        self.ring_if(c, r, radius, look);
+        let kind = if primary { Push::Primary } else { Push::Plain };
+        let ink = nav::push_box(c, r, kind, self.state(look), &self.live(), self.s);
+        self.centred(c, words, &self.f.button, r, ink, 0.0);
+        self.ring_if(c, r, r[3] / 2.0, look);
     }
 }
 
 /// What a field shows of what is typed in it (no line breaks).
 fn plain(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
-}
-
-/// Ondaero's icon (resource 1, as build.rs puts it in the program), `side` pixels square, as a bitmap on `context`'s
-/// device: the picture made for that size, or the next larger one made smaller.
-fn logo_bitmap(context: &ID2D1DeviceContext5, side: u32) -> Option<ID2D1Bitmap1> {
-    use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-        WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut,
-    };
-    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::Controls::LoadIconWithScaleDown;
-    use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
-    // MAKEINTRESOURCE(1): a number where a name goes, never read as a pointer.
-    let name = PCWSTR(std::ptr::without_provenance(1));
-    unsafe {
-        let instance = GetModuleHandleW(None).ok().map(Into::into);
-        let icon = LoadIconWithScaleDown(instance, name, side as i32, side as i32).ok()?;
-        let made = (|| -> Result<ID2D1Bitmap1> {
-            let factory: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let bitmap = factory.CreateBitmapFromHICON(icon)?;
-            let converter = factory.CreateFormatConverter()?;
-            converter.Initialize(
-                &bitmap,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeMedianCut,
-            )?;
-            context.CreateBitmapFromWicBitmap(&converter, None)
-        })();
-        let _ = DestroyIcon(icon);
-        made.ok()
-    }
 }
 
 impl super::App {
@@ -1213,5 +1138,70 @@ impl super::App {
             }
             _ => (None, None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::graphics::pictures;
+    use super::*;
+
+    // The steps of Welcome, light and dark, at 100 and 150 %: pictures to be looked at, no window shown.
+    #[test]
+    #[ignore = "draws pictures: ONDAERO_PICTURES"]
+    fn the_steps_are_pictured() {
+        let dir = std::path::PathBuf::from(std::env::var_os("ONDAERO_PICTURES").unwrap());
+        let (g, hwnd, root, _queue) = super::super::settings_window::tests::hidden();
+        let mut window = WelcomeWindow::new(hwnd, &g, &root).unwrap();
+        for (shade, scale) in [
+            ("dark", 1.0),
+            ("light", 1.0),
+            ("dark", 1.5),
+            ("light", 1.5),
+            ("contrast", 1.0),
+        ] {
+            nav::set_dark(Some(shade == "dark"));
+            pictures::display(Some(scale), shade == "contrast");
+            for (i, step) in [
+                Step::Welcome,
+                Step::SelfHost,
+                Step::NewHub,
+                Step::Setup,
+                Step::Code,
+                Step::Email,
+                Step::Find,
+                Step::Done,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                panel::note_hub(|note| {
+                    *note = panel::HubNote::default();
+                    note.flow.open();
+                    if step != Step::Welcome {
+                        note.flow.go(step);
+                    }
+                    if step == Step::Code {
+                        note.flow.check = Some("042137".into());
+                    }
+                    if step == Step::Setup {
+                        note.texts.insert(Entry::OwnerName, "Ольга".into());
+                        note.flow.error = Some("Enter the setup code the hub shows".into());
+                        note.flow.error_at = Some(Entry::SetupCode);
+                    }
+                });
+                let size = ((1000.0 * scale) as u32, (760.0 * scale) as u32);
+                window.size = size;
+                // Drawn once for its parts' places, then with one of them under the pointer.
+                window.draw(&g).unwrap();
+                window.hover = Some(Stop::Part(2));
+                let name = format!("welcome-{i}-{shade}-{}.bmp", (scale * 100.0) as u32);
+                pictures::next(dir.join(name), size);
+                window.draw(&g).unwrap();
+            }
+        }
+        pictures::display(None, false);
+        nav::set_dark(None);
+        panel::note_hub(|note| *note = panel::HubNote::default());
     }
 }

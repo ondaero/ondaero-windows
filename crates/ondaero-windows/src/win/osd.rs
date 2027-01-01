@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     ERROR_SUCCESS, HLOCAL, HWND, LPARAM, LocalFree, PROPERTYKEY, WPARAM,
 };
+use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
@@ -48,23 +49,19 @@ pub const MESSAGE: u32 = WM_APP + 36;
 pub const KEY: &str = "osd";
 const PASSING: [&str; 2] = [KEY, "keyboard"];
 /// A level's room beside its figure, and the figure's least width (`.isle-peek-level-box`, `.isle-peek-level-text`);
-/// the bar's height and corners (`.isle-level`).
+/// the bar's height.
 const LEVEL_SPACING: f64 = 8.0;
 const LEVEL_TEXT: f64 = 30.0;
-const LEVEL_HEIGHT: f64 = 5.0;
-const LEVEL_RADIUS: f64 = 3.0;
-/// The level's track: on black, and lighter on glass (`.isle-level`, `#isleIsland.isle-translucent .isle-level`).
-const TRACK: [f64; 2] = [0.18, 0.22];
-/// A state's pill: 3 px above and below its word, 10 at its sides, its colour's 14% behind (`.isle-peek-status`).
+const LEVEL_HEIGHT: f64 = 4.0;
+/// A state's pill: 3 px above and below its word, 10 at its sides.
 const STATUS_PADDING: (f64, f64) = (3.0, 10.0);
-const STATUS_FILL: f64 = 0.14;
 /// The speaker and its waves (isle-speaker-*), each grown about this point of its square (`set_pivot_point`).
 const SPEAKER: &str = "isle-speaker-0-symbolic";
 const SPEAKER_OFF: &str = "isle-speaker-off-symbolic";
-const WAVES: [&str; 3] = [
+/// (the last third has the second's: the set draws two).
+const WAVES: [&str; 2] = [
     "isle-speaker-wave-1-symbolic",
     "isle-speaker-wave-2-symbolic",
-    "isle-speaker-wave-3-symbolic",
 ];
 const WAVE_PIVOT: (f64, f64) = (0.45, 0.5);
 /// The name of an output as Windows' Sound settings show it ("Speakers"): PKEY_Device_DeviceDesc.
@@ -505,28 +502,15 @@ pub fn trail_width(cx: &Cx, trail: &Trail) -> Option<f64> {
     }
 }
 
-/// Draws what ends an alert from `x`, about `middle`, in the alert's colour (`rgb`; white when `neutral`).
-pub fn draw_trail(cx: &Cx, trail: &Trail, (rgb, neutral): ([f64; 3], bool), x: f64, middle: f64) {
+/// Draws what ends an alert from `x`, about `middle`, in the alert's colour, `ink`.
+pub fn draw_trail(cx: &Cx, trail: &Trail, ink: D2D1_COLOR_F, x: f64, middle: f64) {
     match trail {
         Trail::None => {}
         Trail::Level(fill, text) => {
             let width = cx.px(LEVEL_WIDTH);
             let height = cx.px(LEVEL_HEIGHT);
-            let radius = cx.px(LEVEL_RADIUS).min(height / 2.0);
-            let top = middle - height / 2.0;
-            cx.pill(
-                super::pages::Rect::new(x, top, width, height),
-                radius,
-                cx.white(TRACK[usize::from(cx.glass)]),
-            );
-            let filled = (width * fill.at(cx.now)).round();
-            if filled > 0.0 {
-                cx.pill(
-                    super::pages::Rect::new(x, top, filled, height),
-                    radius.min(filled / 2.0),
-                    cx.rgba(rgb, 1.0),
-                );
-            }
+            let track = super::pages::Rect::new(x, middle - height / 2.0, width, height);
+            cx.bar(track, fill.at(cx.now), ink);
             // Its figure at the right of its own room, which is never narrower than "100%".
             if let Some(figure) = cx.line(text, Style::PeekLevel) {
                 let room = figure.width.max(cx.px(LEVEL_TEXT));
@@ -535,7 +519,7 @@ pub fn draw_trail(cx: &Cx, trail: &Trail, (rgb, neutral): ([f64; 3], bool), x: f
                     cx.context,
                     right - figure.width,
                     middle - figure.height / 2.0,
-                    cx.white(1.0),
+                    cx.text(),
                 );
             }
         }
@@ -545,17 +529,16 @@ pub fn draw_trail(cx: &Cx, trail: &Trail, (rgb, neutral): ([f64; 3], bool), x: f
             };
             let w = word.width + cx.px(2.0 * STATUS_PADDING.1);
             let h = word.height + cx.px(2.0 * STATUS_PADDING.0);
-            let behind = if neutral { [1.0, 1.0, 1.0] } else { rgb };
             cx.pill(
                 super::pages::Rect::new(x, middle - h / 2.0, w, h),
                 h / 2.0,
-                cx.rgba(behind, STATUS_FILL),
+                cx.field(0.0),
             );
             let _ = word.draw(
                 cx.context,
                 x + cx.px(STATUS_PADDING.1),
                 middle - word.height / 2.0,
-                cx.rgba(rgb, 1.0),
+                ink,
             );
         }
     }

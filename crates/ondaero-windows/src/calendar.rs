@@ -185,7 +185,7 @@ pub fn civil(at: Wall) -> (Day, u32, u32, u32, u32) {
 
 /// The month as its header names it: "NOVEMBER" (calendar.js's `%OB`, upper case).
 pub fn month_title(month: u32) -> String {
-    MONTHS[(month as usize + 11) % 12].to_uppercase()
+    MONTHS[(month as usize + 11) % 12].to_owned()
 }
 
 /// The weekdays' letters over the grid, from the week's first day: a letter each, unless that says too little,
@@ -1315,7 +1315,7 @@ mod tests {
         assert_eq!(weekday_letters(0)[0], "S");
         assert_eq!(weekend("SA"), &[5, 6]);
         assert_eq!(weekend("US"), &[0, 6]);
-        assert_eq!(month_title(11), "NOVEMBER");
+        assert_eq!(month_title(11), "November");
     }
 
     #[test]

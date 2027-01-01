@@ -6,17 +6,10 @@ use std::time::{Duration, Instant};
 
 use crate::motion::Curve;
 
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
-    D2D1_GRADIENT_STOP,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_PRIMITIVE_BLEND_ADD, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
-    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1Brush, ID2D1DeviceContext5, ID2D1RenderTarget,
-    ID2D1SvgGlyphStyle,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    ID2D1DeviceContext5, ID2D1SvgGlyphStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE, DWRITE_FONT_WEIGHT_BOLD,
@@ -25,7 +18,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextLayout1,
 };
 use windows::core::{Interface, w};
-use windows_numerics::{Matrix3x2, Vector2};
+use windows_numerics::Vector2;
 
 use super::graphics::Graphics;
 use super::pages::{Action, Cx, Rect};
@@ -34,7 +27,6 @@ use super::ru::tr;
 use crate::bot::{self, Bot, Form, Icon};
 use crate::settings::Settings;
 use crate::shape::Outline;
-use crate::spring::Surge;
 use crate::text_glow::Reveal;
 use crate::voice::{
     ACTION_SIZE, ANSWER_WIDTH, BUBBLE_MAX, CHAT_FACE, CHAT_MAX_HEIGHT, CHAT_MIN_HEIGHT, Entry,
@@ -269,18 +261,14 @@ pub struct VoiceView {
     /// Changes since the last layout.
     version: u64,
     laid: RefCell<Laid>,
-    /// The animation: its start, the last tick, the mic and its target, the edge's level, its boost, its flow and
-    /// how much it works (voice.js's `_tick`).
+    /// The animation: its start, the last tick, the mic and its target, the edge's level, its boost
+    /// (voice.js's `_tick`).
     start: Option<Instant>,
     last_tick: f64,
     mic: f64,
     mic_target: f64,
     pub level: f64,
     boost: f64,
-    pub flow: f64,
-    pub work: f64,
-    /// The light's burst as the view opens (`setActive`).
-    bloom: Surge,
     /// How much of the answer in the row still glows (text_glow.rs), and the answer it is of: its turn and words.
     reveal: Reveal,
     answer: Option<(u64, String)>,
@@ -337,9 +325,6 @@ impl VoiceView {
             mic_target: 0.0,
             level: 0.0,
             boost: 0.0,
-            flow: 0.0,
-            work: 0.0,
-            bloom: Surge::default(),
             reveal: Reveal::default(),
             answer: None,
             pointer: None,
@@ -684,9 +669,8 @@ impl VoiceView {
         }
     }
 
-    /// With animations off nothing bursts and an answer is white as it comes.
+    /// With animations off an answer is white as it comes.
     pub fn still(&mut self) {
-        self.bloom.reset();
         self.reveal.finish();
     }
 
@@ -695,9 +679,6 @@ impl VoiceView {
         self.start = Some(Instant::now());
         self.last_tick = 0.0;
         self.streamed = false;
-        // Opening: the light bursts up from the bottom edge, then settles round it.
-        self.bloom.reset();
-        self.bloom.kick(1.0);
         self.bot.restart();
         self.pointer_at = -POINTER_REST_S;
         self.changed();
@@ -731,10 +712,7 @@ impl VoiceView {
             (crate::voice::level_for(self.phase, t, self.mic) + 0.55 * self.boost).max(0.0);
         self.level += (target - self.level) * (1.0 - (-dt * LEVEL_RATE).exp());
         let working = self.phase.working();
-        self.flow += dt * if working { 1.6 } else { 1.0 };
-        self.bloom.step(dt);
         self.reveal.step(dt);
-        self.work += (f64::from(u8::from(working)) - self.work) * (1.0 - (-dt * 3.0).exp());
         if pointer != self.pointer {
             self.pointer = pointer;
             self.pointer_at = t;
@@ -1156,18 +1134,26 @@ impl VoiceView {
         true
     }
 
-    /// Lights the island's edge along `shape`, its outline as it is now, so the light keeps to the edge while the
-    /// island springs open. A burst shows at once, not faded in with the view.
+    /// A line along the edge of `shape` (its outline as it is now) while it listens or works, as strong as the voice
+    /// heard; none while it only shows words.
     pub fn draw_light(&self, cx: &Cx, shape: &Outline) {
-        let bloom = self.bloom.value;
-        let strength = cx.alpha + (1.0 - cx.alpha) * bloom.min(1.0);
-        draw_glow(
-            cx,
-            shape,
-            strength,
-            self.glow(),
-            (self.flow, self.level, self.work, bloom),
-        );
+        // Resting levels (an answer, an empty field) are below this.
+        const REST: f64 = 0.16;
+        let hears = self.phase == Phase::Listening;
+        let strong = if hears {
+            0.5 + 0.5 * self.level.clamp(0.0, 1.0)
+        } else if self.phase.working() {
+            0.8
+        } else {
+            ((self.level - REST) / (0.3 - REST)).clamp(0.0, 1.0) * 0.8
+        };
+        let rgb = self.glow()[0];
+        let ink = cx.tone(crate::look::on_dark(rgb));
+        let ink = D2D1_COLOR_F {
+            a: ink.a * strong as f32,
+            ..ink
+        };
+        let _ = super::aura::draw(cx.context, super::aura::Body::of(shape), ink, cx.scale);
     }
 
     /// Draws the view in the island's `body` (its outline's box below its top inset).
@@ -1211,30 +1197,7 @@ impl VoiceView {
                 size,
                 size,
             );
-            let hover = cx.hovered(close);
-            let lit = cx.hover(close, super::pages::HOVER);
-            let flat = if cx.glass {
-                cx.white(0.2 + 0.08 * lit)
-            } else {
-                cx.rgba(
-                    [
-                        0.227 + 0.063 * lit,
-                        0.227 + 0.063 * lit,
-                        0.235 + 0.071 * lit,
-                    ],
-                    1.0,
-                )
-            };
-            cx.pill(close, size / 2.0, flat);
-            let icon = px(CLOSE_ICON);
-            let (mx, my) = close.middle();
-            cx.icon(
-                "isle-close-symbolic",
-                mx - icon / 2.0,
-                my - icon / 2.0,
-                icon,
-                if hover { 1.0 } else { 0.8 },
-            );
+            cx.corner_button(close, "isle-close-symbolic", CLOSE_ICON, 1.0);
             cx.target(close, Action::Assistant(Ask::Close));
         }
         // The round button at the row's end: type instead, or stop.
@@ -1246,31 +1209,12 @@ impl VoiceView {
                 row_y + px(ROW_TOP)
             };
             let button = Rect::new(right - px(ROW_SIDE) - size, action_y, size, size);
-            let hover = cx.hovered(button);
-            let working = self.phase.working();
-            let lit = cx.hover(button, super::pages::HOVER);
-            let flat = cx.white(match (cx.glass, working) {
-                (true, true) => 0.2,
-                (true, false) => 0.14 + 0.06 * lit,
-                (false, true) => 0.14,
-                (false, false) => 0.08 + 0.07 * lit,
-            });
-            cx.pill(button, size / 2.0, flat);
-            let (icon, icon_size, opacity, ask) = if working {
-                ("isle-stop-symbolic", 12.0, 1.0, Ask::Stop)
+            let (icon, icon_size, ask) = if self.phase.working() {
+                ("isle-stop-symbolic", 12.0, Ask::Stop)
             } else {
-                let rest = if cx.glass { 0.8 } else { 0.7 };
-                (
-                    "isle-keyboard-symbolic",
-                    16.0,
-                    if hover { 1.0 } else { rest },
-                    Ask::Type,
-                )
+                ("isle-keyboard-symbolic", 16.0, Ask::Type)
             };
-            let (mx, my) = button.middle();
-            let s = px(icon_size);
-            cx.icon(icon, mx - s / 2.0, my - s / 2.0, s, opacity);
-            cx.target(button, Action::Assistant(ask));
+            cx.round_button(button, icon, icon_size, Action::Assistant(ask));
         }
         if self.pin_room(cx.graphics, scale) > 0.0 {
             let end = right
@@ -1334,7 +1278,6 @@ impl VoiceView {
     #[allow(clippy::too_many_arguments)]
     fn draw_part(&self, cx: &Cx, laid: &Laid, part: Part, x: f64, y: f64, width: f64, dim: bool) {
         let px = |v: f64| v * cx.scale;
-        let quiet = |black: f64, glass: f64| cx.white(if cx.glass { glass } else { black });
         match part {
             Part::Undo => {
                 let Some(text) = self.para(
@@ -1349,13 +1292,7 @@ impl VoiceView {
                     return;
                 };
                 let h = text.h + px(2.0 * UNDO_PADDING.0);
-                draw_para(
-                    cx.context,
-                    &text,
-                    x,
-                    y + (h - text.h) / 2.0,
-                    quiet(0.6, 0.73),
-                );
+                draw_para(cx.context, &text, x, y + (h - text.h) / 2.0, cx.muted());
                 if let Some(word) = self.para(
                     cx.graphics,
                     cx.scale,
@@ -1386,21 +1323,17 @@ impl VoiceView {
                 let hover = earlier && cx.hovered(row);
                 if earlier {
                     let s = px(10.0);
-                    cx.icon(
+                    cx.icon_in(
                         "isle-chevron-up-symbolic",
                         x,
                         y + (p.h - s) / 2.0,
                         s,
-                        if cx.glass { 0.67 } else { 0.5 },
+                        cx.muted(),
                     );
                     tx += s + px(4.0);
                     cx.target(row, Action::Assistant(Ask::OpenChat));
                 }
-                let ink = if hover {
-                    quiet(0.75, 0.83)
-                } else {
-                    quiet(0.5, 0.67)
-                };
+                let ink = if hover { cx.text() } else { cx.muted() };
                 draw_para(cx.context, p, tx, y, ink);
             }
             Part::Entry => self.draw_entry(
@@ -1432,20 +1365,15 @@ impl VoiceView {
                         word.w + px(22.0 + 2.0),
                         word.h + px(8.0 + 2.0),
                     );
-                    let hover = cx.hovered(chip);
                     let lit = cx.hover(chip, super::pages::HOVER);
-                    let flat = if cx.glass {
-                        cx.white(0.1 + 0.06 * lit)
-                    } else {
-                        cx.white(0.09 + 0.04 * lit)
-                    };
-                    cx.pill(chip, chip.h / 2.0, flat);
-                    let ink = if hover {
-                        cx.white(1.0)
-                    } else {
-                        quiet(0.8, 0.86)
-                    };
-                    draw_para(cx.context, &word, chip.x + px(12.0), chip.y + px(5.0), ink);
+                    cx.pill(chip, chip.h / 2.0, cx.field(lit));
+                    draw_para(
+                        cx.context,
+                        &word,
+                        chip.x + px(12.0),
+                        chip.y + px(5.0),
+                        cx.text(),
+                    );
                     cx.target(chip, Action::Assistant(Ask::Idea(index)));
                     cx_x += chip.w + px(6.0);
                 }
@@ -1458,22 +1386,19 @@ impl VoiceView {
                         }),
                     ..*cx
                 };
-                let quiet = |black: f64, glass: f64| cx.white(if cx.glass { glass } else { black });
                 let p = &laid.paras[i];
-                let long =
-                    p.h > 0.0 && TEXT_LONG.0 > 0.0 && !dim && self.main_line().1 == TEXT_LONG;
-                let ink = if dim {
-                    quiet(0.6, 0.73)
-                } else if long {
-                    cx.white(0.92)
-                } else {
-                    cx.white(1.0)
-                };
+                let ink = if dim { cx.muted() } else { cx.text() };
                 self.pickable(cx, laid, i, x, y, Rect::new(x, y, p.w, p.h));
                 draw_code_shading(cx, p, x, y);
                 let glowing = self.answer.as_ref().filter(|_| self.reveal.lit());
                 if let Some((_, words)) = glowing {
-                    let spans = crate::text_glow::spans(words, self.reveal.head, &self.glow());
+                    // The newest words come in quiet and settle into the others' ink.
+                    let muted = if cx.glass {
+                        crate::look::on_glass(crate::look::MUTED)
+                    } else {
+                        crate::look::MUTED
+                    };
+                    let spans = crate::text_glow::spans(words, self.reveal.head, &[muted; 3]);
                     draw_para_glowing(cx.context, p, x, y, ink, &spans);
                 } else {
                     draw_para(cx.context, p, x, y, ink);
@@ -1496,28 +1421,20 @@ impl VoiceView {
                         break;
                     }
                     let tick = px(11.0);
-                    cx.icon(
+                    cx.icon_in(
                         "isle-check-symbolic",
                         x,
                         sy + (p.h - tick) / 2.0,
                         tick,
-                        if cx.glass { 0.63 } else { 0.45 },
+                        cx.muted(),
                     );
-                    draw_para(cx.context, p, x + tick + px(6.0), sy, quiet(0.5, 0.67));
+                    draw_para(cx.context, p, x + tick + px(6.0), sy, cx.muted());
                     sy += p.h + px(3.0);
                     i += 1;
                 }
             }
-            Part::Still(i) => draw_para(
-                cx.context,
-                &laid.paras[i],
-                x,
-                y + px(4.0),
-                quiet(0.46, 0.64),
-            ),
-            Part::Hint(i) => {
-                draw_para(cx.context, &laid.paras[i], x, y + px(4.0), quiet(0.5, 0.67))
-            }
+            Part::Still(i) => draw_para(cx.context, &laid.paras[i], x, y + px(4.0), cx.muted()),
+            Part::Hint(i) => draw_para(cx.context, &laid.paras[i], x, y + px(4.0), cx.muted()),
             Part::SignIn => {
                 let (word, ask) = ("Sign in", Ask::SignIn);
                 if let Some(p) = self.para(
@@ -1585,19 +1502,19 @@ impl VoiceView {
         let height = px(CHAT_BUTTON);
         let button = Rect::new(end - width, middle - height / 2.0, width, height);
         let lit = cx.hover(button, super::pages::HOVER);
-        let on = if self.pinned { 0.08 } else { 0.0 };
-        cx.pill(
-            button,
-            height / 2.0,
-            cx.white(if cx.glass { 0.14 } else { 0.08 } + on + 0.06 * lit),
-        );
-        cx.icon(icon, button.x + px(8.0), middle - s / 2.0, s, 0.9);
+        let (fill, ink) = if self.pinned {
+            (cx.solid(lit), cx.on_solid())
+        } else {
+            (cx.field(lit), cx.text())
+        };
+        cx.pill(button, height / 2.0, fill);
+        cx.icon_in(icon, button.x + px(8.0), middle - s / 2.0, s, ink);
         draw_para(
             cx.context,
             &word,
             button.x + px(12.0) + s,
             middle - word.h / 2.0,
-            cx.white(0.9),
+            ink,
         );
         cx.target(button, Action::Assistant(Ask::Pin));
         button.x
@@ -1606,18 +1523,19 @@ impl VoiceView {
     /// A `.isle-pill-small` button with `word` in it.
     fn pill_button(&self, cx: &Cx, button: Rect, word: &Para, ask: Ask) {
         let lit = cx.hover(button, super::pages::HOVER);
-        let flat = if cx.glass {
-            cx.white(0.14 + 0.06 * lit)
+        // Signing in is what it is there for.
+        let (fill, ink) = if ask == Ask::SignIn {
+            (cx.solid(lit), cx.on_solid())
         } else {
-            cx.control_fill(lit, 1.0)
+            (cx.field(lit), cx.text())
         };
-        cx.pill(button, button.h / 2.0, flat);
+        cx.pill(button, button.h / 2.0, fill);
         draw_para(
             cx.context,
             word,
             button.x + (button.w - word.w) / 2.0,
             button.y + (button.h - word.h) / 2.0,
-            cx.white(1.0),
+            ink,
         );
         cx.target(button, Action::Assistant(ask));
     }
@@ -1626,18 +1544,13 @@ impl VoiceView {
     /// its end Send (an arrow up): quiet while it is empty, lit once there are words.
     fn draw_entry(&self, cx: &Cx, field: Rect) {
         let px = |v: f64| v * cx.scale;
-        let flat = match (cx.glass, self.focused) {
-            (true, true) => cx.white(0.12),
-            (true, false) => cx.white(0.1),
-            (false, _) => cx.white(0.09),
-        };
-        cx.pill(field, field.h / 2.0, flat);
+        cx.pill(field, field.h / 2.0, cx.field(0.0));
         if self.focused {
             let _ = paint::outline_pill(
                 cx.context,
                 [field.x, field.y, field.w, field.h],
                 field.h / 2.0,
-                cx.white(if cx.glass { 0.22 } else { 0.16 }),
+                cx.accent(),
                 cx.scale,
             );
         }
@@ -1678,34 +1591,29 @@ impl VoiceView {
             }
         }
         if words {
-            cx.pill(
-                button,
-                send / 2.0,
-                crate::win::pages::mix(
-                    cx.white(1.0),
-                    cx.white(0.86),
-                    cx.hover(button, std::time::Duration::from_millis(150)),
-                ),
-            );
+            let lit = cx.hover(button, super::pages::HOVER);
+            cx.pill(button, send / 2.0, cx.solid(lit));
             let s = px(SEND_ICON);
             let (mx, my) = button.middle();
-            cx.icons.draw_colored(
-                cx.context,
+            cx.icon_in(
                 "isle-send-symbolic",
                 mx - s / 2.0,
                 my - s / 2.0,
                 s,
-                cx.alpha,
-                [0.0; 3],
+                cx.on_solid(),
             );
             cx.target(button, Action::Assistant(Ask::Send));
         } else {
             // Nothing to send yet: the same arrow, quiet.
-            let flat = cx.white(if cx.glass { 0.16 } else { 0.14 });
-            cx.pill(button, send / 2.0, flat);
             let s = px(SEND_ICON);
             let (mx, my) = button.middle();
-            cx.icon("isle-send-symbolic", mx - s / 2.0, my - s / 2.0, s, 0.55);
+            cx.icon_in(
+                "isle-send-symbolic",
+                mx - s / 2.0,
+                my - s / 2.0,
+                s,
+                cx.muted(),
+            );
         }
         if pop != 1.0 {
             unsafe { cx.context.SetTransform(&before) };
@@ -1730,13 +1638,7 @@ impl VoiceView {
         };
         let ty = field.y + (field.h - text.h) / 2.0;
         if self.entry.text.is_empty() {
-            draw_para(
-                cx.context,
-                &text,
-                text_x + px(6.0),
-                ty,
-                cx.white(if cx.glass { 0.72 } else { 0.45 }),
-            );
+            draw_para(cx.context, &text, text_x + px(6.0), ty, cx.muted());
         }
         // Where the caret is, and the words moved left so it stays in sight.
         let caret16 = self.entry.text[..self.entry.caret].encode_utf16().count() as u32;
@@ -1779,7 +1681,7 @@ impl VoiceView {
                             );
                         }
                     }
-                    draw_para(cx.context, &text, text_x - shift, ty, cx.white(1.0));
+                    draw_para(cx.context, &text, text_x - shift, ty, cx.text());
                 },
             );
         }
@@ -1793,7 +1695,7 @@ impl VoiceView {
             cx.pill(
                 Rect::new(x, ty + px(1.0), cx.scale.max(1.0), text.h - px(2.0)),
                 0.0,
-                cx.white(1.0),
+                cx.text(),
             );
         }
     }
@@ -1825,7 +1727,7 @@ impl VoiceView {
                 &title,
                 x,
                 header_y + (px(CHAT_BUTTON) - title.h) / 2.0,
-                cx.white(if cx.glass { 0.64 } else { 0.46 }),
+                cx.muted(),
             );
         }
         let button = px(CHAT_BUTTON);
@@ -1842,25 +1744,7 @@ impl VoiceView {
                 button,
                 button,
             );
-            let hover = cx.hovered(rect);
-            let lit = cx.hover(rect, super::pages::HOVER);
-            let flat = if cx.glass {
-                cx.white(0.14 + 0.06 * lit)
-            } else {
-                cx.white(0.08 + 0.08 * lit)
-            };
-            cx.pill(rect, button / 2.0, flat);
-            let s = px(13.0);
-            let (mx, my) = rect.middle();
-            let rest = if cx.glass { 0.83 } else { 0.75 };
-            cx.icon(
-                icon,
-                mx - s / 2.0,
-                my - s / 2.0,
-                s,
-                if hover { 1.0 } else { rest },
-            );
-            cx.target(rect, Action::Assistant(ask));
+            cx.round_button(rect, icon, 14.0, Action::Assistant(ask));
         }
         self.draw_pin(
             cx,
@@ -1920,13 +1804,7 @@ impl VoiceView {
                 match row {
                     ChatRow::Time(i) => {
                         let p = &laid.paras[i];
-                        draw_para(
-                            cx.context,
-                            p,
-                            area.x + (area.w - p.w) / 2.0,
-                            y,
-                            cx.white(if cx.glass { 0.64 } else { 0.46 }),
-                        );
+                        draw_para(cx.context, p, area.x + (area.w - p.w) / 2.0, y, cx.muted());
                     }
                     ChatRow::User(i, _) => {
                         let p = &laid.paras[i];
@@ -1936,7 +1814,7 @@ impl VoiceView {
                             p.w + px(24.0),
                             p.h + px(12.0),
                         );
-                        let flat = cx.white(if cx.glass { 0.15 } else { 0.12 });
+                        let flat = cx.field(0.0);
                         cx.pill(bubble, px(15.0), flat);
                         self.pickable(
                             cx,
@@ -1951,7 +1829,7 @@ impl VoiceView {
                             p,
                             bubble.x + px(12.0),
                             bubble.y + px(6.0),
-                            cx.white(1.0),
+                            cx.text(),
                         );
                     }
                     ChatRow::Reply(i, face, _) => {
@@ -1968,20 +1846,14 @@ impl VoiceView {
                         let tx = x + px(CHAT_FACE + 8.0);
                         self.pickable(cx, laid, i, tx, y, viewport);
                         draw_code_shading(cx, p, tx, y);
-                        draw_para(cx.context, p, tx, y, cx.white(0.9));
+                        draw_para(cx.context, p, tx, y, cx.text());
                     }
                     ChatRow::Command(i, _) => {
                         let p = &laid.paras[i];
                         let tx = x + px(CHAT_FACE + 8.0);
                         self.pickable(cx, laid, i, tx, y, viewport);
                         draw_code_shading(cx, p, tx, y);
-                        draw_para(
-                            cx.context,
-                            p,
-                            tx,
-                            y,
-                            cx.white(if cx.glass { 0.72 } else { 0.6 }),
-                        );
+                        draw_para(cx.context, p, tx, y, cx.muted());
                     }
                 }
             }
@@ -2128,515 +2000,4 @@ fn clipped(context: &ID2D1DeviceContext5, rect: Rect, draw: impl FnOnce()) {
         draw();
         context.PopAxisAlignedClip();
     }
-}
-
-/// How fast the colours flow round (widths per second), and the stops along it (glow.js's FLOW_SPEED, STOPS); where
-/// the rising mask bends (RISE_KNEE).
-const FLOW_SPEED: f64 = 0.12;
-const STOPS: usize = 24;
-const RISE_KNEE: f64 = 0.55;
-
-/// Where the two streaks are at `time` (s), as fractions of the width: one going right, one left (`streakAt`).
-fn streak_at(time: f64) -> (f64, f64) {
-    (
-        (time * 0.11).rem_euclid(1.0),
-        1.0 - (time * 0.075 + 0.4).rem_euclid(1.0),
-    )
-}
-
-/// A soft bump of brightness `width` wide centred on `at`, wrapping round (`bump`).
-fn bump(x: f64, at: f64, width: f64) -> f64 {
-    let d = ((x - at).rem_euclid(1.0) + 1.5).rem_euclid(1.0) - 0.5;
-    (-(d * d) / (2.0 * width * width)).exp()
-}
-
-/// How strongly a colour lights: lighter ones (yellow, green) less (`weight`).
-fn weight([r, g, b]: [f64; 3]) -> f64 {
-    let linear = |c: f64| {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let lightness = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-    (0.56 / lightness.max(0.05)).min(1.0)
-}
-
-/// A left-to-right gradient of `colors` flowing with `time`; `streaks` sends two brighter streaks along it, brighter
-/// with `work`; on glass each colour lit by its own lightness (`flow`).
-#[allow(clippy::too_many_arguments)]
-fn flow(
-    context: &ID2D1DeviceContext5,
-    colors: &[[f64; 3]; 3],
-    left: f64,
-    right: f64,
-    time: f64,
-    alpha: f64,
-    streaks: Option<f64>,
-    work: f64,
-    balanced: bool,
-) -> Option<ID2D1Brush> {
-    let n = colors.len();
-    let weights: Vec<f64> = colors
-        .iter()
-        .map(|&c| if balanced { weight(c) } else { 1.0 })
-        .collect();
-    let (a, b) = streaks.map_or((0.0, 0.0), streak_at);
-    let stops: Vec<D2D1_GRADIENT_STOP> = (0..=STOPS)
-        .map(|i| {
-            let x = i as f64 / STOPS as f64;
-            let at = (x + time * FLOW_SPEED) * n as f64;
-            let index = at.floor();
-            let m = at - index;
-            let i0 = (index as i64).rem_euclid(n as i64) as usize;
-            let i1 = (i0 + 1) % n;
-            let (from, to) = (colors[i0], colors[i1]);
-            let balance = weights[i0] + (weights[i1] - weights[i0]) * m;
-            let swell = streaks.map_or(1.0, |_| {
-                0.62 + (0.55 + 0.75 * work) * bump(x, a, 0.09)
-                    + (0.4 + 0.55 * work) * bump(x, b, 0.13)
-            });
-            D2D1_GRADIENT_STOP {
-                position: x as f32,
-                color: D2D1_COLOR_F {
-                    r: (from[0] + (to[0] - from[0]) * m) as f32,
-                    g: (from[1] + (to[1] - from[1]) * m) as f32,
-                    b: (from[2] + (to[2] - from[2]) * m) as f32,
-                    a: (alpha * swell * balance).min(1.0) as f32,
-                },
-            }
-        })
-        .collect();
-    unsafe {
-        let target: ID2D1RenderTarget = context.cast().ok()?;
-        let collection = target
-            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-            .ok()?;
-        context
-            .CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 {
-                        x: left as f32,
-                        y: 0.0,
-                    },
-                    endPoint: Vector2 {
-                        x: right as f32,
-                        y: 0.0,
-                    },
-                },
-                None,
-                &collection,
-            )
-            .ok()?
-            .cast()
-            .ok()
-    }
-}
-
-/// A vertical mask brush through `stops` (offset, alpha) from `top` to `bottom`.
-fn vertical(
-    context: &ID2D1DeviceContext5,
-    top: f64,
-    bottom: f64,
-    stops: &[(f64, f64)],
-) -> Option<ID2D1Brush> {
-    let stops: Vec<D2D1_GRADIENT_STOP> = stops
-        .iter()
-        .map(|&(position, a)| D2D1_GRADIENT_STOP {
-            position: position as f32,
-            color: D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: a as f32,
-            },
-        })
-        .collect();
-    unsafe {
-        let target: ID2D1RenderTarget = context.cast().ok()?;
-        let collection = target
-            .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-            .ok()?;
-        context
-            .CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: Vector2 {
-                        x: 0.0,
-                        y: top as f32,
-                    },
-                    endPoint: Vector2 {
-                        x: 0.0,
-                        y: bottom as f32,
-                    },
-                },
-                None,
-                &collection,
-            )
-            .ok()?
-            .cast()
-            .ok()
-    }
-}
-
-/// Everything `draw` draws, through `mask` (a brush's alpha).
-fn masked(context: &ID2D1DeviceContext5, mask: &ID2D1Brush, draw: impl FnOnce()) {
-    masked_in(
-        context,
-        mask,
-        D2D_RECT_F {
-            left: -1e6,
-            top: -1e6,
-            right: 1e6,
-            bottom: 1e6,
-        },
-        draw,
-    );
-}
-
-/// `masked`, its layer no larger than `bounds` (what is drawn outside them is not shown).
-fn masked_in(
-    context: &ID2D1DeviceContext5,
-    mask: &ID2D1Brush,
-    bounds: D2D_RECT_F,
-    draw: impl FnOnce(),
-) {
-    unsafe {
-        let mut parameters = D2D1_LAYER_PARAMETERS1 {
-            contentBounds: bounds,
-            geometricMask: std::mem::ManuallyDrop::new(None),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: Matrix3x2::identity(),
-            opacity: 1.0,
-            opacityBrush: std::mem::ManuallyDrop::new(Some(mask.clone())),
-            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-        };
-        context.PushLayer(&parameters, None);
-        // Direct2D holds its own references while the layer is pushed: these are let go, or each frame would
-        // keep one more alive.
-        std::mem::ManuallyDrop::drop(&mut parameters.geometricMask);
-        std::mem::ManuallyDrop::drop(&mut parameters.opacityBrush);
-    }
-    draw();
-    unsafe { context.PopLayer() };
-}
-
-/// How bright the faint light is `d` in from the edge, `depth` its reach: GNOME's `1 - smoothstep(0, 1, d / depth)`.
-fn fade(d: f64, depth: f64) -> f64 {
-    let x = (d / depth.max(1e-6)).clamp(0.0, 1.0);
-    1.0 - x * x * (3.0 - 2.0 * x)
-}
-
-thread_local! {
-    /// The fall-off from an edge as pictures (from the left, from the right, from the bottom), made once per drawing
-    /// device and stretched to the light's depth: its alpha is `fade` across them.
-    static RAMPS: RefCell<Option<(usize, [windows::Win32::Graphics::Direct2D::ID2D1Bitmap1; 3])>> =
-        const { RefCell::new(None) };
-}
-
-/// Fills the faint light's reach inside `body` (left, right, top, bottom) with `brush` faded by `fade` from the edge
-/// `depth` inwards: the sides and the bottom through the fall-off's pictures, the rounded corners.
-fn fall_off(
-    context: &ID2D1DeviceContext5,
-    brush: &ID2D1Brush,
-    (left, right, top, bottom): (f64, f64, f64, f64),
-    r: f64,
-    depth: f64,
-) {
-    use windows::Win32::Graphics::Direct2D::Common::{
-        D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT,
-    };
-    use windows::Win32::Graphics::Direct2D::{
-        D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1,
-        D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    };
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-    const STEPS: usize = 64;
-    let Some(device) = (unsafe { context.GetDevice() })
-        .ok()
-        .map(|device| device.as_raw() as usize)
-    else {
-        return;
-    };
-    let ramps = RAMPS.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if kept.as_ref().is_none_or(|(on, _)| *on != device) {
-            // White, premultiplied: each pixel's alpha the fall-off at its middle.
-            let level = |i: usize| (fade(i as f64 + 0.5, STEPS as f64) * 255.0).round() as u8;
-            let pixel = |a: u8| [a, a, a, a];
-            let from_left: Vec<u8> = (0..STEPS).flat_map(|i| pixel(level(i))).collect();
-            let from_right: Vec<u8> = (0..STEPS).rev().flat_map(|i| pixel(level(i))).collect();
-            let from_bottom = from_right.clone();
-            let make = |data: &[u8], width: u32, height: u32| unsafe {
-                context.CreateBitmap(
-                    D2D_SIZE_U { width, height },
-                    Some(data.as_ptr().cast()),
-                    width * 4,
-                    &D2D1_BITMAP_PROPERTIES1 {
-                        pixelFormat: D2D1_PIXEL_FORMAT {
-                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                        },
-                        dpiX: 96.0,
-                        dpiY: 96.0,
-                        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                        colorContext: std::mem::ManuallyDrop::new(None),
-                    },
-                )
-            };
-            let n = STEPS as u32;
-            *kept = match (
-                make(&from_left, n, 1),
-                make(&from_right, n, 1),
-                make(&from_bottom, 1, n),
-            ) {
-                (Ok(a), Ok(b), Ok(c)) => Some((device, [a, b, c])),
-                _ => None,
-            };
-        }
-        kept.as_ref().map(|(_, ramps)| ramps.clone())
-    });
-    let Some([from_left, from_right, from_bottom]) = ramps else {
-        return;
-    };
-    let rect = |l: f64, t: f64, r: f64, b: f64| D2D_RECT_F {
-        left: l as f32,
-        top: t as f32,
-        right: r as f32,
-        bottom: b as f32,
-    };
-    let side = bottom - r.max(depth);
-    unsafe {
-        // The mask is stretched, so drawn without antialiasing (Direct2D's rule for it); its edges are whole
-        // rectangles inside the island's shape, which cuts them.
-        context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-        if side > top {
-            context.FillOpacityMask(
-                &from_left,
-                brush,
-                Some(&rect(left, top, left + depth, side)),
-                None,
-            );
-            context.FillOpacityMask(
-                &from_right,
-                brush,
-                Some(&rect(right - depth, top, right, side)),
-                None,
-            );
-        }
-        let (inner_left, inner_right) = (left + r.max(depth), right - r.max(depth));
-        if inner_right > inner_left {
-            context.FillOpacityMask(
-                &from_bottom,
-                brush,
-                Some(&rect(inner_left, bottom - depth, inner_right, bottom)),
-                None,
-            );
-        }
-        context.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-    }
-    // The corners: round each corner's middle, the fall-off from the arc inwards.
-    let reach = r.max(depth);
-    let stops: Vec<D2D1_GRADIENT_STOP> = (0..=16)
-        .map(|i| {
-            let d = depth * f64::from(16 - i) / 16.0;
-            D2D1_GRADIENT_STOP {
-                position: ((reach - d) / reach).clamp(0.0, 1.0) as f32,
-                color: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: fade(d, depth) as f32,
-                },
-            }
-        })
-        .collect();
-    let Ok(collection) = (unsafe {
-        context.cast::<ID2D1RenderTarget>().and_then(|target| {
-            target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-        })
-    }) else {
-        return;
-    };
-    for (cx_, x0) in [(left + reach, left), (right - reach, right - reach)] {
-        let middle = Vector2 {
-            x: cx_ as f32,
-            y: (bottom - reach) as f32,
-        };
-        let Ok(mask) = (unsafe {
-            context.CreateRadialGradientBrush(
-                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                    center: middle,
-                    gradientOriginOffset: Vector2 { x: 0.0, y: 0.0 },
-                    radiusX: reach as f32,
-                    radiusY: reach as f32,
-                },
-                None,
-                &collection,
-            )
-        }) else {
-            continue;
-        };
-        let Ok(mask) = mask.cast::<ID2D1Brush>() else {
-            continue;
-        };
-        let corner = rect(x0, bottom - reach, x0 + reach, bottom);
-        masked_in(context, &mask, corner, || unsafe {
-            context.FillRectangle(&corner, brush);
-        });
-    }
-}
-
-/// The assistant's light (glow.js's `paintRim`): rising from the island's edge, brightest along the bottom and gone by
-/// the top of the sides, its colours flowing round; `time` moves it, `level` swells it, `work` brightens its streaks.
-fn draw_glow(
-    cx: &Cx,
-    outline: &Outline,
-    strength: f64,
-    colors: [[f64; 3]; 3],
-    (time, level, work, bloom): (f64, f64, f64, f64),
-) {
-    let context = cx.context;
-    let scale = cx.scale;
-    if strength <= 0.001 {
-        return;
-    }
-    let (left, right) = (outline.left, outline.right);
-    let top = outline.pill.map_or(0.0, |(gap, _)| gap);
-    let height = outline.bottom;
-    let r = outline
-        .radius
-        .max(0.0)
-        .min((right - left) / 2.0)
-        .min((height - top).max(0.0));
-    // On glass the light keeps to the edge: a fuller haze, a brighter rim, finer steps inwards (`rim`).
-    let glass = cx.glass;
-    let (mist, bright) = if glass { (1.05, 1.3) } else { (1.0, 1.0) };
-    let steps = if glass { 6 } else { 3 };
-    let reach = (height - top).max(0.0);
-    let rest = (52.0 * scale).min(reach * 0.5) * (0.75 + 0.5 * level);
-    let (wider, rise, fuller, brighter) = crate::aura::bloomed(bloom, reach, rest);
-    let stroke = (22.0 + 16.0 * level) * scale * wider;
-    let line = 2.5 * scale;
-    let faint = (
-        time,
-        (0.1 + 0.08 * level) * strength * 3.0 / f64::from(steps),
-    );
-    let haze = (
-        time * 0.8 + 2.0,
-        ((0.32 + 0.24 * level) * fuller * strength * mist).min(1.0),
-        time,
-    );
-    let crisp = (
-        time * 1.4,
-        ((0.46 + 0.3 * level + 0.14 * work + brighter) * strength * bright).min(1.0),
-        time + 3.0,
-    );
-    // Up both sides and along the bottom, round its corners (`traceSides`).
-    let sides = unsafe {
-        let Ok(factory) = context.GetFactory() else {
-            return;
-        };
-        let Ok(path) = factory.CreatePathGeometry() else {
-            return;
-        };
-        let Ok(sink) = path.Open() else { return };
-        let p = |x: f64, y: f64| Vector2 {
-            x: x as f32,
-            y: y as f32,
-        };
-        let arc = |to: Vector2| D2D1_ARC_SEGMENT {
-            point: to,
-            size: D2D_SIZE_F {
-                width: r as f32,
-                height: r as f32,
-            },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        };
-        sink.BeginFigure(p(left, top), D2D1_FIGURE_BEGIN_HOLLOW);
-        sink.AddLine(p(left, height - r));
-        sink.AddArc(&arc(p(left + r, height)));
-        sink.AddLine(p(right - r, height));
-        sink.AddArc(&arc(p(right, height - r)));
-        sink.AddLine(p(right, top));
-        sink.EndFigure(D2D1_FIGURE_END_OPEN);
-        if sink.Close().is_err() {
-            return;
-        }
-        path
-    };
-    let Some(rising) = vertical(
-        context,
-        top,
-        height,
-        &[
-            (0.0, 0.0),
-            (RISE_KNEE, crate::aura::knee(bloom)),
-            (1.0, 1.0),
-        ],
-    ) else {
-        return;
-    };
-    masked(context, &rising, || unsafe {
-        context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_ADD);
-        // The faint light falling off smoothly inwards from the edge, half a stroke deep, as the GNOME island's
-        // shader has it (`rimFade`: as bright as all its strokes at the edge, then a smoothstep to nothing).
-        if let Some(brush) = flow(
-            context,
-            &colors,
-            left,
-            right,
-            faint.0,
-            faint.1 * f64::from(steps),
-            None,
-            work,
-            glass,
-        ) {
-            fall_off(context, &brush, (left, right, top, height), r, stroke / 2.0);
-        }
-        // A haze along the bottom, deeper as it swells, with two brighter streaks passing each other.
-        if let (Some(brush), Some(mask)) = (
-            flow(
-                context,
-                &colors,
-                left,
-                right,
-                haze.0,
-                haze.1,
-                Some(haze.2),
-                work,
-                glass,
-            ),
-            vertical(context, height - rise, height, &[(0.0, 0.0), (1.0, 1.0)]),
-        ) {
-            masked(context, &mask, || {
-                context.FillRectangle(
-                    &D2D_RECT_F {
-                        left: left as f32,
-                        top: (height - rise) as f32,
-                        right: right as f32,
-                        bottom: height as f32,
-                    },
-                    &brush,
-                );
-            });
-        }
-        // A crisp line of light at the very edge.
-        if let Some(brush) = flow(
-            context,
-            &colors,
-            left,
-            right,
-            crisp.0,
-            crisp.1,
-            Some(crisp.2),
-            work,
-            glass,
-        ) {
-            context.DrawGeometry(&sides, &brush, line as f32, None);
-        }
-        context.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-    });
 }

@@ -8,6 +8,8 @@ use windows::Win32::Graphics::Direct2D::{ID2D1DeviceContext5, ID2D1SvgDocument};
 
 use super::paint;
 
+mod lucide;
+
 /// Every icon the island draws, by its file's name: ondaero-core's, which the GNOME extension shares.
 static FILES: &[(&str, &str)] = ondaero_core::assets::ICONS;
 
@@ -53,16 +55,28 @@ static UNMASKED: &[(&str, &str)] = &[
     ),
 ];
 
-/// `name`'s SVG as Direct2D draws it.
-// Monochrome symbols used by both native windows. The icon cache tints these for each theme.
+/// Monochrome symbols of both native windows that ondaero-core's set lacks, with its line (1.5 of 16 units) so the two
+/// stand side by side. The icon cache tints them for each theme.
 macro_rules! symbol {
     ($path:literal) => {
-        concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d=""##,$path,r#""/></svg>"#)
+        concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="#ffffff" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" d=""##,$path,r#""/></svg>"#)
     };
 }
 
 static WINDOW_ICONS: &[(&str, &str)] = &[
-    ("isle-pencil", symbol!("M4 20h4L19 9l-4-4L4 16v4 M13 7l4 4")),
+    // Lucide's "ellipsis" (its dots as heavy as the set's), "maximize-2" and "minimize-2".
+    (
+        "isle-more",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24"><g fill="#ffffff"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></g></svg>"##,
+    ),
+    (
+        "isle-expand",
+        symbol!("M15 3h6v6 M21 3l-7 7 M3 21l7-7 M9 21H3v-6"),
+    ),
+    (
+        "isle-shrink",
+        symbol!("M14 10l7-7 M20 10h-6V4 M3 21l7-7 M4 14h6v6"),
+    ),
     (
         "isle-people",
         symbol!(
@@ -92,12 +106,6 @@ static WINDOW_ICONS: &[(&str, &str)] = &[
     (
         "isle-mail",
         symbol!("M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Z M3 6l9 7 9-7"),
-    ),
-    (
-        "isle-lock",
-        symbol!(
-            "M6 11h12q2 0 2 2v6q0 2-2 2H6q-2 0-2-2v-6q0-2 2-2Z M8 11V7a4 4 0 0 1 8 0v4 M12 15v2"
-        ),
     ),
     (
         "isle-wallet",
@@ -131,7 +139,21 @@ static WINDOW_ICONS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Names of the windows' own for what the shared set has already.
+const SAME: [(&str, &str); 2] = [
+    ("isle-pencil", "isle-edit-symbolic"),
+    ("isle-lock", "isle-lock-symbolic"),
+];
+
+/// `name`'s SVG as Direct2D draws it.
 fn file(name: &str) -> Option<&'static str> {
+    if let Some((_, svg)) = lucide::ICONS.iter().find(|(file, _)| *file == name) {
+        return Some(svg);
+    }
+    let name = SAME
+        .iter()
+        .find(|(ours, _)| *ours == name)
+        .map_or(name, |(_, shared)| shared);
     UNMASKED
         .iter()
         .chain(WINDOW_ICONS)
@@ -210,6 +232,11 @@ pub struct Icons {
 const MOST_COLORED: usize = 64;
 
 impl Icons {
+    /// Those of the windows: one set with the island's.
+    pub fn window() -> Self {
+        Self::default()
+    }
+
     /// The documents dropped: the device they were read on is gone (graphics.rs's `recover`).
     pub fn forget(&self) {
         self.read.borrow_mut().clear();
@@ -290,6 +317,32 @@ impl Icons {
         });
         if let Some(document) = document {
             paint::draw_icon(context, &document, x, y, size, opacity);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_own_symbols_are_drawn_with_the_sets_line() {
+        for (name, svg) in WINDOW_ICONS {
+            assert!(!FILES.iter().any(|(shared, _)| shared == name), "{name}");
+            assert!(svg.contains(r#"stroke-width="2.25""#) || *name == "isle-more");
+        }
+        for name in [
+            "isle-pencil",
+            "isle-lock",
+            "isle-more",
+            "isle-expand",
+            "isle-shrink",
+        ] {
+            assert!(file(name).is_some(), "{name}");
+        }
+        for (name, svg) in lucide::ICONS {
+            assert!(svg.contains(r#"stroke-width="1.75""#) || *name == "isle-mark");
+            assert!(!svg.contains("currentColor"), "{name}");
         }
     }
 }

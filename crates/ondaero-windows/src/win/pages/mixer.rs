@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::Interface;
 
-use super::apps::{Glass, PAGE_TOP, faded, scroll_by};
+use super::apps::{PAGE_TOP, faded, scroll_by};
 use super::{Action, Cx, Rect};
 use crate::win::audio::{AppVolume, Volume};
 use crate::win::paint;
@@ -37,23 +37,20 @@ pub enum Ask {
     Mute(Who),
 }
 
-const ROW: f64 = 44.0;
-const GAP: f64 = 6.0;
-const RADIUS: f64 = 12.0;
-const PAD: f64 = 10.0;
-const ICON: f64 = 24.0;
-const SPACING: f64 = 10.0;
-const NAME_SHARE: f64 = 0.32;
-const PERCENT: f64 = 38.0;
-const SPEAKER: f64 = 26.0;
-const TRACK: f64 = 4.0;
-const SLIDER: f64 = 20.0;
-const KNOB: f64 = 14.0;
+/// A row: its height and the room between two, its icon, the room between its parts, its name's share of it, its level's
+/// room and its speaker's button; the output's row stands apart from the apps' by a hairline.
+const ROW: f64 = 32.0;
+const GAP: f64 = 4.0;
+const APART: f64 = 6.0;
+const ICON: f64 = 20.0;
+const GLYPH: f64 = 16.0;
+const SPACING: f64 = 12.0;
+const NAME_SHARE: f64 = 0.3;
+const PERCENT: f64 = 36.0;
+const SPEAKER: f64 = 28.0;
 
 #[derive(Default)]
 pub struct MixerPage {
-    /// The glass's tint (Settings).
-    pub tint: u8,
     /// The default output: its name and volume.
     pub output: String,
     pub master: Option<Volume>,
@@ -126,7 +123,6 @@ impl MixerPage {
     }
 
     pub fn draw(&self, cx: &Cx, area: Rect) {
-        let glass = Glass::of(cx, self.tint);
         self.ends.borrow_mut().clear();
         let top = area.y + cx.px(PAGE_TOP);
         let row = cx.px(ROW);
@@ -140,7 +136,6 @@ impl MixerPage {
         };
         self.draw_row(
             cx,
-            &glass,
             output,
             Who::Output,
             name,
@@ -148,20 +143,18 @@ impl MixerPage {
             self.master.unwrap_or_default(),
             true,
         );
-        let view = Rect::new(
-            area.x,
-            output.bottom() + gap * 1.5,
-            area.w,
-            (area.bottom() - output.bottom() - gap * 1.5).max(0.0),
+        let line = (output.bottom() + cx.px(APART)).round();
+        cx.pill(
+            Rect::new(area.x, line, area.w, cx.px(1.0).round().max(1.0)),
+            0.0,
+            cx.hairline(),
         );
+        let top = line + cx.px(1.0 + APART);
+        let view = Rect::new(area.x, top, area.w, (area.bottom() - top).max(0.0));
         if self.apps.is_empty() {
-            if let Some(none) = cx.line("No apps playing sound", Style::SmallQuiet) {
-                let _ = none.draw(
-                    cx.context,
-                    view.x + (view.w - none.width) / 2.0,
-                    view.y + (view.h - none.height) / 2.0,
-                    cx.white(0.5),
-                );
+            if let Some(none) = cx.line("No apps playing sound", Style::Hint) {
+                let x = view.x + (view.w - none.width) / 2.0;
+                cx.at(&none, x, view, cx.muted());
             }
             return;
         }
@@ -191,7 +184,6 @@ impl MixerPage {
                 let shown = rect.y >= view.y - 0.5 && rect.bottom() <= view.bottom() + 0.5;
                 self.draw_row(
                     cx,
-                    &glass,
                     rect,
                     Who::App(app.key.clone()),
                     &app.name,
@@ -208,7 +200,6 @@ impl MixerPage {
     fn draw_row(
         &self,
         cx: &Cx,
-        glass: &Glass,
         rect: Rect,
         who: Who,
         name: &str,
@@ -216,75 +207,66 @@ impl MixerPage {
         volume: Volume,
         live: bool,
     ) {
-        let flat = cx.white(match (glass.on, glass.dark) {
-            (true, true) => 0.1,
-            (true, false) => 0.08,
-            (false, _) => 0.07,
-        });
-        cx.pill(rect, cx.px(RADIUS), flat);
         let middle = rect.y + rect.h / 2.0;
-        let dim = if volume.muted { 0.45 } else { 1.0 };
+        let ink = if volume.muted { cx.muted() } else { cx.text() };
         // The icon: the app's own, or a speaker for the output and an app without one.
         let size = cx.px(ICON);
-        let icon_x = rect.x + cx.px(PAD);
         let is_app = icon.is_some();
         match icon.flatten() {
             Some(bitmap) => {
                 let _ = paint::draw_cover(
                     cx.context,
                     &bitmap,
-                    icon_x,
+                    rect.x,
                     middle - size / 2.0,
                     size,
                     cx.px(5.0),
-                    cx.alpha * dim,
+                    cx.alpha * if volume.muted { 0.5 } else { 1.0 },
                 );
             }
             None => {
-                let glyph = size * 0.8;
-                cx.icon(
+                let glyph = cx.px(GLYPH);
+                cx.icon_in(
                     if !is_app {
                         "isle-speaker-device-symbolic"
                     } else {
                         "isle-apps"
                     },
-                    icon_x + (size - glyph) / 2.0,
+                    rect.x + (size - glyph) / 2.0,
                     middle - glyph / 2.0,
                     glyph,
-                    dim,
+                    cx.muted(),
                 );
             }
         }
-        let name_x = icon_x + size + cx.px(SPACING);
+        let name_x = rect.x + size + cx.px(SPACING);
         let name_w = rect.w * NAME_SHARE;
         if let Some(text) = cx.fitted(name, Style::RowTitle, name_w) {
-            let _ = text.draw(
-                cx.context,
-                name_x,
-                middle - text.height / 2.0,
-                cx.white(dim),
-            );
+            cx.at(&text, name_x, rect, ink);
         }
-        // The speaker at the right, the level before it.
+        // The speaker at the right, its icon on the page's edge; the level before it.
+        let glyph = cx.px(GLYPH);
         let speaker_size = cx.px(SPEAKER);
-        let speaker = Rect::new(
-            rect.right() - cx.px(PAD) - speaker_size,
-            middle - speaker_size / 2.0,
+        let speaker = Rect::around(
+            rect.right() - glyph / 2.0,
+            middle,
             speaker_size,
             speaker_size,
         );
         let lit = cx.hover(speaker, super::HOVER);
-        if lit > 0.0 || volume.muted {
-            let fill = if volume.muted { 0.16 } else { 0.12 * lit };
-            cx.pill(speaker, speaker_size / 2.0, cx.white(fill));
+        if lit > 0.0 {
+            cx.pill(speaker, speaker_size / 2.0, cx.wash(lit));
         }
-        let glyph = cx.px(16.0);
-        cx.icon(
+        cx.icon_in(
             super::music::speaker_icon(volume),
-            speaker.x + (speaker_size - glyph) / 2.0,
+            rect.right() - glyph,
             middle - glyph / 2.0,
             glyph,
-            1.0,
+            if cx.hovered(speaker) {
+                cx.text()
+            } else {
+                cx.muted()
+            },
         );
         let share = if volume.muted {
             0.0
@@ -292,43 +274,14 @@ impl MixerPage {
             volume.level.clamp(0.0, 1.0)
         };
         let words = format!("{}%", (share * 100.0).round());
-        let percent_right = speaker.x - cx.px(SPACING);
-        if let Some(text) = cx.line(&words, Style::Small) {
-            let _ = text.draw(
-                cx.context,
-                percent_right - text.width,
-                middle - text.height / 2.0,
-                cx.white(0.85 * dim),
-            );
+        let percent_right = speaker.x - cx.px(SPACING / 2.0);
+        if let Some(text) = cx.line(&words, Style::Time) {
+            cx.at(&text, percent_right - text.width, rect, cx.muted());
         }
-        let x0 = name_x + name_w + cx.px(SPACING) + cx.px(KNOB) / 2.0;
-        let x1 = percent_right - cx.px(PERCENT) - cx.px(SPACING) - cx.px(KNOB) / 2.0;
+        let x0 = name_x + name_w + cx.px(SPACING);
+        let x1 = percent_right - cx.px(PERCENT + SPACING);
         if x1 > x0 {
-            let line_y = middle - cx.px(TRACK) / 2.0;
-            cx.pill(
-                Rect::new(x0, line_y, x1 - x0, cx.px(TRACK)),
-                cx.px(2.0),
-                cx.white(if cx.glass { 0.24 } else { 0.2 }),
-            );
-            if share > 0.0 {
-                cx.pill(
-                    Rect::new(x0, line_y, (x1 - x0) * share, cx.px(TRACK)),
-                    cx.px(2.0),
-                    cx.white(dim),
-                );
-            }
-            let knob = cx.px(KNOB);
-            cx.pill(
-                Rect::around(x0 + (x1 - x0) * share, middle, knob, knob),
-                knob / 2.0,
-                cx.white(dim),
-            );
-            let reach = Rect::new(
-                x0 - knob / 2.0,
-                middle - cx.px(SLIDER) / 2.0,
-                x1 - x0 + knob,
-                cx.px(SLIDER),
-            );
+            let reach = cx.slider((x0, x1), middle, share, ink);
             if live {
                 cx.target(reach, Action::Mixer(Ask::Level(who.clone(), f64::NAN)));
                 self.ends.borrow_mut().push((who.clone(), x0, x1, reach));

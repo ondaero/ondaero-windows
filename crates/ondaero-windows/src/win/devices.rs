@@ -657,7 +657,6 @@ impl App {
     pub(super) fn devices_settings(&mut self) {
         let was = self.island.devices.available();
         self.island.devices.on = self.settings.devices_page;
-        self.island.devices.tint = self.settings.glass_tint;
         let wanted = self.devices_wanted();
         self.devices.watch(wanted);
         self.devices.watch_privacy(self.settings.privacy_indicators);

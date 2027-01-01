@@ -173,7 +173,6 @@ struct View<'a> {
     label: &'a str,
     primary: bool,
     accent: bool,
-    answer: Option<bool>,
 }
 
 fn views(alert: &Alert) -> Vec<View<'_>> {
@@ -185,7 +184,6 @@ fn views(alert: &Alert) -> Vec<View<'_>> {
                 label: &b.label,
                 primary: b.primary,
                 accent: b.accent,
-                answer: b.answer,
             })
             .collect(),
         None => alert
@@ -195,7 +193,6 @@ fn views(alert: &Alert) -> Vec<View<'_>> {
                 label: word,
                 primary: false,
                 accent: false,
-                answer: None,
             })
             .collect(),
     }
@@ -391,15 +388,10 @@ pub fn size(cx: &Cx, alert: &Alert) -> (f64, f64) {
     ((at.width / cx.scale).ceil(), (at.height / cx.scale).ceil())
 }
 
-/// Where a button's light shows through it, as much as it lets it (a solid one none): the island's light under
-/// the alert is drawn round these.
-pub type Holes = Vec<(Rect, f64)>;
-
-/// Draws `alert` in `body`, its badge drawn by `badge` when no assistant leads; the buttons' places for the light.
-pub fn draw(cx: &Cx, alert: &Alert, body: Rect, badge: impl FnOnce(f64, f64)) -> Holes {
+/// Draws `alert` in `body`, its badge drawn by `badge` when no assistant leads.
+pub fn draw(cx: &Cx, alert: &Alert, body: Rect, badge: impl FnOnce(f64, f64)) {
     let at = layout(cx, alert);
     let decision = alert.decision.as_deref();
-    let mut holes = Holes::new();
     cx.target(body, Action::OpenAlert);
     let (x, y) = (body.x + at.pad, body.y + at.pad);
     let answered = decision.and_then(|d| d.answered.as_ref());
@@ -424,12 +416,11 @@ pub fn draw(cx: &Cx, alert: &Alert, body: Rect, badge: impl FnOnce(f64, f64)) ->
     let left = x + at.lead + cx.px(ROW_SPACING) + shake;
     let mut ty = y;
     if let Some(title) = &at.title {
-        let _ = title.draw(cx.context, left, ty, cx.white(1.0));
+        let _ = title.draw(cx.context, left, ty, cx.text());
         ty += title.height;
     }
     if let Some(subtitle) = &at.subtitle {
-        let quiet = if cx.glass { 0.67 } else { 0.5 };
-        let _ = subtitle.draw(cx.context, left, ty, cx.white(quiet));
+        let _ = subtitle.draw(cx.context, left, ty, cx.muted());
         ty += subtitle.height;
     }
     if let Some(code) = &at.code {
@@ -440,27 +431,21 @@ pub fn draw(cx: &Cx, alert: &Alert, body: Rect, badge: impl FnOnce(f64, f64)) ->
             (code.width + cx.px(2.0 * CODE_PADDING.1)).min(at.texts),
             code.height + cx.px(2.0 * CODE_PADDING.0),
         );
-        // A well: lighter on black, sunk into the glass.
-        let fill = if cx.glass {
-            cx.rgba([0.0, 0.0, 0.0], 0.2)
-        } else {
-            cx.white(0.08)
-        };
-        cx.pill(well, cx.px(CODE_RADIUS), fill);
+        cx.pill(well, cx.px(CODE_RADIUS), cx.field(0.0));
         let _ = code.draw(
             cx.context,
             left + cx.px(CODE_PADDING.1),
             ty + cx.px(CODE_PADDING.0),
-            cx.white(0.9),
+            cx.text(),
         );
         ty = well.bottom();
     }
     if let Some(answered) = answered {
         draw_answered(cx, answered, left, ty + cx.px(ANSWERED_TOP));
-        return holes;
+        return;
     }
     if at.lines.is_empty() {
-        return holes;
+        return;
     }
     let views = views(alert);
     ty += cx.px(ACTIONS_TOP);
@@ -471,15 +456,13 @@ pub fn draw(cx: &Cx, alert: &Alert, body: Rect, badge: impl FnOnce(f64, f64)) ->
         for &(index, w, h) in line {
             let rect = Rect::new(bx, ty + (tallest - h) / 2.0, w, h);
             if let Some(view) = views.get(index) {
-                let through = button(cx, view, rect);
-                holes.push((rect, through));
+                button(cx, view, rect);
                 cx.target(rect, Action::Decide(index));
             }
             bx += w + gap;
         }
         ty += tallest + gap;
     }
-    holes
 }
 
 thread_local! {
@@ -573,14 +556,7 @@ fn bot(cx: &Cx, rect: Rect, rgb: [f64; 3], glyph: Glyph) {
         // Ringed in the island's own black, so the badge stands off the body.
         Some(icon) => super::bot::draw_icon(cx, rect, icon, None, Some((badge, [0.0, 0.0, 0.0]))),
         None => {
-            let radius = rect.w / 2.0;
-            let _ = super::paint::gradient_pill(
-                cx.context,
-                [rect.x, rect.y, rect.w, rect.h],
-                radius,
-                cx.rgba(rgb, 0.34),
-                cx.rgba(rgb, 0.16),
-            );
+            cx.pill(rect, rect.w / 2.0, cx.field(0.0));
             let size = rect.w * 0.42;
             let (mx, my) = rect.middle();
             cx.icons.draw_colored(
@@ -596,98 +572,44 @@ fn bot(cx: &Cx, rect: Rect, rgb: [f64; 3], glyph: Glyph) {
     });
 }
 
-/// A signal colour as the island shows it: on black as it is, lifted a quarter towards white on glass
-/// (Theme.semantic).
+/// A signal colour as the island shows it: on black as it is, lighter on glass.
 fn semantic(cx: &Cx, rgb: [f64; 3]) -> [f64; 3] {
     if cx.glass {
-        rgb.map(|c| c + (1.0 - c) * 0.25)
+        crate::look::on_glass(rgb)
     } else {
         rgb
     }
 }
 
-/// Draws one button; how much of the light shows through it.
-fn button(cx: &Cx, view: &View, rect: Rect) -> f64 {
-    let rgb = |hex: u32| {
-        [
-            f64::from(hex >> 16) / 255.0,
-            f64::from((hex >> 8) & 0xff) / 255.0,
-            f64::from(hex & 0xff) / 255.0,
-        ]
-    };
-    // GNOME's buttons (stylesheet.css): grey, frosted on glass; the one to press white, or on glass the accent when it
-    // answers (`.isle-pill-decision`); the thing to do now in the accent (`.isle-pill-accent`).
-    let look = |hover: bool| {
-        let accent = if hover {
-            crate::look::accent_hover()
-        } else {
-            crate::look::accent()
-        };
-        if view.accent || (view.primary && view.answer.is_some() && cx.glass) {
-            (accent, 1.0, crate::look::on_accent())
-        } else if view.primary {
-            ([1.0; 3], if hover { 0.86 } else { 1.0 }, [0.0; 3])
-        } else if cx.glass {
-            ([1.0; 3], if hover { 0.2 } else { 0.14 }, [1.0; 3])
-        } else {
-            (rgb(if hover { 0x3a3a3c } else { 0x2c2c2e }), 1.0, [1.0; 3])
-        }
-    };
-    let (rest, under) = (look(false), look(true));
+/// Draws one button: the one to press solid, the others on a field.
+fn button(cx: &Cx, view: &View, rect: Rect) {
     let lit = cx.hover(rect, super::pages::HOVER);
-    let fill: [f64; 3] = std::array::from_fn(|i| rest.0[i] + (under.0[i] - rest.0[i]) * lit);
-    let alpha = rest.1 + (under.1 - rest.1) * lit;
-    let ink = rest.2;
-    cx.pill(rect, rect.h / 2.0, cx.rgba(fill, alpha));
+    let (fill, ink) = if view.accent || view.primary {
+        (cx.solid(lit), cx.on_solid())
+    } else {
+        (cx.field(lit), cx.text())
+    };
+    cx.pill(rect, rect.h / 2.0, fill);
     if let Some(word) = cx.line(view.label, Style::PeekButton) {
-        let (mx, my) = rect.middle();
-        let _ = word.draw(
-            cx.context,
-            mx - word.width / 2.0,
-            my - word.height / 2.0,
-            cx.rgba(ink, 1.0),
-        );
+        cx.at(&word, rect.x + (rect.w - word.width) / 2.0, rect, ink);
     }
-    1.0 - alpha
 }
 
 /// "Allowed" or "Denied" (or the button's own words), in green or red, with a check or a cross.
 fn draw_answered(cx: &Cx, answered: &Answered, x: f64, y: f64) {
-    let rgb = match (answered.allowed, cx.glass) {
-        (true, false) => GREEN,
-        (false, false) => RED,
-        // Lifted for the lighter grey (#64dc82, #ff968d).
-        (true, true) => [
-            0x64 as f64 / 255.0,
-            0xdc as f64 / 255.0,
-            0x82 as f64 / 255.0,
-        ],
-        (false, true) => [1.0, 0x96 as f64 / 255.0, 0x8d as f64 / 255.0],
-    };
+    let ink = cx.tone(if answered.allowed { GREEN } else { RED });
     let Some(word) = cx.line(&answered.word, Style::PeekAnswered) else {
         return;
     };
     let icon = cx.px(ANSWERED_ICON);
     let middle = y + word.height / 2.0;
-    cx.icons.draw_colored(
-        cx.context,
-        if answered.allowed {
-            "isle-check-symbolic"
-        } else {
-            "isle-close-symbolic"
-        },
-        x,
-        middle - icon / 2.0,
-        icon,
-        cx.alpha,
-        rgb,
-    );
-    let _ = word.draw(
-        cx.context,
-        x + icon + cx.px(ANSWERED_SPACING),
-        y,
-        cx.rgba(rgb, 1.0),
-    );
+    let name = if answered.allowed {
+        "isle-check-symbolic"
+    } else {
+        "isle-close-symbolic"
+    };
+    cx.icon_in(name, x, middle - icon / 2.0, icon, ink);
+    let _ = word.draw(cx.context, x + icon + cx.px(ANSWERED_SPACING), y, ink);
 }
 
 /// How far across the words are `since` a denial, in CSS pixels.

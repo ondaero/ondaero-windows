@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 zickrian
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
     D2D1_GRADIENT_STOP,
@@ -13,9 +10,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_COMBINE_MODE_UNION, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
     D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
-    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1DeviceContext5, ID2D1Geometry,
-    ID2D1LinearGradientBrush, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SvgDocument,
-    ID2D1SvgGlyphStyle,
+    D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, ID2D1DeviceContext5, ID2D1Geometry, ID2D1PathGeometry,
+    ID2D1RenderTarget, ID2D1SvgDocument, ID2D1SvgGlyphStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, IDWriteTextFormat3, IDWriteTextLayout1,
@@ -68,6 +64,35 @@ pub fn shown(color: D2D1_COLOR_F) -> D2D1_COLOR_F {
         b: b as f32,
         a: color.a,
     }
+}
+
+/// How wide a line `width` pixels wide is drawn in a window: whole device pixels, never none (1.25 and 1.5 are 1, as
+/// a browser draws a border).
+pub fn line(width: f64) -> f64 {
+    width.floor().max(1.0)
+}
+
+/// Where a window's rectangle goes on whole device pixels, so its edges and hairlines are sharp at 125 % and 150 %:
+/// each edge to the nearest pixel (what touched still touches), and what is thin as thick wherever it is. The
+/// island's stays where it is: it moves by parts of a pixel.
+pub fn snapped([x, y, w, h]: [f64; 4]) -> [f64; 4] {
+    if ISLAND.get() {
+        return [x, y, w, h];
+    }
+    let span = |at: f64, size: f64| {
+        if size <= 0.0 {
+            return (at, size);
+        }
+        let from = at.round();
+        let long = if size < 3.0 {
+            line(size)
+        } else {
+            (at + size).round() - from
+        };
+        (from, long)
+    };
+    let ((x, w), (y, h)) = (span(x, w), span(y, h));
+    [x, y, w, h]
 }
 
 /// A brush of `color` as it is drawn now (`shown`).
@@ -301,6 +326,32 @@ pub struct Text {
     pub baseline: f64,
 }
 
+/// Every figure in `words` as wide as the others (Segoe UI Variable's 1 is narrower on its own), so a time or a share
+/// holds still as it changes and columns of them line up.
+unsafe fn tabular(graphics: &Graphics, layout: &IDWriteTextLayout1, words: &[u16]) -> Result<()> {
+    use windows::Win32::Graphics::DirectWrite::{
+        DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+    };
+    let figure = |c: &u16| (u16::from(b'0')..=u16::from(b'9')).contains(c);
+    if !words.iter().any(figure) {
+        return Ok(());
+    }
+    unsafe {
+        let typography = graphics.write.CreateTypography()?;
+        typography.AddFontFeature(DWRITE_FONT_FEATURE {
+            nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+            parameter: 1,
+        })?;
+        layout.SetTypography(
+            &typography,
+            DWRITE_TEXT_RANGE {
+                startPosition: 0,
+                length: words.len() as u32,
+            },
+        )
+    }
+}
+
 impl Text {
     /// The room its last letter leaves after its ink, in pixels (DirectWrite's overhang past the layout's box,
     /// which starts at the line's left and is as wide as its most).
@@ -326,6 +377,7 @@ impl Text {
                 .write
                 .CreateTextLayout(&wide, format, 1e5, 1e5)?
                 .cast()?;
+            tabular(graphics, &layout, &wide)?;
             if spacing != 0.0 {
                 // Split between both sides of each letter, as the browser and St do.
                 let half = (spacing / 2.0) as f32;
@@ -415,6 +467,41 @@ impl Text {
                 height: f64::from(metrics.height),
                 ..text
             })
+        }
+    }
+
+    /// As `wrapped`, on `most` lines at most, the last cut short with "…" when there is more.
+    pub fn lines(
+        graphics: &Graphics,
+        words: &str,
+        format: &IDWriteTextFormat3,
+        width: f64,
+        most: u32,
+    ) -> Result<Self> {
+        use windows::Win32::Graphics::DirectWrite::{
+            DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        };
+        if most == 1 {
+            return Self::fitted(graphics, words, format, 0.0, width);
+        }
+        let text = Self::wrapped(graphics, words, format, 0.0, width)?;
+        unsafe {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            text.layout.GetMetrics(&mut metrics)?;
+            if metrics.lineCount <= most {
+                return Ok(text);
+            }
+            let height = text.height / f64::from(metrics.lineCount) * f64::from(most);
+            text.layout.SetMaxHeight((height + 0.5) as f32)?;
+            let sign = graphics.write.CreateEllipsisTrimmingSign(&text.layout)?;
+            text.layout.SetTrimming(
+                &DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                },
+                &sign,
+            )?;
+            Ok(Self { height, ..text })
         }
     }
 
@@ -525,6 +612,7 @@ pub fn pill(
     fill: D2D1_COLOR_F,
 ) -> Result<()> {
     use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+    let [left, top, width, height] = snapped([left, top, width, height]);
     unsafe {
         let brush = solid(context, fill)?;
         context.FillRoundedRectangle(
@@ -651,20 +739,23 @@ pub fn draw_cover_in(
 pub fn white_svg(svg: &str) -> String {
     svg.replace("#2e3436", "#ffffff")
         .replace("#000000", "#ffffff")
+        .replace("#FFFFFF", "#ffffff")
 }
 
 /// A text format.
 pub type Format = IDWriteTextFormat3;
 
-/// A rounded rectangle's edge, a pixel wide, in `ink`.
+/// A rounded rectangle's edge, `scale` pixels wide (in a window, whole ones: `line`), in `ink`.
 pub fn outline_pill(
     context: &ID2D1DeviceContext5,
-    [left, top, width, height]: [f64; 4],
+    rect: [f64; 4],
     radius: f64,
     ink: D2D1_COLOR_F,
     scale: f64,
 ) -> Result<()> {
     use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+    let [left, top, width, height] = snapped(rect);
+    let scale = if ISLAND.get() { scale } else { line(scale) };
     let half = scale / 2.0;
     unsafe {
         let brush = solid(context, ink)?;
@@ -683,35 +774,6 @@ pub fn outline_pill(
             scale as f32,
             None,
         );
-    }
-    Ok(())
-}
-
-/// A small chevron pointing down, `size` its half-width, centred on (`x`, `y`): a choice's sign.
-pub fn chevron(
-    context: &ID2D1DeviceContext5,
-    x: f64,
-    y: f64,
-    size: f64,
-    ink: D2D1_COLOR_F,
-    scale: f64,
-) -> Result<()> {
-    unsafe {
-        let brush = solid(context, ink)?;
-        let a = Vector2 {
-            x: (x - size) as f32,
-            y: (y - size / 2.0) as f32,
-        };
-        let b = Vector2 {
-            x: x as f32,
-            y: (y + size / 2.0) as f32,
-        };
-        let c = Vector2 {
-            x: (x + size) as f32,
-            y: (y - size / 2.0) as f32,
-        };
-        context.DrawLine(a, b, &brush, scale as f32, None);
-        context.DrawLine(b, c, &brush, scale as f32, None);
     }
     Ok(())
 }
@@ -841,143 +903,52 @@ pub fn circle(
     Ok(())
 }
 
-/// The gradients' brushes made so far, on the Direct2D device they were made on: one for each pair of colours (at full
-/// strength, rounded to 8 bits), each moved and faded to where it is used.
-struct Gradients {
-    device: usize,
-    brushes: HashMap<[u8; 8], ID2D1LinearGradientBrush>,
-}
-
-thread_local! {
-    static GRADIENTS: RefCell<Gradients> = RefCell::new(Gradients {
-        device: 0,
-        brushes: HashMap::new(),
-    });
-}
-
-/// More pairs than any frame draws: past it (eases that ran through many), they are made anew as needed.
-const GRADIENTS_KEPT: usize = 256;
-
-/// A brush fading from `top` at `from` to `bottom` at `to`; None where both are clear.
-fn linear(
+/// A circle's line `width` wide, its middle `radius` from (`cx`, `cy`), in `ink`.
+pub fn circle_edge(
     context: &ID2D1DeviceContext5,
-    from: (f64, f64),
-    to: (f64, f64),
-    top: D2D1_COLOR_F,
-    bottom: D2D1_COLOR_F,
-) -> Result<Option<ID2D1LinearGradientBrush>> {
-    let (top, bottom) = (shown(top), shown(bottom));
-    // Their common strength as the brush's opacity, so a fade keeps the same brush.
-    let opacity = top.a.max(bottom.a);
-    if opacity <= 0.0 {
-        return Ok(None);
-    }
-    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let full = |c: D2D1_COLOR_F| [byte(c.r), byte(c.g), byte(c.b), byte(c.a / opacity)];
-    let (top, bottom) = (full(top), full(bottom));
-    let key = [
-        top[0], top[1], top[2], top[3], bottom[0], bottom[1], bottom[2], bottom[3],
-    ];
-    unsafe {
-        let device = context.GetDevice()?.as_raw() as usize;
-        let brush = GRADIENTS.with_borrow_mut(|cache| -> Result<ID2D1LinearGradientBrush> {
-            // Another device (the last one lost): its brushes can't draw on this one.
-            if cache.device != device || cache.brushes.len() >= GRADIENTS_KEPT {
-                cache.brushes.clear();
-                cache.device = device;
-            }
-            if let Some(brush) = cache.brushes.get(&key) {
-                return Ok(brush.clone());
-            }
-            let rgba = |[r, g, b, a]: [u8; 4]| {
-                color(
-                    f64::from(r) / 255.0,
-                    f64::from(g) / 255.0,
-                    f64::from(b) / 255.0,
-                    f64::from(a) / 255.0,
-                )
-            };
-            let stops = [
-                D2D1_GRADIENT_STOP {
-                    position: 0.0,
-                    color: rgba(top),
-                },
-                D2D1_GRADIENT_STOP {
-                    position: 1.0,
-                    color: rgba(bottom),
-                },
-            ];
-            let target: ID2D1RenderTarget = context.cast()?;
-            let collection = target.CreateGradientStopCollection(
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            )?;
-            let brush = context.CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(),
-                None,
-                &collection,
-            )?;
-            cache.brushes.insert(key, brush.clone());
-            Ok(brush)
-        })?;
-        brush.SetStartPoint(Vector2 {
-            x: from.0 as f32,
-            y: from.1 as f32,
-        });
-        brush.SetEndPoint(Vector2 {
-            x: to.0 as f32,
-            y: to.1 as f32,
-        });
-        brush.SetOpacity(opacity);
-        Ok(Some(brush))
-    }
-}
-
-/// A rounded rectangle filled top to bottom from `top` to `bottom` (an alert's badge, lit from the top).
-pub fn gradient_pill(
-    context: &ID2D1DeviceContext5,
-    bounds: [f64; 4],
+    cx: f64,
+    cy: f64,
     radius: f64,
-    top: D2D1_COLOR_F,
-    bottom: D2D1_COLOR_F,
+    ink: D2D1_COLOR_F,
+    width: f64,
 ) -> Result<()> {
-    let [left, y, _, height] = bounds;
-    fill_fading(
-        context,
-        bounds,
-        radius,
-        ((left, y), (left, y + height)),
-        (top, bottom),
-    )
-}
-
-/// A rounded rectangle filled from `colors.0` at `ends.0` to `colors.1` at `ends.1`.
-fn fill_fading(
-    context: &ID2D1DeviceContext5,
-    [left, y, width, height]: [f64; 4],
-    radius: f64,
-    (from, to): ((f64, f64), (f64, f64)),
-    (top, bottom): (D2D1_COLOR_F, D2D1_COLOR_F),
-) -> Result<()> {
-    use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
-    let Some(brush) = linear(context, from, to, top, bottom)? else {
-        return Ok(());
-    };
+    use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
     unsafe {
-        context.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: left as f32,
-                    top: y as f32,
-                    right: (left + width) as f32,
-                    bottom: (y + height) as f32,
-                },
-                radiusX: radius as f32,
-                radiusY: radius as f32,
+        let brush = solid(context, ink)?;
+        let circle = D2D1_ELLIPSE {
+            point: Vector2 {
+                x: cx as f32,
+                y: cy as f32,
             },
-            &brush,
-        );
+            radiusX: radius as f32,
+            radiusY: radius as f32,
+        };
+        context.DrawEllipse(&circle, &brush, width as f32, None);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_draws_on_whole_pixels_and_the_island_does_not() {
+        for s in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            // A hairline is as thick wherever it falls.
+            for at in 0..40 {
+                let [_, y, _, h] = snapped([0.0, f64::from(at) * 3.1 * s, 300.0 * s, s]);
+                assert_eq!((y.fract(), h), (0.0, if s < 2.0 { 1.0 } else { 2.0 }));
+            }
+            // Two that touch still do.
+            let (a, b) = (
+                snapped([0.0, 10.3 * s, 50.0, 34.0 * s]),
+                snapped([0.0, 44.3 * s, 50.0, 34.0 * s]),
+            );
+            assert_eq!(a[1] + a[3], b[1]);
+        }
+        assert_eq!(snapped([1.2, 1.2, 0.0, 9.6]), [1.2, 1.0, 0.0, 10.0]);
+        let _island = Island::begin();
+        assert_eq!(snapped([1.2, 1.3, 1.4, 1.5]), [1.2, 1.3, 1.4, 1.5]);
+    }
 }
