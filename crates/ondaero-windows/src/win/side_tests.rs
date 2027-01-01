@@ -536,6 +536,202 @@ fn a_held_slider_keeps_the_island() {
     }
 }
 
+/// The pointer at each edge: past the island it opens nothing; resting on it, it opens; over what the island holds and
+/// from tab to tab it stays open, its tabs where they were; gone for a moment it stays, gone for good it closes. The
+/// pointer is a made-up one: this computer's own is not moved.
+fn pointer_at(edge: &str) {
+    use super::pages::Action;
+    use super::shelf::tests::{find, run_for};
+    use super::{PRETEND, WM_MOUSELEAVE, with_app};
+    use crate::layout::State;
+    use crate::win::pages::Kind;
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEMOVE};
+
+    for still in [false, true] {
+        let name = format!("{edge}, less motion: {still}");
+        started(edge);
+        with_app(|app| {
+            let next = crate::settings::Settings {
+                open_on_hover: true,
+                hover_tabs: true,
+                ..app.settings.clone()
+            };
+            app.adopt(next);
+            // As with Windows' animation effects turned off.
+            app.island.animations = !still;
+        });
+        let state = || with_app(|app| app.island.state).unwrap();
+        let by = || super::island::CLOSED_BY.with(|by| by.get());
+        let post = |message: u32, at: (i32, i32)| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| unsafe {
+                let mut to = POINT { x: at.0, y: at.1 };
+                let _ = ScreenToClient(app.island.hwnd, &mut to);
+                let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                PostMessageW(Some(app.island.hwnd), message, WPARAM(0), place).unwrap();
+            });
+        };
+        let onto = |at| post(WM_MOUSEMOVE, at);
+        let far = with_app(|app| {
+            let all = app.island.display;
+            let middle = i32::midpoint(all.top, all.bottom);
+            (i32::midpoint(all.left, all.right), middle)
+        })
+        .unwrap();
+        let off = || post(WM_MOUSELEAVE, far);
+        // The island's shape on the screen: left, top, right, bottom.
+        let shape = || {
+            with_app(|app| {
+                let all = app.island.shape_box().unwrap();
+                let corner = |x, y| {
+                    let mut at = app.island.outer(POINT { x, y });
+                    unsafe {
+                        let _ = ClientToScreen(app.island.hwnd, &mut at);
+                    }
+                    at
+                };
+                let (a, b) = (corner(all.left, all.top), corner(all.right, all.bottom));
+                [a.x, a.y, b.x, b.y]
+            })
+            .unwrap()
+        };
+        let middle = |r: [i32; 4]| (i32::midpoint(r[0], r[2]), i32::midpoint(r[1], r[3]));
+        off();
+        run_for(1500);
+        assert_eq!(state(), State::Closed, "{name}");
+        let rest = middle(shape());
+
+        // Past it.
+        for _ in 0..3 {
+            onto(rest);
+            run_for(30);
+            off();
+            run_for(400);
+            assert_eq!(state(), State::Closed, "{name}: opened in passing");
+        }
+        // Resting on it.
+        onto(rest);
+        run_for(1500);
+        assert_eq!(state(), State::Open, "{name}: not opened");
+
+        // Over all it holds, edge to edge. What the pointer passes may turn the page, and never closes it.
+        let held = shape();
+        let across = |part: i32, of: i32| held[0] + (held[2] - held[0]) * part / of;
+        let down = |part: i32, of: i32| held[1] + (held[3] - held[1]) * part / of;
+        for row in 1..8 {
+            for column in 1..12 {
+                onto((across(column, 12), down(row, 8)));
+                run_for(20);
+                assert_eq!(state(), State::Open, "{name}: {column} {row}, {:?}", by());
+            }
+        }
+        // Tab after tab. At the side each stays where it was; at the top and the bottom the open one spells its
+        // name and the others move for it, but never another under a hand that rests.
+        let pages = if still || edge != "top" {
+            vec![Kind::Shelf, Kind::Mixer, Kind::Notifications, Kind::Home]
+        } else {
+            let all = [Kind::Home, Kind::Shelf, Kind::Mixer, Kind::Notifications];
+            let pairs = all
+                .iter()
+                .flat_map(|from| all.iter().map(move |to| [*from, *to]));
+            pairs
+                .filter(|[from, to]| from != to)
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        let place = |kind: Kind| {
+            let at = find(|action| matches!(action, Action::Tab(one) if *one == kind));
+            at.map(|at| (at.x, at.y))
+        };
+        let mut strayed = Vec::new();
+        onto(middle(shape()));
+        run_for(600);
+        for from in pages {
+            let at = place(from).unwrap_or_else(|| {
+                let all = Kind::ALL.map(|kind| (kind, place(kind)));
+                let page = with_app(|app| (app.island.page(), app.island.moving()));
+                let state = state();
+                panic!(
+                    "{name}: no tab {from:?}, {state:?} {page:?} {:?} {all:?}",
+                    shape()
+                )
+            });
+            let was = with_app(|app| app.island.page()).unwrap();
+            let hand = (at.0 + 14, at.1 + 14);
+            onto(hand);
+            run_for(450);
+            assert_eq!(state(), State::Open, "{name}: {from:?}, {:?}", by());
+            let page = with_app(|app| app.island.page()).unwrap();
+            assert_eq!(page, from, "{name}");
+            onto((hand.0 + 1, hand.1));
+            run_for(450);
+            let after = with_app(|app| app.island.page()).unwrap();
+            if after != from {
+                strayed.push((was, from, after));
+                // Nothing can be found while the pages slide.
+                onto(middle(shape()));
+                run_for(700);
+                continue;
+            }
+            let now = place(from).unwrap();
+            let moved = (now.0 - at.0).abs().max((now.1 - at.1).abs());
+            // Found every 4 pixels.
+            assert!(
+                moved <= 4 || matches!(edge, "top" | "bottom"),
+                "{name}: {from:?} moved from {at:?} to {now:?}"
+            );
+            // From the tab into the page.
+            onto(middle(shape()));
+            run_for(300);
+            assert_eq!(state(), State::Open, "{name}: into {from:?}, {:?}", by());
+        }
+        assert!(
+            strayed.is_empty(),
+            "{name}: turned on under a hand that rests: {strayed:?}"
+        );
+        // Off for a moment, and back.
+        off();
+        run_for(120);
+        onto(middle(shape()));
+        run_for(700);
+        assert_eq!(state(), State::Open, "{name}: a slip closed it, {:?}", by());
+        // Gone.
+        off();
+        run_for(1600);
+        assert_eq!(state(), State::Closed, "{name}: left open");
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+}
+
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_pointer_opens_and_keeps_the_island_at_the_top() {
+    pointer_at("top");
+}
+
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_pointer_opens_and_keeps_the_island_at_the_left() {
+    pointer_at("left");
+}
+
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_pointer_opens_and_keeps_the_island_at_the_right() {
+    pointer_at("right");
+}
+
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_pointer_opens_and_keeps_the_island_at_the_bottom() {
+    pointer_at("bottom");
+}
+
 /// A task's reminder on the island: Done ticks the task, Undo takes it back, and put off it is told again.
 #[test]
 #[ignore = "needs a desktop: ONDAERO_TEST_HOME"]

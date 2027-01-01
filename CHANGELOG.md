@@ -40,6 +40,8 @@
 - What an assistant asks of you, an invitation and an offered file leave the island once answered, here or on another
   device. They went on showing, and news waited behind them.
 - "Filter" can narrow by priority, and views made on the site by person, priority or when it was done show here the same.
+- With "Switch tabs on hover" on, the island keeps its page under a resting pointer: resting on a card of Home no longer
+  leaves Home (a click opens it), and a page just opened no longer turns on to the next one as its tab opens out.
 
 ## 0.13.0
 

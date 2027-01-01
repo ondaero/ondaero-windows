@@ -1974,9 +1974,13 @@ impl Island {
         }
     }
 
-    /// The tab under the window's point (`x`, `y`), as last drawn.
+    /// The header's tab under the window's point (`x`, `y`), as last drawn. Home's cards open their pages by a click
+    /// only: a pointer resting on one reads it.
     pub fn tab_under(&self, x: i32, y: i32) -> Option<Kind> {
         let (x, y) = (f64::from(x), f64::from(y));
+        if !self.over_header(x, y) {
+            return None;
+        }
         self.targets
             .borrow()
             .iter()

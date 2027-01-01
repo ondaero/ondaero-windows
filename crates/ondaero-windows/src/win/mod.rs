@@ -289,6 +289,10 @@ struct App {
     song_waiting: Option<std::time::Instant>,
     /// The tab the pointer rests on (`hover-tabs`), and when the island last opened.
     hover_tab: Option<pages::Kind>,
+    /// Where the pointer was over the open island, and the page on then; and where it was as the page turned, until it
+    /// goes from there.
+    hover_at: Option<(pages::Kind, i32, i32)>,
+    hover_rest: Option<(i32, i32)>,
     opened_at: Option<std::time::Instant>,
     /// Out over a full-screen app for its alerts (`alerts-over-fullscreen`): it hides again once they are done.
     surfaced: bool,
@@ -656,6 +660,8 @@ unsafe fn start() -> windows::core::Result<App> {
         told_song: None,
         song_waiting: None,
         hover_tab: None,
+        hover_at: None,
+        hover_rest: None,
         opened_at: None,
         surfaced: false,
         lurking: false,
@@ -1245,8 +1251,15 @@ impl App {
                     hwndTrack: self.island.hwnd,
                     dwHoverTime: 0,
                 };
-                unsafe {
-                    let _ = TrackMouseEvent(&mut track);
+                // (A test's pointer is not this computer's: it leaves when the test says.)
+                #[cfg(test)]
+                let pretended = PRETEND.get().is_some();
+                #[cfg(not(test))]
+                let pretended = false;
+                if !pretended {
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut track);
+                    }
                 }
                 if !self.tracking {
                     self.tracking = true;
@@ -2805,14 +2818,10 @@ impl App {
     }
 
     fn pointer_on_island(&self) -> bool {
-        unsafe {
-            let mut at = POINT::default();
-            if GetCursorPos(&mut at).is_err() {
-                return false;
-            }
-            let at = self.island.screen_to_inner(at);
+        Self::cursor().is_some_and(|(x, y)| {
+            let at = self.island.screen_to_inner(POINT { x, y });
             self.island.contains(at.x, at.y)
-        }
+        })
     }
 
     fn choose(&mut self, choice: Choice) {
