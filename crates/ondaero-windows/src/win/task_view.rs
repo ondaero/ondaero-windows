@@ -142,6 +142,12 @@ impl TasksWindow {
             y = sheet(p, [x, y, inner], |p, at| self.task_properties(p, task, at)) + gap;
         }
         y = self.task_note(p, task, [x, y, inner], full) + gap;
+        // Above the steps: under a long list of them the files would be out of sight.
+        y = after(
+            y,
+            gap,
+            sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
+        );
         y = sheet(p, [x, y, inner], |p, at| self.task_steps(p, task, at)) + gap;
         y = after(
             y,
@@ -149,11 +155,6 @@ impl TasksWindow {
             sheet(p, [x, y, inner], |p, [x, y, inner]| {
                 self.draw_given(p, id, x, y, inner)
             }),
-        );
-        y = after(
-            y,
-            gap,
-            sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
         );
         if second.is_none() {
             y = after(

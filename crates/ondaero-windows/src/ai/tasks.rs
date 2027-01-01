@@ -1598,7 +1598,7 @@ fn change(
         if let Some(value) = action.get("column").filter(|v| !v.is_null()) {
             let list = board.task(id).ok_or("no such task")?.list;
             let column = column_of(board, list, value)?;
-            board.task_mut(id).ok_or("no such task")?.column = column;
+            board.put_in_column(id, column);
         }
         if let Some(due) = due_of(action, today)? {
             board.task_mut(id).ok_or("no such task")?.due = due;

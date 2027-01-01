@@ -509,7 +509,7 @@ impl TasksWindow {
 
     fn page_tools(&self) -> Vec<Tab> {
         let mut tools: Vec<Tab> = Vec::new();
-        let filtered = self.filter != Filter::Everything;
+        let filtered = self.filtered();
         let theirs = self.assignee.is_some() && !self.mine();
         let moves = |tools: &mut Vec<Tab>| {
             tools.push((tr("Today"), "", Hit::CalToday, false));
@@ -559,13 +559,17 @@ impl TasksWindow {
                         "ondaero-phone",
                     ),
                 ] {
-                    let on = self.filter == Filter::Tag(tag.into());
+                    let on = self.tag.as_deref() == Some(tag);
                     tools.push((tr(label), icon, Hit::DeviceFilter(pc), on));
                 }
             }
             _ => {}
         }
-        let name = filter_name(&self.filter);
+        let name = match (&self.filter, &self.tag) {
+            (_, None) => filter_name(&self.filter),
+            (Filter::Everything, Some(tag)) => tag_label(tag),
+            (filter, Some(tag)) => format!("{} \u{B7} {}", filter_name(filter), tag_label(tag)),
+        };
         tools.push((name, "isle-filter", Hit::FilterButton, filtered));
         tools
     }
@@ -947,7 +951,7 @@ impl TasksWindow {
                 "Your day is clear",
                 "Open Suggestions to pick what to do today, or add a task above.",
             ),
-            _ if self.filter != Filter::Everything
+            _ if self.filtered()
                 || (self.assignee.is_some() && !self.mine())
                 || (self.scoped() && self.scope.is_some()) =>
             {

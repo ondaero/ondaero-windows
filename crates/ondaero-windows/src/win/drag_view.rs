@@ -522,17 +522,21 @@ impl TasksWindow {
                 if let Some(gap) = gap.filter(|gap| *gap != (None, None)) {
                     self.board.put_between(id, self.view, gap, now_ms, request);
                 }
-                if from != Some(column)
-                    && let Some(task) = self.board.task_mut(id)
-                {
-                    task.column = column;
-                    let list = task.list;
+                if from != Some(column) {
+                    let finished = self.board.put_in_column(id, column);
+                    let Some(task) = self.board.task(id) else {
+                        return;
+                    };
+                    let (list, title) = (task.list, task.title.clone());
                     let name = self
                         .board
                         .list(list)
                         .and_then(|l| l.columns.get(column))
                         .map(|c| c.name.clone());
-                    self.toast = moved(&name.unwrap_or_default());
+                    self.toast = match finished {
+                        Some(done) => Some(super::finished_words(done, &title)),
+                        None => moved(&name.unwrap_or_default()),
+                    };
                 }
             }
             (Held::Task(id), Landing::Order(gap)) => {

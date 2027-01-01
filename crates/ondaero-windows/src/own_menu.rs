@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 /// Which spaces were left unfolded, and by whom.
 pub const FILE: &str = "tasks-menu.json";
+/// Which pages show their done tasks (`+page`) and which do not (`-page`), where that was chosen for one.
+pub const PAGES: &str = "tasks-pages.json";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnMenu {
@@ -96,9 +98,9 @@ struct Kept {
     open: Vec<String>,
 }
 
-/// The spaces `person` left unfolded on this computer.
-pub fn load(dir: &Path, person: &str) -> Vec<String> {
-    std::fs::read(dir.join(FILE))
+/// What `person` left in this `file` on this computer.
+pub fn load(dir: &Path, file: &str, person: &str) -> Vec<String> {
+    std::fs::read(dir.join(file))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
         .filter(|kept| kept.person == person)
@@ -106,7 +108,7 @@ pub fn load(dir: &Path, person: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn save(dir: &Path, person: &str, mut open: Vec<String>) {
+pub fn save(dir: &Path, file: &str, person: &str, mut open: Vec<String>) {
     open.sort();
     let kept = Kept {
         person: person.to_owned(),
@@ -115,8 +117,8 @@ pub fn save(dir: &Path, person: &str, mut open: Vec<String>) {
     let Ok(bytes) = serde_json::to_vec(&kept) else {
         return;
     };
-    let beside = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    if std::fs::write(&beside, bytes).is_ok() && std::fs::rename(&beside, dir.join(FILE)).is_err() {
+    let beside = dir.join(format!("{file}.{}.tmp", std::process::id()));
+    if std::fs::write(&beside, bytes).is_ok() && std::fs::rename(&beside, dir.join(file)).is_err() {
         let _ = std::fs::remove_file(&beside);
     }
 }
@@ -146,9 +148,10 @@ mod tests {
     fn what_was_left_open_is_the_same_persons_alone() {
         let dir = std::env::temp_dir().join(format!("ondaero-own-menu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        save(&dir, "anna", vec!["s2".into(), "s1".into()]);
-        assert_eq!(load(&dir, "anna"), ["s1", "s2"]);
-        assert!(load(&dir, "boris").is_empty());
+        save(&dir, FILE, "anna", vec!["s2".into(), "s1".into()]);
+        assert_eq!(load(&dir, FILE, "anna"), ["s1", "s2"]);
+        assert!(load(&dir, FILE, "boris").is_empty());
+        assert!(load(&dir, PAGES, "anna").is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

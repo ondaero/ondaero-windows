@@ -3001,6 +3001,7 @@ impl App {
                     .take()
                     .unwrap_or_else(crate::planner::Board::empty);
                 board.prefs = tasks_prefs(&self.settings);
+                board.day_of_ms = tasks_window::day_of_ms;
                 let spare = board.clone();
                 match TasksWindow::new(hwnd, &self.graphics, board, &root) {
                     Ok(window) => {
@@ -3245,23 +3246,16 @@ impl App {
             (
                 std::mem::take(&mut window.wants_settings),
                 std::mem::take(&mut window.wants_devices),
-                (
-                    window.wants_done.take(),
-                    window.wants_start.take(),
-                    window.wants_theme.take(),
-                ),
+                (window.wants_start.take(), window.wants_theme.take()),
             )
         });
         // What its page's menu set, kept as Settings' Tasks page keeps it.
-        if let Some((_, _, (done, start, theme))) = asked
-            && (done.is_some() || start.is_some() || theme.is_some())
+        if let Some((_, _, (start, theme))) = asked
+            && (start.is_some() || theme.is_some())
         {
             use crate::planner::{Theme, View};
             use crate::settings::{TasksOpens, WindowTheme};
             let mut next = self.settings.clone();
-            if let Some(done) = done {
-                next.tasks.show_completed = done;
-            }
             match start {
                 Some(View::MyDay) => next.tasks.opens = TasksOpens::MyDay,
                 Some(View::Next7) => next.tasks.opens = TasksOpens::Next7,

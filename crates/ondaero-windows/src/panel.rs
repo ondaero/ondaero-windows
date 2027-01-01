@@ -2871,7 +2871,7 @@ fn tasks_groups() -> Vec<Group> {
             Row {
                 key: Key::TasksCompleted,
                 title: "Show completed tasks",
-                subtitle: "Off: done tasks leave the lists",
+                subtitle: "Off: done tasks stay until the day ends, then leave the lists",
                 control: Control::Switch,
             },
         ],

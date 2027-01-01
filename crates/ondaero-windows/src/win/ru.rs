@@ -1281,6 +1281,7 @@ const LINES: &[(&str, &str)] = &[
     ("Filter\u{2026}", "Фильтр\u{2026}"),
     ("3 days", "3 дня"),
     ("Filter", "Фильтр"),
+    ("Filter of this page", "Фильтр этой страницы"),
     ("Add a task to My day", "Добавить задачу в «Мой день»"),
     (
         "Add a task · tomorrow 09:30 #work @pc",
@@ -1659,6 +1660,7 @@ const LINES: &[(&str, &str)] = &[
         "Попробуйте другие слова.",
     ),
     ("Completed", "Выполнено"),
+    ("Open again", "Снова открыта"),
     ("Nothing new", "Ничего нового"),
     ("Theme", "Тема"),
     ("As Windows", "Как в Windows"),
@@ -1685,8 +1687,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Show completed tasks", "Показывать выполненные"),
     (
-        "Off: done tasks leave the lists",
-        "Если выключено, выполненные задачи исчезают из списков",
+        "Off: done tasks stay until the day ends, then leave the lists",
+        "Если выключено, выполненные видны до конца дня, потом скрываются",
     ),
     ("Task deleted", "Задача удалена"),
     ("Tasks deleted:", "Удалено задач:"),
