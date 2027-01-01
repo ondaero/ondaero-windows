@@ -17,7 +17,7 @@ use windows::core::{Ref, Result, implement};
 
 use super::{BAR, COLUMN_TIMER, Hit, Painter, RADIUS, Side, TasksWindow, inside, tr};
 use crate::calendar::Day;
-use crate::planner::{self, Ask, Due, View};
+use crate::planner::{self, Due, View};
 use crate::win::shelf::os::{Carried, carried};
 use crate::win::with_app;
 
@@ -897,12 +897,10 @@ impl TasksWindow {
         });
         let any = !files.is_empty();
         for path in files {
-            self.board.asks.push(Ask::Upload {
-                task: task.clone(),
-                path,
-                note,
-            });
+            let size = path.metadata().map_or(0, |file| file.len());
+            self.board.uploads.add(task.clone(), path, note, size);
         }
+        self.board.send_files();
         any
     }
 }
@@ -1009,6 +1007,7 @@ mod tests {
 
     use super::super::*;
     use super::*;
+    use crate::planner::Ask;
     use crate::win::shelf::tests::{picture, run_for};
     use crate::win::{App, with_app};
 
@@ -1394,6 +1393,7 @@ mod tests {
             assert!(matches!(w.board.asks.as_slice(), [Ask::Upload { task, .. }] if task == "t4"));
             // Not sent: this window has no hub.
             w.board.asks.clear();
+            w.board.uploads = crate::uploads::Uploads::default();
             assert!(!w.files_taken());
         });
         // A list by date: another group's date; among its own, how to have an order is said.

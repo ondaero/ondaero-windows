@@ -1845,6 +1845,13 @@ const LINES: &[(&str, &str)] = &[
         "Сервер недоступен. Попробуйте, когда связь вернётся.",
     ),
     ("The hub did not take the file.", "Сервер не принял файл."),
+    ("File added:", "Файл добавлен:"),
+    ("Waits its turn", "Ждёт очереди"),
+    ("Delete the file?", "Удалить файл?"),
+    (
+        "Everyone who sees this task loses it. This can't be undone.",
+        "Файл исчезнет у всех, кто видит эту задачу. Вернуть его нельзя.",
+    ),
     ("Assigned to you:", "Вам назначили:"),
     ("Mark as done", "Выполнено"),
     ("Mark as not done", "Не выполнено"),

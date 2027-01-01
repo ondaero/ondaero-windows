@@ -586,6 +586,8 @@ pub struct Board {
     pub outbox: Vec<Value>,
     /// What the app is to do for the window (files).
     pub asks: Vec<Ask>,
+    /// Files on their way to tasks.
+    pub uploads: crate::uploads::Uploads,
     /// Files to and from the people one shares a space or a board with.
     pub files: crate::people_files::Book,
     /// Tasks deleted here whose delete is held back while it can be undone: not told to the hub yet.
@@ -2081,6 +2083,22 @@ impl Board {
         tags
     }
 
+    /// The next file on its way to a task asked of the app, if none goes now.
+    pub fn send_files(&mut self) {
+        let mut uploads = std::mem::take(&mut self.uploads);
+        let next = uploads.next(|task| self.files_on(task));
+        self.uploads = uploads;
+        self.asks.extend(next);
+    }
+
+    /// The files of the task with this hub id.
+    pub fn files_on(&self, task: &str) -> Vec<Attachment> {
+        self.task_by_hub(task)
+            .and_then(|id| self.task(id))
+            .map(|task| task.attachments.clone())
+            .unwrap_or_default()
+    }
+
     pub fn note(&mut self, text: String, task: Option<u32>) {
         self.feed.insert(
             0,
@@ -2112,10 +2130,10 @@ pub enum Ask {
     Offers(u64),
     /// A file put on a task (by its hub id).
     Upload {
+        number: u64,
         task: String,
         path: std::path::PathBuf,
-        /// It is put in the note's words too, once it is there.
-        note: bool,
+        stop: crate::uploads::Stop,
     },
     /// A picture of a task fetched to be shown in Tasks.
     Picture {
@@ -2135,6 +2153,7 @@ pub enum Ask {
     /// A file taken off its task.
     Remove {
         id: String,
+        name: String,
     },
     /// How important a task (by its hub id) is from now on, and was: 0 (critical) to 3.
     Priority {
@@ -2274,6 +2293,7 @@ impl Board {
             private_plan_ready: false,
             outbox: Vec::new(),
             asks: Vec::new(),
+            uploads: crate::uploads::Uploads::default(),
             files: crate::people_files::Book::default(),
             held: Vec::new(),
             list_deletes: Vec::new(),

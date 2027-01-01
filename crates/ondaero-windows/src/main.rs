@@ -126,6 +126,7 @@ mod typing;
 mod unsent;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod updating;
+mod uploads;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod usage;
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -297,6 +297,9 @@ enum Hit {
     FileAdd,
     FileOpen(usize),
     FileRemove(usize),
+    /// A file on its way: let go, or sent again (its number).
+    UploadStop(u64),
+    UploadAgain(u64),
     CommentAdd,
     CommentRemove(usize),
     Done,
@@ -586,6 +589,8 @@ enum Dialog {
     DeleteList(u32),
     /// The done tasks of a view, all at once.
     ClearDone(View),
+    /// A task's file, by its place, for everyone who sees the task.
+    DeleteFile(u32, usize),
     CreateView,
     /// A new task on a day (and at a time) from the calendar: its title asked for.
     NewTask(Due),
@@ -793,6 +798,8 @@ pub struct TasksWindow {
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
     toast: Option<String>,
+    /// The file asked about before it is deleted: its id and name.
+    deleting: Option<(String, String)>,
     /// The toast says that what was typed does not fit: it goes once the words get shorter.
     cut: bool,
     /// Where the caret was drawn, for an input method's window.
@@ -1344,6 +1351,7 @@ impl TasksWindow {
             caret: crate::typing::Caret::default(),
             error: None,
             toast: None,
+            deleting: None,
             undos: planner::Undos::default(),
             give: give_view::State::default(),
 
@@ -2139,6 +2147,7 @@ impl TasksWindow {
             Hit::RowDelete(_) | Hit::SubRemove(_) | Hit::FileRemove(_) | Hit::CommentRemove(_) => {
                 "Delete"
             }
+            Hit::UploadStop(_) => "Cancel",
             Hit::RowMenu(_)
             | Hit::TaskMenu
             | Hit::ListMenu(_)
@@ -3673,6 +3682,15 @@ impl TasksWindow {
                     "Delete list",
                 )
             }
+            Dialog::DeleteFile(..) => (
+                tr("Delete the file?"),
+                format!(
+                    "\u{201C}{}\u{201D}. {}",
+                    self.deleting.as_ref().map_or("", |(_, name)| name),
+                    tr("Everyone who sees this task loses it. This can't be undone.")
+                ),
+                "Delete",
+            ),
             Dialog::ClearDone(view) => (
                 tr("Clear completed tasks?"),
                 format!(
@@ -3790,7 +3808,10 @@ impl TasksWindow {
             Dialog::NewTask(_) => 60.0 * s + wrong_h,
             Dialog::NewColumn(_) => 76.0 * s + wrong_h,
             Dialog::Give(_) => 370.0 * s,
-            Dialog::DeleteList(_) | Dialog::ClearDone(_) | Dialog::DeleteColumn(..) => 0.0,
+            Dialog::DeleteList(_)
+            | Dialog::ClearDone(_)
+            | Dialog::DeleteFile(..)
+            | Dialog::DeleteColumn(..) => 0.0,
         };
         let height = dialog_height(title_h, line_h, content, s);
         let r = self.modal(p, wide, height, false);
@@ -3900,6 +3921,7 @@ impl TasksWindow {
             | Dialog::LeaveSpace
             | Dialog::DeleteList(_)
             | Dialog::DeleteColumn(..)
+            | Dialog::DeleteFile(..)
             | Dialog::ClearDone(_) => p.grave_button(b, yes, Hit::DialogYes),
             _ => p.main_button(b, "", yes, Hit::DialogYes),
         }
@@ -6254,6 +6276,12 @@ impl TasksWindow {
                     self.error = Some((Edit::Dialog, "Try again later"));
                 }
             }
+            Dialog::DeleteFile(..) => {
+                self.close_over(false);
+                if let Some((id, name)) = self.deleting.take() {
+                    self.board.asks.push(Ask::Remove { id, name });
+                }
+            }
             Dialog::ClearDone(view) => {
                 self.close_over(false);
                 self.clear_done(view);
@@ -7727,9 +7755,34 @@ impl TasksWindow {
                 if let Side::Task(id) = self.side
                     && let Some(file) = self.board.task(id).and_then(|t| t.attachments.get(i))
                 {
-                    let id = file.id.clone();
-                    self.board.asks.push(Ask::Remove { id });
+                    self.deleting = Some((file.id.clone(), file.name.clone()));
+                    self.dialog = Some(Dialog::DeleteFile(id, i));
+                    self.show_dialog();
+                    self.focus = Some(Hit::DialogNo);
                 }
+            }
+            Hit::UploadStop(number) => {
+                if let Some(one) = self.board.uploads.take(number)
+                    && one.state != crate::uploads::State::Going
+                {
+                    super::tasks_hub::sent_and_gone(&one.path);
+                }
+                self.toast = None;
+                self.board.send_files();
+            }
+            Hit::UploadAgain(number) => {
+                let files = self
+                    .board
+                    .uploads
+                    .get(number)
+                    .map(|one| one.task.clone())
+                    .map(|task| self.board.files_on(&task))
+                    .unwrap_or_default();
+                if let Some((one, file)) = self.board.uploads.retry(number, &files) {
+                    super::tasks_hub::sent_and_gone(&one.path);
+                    self.file_came(&one, file);
+                }
+                self.board.send_files();
             }
             Hit::CommentAdd => {
                 if self.edit != Some(Edit::Comment)
@@ -10142,8 +10195,13 @@ mod layout_tests {
             w.key(VK_ESCAPE.0, false, false);
             assert!(w.over.is_none() && w.side == Side::Task(id));
             // A file the hub took is put in the words.
+            w.board
+                .uploads
+                .add("t1".into(), "C:/Ещё.png".into(), true, 10);
+            let one = w.board.uploads.of("t1").next().unwrap().clone();
+            w.board.uploads.take(one.number);
             w.file_came(
-                "t1",
+                &one,
                 planner::Attachment {
                     id: "f4".into(),
                     name: "Ещё.png".into(),
@@ -10485,6 +10543,56 @@ mod layout_tests {
             shot(&mut w, "54-month");
             w.open_task(task(&w, "p1"), None);
             shot(&mut w, "55-month-task");
+            // Files on their way: one goes, one waits, one did not get there, one is too big.
+            let hub = w.board.task(task(&w, "p1")).unwrap().hub.clone();
+            let big = crate::people_files::MOST + 1;
+            for (name, size) in [
+                ("Вывеска.png", 900),
+                ("Договор на поставку муки и сахара до конца года.pdf", 1000),
+                ("Смета.xlsx", 800),
+                ("Видео с открытия.mp4", big),
+            ] {
+                w.board.uploads.add(hub.clone(), name.into(), false, size);
+            }
+            w.board.asks.clear();
+            w.board.send_files();
+            let numbers: Vec<u64> = w.board.uploads.of(&hub).map(|one| one.number).collect();
+            w.board.uploads.failed(numbers[0], 0);
+            w.board.send_files();
+            w.board.uploads.moved(numbers[1], 420);
+            assert_eq!(w.board.asks.len(), 2);
+            w.board.asks.clear();
+            shot(&mut w, "56-uploads-top");
+            w.panel_scroll = w.most_panel.get();
+            shot(&mut w, "56-uploads");
+            // The one that did not get there is sent again in its turn; one let go is no longer here.
+            w.activate(Hit::UploadAgain(numbers[0]), false);
+            w.activate(Hit::UploadStop(numbers[1]), false);
+            assert!(matches!(
+                w.board.asks.as_slice(),
+                [Ask::Upload { number, .. }] if *number == numbers[0]
+            ));
+            w.board.asks.clear();
+            w.board.uploads = crate::uploads::Uploads::default();
+            // A file is asked about before it is gone for everyone.
+            let id = task(&w, "p1");
+            w.board.task_mut(id).unwrap().attachments = vec![planner::Attachment {
+                id: "f1".into(),
+                name: "Договор.pdf".into(),
+                size: 10,
+                mime: "application/pdf".into(),
+                by: String::new(),
+            }];
+            w.activate(Hit::FileRemove(0), false);
+            assert!(w.board.asks.is_empty() && w.focus == Some(Hit::DialogNo));
+            shot(&mut w, "57-delete-file");
+            w.activate(Hit::DialogYes, false);
+            assert!(matches!(
+                w.board.asks.as_slice(),
+                [Ask::Remove { id, name }] if id == "f1" && name == "Договор.pdf"
+            ));
+            w.board.asks.clear();
+            w.board.task_mut(id).unwrap().attachments.clear();
             w.close_side(false);
             w.activate(Hit::CalPeriod(7), false);
             w.go(View::List(board));

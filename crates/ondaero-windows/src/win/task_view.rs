@@ -5,6 +5,7 @@
 
 use super::page_view::GAP;
 use super::*;
+use crate::uploads::{State, Upload};
 use crate::win::ru::{list_name, own};
 
 /// The panel's sides, its first line, and how it starts from the panel's top.
@@ -656,8 +657,12 @@ impl TasksWindow {
         let ui = p.ui;
         let writable = self.board.task_writable(task.id);
         let mut y = y;
-        if !task.attachments.is_empty() {
-            let count = task.attachments.len().to_string();
+        let going = self.board.uploads.of(&task.hub).count();
+        if !task.attachments.is_empty() || going > 0 {
+            let count = match task.attachments.len() {
+                0 => String::new(),
+                n => n.to_string(),
+            };
             y = self.task_section(p, "Files", &count, [x, y, inner]);
         }
         for (i, file) in task.attachments.iter().enumerate() {
@@ -698,11 +703,72 @@ impl TasksWindow {
             }
             y += STEP * s;
         }
+        for one in self.board.uploads.of(&task.hub) {
+            y = self.task_upload(p, one, [x, y, inner]);
+        }
         if writable && self.board.online {
             self.task_adder(p, [x, y, inner], "isle-paperclip", "Add file", Hit::FileAdd);
             y += STEP * s;
         }
         y + 4.0 * s
+    }
+
+    /// A file on its way: how much of it has gone, or why it did not get there and what to do; the y under it.
+    fn task_upload(&self, p: &Painter, one: &Upload, [x, y, inner]: [f64; 3]) -> f64 {
+        let (s, ui) = (p.s, p.ui);
+        let r = [x - 12.0 * s, y, inner + 24.0 * s, STEP * s];
+        let at = y + (STEP - 16.0) / 2.0 * s;
+        p.icon("isle-file", x + s, at, 16.0 * s, ui.muted);
+        let words = x + WORDS * s;
+        let failed = match one.state {
+            State::Failed(status) => Some(status),
+            _ => None,
+        };
+        let state = match (one.state, one.percent()) {
+            (State::Waiting, _) => tr("Waits its turn"),
+            (_, Some(percent)) => format!("{percent}%"),
+            (State::Going, None) => tr("Sending\u{2026}"),
+            _ => String::new(),
+        };
+        let sw = p.measure(&state, &p.f.small);
+        let right = x + inner - 26.0 * s;
+        let room = right - sw - 12.0 * s - words;
+        p.text_mid(
+            &own(&one.name()),
+            &p.f.body,
+            words,
+            r,
+            ui.text,
+            room.max(40.0 * s),
+        );
+        p.text_mid(&state, &p.f.small, right - sw, r, ui.muted, sw + 2.0 * s);
+        let stop = Hit::UploadStop(one.number);
+        let b = [r[0] + r[2] - 34.0 * s, y + 3.0 * s, 28.0 * s, 28.0 * s];
+        p.round_button(b, "isle-close-symbolic", 13.0, ui.muted, stop);
+        let mut y = y + STEP * s;
+        if let Some(status) = failed {
+            let why = crate::uploads::refused(status);
+            y += p.wrapped(why, &p.f.small, words, y, inner - WORDS * s, ui.danger) + 6.0 * s;
+            if one.again() {
+                let label = tr("Try again");
+                let wide = p.measure(&label, &p.f.body) + 28.0 * s;
+                let b = [words, y, wide, 30.0 * s];
+                p.pill_button(b, "", &label, Hit::UploadAgain(one.number), false);
+                y += 36.0 * s;
+            }
+        } else if one.state == State::Going {
+            let wide = right - words;
+            let line = [words, y - 3.0 * s, wide, 3.0 * s];
+            p.fill(line, 1.5 * s, ui.line);
+            let share = one.percent().unwrap_or(100) as f64 / 100.0;
+            p.fill(
+                [line[0], line[1], wide * share, line[3]],
+                1.5 * s,
+                ui.accent,
+            );
+            y += 4.0 * s;
+        }
+        y
     }
 
     /// Comments: where the space is shared, or there are some already (an assistant's word).

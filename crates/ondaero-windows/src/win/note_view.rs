@@ -1546,9 +1546,15 @@ impl TasksWindow {
     // Files.
 
     /// A file put on the task `task` for its note: shown in its words, where the caret is or at their end.
-    pub fn file_came(&mut self, task: &str, file: planner::Attachment) {
-        // It is there to be seen: no more "Sending".
-        self.toast = None;
+    pub fn file_came(&mut self, one: &crate::uploads::Upload, file: planner::Attachment) {
+        let task = one.task.as_str();
+        let open = matches!(self.side, Side::Task(id) if self.board.task_by_hub(task) == Some(id));
+        // In the open card it is there to be seen: no more "Sending".
+        self.toast =
+            (!open).then(|| format!("{} \u{201C}{}\u{201D}", tr("File added:"), file.name));
+        if !one.note {
+            return;
+        }
         if self.edit == Some(Edit::Note)
             && let Some(id) = self.board.task_by_hub(task)
             && self.side == Side::Task(id)
@@ -1882,6 +1888,39 @@ impl TasksWindow {
         });
         with_app(App::tasks_tell);
         run_for(500);
+        // A big file let go on its way does not get to the task, and the one after it does.
+        let big = home.join("Видео.mp4");
+        std::fs::write(&big, vec![7u8; 24 << 20]).unwrap();
+        let after = home.join("Смета.txt");
+        std::fs::write(&after, "1").unwrap();
+        window(&mut |w| {
+            w.activate(Hit::UploadStop(0), false);
+            let files = [&big, &after].map(|path| path.to_string_lossy().into_owned());
+            assert!(w.attach(id, files.into(), false));
+        });
+        with_app(App::tasks_tell);
+        window(&mut |w| {
+            let hub = w.board.task(id).unwrap().hub.clone();
+            let number = w.board.uploads.of(&hub).next().unwrap().number;
+            w.activate(Hit::UploadStop(number), false);
+        });
+        with_app(App::tasks_tell);
+        let named = |w: &TasksWindow, name: &str| {
+            let files = &w.board.task(id).unwrap().attachments;
+            files.iter().any(|file| file.name == name)
+        };
+        assert!(wait(
+            &|w| named(w, "Смета.txt") && w.board.uploads.is_empty()
+        ));
+        run_for(1500);
+        window(&mut |w| {
+            assert!(!named(w, "Видео.mp4"));
+            // Taken off after a yes.
+            w.activate(Hit::FileRemove(0), false);
+            w.activate(Hit::DialogYes, false);
+        });
+        with_app(App::tasks_tell);
+        assert!(wait(&|w| !named(w, "Витрина (1).jpg")));
     }
 
     /// A card put in the finished column is done at the test hub too, and open again out of it.

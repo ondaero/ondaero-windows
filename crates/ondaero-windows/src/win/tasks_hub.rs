@@ -20,8 +20,11 @@ pub const FILE_REFUSED: &str = "tasks_file_refused";
 /// The hub did not take a task's new priority (`status`, 0: not reached): it is `was` again.
 pub const PRIORITY_REFUSED: &str = "tasks_priority_refused";
 
-/// The local message of a file put on a task for its note, once the hub has it.
-pub const FILE_NOTED: &str = "tasks_file_noted";
+/// The local message of a file put on a task, once the hub has it.
+pub const FILE_UP: &str = "tasks_file_up";
+
+/// How much of a file on its way to a task has gone.
+const FILE_GOING: &str = "tasks_file_going";
 
 /// The local message once a picture of a note is here, or cannot be.
 pub const PICTURE: &str = "tasks_picture";
@@ -129,16 +132,30 @@ impl App {
             self.draw_tasks();
             return;
         }
-        if text("t") == FILE_NOTED {
+        if text("t") == FILE_GOING {
+            let sent = message["sent"].as_u64().unwrap_or(0);
+            let number = message["number"].as_u64().unwrap_or(0);
+            self.planner_mut().uploads.moved(number, sent);
+            self.draw_tasks();
+            return;
+        }
+        if text("t") == FILE_UP {
             let file = crate::planner::Attachment::of(&message["file"]);
-            match &mut self.tasks_window {
-                Some(window) => window.file_came(&text("task"), file),
-                None => super::tasks_window::TasksWindow::put_in_note(
-                    self.planner_mut(),
-                    &text("task"),
-                    file,
-                ),
+            let number = message["number"].as_u64().unwrap_or(0);
+            let one = self.planner_mut().uploads.take(number);
+            if let Some(one) = one {
+                sent_and_gone(&one.path);
+                match &mut self.tasks_window {
+                    Some(window) => window.file_came(&one, file),
+                    None if one.note => super::tasks_window::TasksWindow::put_in_note(
+                        self.planner_mut(),
+                        &one.task,
+                        file,
+                    ),
+                    None => {}
+                }
             }
+            self.planner_mut().send_files();
             self.tasks_tell();
             self.draw_tasks();
             return;
@@ -239,12 +256,20 @@ impl App {
                 board.note(super::ru::tr(words).into_owned(), None);
             }
             FILE_REFUSED => {
-                let words = match message["status"].as_u64() {
-                    Some(413) => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
-                    Some(403) => "Only those who may change this task put files on it.",
-                    Some(0) | None => "The hub could not be reached. Try again when it is back.",
-                    _ => "The hub did not take the file.",
-                };
+                let status = message["status"]
+                    .as_u64()
+                    .and_then(|status| u16::try_from(status).ok())
+                    .unwrap_or(0);
+                if let Some(number) = message["number"].as_u64() {
+                    // Let go meanwhile: nobody waits to hear of it.
+                    let known = board.uploads.get(number).is_some();
+                    board.uploads.failed(number, status);
+                    board.send_files();
+                    if !known {
+                        return self.tasks_tell();
+                    }
+                }
+                let words = crate::uploads::refused(status);
                 let name = text("name");
                 board.note(
                     format!("{} \u{201C}{name}\u{201D}", super::ru::tr(words)),
@@ -657,6 +682,13 @@ fn offered(number: u64, send: impl FnOnce() -> Option<Result<Value, u16>>) {
     });
 }
 
+/// A picture from the clipboard was written only to be sent: it is on its task, or let go.
+pub(super) fn sent_and_gone(path: &std::path::Path) {
+    if path.starts_with(super::shelf::clipboard::pasted_dir()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// A file put on a task, opened or taken off, or one between people, on a thread of its own.
 pub(super) fn files(ask: Ask) {
     let Some(dir) = super::sync::dir() else {
@@ -672,13 +704,29 @@ pub(super) fn files(ask: Ask) {
                     );
                 }
             }
-            Ask::Upload { task, path, note } => {
+            Ask::Upload {
+                number,
+                task,
+                path,
+                stop,
+            } => {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                let told = std::cell::Cell::new(None::<std::time::Instant>);
+                let going = |sent: u64, size: u64| {
+                    let now = std::time::Instant::now();
+                    let soon = std::time::Duration::from_millis(150);
+                    if sent < size && told.get().is_some_and(|at| now - at < soon) {
+                        return;
+                    }
+                    told.set(Some(now));
+                    super::sync::tell(json!({"t": FILE_GOING, "number": number, "sent": sent}));
+                };
                 let answer = with_hub(&dir, |host, port, pin, token| {
-                    match super::remote::attach(host, port, pin, token, &task, &path) {
+                    match super::remote::attach(host, port, pin, token, &task, &path, &going, &stop)
+                    {
                         Err(0) => None,
                         other => Some(other),
                     }
@@ -686,20 +734,22 @@ pub(super) fn files(ask: Ask) {
                 // The hub tells every device of the task's space (this one too) once the file is on it.
                 match answer {
                     Some(Ok(file)) => {
-                        if note {
-                            super::sync::tell(json!({"t": FILE_NOTED, "task": task, "file": file}));
+                        // Let go after all of it went: it is taken off again.
+                        if stop.is_set()
+                            && let Some(id) = file["id"].as_str()
+                        {
+                            with_hub(&dir, |host, port, pin, token| {
+                                super::remote::detach(host, port, pin, token, id)
+                            });
                         }
+                        super::sync::tell(json!({"t": FILE_UP, "number": number, "file": file}));
                     }
-                    Some(Err(status)) => super::sync::tell(
-                        json!({"t": FILE_REFUSED, "status": status, "name": name}),
-                    ),
-                    None => {
-                        super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": name}))
+                    refused => {
+                        let status = refused.and_then(Result::err).unwrap_or(0);
+                        super::sync::tell(json!({
+                            "t": FILE_REFUSED, "number": number, "status": status, "name": name
+                        }));
                     }
-                }
-                // A picture from the clipboard was written only to be sent.
-                if path.starts_with(super::shelf::clipboard::pasted_dir()) {
-                    let _ = std::fs::remove_file(&path);
                 }
             }
             Ask::Picture { id, name } => {
@@ -827,12 +877,12 @@ pub(super) fn files(ask: Ask) {
                     );
                 }
             }
-            Ask::Remove { id } => {
+            Ask::Remove { id, name } => {
                 let done = with_hub(&dir, |host, port, pin, token| {
                     super::remote::detach(host, port, pin, token, &id)
                 });
                 if done != Some(true) {
-                    super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": ""}));
+                    super::sync::tell(json!({"t": FILE_REFUSED, "status": 0, "name": name}));
                 }
             }
         });
