@@ -220,7 +220,9 @@ impl TasksWindow {
                 Spoken::Check(task.is_some_and(|t| t.tags.iter().any(|t| t == tag)))
             }
             Hit::DialogSure => Spoken::Check(self.dialog_sure),
-            Hit::OwnOrder => Spoken::Check(self.board.by_hand(self.view)),
+            Hit::OwnOrder if !self.board.may_sort_by_priority(self.view) => {
+                Spoken::Check(self.board.by_hand(self.view))
+            }
             Hit::Pop(i) if pops.iter().any(|(_, _, on)| *on) => {
                 Spoken::Pick(pops.get(i).is_some_and(|(_, _, on)| *on))
             }

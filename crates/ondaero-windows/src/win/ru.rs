@@ -2394,6 +2394,15 @@ const LINES: &[(&str, &str)] = &[
     ("By column", "По колонкам"),
     ("By person", "По людям"),
     ("By priority", "По приоритету"),
+    ("Sorted by priority", "Порядок по приоритету"),
+    (
+        "How the tasks follow one another",
+        "В каком порядке идут задачи",
+    ),
+    (
+        "Tasks are sorted by priority here. To arrange them yourself, choose \u{201C}Own order\u{201D} above",
+        "Здесь порядок по приоритету. Чтобы расставить самому, выберите «Свой порядок» сверху",
+    ),
     ("Former member", "Бывший участник"),
     (
         "What the tasks are put together by",

@@ -338,7 +338,7 @@ impl TasksWindow {
             }
             Zone::Column(i) if i != task.column => area(Landing::Column(i, None), r),
             Zone::Group if !self.within(r, id) => None,
-            Zone::Group if !self.board.by_hand(self.view) => sorted(),
+            Zone::Group | Zone::Order if !self.board.by_hand(self.view) => sorted(),
             Zone::Order | Zone::Group => {
                 let (gap, line) = self.gap(r, id)?;
                 Some(Mark {
@@ -563,9 +563,12 @@ impl TasksWindow {
                 self.board.put_between(id, self.view, gap, now_ms, request);
             }
             (Held::Task(_), Landing::Sorted) => {
-                self.toast = Some(tr(
-                    "Tasks are sorted by date here. To arrange them yourself, press \u{201C}Own order\u{201D} above",
-                ));
+                let by_priority = self.board.sort_of(self.view) == crate::planner::Sort::Priority;
+                self.toast = Some(tr(if by_priority {
+                    "Tasks are sorted by priority here. To arrange them yourself, choose \u{201C}Own order\u{201D} above"
+                } else {
+                    "Tasks are sorted by date here. To arrange them yourself, press \u{201C}Own order\u{201D} above"
+                }));
             }
             (Held::Step(from, title), Landing::Step(to)) => {
                 if let Side::Task(id) = self.side

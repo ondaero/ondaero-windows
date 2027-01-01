@@ -656,8 +656,14 @@ impl TasksWindow {
                     tools.push((name, "isle-group", Hit::GroupButton, on));
                 }
                 if look != BoardLook::Calendar && self.board.may_order(View::List(id)) {
-                    let on = self.board.by_hand(View::List(id));
-                    tools.push((tr("Own order"), "isle-order", Hit::OwnOrder, on));
+                    let sort = self.board.sort_of(View::List(id));
+                    let words = if self.board.may_sort_by_priority(View::List(id)) {
+                        super::sort_name(sort)
+                    } else {
+                        "Own order"
+                    };
+                    let on = sort != planner::Sort::Due;
+                    tools.push((tr(words), "isle-order", Hit::OwnOrder, on));
                 }
             }
             View::All => {
@@ -1052,8 +1058,8 @@ impl TasksWindow {
             }
             return y - top;
         }
-        if self.board.by_hand(self.view) {
-            // In the order made by hand, dates do not part them.
+        if self.board.sort_of(self.view) != planner::Sort::Due {
+            // In the order made by hand or by priority, dates do not part them.
             let used = self.rows(p, &tasks, [x, y, width], places, true);
             self.zone(p, [x, y - 10.0 * s, width, used + 28.0 * s], Zone::Order);
             return y + used - top;
@@ -1609,7 +1615,7 @@ impl TasksWindow {
                 rows.push(task);
             }
         }
-        let by_hand = self.board.by_hand(View::List(id));
+        let sort = self.board.sort_of(View::List(id));
         for (i, column) in columns.iter().enumerate() {
             let cx = x + i as f64 * strip.pitch - self.pan.get();
             if cx + column_width <= x || cx >= self.middle().1 {
@@ -1618,15 +1624,20 @@ impl TasksWindow {
             let cards = &mut grouped[i];
             // Those just added first, then the pinned, the dated by date, and the rest, the newest above.
             cards.sort_by_key(|t| {
-                if by_hand {
+                if sort == planner::Sort::Hand {
                     // Already in the order made by hand.
-                    return (t.done, false, false, false, None, std::cmp::Reverse(0));
+                    return (t.done, false, 0, false, false, None, std::cmp::Reverse(0));
                 }
+                let rank = match sort {
+                    planner::Sort::Priority => self.board.rank_of(t),
+                    _ => 0,
+                };
                 let fresh = self.fresh.contains(&t.id);
                 let due = t.due.filter(|_| !fresh);
                 (
                     t.done,
                     !fresh,
+                    if fresh { 0 } else { rank },
                     !t.pinned && !fresh,
                     due.is_none(),
                     due,

@@ -692,7 +692,8 @@ pub struct Board {
     seen_turns: Vec<Turn>,
     sent_seen: HashMap<String, Turn>,
     /// The views this person sees in the order made by hand: lists by the hub's id, and `MY_DAY`.
-    by_hand: HashSet<String>,
+    /// Those not sorted by itself, by due date.
+    sorts: HashMap<String, Sort>,
     /// Their own places in My day, by the task's hub id.
     day_ranks: HashMap<String, String>,
     private_plans: HashMap<String, Day>,
@@ -777,11 +778,38 @@ fn priority_of(value: &Value) -> Option<u8> {
     (n <= 3).then_some(n)
 }
 
+/// How a list's tasks follow one another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Due,
+    /// P0 first, without a priority last; in each by due date.
+    Priority,
+    Hand,
+}
+
+impl Sort {
+    pub const ALL: [Self; 3] = [Self::Due, Self::Priority, Self::Hand];
+
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Due => "auto",
+            Self::Priority => "priority",
+            Self::Hand => "manual",
+        }
+    }
+
+    fn of(wire: &Value) -> Self {
+        let known = Self::ALL.into_iter().find(|one| *wire == one.wire());
+        known.unwrap_or_default()
+    }
+}
+
 /// An own order asked of the hub, for when it says no.
 #[derive(Debug, Clone)]
 enum OrderAsked {
-    /// A view put in the order made by hand, or taken out of it.
-    Sort(String, bool),
+    /// How a view was asked to be sorted, and how it was before.
+    Sort(String, Sort, Sort),
     /// A task's place in My day: what was asked, and the one it had.
     Day(String, String, Option<String>),
 }
@@ -890,6 +918,7 @@ pub struct TeamCapabilities {
     pub hot_tasks: bool,
     /// A reminder may be so long before the due time.
     pub remind_before: bool,
+    pub sort_priority: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -920,6 +949,7 @@ impl TeamCapabilities {
             task_past: on("task_past"),
             hot_tasks: on("hot_tasks"),
             remind_before: on("remind_before"),
+            sort_priority: on("sort_priority"),
             account: on("account"),
         })
     }
@@ -1284,6 +1314,9 @@ impl Board {
             _ => (false, 0),
         };
         tasks.sort_by_key(|t| (t.done, !t.pinned, weight(t), t.due.is_none(), t.due, t.id));
+        if self.sort_of(view) == Sort::Priority {
+            tasks.sort_by_key(|t| (t.done, self.rank_of(t)));
+        }
         if self.by_hand(view) {
             tasks.sort_by_cached_key(|t| (t.done, self.place_key(t, view), t.hub.clone()));
         }
@@ -1313,25 +1346,45 @@ impl Board {
 
     /// Whether this person sees `view` in the order made by hand.
     pub fn by_hand(&self, view: View) -> bool {
-        self.order_view(view)
-            .is_some_and(|view| self.by_hand.contains(&view))
+        self.sort_of(view) == Sort::Hand
     }
 
-    pub fn set_by_hand(&mut self, view: View, on: bool, request: String) {
-        if !self.online {
+    pub fn sort_of(&self, view: View) -> Sort {
+        self.order_view(view)
+            .and_then(|view| self.sorts.get(&view).copied())
+            .unwrap_or_default()
+    }
+
+    /// A task's place by its priority: without one it is the last.
+    pub fn rank_of(&self, task: &Task) -> u8 {
+        self.mark_of(&task.hub).0.unwrap_or(u8::MAX)
+    }
+
+    /// Whether the hub sorts this view by priority too. My day has its own order, by what matters first.
+    pub fn may_sort_by_priority(&self, view: View) -> bool {
+        matches!(view, View::List(_)) && self.last_team.is_some_and(|team| team.sort_priority)
+    }
+
+    fn sorted(&mut self, view: String, sort: Sort) {
+        if sort == Sort::Due {
+            self.sorts.remove(&view);
+        } else {
+            self.sorts.insert(view, sort);
+        }
+    }
+
+    pub fn set_sort(&mut self, view: View, sort: Sort, request: String) {
+        let was = self.sort_of(view);
+        if !self.online || was == sort {
             return;
         }
         if let Some(view) = self.order_view(view) {
             self.sent_order
-                .insert(request.clone(), OrderAsked::Sort(view.clone(), on));
+                .insert(request.clone(), OrderAsked::Sort(view.clone(), sort, was));
             self.outbox
                 .push(json!({"t": "team", "op": "sort_set", "request_id": request,
-                "view": view, "sort": if on { "manual" } else { "auto" }}));
-            if on {
-                self.by_hand.insert(view);
-            } else {
-                self.by_hand.remove(&view);
-            }
+                "view": view, "sort": sort.wire()}));
+            self.sorted(view, sort);
         }
     }
 
@@ -1422,12 +1475,10 @@ impl Board {
             }
         }
         match asked {
-            Some(OrderAsked::Sort(view, on)) if self.by_hand.contains(&view) == on => {
-                if on {
-                    self.by_hand.remove(&view);
-                } else {
-                    self.by_hand.insert(view);
-                }
+            Some(OrderAsked::Sort(view, sort, was))
+                if self.sorts.get(&view).copied().unwrap_or_default() == sort =>
+            {
+                self.sorted(view, was);
             }
             Some(OrderAsked::Day(hub, rank, was))
                 if self.day_ranks.get(&hub).map_or("", String::as_str) == rank =>
@@ -1523,11 +1574,7 @@ impl Board {
     pub fn order_changed(&mut self, message: &Value) {
         let view = text(message, "view");
         if !view.is_empty() {
-            if message["sort"] == "manual" {
-                self.by_hand.insert(view);
-            } else {
-                self.by_hand.remove(&view);
-            }
+            self.sorted(view, Sort::of(&message["sort"]));
             return;
         }
         let task = text(message, "task_id");
@@ -2541,7 +2588,7 @@ impl Board {
             seen: None,
             seen_turns: Vec::new(),
             sent_seen: HashMap::new(),
-            by_hand: HashSet::new(),
+            sorts: HashMap::new(),
             day_ranks: HashMap::new(),
             private_plans: HashMap::new(),
             private_plan_query: None,
@@ -3053,11 +3100,9 @@ impl Board {
             text(&message["me"], "name"),
         );
         self.sent_order.clear();
-        self.by_hand.clear();
+        self.sorts.clear();
         for (view, sort) in message["order"]["sorts"].as_object().into_iter().flatten() {
-            if sort == "manual" {
-                self.by_hand.insert(view.clone());
-            }
+            self.sorted(view.clone(), Sort::of(sort));
         }
         self.day_ranks = message["order"]["day_ranks"]
             .as_object()
@@ -4127,6 +4172,7 @@ impl Board {
         self.last_team = Some(TeamCapabilities {
             hot_tasks: hot,
             remind_before: hot,
+            sort_priority: hot,
             ..(self.last_team.or(self.team)).unwrap_or_default()
         });
     }
@@ -7242,9 +7288,23 @@ mod tests {
         board.hub_task(&said, &clock());
         assert_eq!(seen(&board), ["T1", "T3", "T2"]);
         // Sorted by itself again, here and as another device says.
-        board.set_by_hand(view, false, "s".into());
+        board.set_sort(view, Sort::Due, "s".into());
         assert_eq!(board.outbox.pop().unwrap()["sort"], "auto");
         assert!(!board.by_hand(view));
+        // By priority, without one last; refused, it is as it was.
+        for (task, n) in [("o3", 0), ("o1", 3)] {
+            board.marks.insert(task.into(), (Some(n), false));
+        }
+        board.set_sort(view, Sort::Priority, "p".into());
+        assert_eq!(board.outbox.pop().unwrap()["sort"], "priority");
+        assert_eq!(seen(&board), ["T3", "T1", "T2"]);
+        board.marks.insert("o2".into(), (Some(0), false));
+        assert_eq!(seen(&board)[2], "T1");
+        let refused = json!({"t": "team_result", "op": "sort_set", "request_id": "p", "ok": false});
+        board.private_plan_reply(&refused, clock().today);
+        assert_eq!(board.sort_of(view), Sort::Due);
+        board.order_changed(&json!({"view": "l1", "sort": "priority"}));
+        assert_eq!(board.sort_of(view), Sort::Priority);
         board.order_changed(&json!({"view": "l1", "sort": "manual"}));
         assert!(board.by_hand(view));
         // My day's order is the person's own: the task is not written.
@@ -7260,7 +7320,7 @@ mod tests {
         assert_eq!(board.day_ranks["o1"], newer);
         board.private_plan_reply(&no("e", "day_rank_set"), day);
         assert!(!board.day_ranks.contains_key("o1"));
-        board.set_by_hand(view, false, "f".into());
+        board.set_sort(view, Sort::Due, "f".into());
         board.private_plan_reply(&no("f", "sort_set"), day);
         assert!(board.by_hand(view));
         board.outbox.clear();

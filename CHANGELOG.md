@@ -14,6 +14,8 @@
   opened by a press.
 - A task added in My Day, Hot tasks and a view opens beside the page too, as in a list: its date, people and reminder
   are set at once. The field stays ready for the next one.
+- A list or board is sorted by priority too: "By due date", "By priority" and "Own order" above it. Your own order stays as
+  you left it. It is the same on your other devices; it needs a server that keeps it.
 - "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it
   back as it was. "Bin" in the menu keeps deleted tasks for 30 days: "Put back" returns one to its list. Both need a
   server that keeps them.

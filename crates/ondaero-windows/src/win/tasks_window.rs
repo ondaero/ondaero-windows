@@ -443,6 +443,8 @@ enum PopKind {
     Filter,
     /// What the rows are grouped by.
     Groups,
+    /// How a list is sorted.
+    Sort,
     /// How many days a list's calendar shows.
     Period,
     /// What can be set of the page in sight (the gear).
@@ -2357,6 +2359,9 @@ impl TasksWindow {
     /// What a button does, where its own words name it and no more.
     fn explain(&self, hit: Hit) -> Option<String> {
         let words = match hit {
+            Hit::OwnOrder if self.board.may_sort_by_priority(self.view) => {
+                "How the tasks follow one another"
+            }
             Hit::OwnOrder if self.board.by_hand(self.view) => {
                 "On: drag tasks into any order. Press to sort by date again"
             }
@@ -3203,8 +3208,13 @@ impl TasksWindow {
                     .collect(),
                 None => Vec::new(),
             },
+            PopKind::Sort => {
+                let now = self.board.sort_of(self.view);
+                let of = |sort| (tr(sort_name(sort)), String::new(), sort == now);
+                planner::Sort::ALL.into_iter().map(of).collect()
+            }
             PopKind::Groups => {
-                let hand = self.board.by_hand(self.view);
+                let hand = self.board.sort_of(self.view) != planner::Sort::Due;
                 let of = |by| {
                     (
                         grouping_name(by, hand),
@@ -3254,6 +3264,7 @@ impl TasksWindow {
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter of this page"),
             PopKind::Groups => Some("Groups"),
+            PopKind::Sort => Some("Order"),
             PopKind::Period => Some("Days shown"),
             PopKind::Page => Some("This page"),
             PopKind::Hidden => Some("Press to bring back"),
@@ -3307,7 +3318,7 @@ impl TasksWindow {
         if (pop.under[2] == 0.0
             || matches!(
                 pop.kind,
-                PopKind::Filter | PopKind::Groups | PopKind::Period | PopKind::List
+                PopKind::Filter | PopKind::Groups | PopKind::Sort | PopKind::Period | PopKind::List
             ))
             && pop.under[0] + width < w - 8.0 * s
         {
@@ -5708,6 +5719,7 @@ impl TasksWindow {
                 | PopKind::Repeat
                 | PopKind::Filter
                 | PopKind::Groups
+                | PopKind::Sort
                 | PopKind::Period
                 | PopKind::Priority(_)
         );
@@ -7115,6 +7127,11 @@ impl TasksWindow {
                 }
                 self.scroll = 0.0;
             }
+            PopKind::Sort => {
+                if let Some(sort) = planner::Sort::ALL.get(index) {
+                    self.sort_by(*sort);
+                }
+            }
             PopKind::Groups => {
                 if let View::List(id) = self.view
                     && let Some(by) = self.grouping_options().get(index)
@@ -7388,6 +7405,21 @@ impl TasksWindow {
         actions.extend(link);
         actions.push(("Delete", RowAction::Delete, false));
         actions
+    }
+
+    /// The page's tasks in another order.
+    fn sort_by(&mut self, sort: planner::Sort) {
+        if sort == self.board.sort_of(self.view) {
+            return;
+        }
+        self.board
+            .set_sort(self.view, sort, super::tasks_hub::new_id());
+        self.scroll = 0.0;
+        self.toast = Some(tr(match sort {
+            planner::Sort::Hand => "Your own order: drag the tasks to where you want them",
+            planner::Sort::Priority => "Sorted by priority",
+            planner::Sort::Due => "Sorted by date again",
+        }));
     }
 
     /// Its title, written over where it stands.
@@ -8291,14 +8323,16 @@ impl TasksWindow {
                 }
             }
             Hit::OwnOrder => {
-                let on = !self.board.by_hand(self.view);
-                self.board
-                    .set_by_hand(self.view, on, super::tasks_hub::new_id());
-                self.toast = Some(tr(if on {
-                    "Your own order: drag the tasks to where you want them"
+                if self.board.may_sort_by_priority(self.view) {
+                    let under = self.rect_of(hit);
+                    self.open_pop(PopKind::Sort, under, Some(hit));
                 } else {
-                    "Sorted by date again"
-                }));
+                    self.sort_by(if self.board.by_hand(self.view) {
+                        planner::Sort::Due
+                    } else {
+                        planner::Sort::Hand
+                    });
+                }
             }
             Hit::StageButton => {
                 self.open_pop(PopKind::Stage, self.rect_of(hit), Some(hit));
@@ -9201,7 +9235,15 @@ fn tag_label(tag: &str) -> String {
     }
 }
 
-/// `hand`: in an order made by hand, where dates part nothing.
+pub(super) fn sort_name(sort: planner::Sort) -> &'static str {
+    match sort {
+        planner::Sort::Due => "By due date",
+        planner::Sort::Priority => "By priority",
+        planner::Sort::Hand => "Own order",
+    }
+}
+
+/// `hand`: in an order made by hand or by priority, where dates part nothing.
 fn grouping_name(by: GroupBy, hand: bool) -> String {
     tr(match by {
         GroupBy::Due if hand => "No groups",
@@ -11670,6 +11712,16 @@ mod layout_tests {
                 w.draw(&g, false).unwrap();
                 w.activate(Hit::GroupButton, false);
                 shot(&mut w, "48-groups");
+                w.close_over(false);
+                w.activate(Hit::OwnOrder, false);
+                shot(&mut w, "48-sort-menu");
+                w.activate(Hit::Pop(1), false);
+                shot(&mut w, "48-sorted");
+                w.activate(Hit::Look(BoardLook::Columns), false);
+                shot(&mut w, "48-sorted-board");
+                w.activate(Hit::Look(BoardLook::Rows), false);
+                w.activate(Hit::OwnOrder, false);
+                w.activate(Hit::Pop(0), false);
                 for (index, name) in [
                     (1, "48-by-column"),
                     (2, "48-by-person"),
