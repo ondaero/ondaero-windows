@@ -690,7 +690,7 @@ impl TasksWindow {
         let state = (self.filter != Filter::Everything).then(|| filter_name(&self.filter));
         let parts = [
             state,
-            self.more.priority.map(priority_name),
+            self.more.priority.map(priority_filter),
             self.more.hot.then(|| tr("Hot")),
             self.tag.as_deref().map(tag_label),
         ];
@@ -1381,8 +1381,13 @@ impl TasksWindow {
         if self.board.is_hot(task) && self.view != View::Hot {
             put(Some("isle-flame"), tr("Hot task"), ui.text);
         }
-        for words in self.mark_words(task) {
-            put(None, words, ui.text);
+        let (priority, blocked) = self.board.marks(task);
+        if let Some(one) = priority {
+            let ink = if one == 0 { ui.danger } else { ui.text };
+            put(Some("isle-flag"), priority_name(Some(one)), ink);
+        }
+        if blocked {
+            put(None, tr("Blocked"), ui.text);
         }
         if let Some((words, icon)) = self.holder_words(task) {
             put(Some(icon), words, ui.muted);

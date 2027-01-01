@@ -472,10 +472,10 @@ enum ColumnAction {
 
 /// How important a task may be, in words.
 const PRIORITIES: [(Option<u8>, &str); 5] = [
-    (Some(0), "P0 · critical"),
-    (Some(1), "P1 · high"),
-    (Some(2), "P2 · normal"),
-    (Some(3), "P3 · low"),
+    (Some(0), "Urgent"),
+    (Some(1), "High"),
+    (Some(2), "Normal"),
+    (Some(3), "Low"),
     (None, "No priority"),
 ];
 
@@ -1817,19 +1817,6 @@ impl TasksWindow {
         }
     }
 
-    /// How important a task is and whether it is blocked, in words.
-    fn mark_words(&self, task: &planner::Task) -> Vec<String> {
-        let (priority, blocked) = self.board.marks(task);
-        let named = PRIORITIES
-            .iter()
-            .find(|(p, _)| p.is_some() && *p == priority);
-        let priority = named.map(|(_, words)| tr(words));
-        priority
-            .into_iter()
-            .chain(blocked.then(|| tr("Blocked")))
-            .collect()
-    }
-
     /// The agent on a task, in words, and its mark.
     fn holder_words(&self, task: &planner::Task) -> Option<(String, &'static str)> {
         let held = self.board.holder(task, super::tasks_hub::now_ms())?;
@@ -3135,7 +3122,7 @@ impl TasksWindow {
                             .board
                             .task(*id)
                             .and_then(|t| self.board.marks(t).0)
-                            .map_or(String::new(), |p| format!("P{p}")),
+                            .map_or(String::new(), |p| priority_name(Some(p))),
                         _ => String::new(),
                     };
                     (tr(words), detail, on)
@@ -3277,7 +3264,7 @@ impl TasksWindow {
                         Narrow::Tag(tag) => (tag_label(&tag), self.tag.as_ref() == Some(&tag)),
                         Narrow::Hot => (tr("Hot"), self.more.hot),
                         Narrow::Priority(one) => {
-                            (priority_name(one), self.more.priority == Some(one))
+                            (priority_filter(one), self.more.priority == Some(one))
                         }
                         Narrow::State(Filter::Everything) => (tr("Everything"), !self.filtered()),
                         Narrow::State(filter) => (filter_name(&filter), filter == self.filter),
@@ -9211,6 +9198,14 @@ enum Narrow {
     Hot,
     Priority(Option<u8>),
     Tag(String),
+}
+
+/// Among other filters it says what it is of.
+fn priority_filter(priority: Option<u8>) -> String {
+    match priority {
+        Some(_) => tr("Priority: {name}").replace("{name}", &priority_name(priority)),
+        None => priority_name(None),
+    }
 }
 
 fn priority_name(priority: Option<u8>) -> String {

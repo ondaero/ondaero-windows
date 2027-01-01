@@ -319,10 +319,10 @@ impl Names<'_> {
 
     fn priority(&self, value: &str) -> String {
         self.say(match value {
-            "P0" => "P0 \u{b7} critical",
-            "P1" => "P1 \u{b7} high",
-            "P2" => "P2 \u{b7} normal",
-            "P3" => "P3 \u{b7} low",
+            "P0" => "Urgent",
+            "P1" => "High",
+            "P2" => "Normal",
+            "P3" => "Low",
             _ => "No priority",
         })
     }
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(
             words,
             [
-                "When a task moves, only if status: Oven or Done; it is hot \u{2192} notify yourself, Anna, somebody who left; set priority \u{201C}P0 \u{b7} critical\u{201D}",
+                "When a task moves, only if status: Oven or Done; it is hot \u{2192} notify yourself, Anna, somebody who left; set priority \u{201C}Urgent\u{201D}",
                 "Before a task is due (2 h before) \u{2192} move to \u{201C}a column that is gone\u{201D}; make the task \u{201C}Next\u{201D}",
                 "At 09:00, d1, d3 \u{2192} take off the hot mark",
             ]

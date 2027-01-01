@@ -56,6 +56,7 @@
   scrolls and is gone through with the arrows, not only the first eight. Opened over a list, it can look
   through that list only.
 - The filter of a list can show what is in My day, and "No date" leaves out what is done, both as on the site.
+- A priority is called Urgent, High, Normal or Low, as on the site, without a code before it, and has a flag on the card.
 
 ## 0.13.0
 
