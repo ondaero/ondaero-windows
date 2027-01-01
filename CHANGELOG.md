@@ -4,6 +4,7 @@
 
 - Settings → Account and devices: "A copy of your data" and "Connected assistants" open their place on the site; a device
   that is away says when it was last online.
+- A device or a key is listed under the name its person gave it: "PC" stays "PC" in Russian too.
 - A new name being typed in Settings is no longer replaced when the connection comes back or the name changes elsewhere.
 - What an assistant asks your approval for is shown here too: the island says so, and "Requests from assistants" under the
   bell lists what was and what will be, with "Approve" and "Reject". Nothing is done before a yes.

@@ -1510,7 +1510,7 @@ fn an_account_makes_and_revokes_api_keys_here() {
     );
     let row = rows.iter().find(|r| r.key == Key::ApiToken(0)).unwrap();
     assert_eq!(
-        (row.title, row.subtitle),
+        (crate::win::ru::bare(row.title).as_str(), row.subtitle),
         (
             "Script",
             "View only \u{2022} made on PC \u{2022} until 2027-03-18"
@@ -1802,7 +1802,7 @@ fn key_rows(note: &HubNote) -> Vec<Row> {
         }
         Row {
             key: Key::ApiToken(place),
-            title: kept(&key.name),
+            title: kept(&crate::win::ru::own(&key.name)),
             subtitle: kept(&about),
             control: Control::Button("Revoke\u{2026}"),
         }
@@ -2080,7 +2080,7 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
         .filter(|(place, _)| !earlier.contains(place))
         .map(|(place, device)| Row {
             key: Key::HubDevice(place),
-            title: kept(&device.name),
+            title: kept(&crate::win::ru::own(&device.name)),
             subtitle: kept(&format!(
                 "{}{} \u{2022} {}",
                 device_kind(&device.kind),

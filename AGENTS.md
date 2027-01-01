@@ -11,6 +11,8 @@ Ondaero, claim it, write the result back, and mark it done only when its accepta
 cargo test --locked --release --target x86_64-pc-windows-msvc
 ```
 
+Before a release: `packaging/windows/Gate.ps1`, and [docs/release-check.md](docs/release-check.md).
+
 ## Rules here
 
 - docs/UPSTREAM_POLICY.md and docs/PROJECT_ORIGIN.md say where the code comes from: keep its notices.
