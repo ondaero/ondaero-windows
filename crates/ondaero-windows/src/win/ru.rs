@@ -5051,7 +5051,9 @@ mod tests {
 
     /// Whether `words` have Russian: a whole line, or a line with a name or number in it.
     fn translated(words: &str) -> bool {
-        lines().contains_key(words)
+        // A person's own words stay as they are.
+        words.starts_with(OWN)
+            || lines().contains_key(words)
             || PATTERNS
                 .iter()
                 .any(|(english, russian)| fill(words, english, russian).is_some())
