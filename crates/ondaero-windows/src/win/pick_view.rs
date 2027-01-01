@@ -681,6 +681,7 @@ mod live {
     use crate::win::tasks_hub::ask_hub;
     use crate::win::{APP, App, with_app};
     use serde_json::{Value, json};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
 
     const ALL: [&str; 3] = ["Живая А", "Живая Б", "Живая В"];
 
@@ -776,6 +777,29 @@ mod live {
         let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
         let hwnd = hwnd.unwrap().unwrap();
         picture("20-marks-live", hwnd);
+
+        // What was written under one of them, found by the search.
+        let path = format!("/api/v1/tasks/{}/comments", hubs[1]);
+        ask_hub(
+            "POST",
+            &path,
+            None,
+            &json!({"text": "Ключи у охраны, спросить Марину"}),
+        );
+        window(&mut |w| {
+            w.activate(Hit::Search, true);
+            "марину ключ".chars().for_each(|c| w.typed(c));
+            assert!(w.board.said.waits);
+        });
+        wait("not found", 60, &|w| w.board.said.found.len() == 1);
+        picture("23-said-live", hwnd);
+        window(&mut |w| {
+            w.key(VK_RETURN.0, false, false);
+            let id = named(w, ALL[1]).unwrap().id;
+            assert_eq!((w.over, w.side), (None, Side::Task(id)));
+            w.close_side(false);
+            w.go(View::Hot);
+        });
 
         // The hub away: two at once, by the bar of the picked ones.
         hub(false);

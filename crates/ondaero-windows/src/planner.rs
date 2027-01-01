@@ -605,6 +605,8 @@ pub struct Board {
     pub time: crate::my_time::MyTime,
     /// The window of what a task said before, or of the bin.
     pub past: crate::past::Past,
+    /// What the hub finds in comments and reports for the search.
+    pub said: crate::said::Search,
     /// The window of automations.
     pub automations: crate::automations::Automations,
     /// The person's own routine, as their phone shares it.
@@ -2440,6 +2442,8 @@ pub enum Ask {
     Time(crate::my_time::Request),
     /// What a task said before, or the bin: read, and put back.
     Past(crate::past::Request),
+    /// What was written under tasks with the words of the search.
+    Said(crate::said::Request),
     /// The person's automations: read, and changed.
     Rules(crate::automations::Request),
     /// What was pressed on a step of the routine, as the hub's message.
@@ -2577,6 +2581,7 @@ impl Board {
             work: crate::task_work::Shown::default(),
             time: crate::my_time::MyTime::default(),
             past: crate::past::Past::default(),
+            said: crate::said::Search::default(),
             automations: crate::automations::Automations::default(),
             routine: Default::default(),
             prefs: Prefs::default(),

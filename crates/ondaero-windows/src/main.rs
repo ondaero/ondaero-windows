@@ -107,6 +107,7 @@ mod questions;
 mod reminders;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod report;
+mod said;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg_attr(not(windows), allow(dead_code))]

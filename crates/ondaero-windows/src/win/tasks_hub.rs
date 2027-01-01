@@ -45,6 +45,9 @@ pub const MARKS_TIMER: usize = 994;
 const WORK: &str = "task_work_read";
 const TIME: &str = "my_time_read";
 const PAST: &str = "task_past_read";
+const SAID: &str = "said_found";
+/// The last question of the search: one typed over meanwhile is not sent.
+static LAST_SAID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 const RULES: &str = "rules_read";
 const NOT_FREED: &str = "task_not_freed";
 const DECIDED: &str = "approval_decided";
@@ -320,6 +323,11 @@ impl App {
             WORK => {
                 let number = message["number"].as_u64().unwrap_or_default();
                 board.work.heard(number, &message["work"]);
+            }
+            SAID => {
+                let number = message["number"].as_u64().unwrap_or_default();
+                let status = message["status"].as_u64().unwrap_or_default();
+                board.said.heard(number, status, &message["said"]);
             }
             PAST => {
                 let number = message["number"].as_u64().unwrap_or_default();
@@ -1171,6 +1179,9 @@ pub(super) fn files(ask: Ask) {
     let Some(dir) = super::sync::dir() else {
         return;
     };
+    if let Ask::Said(request) = &ask {
+        LAST_SAID.store(request.number, std::sync::atomic::Ordering::SeqCst);
+    }
     let _ = thread::Builder::new()
         .name("ondaero-task-file".into())
         .spawn(move || match ask {
@@ -1198,6 +1209,22 @@ pub(super) fn files(ask: Ask) {
                 }
             }
             Ask::Routine(message) => super::sync::send(&message),
+            Ask::Said(request) => {
+                // Once the typing rests.
+                thread::sleep(std::time::Duration::from_millis(400));
+                if LAST_SAID.load(std::sync::atomic::Ordering::SeqCst) != request.number {
+                    return;
+                }
+                let wait = std::time::Duration::from_secs(10);
+                let answer = with_hub(&dir, |host, port, pin, token| {
+                    let path = &request.path;
+                    crate::line::request(host, port, pin, "GET", path, Some(token), None, wait).ok()
+                });
+                let (status, said) = answer.unwrap_or_default();
+                let told =
+                    json!({"t": SAID, "number": request.number, "status": status, "said": said});
+                super::sync::tell(told);
+            }
             Ask::Past(request) => {
                 use crate::past::Of;
                 let call = |method: &str, path: &str, body: Option<&Value>| {

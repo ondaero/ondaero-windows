@@ -2549,9 +2549,15 @@ const LINES: &[(&str, &str)] = &[
         "Подходящие задачи появятся здесь сами.",
     ),
     (
-        "Also found: {n}. Add a word to narrow it down.",
-        "Найдено ещё: {n}. Добавьте слово, чтобы уточнить.",
+        "Only the newest comments are shown. Add a word to narrow it down.",
+        "Комментарии показаны только самые новые. Добавьте слово, чтобы уточнить.",
     ),
+    (
+        "Comments were not searched: no connection to the hub.",
+        "В комментариях поискать не удалось: нет связи с сервером.",
+    ),
+    ("In comments and reports", "В комментариях и отчётах"),
+    ("Looking in comments\u{2026}", "Ищу в комментариях\u{2026}"),
     ("Create", "Создать"),
     ("New task", "Новая задача"),
     ("Task title", "Название задачи"),

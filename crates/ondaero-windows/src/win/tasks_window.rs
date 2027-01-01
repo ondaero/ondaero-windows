@@ -350,6 +350,8 @@ enum Hit {
     SearchField,
     Found(u32),
     FoundList(u32),
+    /// What was written under a task, by its place in what the hub found.
+    FoundSaid(usize),
     FeedItem(usize),
     FeedClear,
     ToastUndo,
@@ -683,6 +685,8 @@ mod past_view;
 pub(super) mod repeat_view;
 #[path = "routine_view.rs"]
 pub(super) mod routine_view;
+#[path = "search_view.rs"]
+mod search_view;
 #[path = "time_view.rs"]
 pub(super) mod time_view;
 #[path = "work_view.rs"]
@@ -771,6 +775,7 @@ pub struct TasksWindow {
     asked: approvals_view::State,
     timed: time_view::State,
     past: past_view::State,
+    found: search_view::State,
     auto: auto_view::State,
     repeats: repeat_view::State,
     routine: routine_view::State,
@@ -1391,6 +1396,7 @@ impl TasksWindow {
             asked: approvals_view::State::default(),
             timed: time_view::State::default(),
             past: past_view::State::default(),
+            found: search_view::State::default(),
             auto: auto_view::State::default(),
             repeats: repeat_view::State::default(),
             routine: routine_view::State::default(),
@@ -4501,131 +4507,6 @@ impl TasksWindow {
         }
     }
 
-    fn draw_search(&self, p: &Painter) {
-        let s = p.s;
-        let ui = p.ui;
-        let today = p.now.day;
-        let found = self.board.search(&self.text);
-        // Lists and boards first, a few of them: the tasks keep room.
-        let lists = self.board.search_lists(&self.text);
-        let lists = &lists[..lists.len().min(if found.is_empty() { 8 } else { 3 })];
-        let rows = (lists.len() + found.len()).clamp(1, 8) as f64;
-        let more = found.len().saturating_sub(8 - lists.len());
-        let foot = if more > 0 { 28.0 * s } else { 0.0 };
-        let r = self.modal(p, 560.0 * s, 120.0 * s + rows * 48.0 * s + foot, true);
-        let x = r[0] + 16.0 * s;
-        let inner = r[2] - 32.0 * s;
-        let f = [x, r[1] + 16.0 * s, inner, 38.0 * s];
-        p.field(
-            f,
-            &self.text,
-            "Search lists, tasks, notes and tags",
-            self.edit == Some(Edit::Search),
-        );
-        p.icon(
-            "isle-search",
-            f[0] + f[2] - 28.0 * s,
-            f[1] + 10.0 * s,
-            18.0 * s,
-            ui.muted,
-        );
-        p.hit(f, Hit::SearchField);
-        let mut y = f[1] + 50.0 * s;
-        if self.text.trim().is_empty() {
-            p.wrapped(
-                "Type to search. Enter opens the first result, Esc closes.",
-                &p.f.body,
-                x,
-                y + 8.0 * s,
-                inner,
-                ui.muted,
-            );
-            return;
-        }
-        if found.is_empty() && lists.is_empty() {
-            p.text("No results", &p.f.head, x, y + 8.0 * s, ui.text, inner);
-            p.text(
-                "Try another word or a part of one.",
-                &p.f.small,
-                x,
-                y + 28.0 * s,
-                ui.muted,
-                inner,
-            );
-            return;
-        }
-        for list in lists {
-            let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
-            let hit = Hit::FoundList(list.id);
-            p.ink().tint(row, RADIUS * s, p.state(hit));
-            let board = list.kind == Kind::Board;
-            let icon = if board { "isle-board" } else { list.icon };
-            p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
-            let words = inner - 28.0 * s;
-            let name = super::ru::list_name(&list.name);
-            p.text(&name, &p.f.body, x + 28.0 * s, y + 4.0 * s, ui.text, words);
-            let sub = if board {
-                self.board.space_name(&list.space)
-            } else {
-                tr("My lists")
-            };
-            let under = y + 24.0 * s;
-            p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.muted, words);
-            p.hit(row, hit);
-            p.ring_if(hit, row, RADIUS * s);
-            y += 48.0 * s;
-        }
-        for task in found.into_iter().take(8 - lists.len()) {
-            let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
-            let hit = Hit::Found(task.id);
-            p.ink().tint(row, RADIUS * s, p.state(hit));
-            let list = self.board.list(task.list);
-            if let Some(l) = list {
-                p.icon(l.icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
-            }
-            let ink = if task.done { ui.muted } else { ui.text };
-            p.text(
-                &super::ru::own(&task.title),
-                &p.f.body,
-                x + 28.0 * s,
-                y + 4.0 * s,
-                ink,
-                inner - 180.0 * s,
-            );
-            let mut sub = list
-                .map(|l| super::ru::list_name(&l.name))
-                .unwrap_or_default();
-            if task.done {
-                sub = format!("{sub} \u{2022} {}", tr("Completed"));
-            }
-            p.text(
-                &sub,
-                &p.f.small,
-                x + 28.0 * s,
-                y + 24.0 * s,
-                ui.muted,
-                inner - 180.0 * s,
-            );
-            if let Some(due) = task.due {
-                p.text_right(
-                    &planner::due_words(due, today, p.lang, p.twelve),
-                    &p.f.small,
-                    x + inner,
-                    row,
-                    ui.muted,
-                );
-            }
-            p.hit(row, hit);
-            p.ring_if(hit, row, RADIUS * s);
-            y += 48.0 * s;
-        }
-        if more > 0 {
-            let words = tr("Also found: {n}. Add a word to narrow it down.");
-            let words = words.replace("{n}", &more.to_string());
-            p.text(&words, &p.f.small, x, y + 6.0 * s, ui.muted, inner);
-        }
-    }
-
     /// What waits for the person and what happened, under the bell.
     pub(super) fn show_feed(&mut self) {
         self.over = Some(Over::Feed);
@@ -5280,6 +5161,9 @@ impl TasksWindow {
         }
         if self.over == Some(Over::Time) {
             return self.time_wheel(step);
+        }
+        if self.over == Some(Over::Search) {
+            return self.search_wheel(step);
         }
         if self.over == Some(Over::Past) {
             return self.past_wheel(step);
@@ -6691,13 +6575,7 @@ impl TasksWindow {
                 self.focus = Some(Hit::TagAdd);
             }
             Edit::HubChat => self.submit_hub_chat(),
-            Edit::Search => {
-                if let Some(first) = self.board.search_lists(&self.text).first().map(|l| l.id) {
-                    self.activate(Hit::FoundList(first), true);
-                } else if let Some(first) = self.board.search(&self.text).first().map(|t| t.id) {
-                    self.found(first);
-                }
-            }
+            Edit::Search => self.search_open_first(),
             Edit::Dialog => self.dialog_yes(),
             Edit::PickTime => self.activate(Hit::PickSave, true),
             Edit::Comment => {
@@ -6709,16 +6587,6 @@ impl TasksWindow {
             }
         }
         let _ = today;
-    }
-
-    /// A search result picked: its list shown, the task open in it.
-    fn found(&mut self, id: u32) {
-        let list = self.board.task(id).map(|t| t.list);
-        self.close_over(false);
-        if let Some(list) = list {
-            self.go(View::List(list));
-        }
-        self.open_task(id, Some(Hit::Search));
     }
 
     fn dialog_yes(&mut self) {
@@ -7992,6 +7860,7 @@ impl TasksWindow {
                 self.over = Some(Over::Search);
                 self.edit = Some(Edit::Search);
                 self.text.clear();
+                self.search_typed();
                 self.focus = Some(Hit::SearchField);
             }
             Hit::Files => self.open_files(),
@@ -8602,6 +8471,7 @@ impl TasksWindow {
             Hit::Given(press) => self.given(press),
             Hit::SearchField => self.edit = Some(Edit::Search),
             Hit::Found(id) => self.found(id),
+            Hit::FoundSaid(at) => self.found_said(at),
             Hit::FoundList(id) => {
                 self.close_over(false);
                 self.go(View::List(id));
@@ -8712,6 +8582,7 @@ impl TasksWindow {
         self.error = None;
         if self.edit == Some(Edit::Search) {
             self.focus = Some(Hit::SearchField);
+            self.search_typed();
         } else if let Some(Edit::InviteEmail(id)) = self.edit {
             self.focus = Some(Hit::InviteEmail(id));
         } else if self.edit == Some(Edit::PickTime)
@@ -8939,8 +8810,7 @@ impl TasksWindow {
                     self.finish_edit(true);
                 }
             } else if key == VK_DOWN.0 && self.edit == Some(Edit::Search) {
-                self.edit = None;
-                self.focus_step(true);
+                self.search_step(true);
                 return true;
             } else {
                 return key == VK_BACK.0
@@ -9029,7 +8899,11 @@ impl TasksWindow {
                 true
             }
             k if k == VK_DOWN.0 || k == VK_UP.0 => {
-                self.row_step(k == VK_DOWN.0);
+                if self.over == Some(Over::Search) {
+                    self.search_step(k == VK_DOWN.0);
+                } else {
+                    self.row_step(k == VK_DOWN.0);
+                }
                 true
             }
             k if (k == VK_LEFT.0 || k == VK_RIGHT.0)
@@ -12302,7 +12176,59 @@ mod layout_tests {
             w.text = "по".into();
             w.hover = Some(Hit::Found(task(&w, "p4")));
             shot(&mut w, "25-search");
+            // What was written under tasks comes after them, and the arrows go through all of it.
+            let (online, tasks) = (w.board.online, w.board.tasks.clone());
+            w.board.online = true;
+            let to = list(&w, "b");
+            for n in 1..8 {
+                w.board
+                    .add(&format!("Поставка {n}"), to, 0, None, false)
+                    .unwrap();
+            }
+            let ask = w.board.said.look("по", true).unwrap();
+            let one = |id: &str, kind: &str, words: &str| json!({"id": id, "kind": kind, "task_id": "p4", "excerpt": words, "by": "Мария", "at": "2026-12-30T10:00:00Z"});
+            let found = json!({"all_words": true, "more": true, "sources": [
+                one("a", "comment", "Позвонили поставщику, привезут по вторникам и пятницам до восьми утра"),
+                one("b", "report", "Проверено по списку: всё сходится"),
+                json!({"id": "c", "kind": "comment", "task_id": "not here", "excerpt": "по", "at": ""}),
+            ]});
+            assert!(w.board.said.heard(ask.number, 200, &found));
+            w.hover = None;
+            w.focus = Some(Hit::SearchField);
+            w.edit = Some(Edit::Search);
+            shot(&mut w, "25-search-said");
+            let mut seen = Vec::new();
+            for _ in 0..200 {
+                w.key(VK_DOWN.0, false, false);
+                w.draw(&g, false).unwrap();
+                let now = w.focus.unwrap();
+                if seen.last() == Some(&now) {
+                    break;
+                }
+                assert!(w.rect_of(now)[3] > 40.0, "{now:?} out of sight");
+                seen.push(now);
+            }
+            assert!(
+                seen.len() > 8 && seen.ends_with(&[Hit::FoundSaid(0), Hit::FoundSaid(1)]),
+                "{seen:?}"
+            );
+            shot(&mut w, "25-search-said-end");
+            for _ in 0..seen.len() {
+                w.key(VK_UP.0, false, false);
+                w.draw(&g, false).unwrap();
+            }
+            assert_eq!(
+                (w.focus, w.edit),
+                (Some(Hit::SearchField), Some(Edit::Search))
+            );
+            w.activate(Hit::FoundSaid(1), false);
+            assert_eq!((w.over, w.side), (None, Side::Task(task(&w, "p4"))));
+            w.close_side(false);
+            w.activate(Hit::Search, false);
+            "молоко".chars().for_each(|c| w.typed(c));
+            shot(&mut w, "25-search-none");
             w.close_over(false);
+            (w.board.online, w.board.tasks) = (online, tasks);
             // A list left out of All tasks and another hidden, and what each menu says of them.
             use crate::visibility::{Kind as What, Switch, Visibility};
             w.board.seen = Some(Visibility::default());
