@@ -69,6 +69,7 @@ mod shortcuts;
 #[cfg(test)]
 mod side_tests;
 mod space;
+mod spoken;
 mod sync;
 mod tasks_hub;
 mod tasks_window;
@@ -123,9 +124,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
     WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
-    WM_GETMINMAXINFO, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
+    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
     WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
@@ -778,6 +779,15 @@ unsafe extern "system" fn main_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // A screen reader asks at any time; its answer is ready without the app.
+    if message == WM_GETOBJECT
+        && let Some(answer) = spoken::answer(hwnd, wparam, lparam)
+    {
+        return answer;
+    }
+    if message == WM_DESTROY {
+        spoken::forget(hwnd);
+    }
     // The frame is asked of while the app is busy (the window made, moved, maximized) too.
     if message == WM_NCCALCSIZE && wparam.0 != 0 {
         return frame::calc(hwnd, wparam, lparam);
@@ -3173,6 +3183,36 @@ impl App {
             return (Some(answer), None);
         }
         match message {
+            spoken::MESSAGE => {
+                let hwnd = self
+                    .shell
+                    .as_ref()
+                    .map_or_else(HWND::default, |shell| shell.hwnd);
+                let mut later = None;
+                for ask in spoken::asked(hwnd) {
+                    match mode {
+                        Mode::Tasks => {
+                            if let Some(window) = &mut self.tasks_window {
+                                window.obey(ask);
+                            }
+                            self.tasks_tell();
+                        }
+                        Mode::Settings => {
+                            let starts = tray::starts_with_windows();
+                            let asked = self
+                                .settings_window
+                                .as_mut()
+                                .map(|window| window.obey(ask, &self.settings, starts));
+                            if let Some(asked) = asked {
+                                later = self.settings_asked(asked);
+                            }
+                        }
+                        Mode::Welcome => {}
+                    }
+                }
+                self.draw_current_view();
+                return (done, later);
+            }
             WM_SIZE | REDRAW_MESSAGE => {
                 self.resize_views();
                 self.draw_current_view();

@@ -321,6 +321,7 @@ fn layout(cx: &Cx, words: &str, format: &Format, width: f64, wrap: bool) -> Opti
             width: f64::from(metrics.widthIncludingTrailingWhitespace).min(width),
             height: f64::from(metrics.height),
             baseline: f64::from(first[0].baseline),
+            words: Box::default(),
         })
     }
 }

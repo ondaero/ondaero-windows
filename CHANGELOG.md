@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Narrator and other screen readers read Tasks and Settings: every button, field, tick and task has a name, notices are
+  said, and what is in the window can be pressed and written in from there. Before, the window was silent to them.
+- After a task is done by keyboard and leaves the page, Tab and the arrows go on from where it was, not from the top.
+- In Settings the Left and Right keys move a tab or a card up and down its list, as its two arrows do.
 - On a touch screen a finger dragged over a page scrolls it, a board sideways too, instead of carrying off the task
   under it. A press held opens the task's menu.
 - What was typed and not added (a task, a step, a comment) and files still on their way outlive closing the app. Files

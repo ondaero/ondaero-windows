@@ -649,6 +649,8 @@ mod note_view;
 mod owner_view;
 #[path = "people_view.rs"]
 mod people_view;
+#[path = "spoken_view.rs"]
+mod spoken_view;
 
 #[path = "page_view.rs"]
 pub(super) mod page_view;
@@ -880,6 +882,8 @@ pub struct TasksWindow {
     rested: bool,
     pointer: (f64, f64),
     focus: Option<Hit>,
+    /// Its place among all Tab stops on, as last drawn: once it is gone (a task done), the keyboard goes on from there.
+    focus_at: Cell<usize>,
     ringed: bool,
     scroll: f64,
     pan: Cell<f64>,
@@ -906,6 +910,9 @@ pub struct TasksWindow {
     theme_dark: Option<bool>,
     /// A letter that comes after a key Tasks took (N), not typed.
     swallow_char: bool,
+    /// What a screen reader was told last.
+    #[cfg(test)]
+    spoken: RefCell<Vec<super::spoken::Node>>,
     /// The clock as last drawn: 12-hour or not.
     twelve: Cell<bool>,
 }
@@ -1422,6 +1429,9 @@ impl TasksWindow {
             most_menu: Cell::new(0.0),
             targets: RefCell::default(),
             modal_from: Cell::new(0),
+            focus_at: Cell::new(0),
+            #[cfg(test)]
+            spoken: RefCell::default(),
             theme_dark: None,
             swallow_char: false,
             twelve: Cell::new(true),
@@ -2393,6 +2403,9 @@ impl TasksWindow {
         self.caret_at.set(None);
         self.noted.start();
         self.modal_from.set(0);
+        if cfg!(test) || super::spoken::wanted(self.hwnd) {
+            super::spoken::listen();
+        }
         let now = now();
         self.twelve.set(twelve);
         let size = self.size;
@@ -2459,6 +2472,7 @@ impl TasksWindow {
             }
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
+                super::spoken::cover();
                 let p = p.on_raised();
                 match over {
                     Over::Team(anchor) => self.draw_team(&p, anchor),
@@ -2471,6 +2485,20 @@ impl TasksWindow {
                     Over::Files => self.draw_files(&p),
                     Over::Viewer => self.draw_viewer(&p),
                 }
+            }
+            self.say(super::spoken::heard());
+            let row = match self.focus {
+                Some(Hit::Check(id) | Hit::RowMenu(id) | Hit::RowDelete(id)) => Some(Hit::Row(id)),
+                focus => focus,
+            };
+            let all = self.focusable();
+            if let Some(at) = all
+                .iter()
+                .position(|h| *h == self.focus.unwrap_or(Hit::Scrim))
+            {
+                // The first of its row: all of it goes at once.
+                let first = all.iter().position(|h| Some(*h) == row);
+                self.focus_at.set(first.map_or(at, |first| first.min(at)));
             }
             self.draw_tip(&p);
             self.draw_drag(&p);
@@ -8606,6 +8634,10 @@ impl TasksWindow {
         }
         let at = self.focus.and_then(|f| all.iter().position(|h| *h == f));
         let next = match (at, forward) {
+            (None, true) if self.focus.is_some() => self.focus_at.get() % all.len(),
+            (None, false) if self.focus.is_some() => {
+                (self.focus_at.get().min(all.len()) + all.len() - 1) % all.len()
+            }
             (None, true) => 0,
             (None, false) => all.len() - 1,
             (Some(i), true) => (i + 1) % all.len(),
@@ -8654,8 +8686,20 @@ impl TasksWindow {
             return;
         }
         let at = self.focus.and_then(|f| rows.iter().position(|h| *h == f));
+        // The row it was on is gone: the one that took its place, or the one before.
+        let all = self.focusable();
+        let gone = self.focus.filter(|_| at.is_none()).map(|_| {
+            let from = self.focus_at.get();
+            let place = |hit: &Hit| all.iter().position(|h| h == hit).unwrap_or(0);
+            let after = rows.iter().position(|hit| place(hit) >= from);
+            match after {
+                Some(i) if down => i,
+                Some(i) => i.saturating_sub(1),
+                None => rows.len() - 1,
+            }
+        });
         let next = match (at, down) {
-            (None, _) => 0,
+            (None, _) => gone.unwrap_or(0),
             (Some(i), true) => (i + 1).min(rows.len() - 1),
             (Some(i), false) => i.saturating_sub(1),
         };
@@ -8999,6 +9043,7 @@ impl Painter<'_> {
 
     fn hit(&self, r: [f64; 4], hit: Hit) {
         if let Some(r) = self.in_clip(r) {
+            super::spoken::mark(self.targets.borrow().len());
             self.targets.borrow_mut().push((r, hit));
         }
     }
@@ -9028,11 +9073,13 @@ impl Painter<'_> {
             );
         }
         self.clip.set(Some(r));
+        super::spoken::within(r);
     }
 
     fn unclip(&self) {
         unsafe { self.c.PopAxisAlignedClip() };
         self.clip.set(None);
+        super::spoken::outside();
     }
 
     /// A clip inside the one there is; what `clip_back` takes to end it.
@@ -9233,6 +9280,7 @@ impl Painter<'_> {
         draw();
         unsafe { self.c.PopAxisAlignedClip() };
         self.clip.set(before);
+        super::spoken::outside();
     }
 }
 
@@ -10377,6 +10425,162 @@ mod layout_tests {
 
     // Tasks' pages, its card and its dialogs in Russian, light and dark, at 100 and 150 %: pictures to be looked at,
     // no window shown.
+    /// A task done by keyboard leaves the page: Tab and the arrows go on from where it was, not from the window's top.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn the_keyboard_goes_on_where_a_done_task_was() {
+        let (g, hwnd, root, _queue) = hidden();
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (1280, 1400);
+
+        w.go(View::All);
+        w.filter = Filter::Open;
+        w.draw(&g, false).unwrap();
+        let rows = |w: &TasksWindow| -> Vec<Hit> {
+            let all = w.focusable().into_iter();
+            all.filter(|h| matches!(h, Hit::Row(_))).collect()
+        };
+        let before = rows(&w);
+        assert!(before.len() > 4);
+        for down in [true, false] {
+            let Hit::Row(id) = before[if down { 1 } else { 3 }] else {
+                unreachable!()
+            };
+            w.focus = Some(Hit::Check(id));
+            w.draw(&g, false).unwrap();
+            w.key(VK_SPACE.0, false, false);
+            w.draw(&g, false).unwrap();
+            assert!(!rows(&w).contains(&Hit::Row(id)));
+            w.key(if down { VK_DOWN.0 } else { VK_UP.0 }, false, false);
+            assert_eq!(w.focus, Some(before[2]));
+        }
+    }
+
+    /// What Narrator does, by Windows' own hand: finds what is in the window, reads it, presses a tick, writes in a
+    /// field, and hears where the keyboard went.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_screen_reader_reads_the_window_and_presses() {
+        use super::super::spoken::{self, MESSAGE};
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        };
+        use windows::Win32::UI::Accessibility::*;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
+        use windows::core::implement;
+
+        #[implement(IUIAutomationFocusChangedEventHandler)]
+        struct Heard(std::sync::mpsc::Sender<String>);
+        impl IUIAutomationFocusChangedEventHandler_Impl for Heard_Impl {
+            fn HandleFocusChangedEvent(
+                &self,
+                sender: windows::core::Ref<IUIAutomationElement>,
+            ) -> Result<()> {
+                let name = unsafe { sender.ok()?.CurrentName() }?;
+                let _ = self.0.send(String::from_utf16_lossy(&name));
+                Ok(())
+            }
+        }
+
+        let (g, hwnd, root, _queue) = hidden();
+        super::super::ru::choose(crate::settings::Language::English);
+        let today = now().day;
+        let mut w = TasksWindow::new(hwnd, &g, bakery(today), &root).unwrap();
+        w.size = (1280, 2000);
+        w.go(View::All);
+        w.board.prefs.show_done = true;
+        let task = w.board.task_by_hub("p1").unwrap();
+        let title = w.board.task(task).unwrap().title.clone();
+        let tick = format!("Done: {title}");
+        w.draw(&g, false).unwrap();
+        // Asked for the first time, the window is told of when it is drawn next.
+        let at = hwnd.0 as isize;
+        let (said, came) = std::sync::mpsc::channel::<String>();
+        let (ended, end) = std::sync::mpsc::channel();
+        let wanted = tick.clone();
+        let client = std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let all: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let hwnd = HWND(at as *mut _);
+            let window = all.ElementFromHandle(hwnd).unwrap();
+            let everything = all.CreateTrueCondition().unwrap();
+            let find = |name: &str| {
+                for _ in 0..100 {
+                    let there = window.FindAll(TreeScope_Children, &everything).unwrap();
+                    for i in 0..there.Length().unwrap() {
+                        let one = there.GetElement(i).unwrap();
+                        if one.CurrentName().is_ok_and(|n| n == name) {
+                            return one;
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                panic!("{name} is not in the window");
+            };
+            let handler: IUIAutomationFocusChangedEventHandler = Heard(said).into();
+            all.AddFocusChangedEventHandler(None, &handler).unwrap();
+            let box_ = find(&wanted);
+            assert_eq!(
+                box_.CurrentControlType().unwrap(),
+                UIA_CheckBoxControlTypeId
+            );
+            let place = box_.CurrentBoundingRectangle().unwrap();
+            assert!(place.right > place.left && place.bottom > place.top);
+            let toggle: IUIAutomationTogglePattern =
+                box_.GetCurrentPatternAs(UIA_TogglePatternId).unwrap();
+            assert_eq!(toggle.CurrentToggleState().unwrap(), ToggleState_Off);
+            toggle.Toggle().unwrap();
+            let field = find("New task");
+            let fields = window.FindAll(TreeScope_Children, &everything).unwrap();
+            let field = (0..fields.Length().unwrap())
+                .map(|i| fields.GetElement(i).unwrap())
+                .find(|one| one.CurrentControlType().unwrap() == UIA_EditControlTypeId)
+                .unwrap_or(field);
+            let value: IUIAutomationValuePattern =
+                field.GetCurrentPatternAs(UIA_ValuePatternId).unwrap();
+            value.SetValue(&"Order flour".into()).unwrap();
+            for _ in 0..100 {
+                if value.CurrentValue().unwrap() == "Order flour" {
+                    ended.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(300));
+                    all.RemoveAllEventHandlers().unwrap();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            panic!("what was written is not in the field");
+        });
+        let started = Instant::now();
+        let mut done = false;
+        let mut focus = Vec::new();
+        while !client.is_finished() && started.elapsed() < Duration::from_secs(30) {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if message.message == MESSAGE {
+                    for ask in spoken::asked(hwnd) {
+                        w.obey(ask);
+                    }
+                    w.draw(&g, false).unwrap();
+                } else {
+                    unsafe { DispatchMessageW(&message) };
+                }
+            }
+            done |= end.try_recv().is_ok();
+            focus.extend(came.try_iter());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        client.join().unwrap();
+        focus.extend(came.try_iter());
+        assert!(done);
+        assert!(w.board.task(task).unwrap().done);
+        assert_eq!(w.text, "Order flour");
+        assert!(focus.contains(&tick), "{focus:?}");
+        spoken::forget(hwnd);
+    }
+
     #[test]
     #[ignore = "draws pictures: ONDAERO_PICTURES"]
     fn every_page_of_tasks_is_drawn_to_a_file() {
@@ -10418,6 +10622,10 @@ mod layout_tests {
                 let percent = (scale * 100.0) as u32;
                 pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
                 w.draw(&g, false).unwrap();
+                // Everything to press has a name for who doesn't see it.
+                for n in w.spoken.borrow().iter() {
+                    assert!(!n.name.trim().is_empty(), "{name} {shade}: {n:?}");
+                }
                 // Nothing to press stands past the window's sides.
                 for (r, hit) in w.targets.borrow().iter() {
                     let right = r[0] + r[2];
