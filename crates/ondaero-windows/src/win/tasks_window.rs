@@ -3010,10 +3010,12 @@ impl TasksWindow {
             Filter::Everything,
             Filter::Open,
             Filter::Completed,
+            Filter::Today,
             Filter::Overdue,
             Filter::NoDate,
         ]
         .into_iter()
+        .filter(|one| *one != Filter::Today || matches!(self.view, View::List(_)))
         .map(Narrow::State)
         .chain(hot.then_some(Narrow::Hot))
         .chain(
@@ -9245,6 +9247,7 @@ fn filter_name(filter: &Filter) -> String {
         Filter::Completed => tr("Completed only"),
         Filter::Overdue => tr("Overdue"),
         Filter::NoDate => tr("No date"),
+        Filter::Today => tr("My day"),
     }
 }
 
@@ -11715,6 +11718,10 @@ mod layout_tests {
                 let id = list(&w, "b");
                 let was = w.view;
                 w.go(View::List(id));
+                w.draw(&g, false).unwrap();
+                w.activate(Hit::FilterButton, false);
+                shot(&mut w, "23-filter-list");
+                w.close_over(false);
                 let look = w.look(id);
                 w.activate(Hit::Look(BoardLook::Rows), false);
                 let ids: Vec<String> = (w.board.tasks.iter().filter(|t| t.list == id && !t.done))
@@ -13297,6 +13304,11 @@ mod layout_tests {
         let offered = w.filter_options();
         assert!(offered.contains(&Narrow::Tag("here".into())));
         assert!(!offered.contains(&Narrow::Tag("elsewhere".into())));
+        // My day of this list, as on the site; All tasks has a page for it.
+        assert!(offered.contains(&Narrow::State(Filter::Today)));
+        w.view = View::All;
+        assert!(!w.filter_options().contains(&Narrow::State(Filter::Today)));
+        w.view = View::List(id);
         w.tag = Some("here".into());
         w.filter = Filter::Completed;
         assert!(!w.visible_task(w.board.task(first).unwrap(), today));

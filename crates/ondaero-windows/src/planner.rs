@@ -508,6 +508,8 @@ pub enum Filter {
     NoDate,
     Open,
     Completed,
+    /// In My day or pinned: for one list, as All tasks has the My day page for it.
+    Today,
 }
 
 /// What All tasks was narrowed to, kept under a name (views.rs).
@@ -5511,9 +5513,10 @@ pub fn passes(filter: &Filter, task: &Task, today: Day) -> bool {
     match filter {
         Filter::Everything => true,
         Filter::Overdue => !task.done && task.due.is_some_and(|d| d.day < today),
-        Filter::NoDate => task.due.is_none(),
+        Filter::NoDate => !task.done && task.due.is_none(),
         Filter::Open => !task.done,
         Filter::Completed => task.done,
+        Filter::Today => !task.done && (task.my_day || task.pinned),
     }
 }
 
@@ -5998,6 +6001,24 @@ mod tests {
         assert_eq!(board.due_unpicked(today()), (1, 2));
         board.task_mut(late).unwrap().done = true;
         assert_eq!(board.due_unpicked(today()), (0, 2));
+    }
+
+    #[test]
+    fn a_list_is_narrowed_as_on_the_site() {
+        let mut board = Board::demo(today());
+        board.tasks.clear();
+        let mut add = |day: bool| board.add("Task", WORK, 0, None, day).unwrap();
+        let [day, plain, done, pinned] = [true, false, true, false].map(&mut add);
+        board.task_mut(done).unwrap().done = true;
+        board.task_mut(pinned).unwrap().pinned = true;
+        let seen = |filter: Filter| -> Vec<u32> {
+            let all = board.tasks.iter();
+            all.filter(|t| passes(&filter, t, today()))
+                .map(|t| t.id)
+                .collect()
+        };
+        assert_eq!(seen(Filter::Today), [day, pinned]);
+        assert_eq!(seen(Filter::NoDate), [day, plain, pinned]);
     }
 
     #[test]

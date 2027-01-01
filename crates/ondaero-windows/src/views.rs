@@ -81,7 +81,8 @@ fn state(filter: Filter) -> &'static str {
         Filter::Everything => "all",
         Filter::Overdue => "overdue",
         Filter::NoDate => "nodate",
-        Filter::Open => "open",
+        // My day is asked of one list, and only All tasks is kept under a name.
+        Filter::Open | Filter::Today => "open",
         Filter::Completed => "done",
     }
 }

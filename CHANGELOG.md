@@ -55,6 +55,7 @@
 - Search also looks in comments and test reports, as the site does, and shows everything it found in one list that
   scrolls and is gone through with the arrows, not only the first eight. Opened over a list, it can look
   through that list only.
+- The filter of a list can show what is in My day, and "No date" leaves out what is done, both as on the site.
 
 ## 0.13.0
 
