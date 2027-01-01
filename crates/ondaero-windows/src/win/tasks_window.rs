@@ -858,6 +858,8 @@ pub struct TasksWindow {
     filter: Filter,
     /// Only tasks with this tag.
     tag: Option<String>,
+    /// What narrows besides them (views.rs).
+    more: crate::views::More,
     /// How the other pages were left: each has a filter of its own, while the program runs.
     sifts: HashMap<View, Sift>,
     /// The list in sight as it was last known: itself, its space, and both their names.
@@ -1426,6 +1428,7 @@ impl TasksWindow {
             edit_column: String::new(),
             filter: Filter::Everything,
             tag: None,
+            more: crate::views::More::default(),
             sifts: HashMap::new(),
             place: None,
             leaving: None,
@@ -2573,7 +2576,10 @@ impl TasksWindow {
     }
 
     fn own_views(&self) -> impl Iterator<Item = &planner::SavedView> {
-        self.saved.iter().filter(|view| view.who == self.board.me.0)
+        let me = &self.board.me.0;
+        self.saved
+            .iter()
+            .filter(move |view| view.who == *me && !view.gone)
     }
 
     fn saved_view(&self, id: u32) -> Option<&planner::SavedView> {
@@ -2585,14 +2591,59 @@ impl TasksWindow {
         self.view == View::All && !self.mine() && (self.filtered() || self.scope.is_some())
     }
 
-    /// What a page is narrowed to, in words: "Overdue · #home · Bakery".
-    fn choice_words(&self, filter: &Filter, tag: Option<&str>, scope: Option<&str>) -> String {
-        let mut words = Vec::new();
-        if *filter != Filter::Everything {
-            words.push(filter_name(filter));
+    /// The hub's views as they are now. The one in sight is shown as it is there.
+    pub(super) fn views_came(&mut self, saved: Vec<planner::SavedView>) {
+        self.saved = saved;
+        let View::Custom(id) = self.view else {
+            return;
+        };
+        let now = self.saved_view(id).map(Sift::of);
+        match now {
+            Some(sift) => self.sift(sift),
+            None => {
+                self.go(View::All);
+                self.toast = Some(tr("This view was deleted on another device"));
+            }
         }
-        words.extend(tag.map(tag_label));
-        words.extend(scope.map(|id| {
+    }
+
+    /// What the page in sight is narrowed to, as a view would keep it.
+    fn choice(&self) -> planner::SavedView {
+        planner::SavedView {
+            who: self.board.me.0.clone(),
+            filter: self.filter,
+            tag: self.tag.clone(),
+            scope: self.scope.clone(),
+            person: self.assignee.clone(),
+            more: self.more.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// What a page is narrowed to, in words: "Overdue · #home · Bakery".
+    fn choice_words(&self, of: &planner::SavedView) -> String {
+        let mut words = Vec::new();
+        if of.filter != Filter::Everything {
+            words.push(filter_name(&of.filter));
+        }
+        words.extend(of.more.period.map(period_words));
+        words.extend(
+            of.more
+                .device
+                .as_ref()
+                .map(|one| tag_label(&format!("{}{one}", crate::views::DEVICE))),
+        );
+        words.extend(of.tag.as_deref().map(tag_label));
+        words.extend(of.more.priority.map(priority_name));
+        words.extend(of.person.as_deref().map(|id| match id {
+            "" => tr("Unassigned"),
+            _ if id == self.board.me.0 => tr("Assigned to me"),
+            _ => match self.board.person_name(id) {
+                name if name.is_empty() => tr("Former member"),
+                name => super::ru::own(&name),
+            },
+        }));
+        words.extend(of.scope.as_deref().map(|id| {
             let name = self.board.space_name(id);
             match id {
                 "" => tr("My lists"),
@@ -2661,7 +2712,7 @@ impl TasksWindow {
     }
 
     fn filtered(&self) -> bool {
-        self.filter != Filter::Everything || self.tag.is_some()
+        self.filter != Filter::Everything || self.tag.is_some() || self.more != Default::default()
     }
 
     fn matches_scope(&self, t: &planner::Task) -> bool {
@@ -2675,11 +2726,34 @@ impl TasksWindow {
         {
             return false;
         }
-        if self.scoped() && self.scope.is_some() {
-            return self
+        if self.scoped()
+            && self.scope.is_some()
+            && !self
                 .board
                 .list(t.list)
-                .is_some_and(|list| self.includes(list));
+                .is_some_and(|list| self.includes(list))
+        {
+            return false;
+        }
+        let crate::views::More {
+            priority,
+            period,
+            device,
+        } = &self.more;
+        if priority.is_some_and(|one| self.board.marks(t).0 != one)
+            || device
+                .as_ref()
+                .is_some_and(|one| !t.tags.contains(&format!("{}{one}", crate::views::DEVICE)))
+        {
+            return false;
+        }
+        // Of what is done: what is not is shown or left out by its state.
+        if t.done
+            && let Some(period) = period
+            && !(t.done_at_ms.and_then(super::tasks_hub::day_of))
+                .is_some_and(|day| period.has(day, now().day))
+        {
+            return false;
         }
         match self.assignee.as_deref() {
             None => true,
@@ -2838,13 +2912,15 @@ impl TasksWindow {
         }
     }
 
-    /// What the page can be narrowed to: everything, one state of a task, or one of the tags it has here.
-    fn filter_options(&self) -> Vec<(Filter, Option<String>)> {
+    /// What the page can be narrowed to: everything, one state of a task, a priority, or one of the tags it has here.
+    fn filter_options(&self) -> Vec<Narrow> {
         // All tasks has buttons for these two.
         let own = |tag: &String| {
             self.view != View::All || !matches!(tag.as_str(), "ondaero-pc" | "ondaero-phone")
         };
         let tags = self.board.tags_in(self.view, now().day);
+        let ranked = self.more.priority.is_some()
+            || (self.board.tasks.iter()).any(|t| self.board.marks(t).0.is_some());
         [
             Filter::Everything,
             Filter::Open,
@@ -2853,12 +2929,14 @@ impl TasksWindow {
             Filter::NoDate,
         ]
         .into_iter()
-        .map(|filter| (filter, None))
+        .map(Narrow::State)
         .chain(
-            tags.into_iter()
-                .filter(own)
-                .map(|tag| (Filter::Everything, Some(tag))),
+            PRIORITIES
+                .map(|(one, _)| Narrow::Priority(one))
+                .into_iter()
+                .filter(|_| ranked),
         )
+        .chain(tags.into_iter().filter(own).map(Narrow::Tag))
         .collect()
     }
 
@@ -3077,13 +3155,14 @@ impl TasksWindow {
             PopKind::Filter => self
                 .filter_options()
                 .into_iter()
-                .map(|(filter, tag)| {
-                    let (label, on) = match tag {
-                        Some(tag) => (tag_label(&tag), self.tag.as_ref() == Some(&tag)),
-                        None if filter == Filter::Everything => {
-                            (tr("Everything"), !self.filtered())
+                .map(|one| {
+                    let (label, on) = match one {
+                        Narrow::Tag(tag) => (tag_label(&tag), self.tag.as_ref() == Some(&tag)),
+                        Narrow::Priority(one) => {
+                            (priority_name(one), self.more.priority == Some(one))
                         }
-                        None => (filter_name(&filter), filter == self.filter),
+                        Narrow::State(Filter::Everything) => (tr("Everything"), !self.filtered()),
+                        Narrow::State(filter) => (filter_name(&filter), filter == self.filter),
                     };
                     (label, String::new(), on)
                 })
@@ -3935,8 +4014,12 @@ impl TasksWindow {
                 format!(
                     "{} {}. {}",
                     tr("It will show:"),
-                    self.choice_words(&self.filter, self.tag.as_deref(), self.scope.as_deref()),
-                    tr("You will find it in the menu, under Views, on this computer.")
+                    self.choice_words(&self.choice()),
+                    tr(if self.board.keeps_views() {
+                        "You will find it in the menu, under Views, on all of your devices."
+                    } else {
+                        "You will find it in the menu, under Views, on this computer."
+                    })
                 ),
                 "Save",
             ),
@@ -5277,10 +5360,16 @@ impl TasksWindow {
                 tag: self.tag.take(),
                 assignee: self.assignee.take(),
                 scope: self.scope.take(),
+                more: std::mem::take(&mut self.more),
             };
             self.sifts.insert(View::All, left);
         }
         self.assignee = Some(self.board.me.0.clone());
+    }
+
+    fn sift(&mut self, sift: Sift) {
+        (self.filter, self.tag, self.more) = (sift.filter, sift.tag, sift.more);
+        (self.assignee, self.scope) = (sift.assignee, sift.scope);
     }
 
     fn show(&mut self, view: View) {
@@ -5307,21 +5396,16 @@ impl TasksWindow {
                 tag: self.tag.take(),
                 assignee: self.assignee.take(),
                 scope: self.scope.take(),
+                more: std::mem::take(&mut self.more),
             };
             self.sifts.insert(self.view, sift);
         }
         let sift = self.sifts.remove(&view).unwrap_or_default();
         let sift = match view {
-            View::Custom(id) => self.saved_view(id).map_or(sift, |view| Sift {
-                filter: view.filter,
-                tag: view.tag.clone(),
-                assignee: None,
-                scope: view.scope.clone(),
-            }),
+            View::Custom(id) => self.saved_view(id).map_or(sift, Sift::of),
             _ => sift,
         };
-        (self.filter, self.tag) = (sift.filter, sift.tag);
-        (self.assignee, self.scope) = (sift.assignee, sift.scope);
+        self.sift(sift);
         self.destination = None;
         self.view = view;
         self.note_place();
@@ -5427,6 +5511,7 @@ impl TasksWindow {
         self.assignee = None;
         self.filter = Filter::Everything;
         self.tag = None;
+        self.more = Default::default();
         self.pages = [0; 2];
     }
 
@@ -5438,7 +5523,7 @@ impl TasksWindow {
                 .saved_view(id)
                 .map(|view| view.name.clone())
                 .unwrap_or_default(),
-            None => self.choice_words(&self.filter, self.tag.as_deref(), self.scope.as_deref()),
+            None => self.choice_words(&self.choice()),
         };
         let name = super::ru::bare(&name);
         self.dialog = Some(old.map_or(Dialog::CreateView, Dialog::RenameView));
@@ -6605,17 +6690,16 @@ impl TasksWindow {
                     let mut all = self.saved.iter_mut();
                     if let Some(view) = all.find(|view| view.id == id && view.who == *who) {
                         view.name = name;
+                        view.unsent = true;
                     }
                     id
                 } else {
                     let id = self.saved.iter().map(|view| view.id).max().unwrap_or(0) + 1;
                     self.saved.push(planner::SavedView {
                         id,
-                        who: self.board.me.0.clone(),
                         name,
-                        filter: self.filter,
-                        tag: self.tag.clone(),
-                        scope: self.scope.clone(),
+                        unsent: true,
+                        ..self.choice()
                     });
                     self.toast = Some(tr("Saved. It is in the menu, under Views."));
                     id
@@ -6877,16 +6961,20 @@ impl TasksWindow {
                 }
             }
             PopKind::Filter => {
-                // One state and one tag at once; pressed again, either is off.
+                // One state, one priority and one tag at once; pressed again, either is off.
                 match self.filter_options().into_iter().nth(index) {
-                    Some((_, Some(tag))) => {
+                    Some(Narrow::Priority(one)) => {
+                        self.more.priority = (self.more.priority != Some(one)).then_some(one);
+                    }
+                    Some(Narrow::Tag(tag)) => {
                         self.tag = (self.tag.as_ref() != Some(&tag)).then_some(tag);
                     }
-                    Some((Filter::Everything, None)) | None => {
+                    Some(Narrow::State(Filter::Everything)) | None => {
                         self.filter = Filter::Everything;
                         self.tag = None;
+                        self.more = Default::default();
                     }
-                    Some((filter, None)) => {
+                    Some(Narrow::State(filter)) => {
                         self.filter = if self.filter == filter {
                             Filter::Everything
                         } else {
@@ -6992,8 +7080,13 @@ impl TasksWindow {
                 Some(PageAction::Period(n)) => self.activate(Hit::CalPeriod(n), keyboard),
                 Some(PageAction::RenameView(id)) => self.ask_view(Some(id)),
                 Some(PageAction::DeleteView(id)) => {
-                    self.saved
-                        .retain(|view| view.id != id || view.who != self.board.me.0);
+                    let me = &self.board.me.0;
+                    // One the hub knows is told to it first.
+                    self.saved.retain_mut(|view| {
+                        let it = view.id == id && view.who == *me;
+                        view.gone |= it;
+                        !it || !view.hub.is_empty()
+                    });
                     self.go(View::All);
                     self.focus = Some(Hit::Nav(View::All));
                     self.toast = Some(tr("View deleted. Its tasks are where they were."));
@@ -8936,6 +9029,54 @@ struct Sift {
     tag: Option<String>,
     assignee: Option<String>,
     scope: Option<String>,
+    more: crate::views::More,
+}
+
+impl Sift {
+    fn of(view: &planner::SavedView) -> Self {
+        Self {
+            filter: view.filter,
+            tag: view.tag.clone(),
+            assignee: view.person.clone(),
+            scope: view.scope.clone(),
+            more: view.more.clone(),
+        }
+    }
+}
+
+/// One of the choices under Filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Narrow {
+    State(Filter),
+    Priority(Option<u8>),
+    Tag(String),
+}
+
+fn priority_name(priority: Option<u8>) -> String {
+    tr((PRIORITIES.iter().find(|one| one.0 == priority)).map_or("", |one| one.1))
+}
+
+/// When what is done was done: "done in the last 7 days".
+fn period_words(period: crate::views::Period) -> String {
+    use crate::views::Period;
+    let (from, to) = match period {
+        Period::Today => return tr("done today"),
+        Period::Week => return tr("done in the last 7 days"),
+        Period::Month => return tr("done in the last 30 days"),
+        Period::Range(from, to) => (from, to),
+    };
+    let end = |words: &str, day: Option<i64>| {
+        let day = Day::from_number(day?);
+        Some(format!(
+            "{} {}",
+            tr(words),
+            planner::plain_date(day, lang())
+        ))
+    };
+    let ends = [end("from", from), end("to", to)];
+    let mut words = vec![tr("done")];
+    words.extend(ends.into_iter().flatten());
+    words.join(" ")
 }
 
 fn filter_name(filter: &Filter) -> String {
@@ -10195,6 +10336,48 @@ mod layout_tests {
         w.activate(Hit::Gear, true);
         w.activate(Hit::Pop(at.unwrap()), true);
         assert!(w.saved.is_empty() && w.view == View::All && w.board.task(a).is_some());
+        // One kept by the site: by priority and person, and what was done in a week.
+        let today = now().day;
+        let week = Some(crate::views::Period::Week);
+        w.views_came(vec![planner::SavedView {
+            id: 7,
+            who: w.board.me.0.clone(),
+            name: "Срочное".into(),
+            person: Some(w.board.me.0.clone()),
+            more: crate::views::More {
+                priority: Some(Some(0)),
+                period: week,
+                device: None,
+            },
+            hub: "h".into(),
+            ..Default::default()
+        }]);
+        w.go(View::Custom(7));
+        assert!(!seen(&w, a));
+        let hub = w.board.task(a).unwrap().hub.clone();
+        w.board.mark_priority(&hub, Some(0));
+        assert!(!seen(&w, a));
+        w.board.task_mut(a).unwrap().assignees = vec![w.board.me.0.clone()];
+        assert!(seen(&w, a) && !seen(&w, b));
+        let words = w.choice_words(&w.choice());
+        for part in ["P0", "Назначено мне", "выполнено за 7 дней"] {
+            assert!(words.contains(part), "{words}");
+        }
+        // Done long ago it is not of this week.
+        w.more.priority = None;
+        w.board.task_mut(a).unwrap().done = true;
+        w.board.task_mut(a).unwrap().done_at_ms = Some(0);
+        assert!(!w.visible_task(w.board.task(a).unwrap(), today));
+        // Narrowed elsewhere while it is in sight; then deleted there.
+        w.views_came(vec![planner::SavedView {
+            person: None,
+            more: Default::default(),
+            tag: Some("склад".into()),
+            ..w.saved[0].clone()
+        }]);
+        assert!(seen(&w, b) && w.more == Default::default());
+        w.views_came(Vec::new());
+        assert!(w.view == View::All && !w.filtered() && w.toast.is_some());
         crate::win::APP.with(|slot| slot.borrow_mut().take());
     }
 
@@ -11233,7 +11416,7 @@ mod layout_tests {
             shot(&mut w, "23-filter");
             w.close_over(false);
             let options = w.filter_options();
-            let tagged = options.iter().position(|(_, tag)| tag.is_some());
+            let tagged = options.iter().position(|one| matches!(one, Narrow::Tag(_)));
             for index in [Some(1), tagged].into_iter().flatten() {
                 w.activate(Hit::FilterButton, false);
                 w.activate(Hit::Pop(index), false);
@@ -12624,16 +12807,8 @@ mod layout_tests {
         w.board.task_mut(first).unwrap().tags = vec!["here".into()];
         w.board.task_mut(private).unwrap().tags = vec!["elsewhere".into()];
         let offered = w.filter_options();
-        assert!(
-            offered
-                .iter()
-                .any(|(_, tag)| tag.as_deref() == Some("here"))
-        );
-        assert!(
-            !offered
-                .iter()
-                .any(|(_, tag)| tag.as_deref() == Some("elsewhere"))
-        );
+        assert!(offered.contains(&Narrow::Tag("here".into())));
+        assert!(!offered.contains(&Narrow::Tag("elsewhere".into())));
         w.tag = Some("here".into());
         w.filter = Filter::Completed;
         assert!(!w.visible_task(w.board.task(first).unwrap(), today));

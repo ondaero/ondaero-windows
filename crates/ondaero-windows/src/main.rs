@@ -139,6 +139,7 @@ mod updating;
 mod uploads;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod usage;
+mod views;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod visibility;
 mod voice;

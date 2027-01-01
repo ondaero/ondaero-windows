@@ -2253,6 +2253,23 @@ const LINES: &[(&str, &str)] = &[
         "You will find it in the menu, under Views, on this computer.",
         "Она появится в меню слева, в разделе «Подборки», на этом компьютере.",
     ),
+    (
+        "You will find it in the menu, under Views, on all of your devices.",
+        "Она появится в меню слева, в разделе «Подборки», на всех ваших устройствах.",
+    ),
+    (
+        "This view was deleted on another device",
+        "Эту подборку удалили на другом устройстве",
+    ),
+    (
+        "The hub did not take the change of the view. It will be sent again.",
+        "Сервер не принял изменение подборки. Оно будет отправлено ещё раз.",
+    ),
+    ("done today", "выполнено сегодня"),
+    ("from", "с"),
+    ("to", "по"),
+    ("done in the last 7 days", "выполнено за 7 дней"),
+    ("done in the last 30 days", "выполнено за 30 дней"),
     ("View name", "Название подборки"),
     ("Rename view", "Переименовать подборку"),
     ("Rename view\u{2026}", "Переименовать подборку\u{2026}"),

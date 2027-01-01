@@ -178,6 +178,7 @@ impl App {
         let mut came = None;
         let mut answered = None;
         let mut decided = None;
+        let mut taken = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -208,6 +209,17 @@ impl App {
                         None,
                     );
                 }
+                taken = board.view_answered(&text("request_id"));
+                if matches!(op.as_str(), "view_set" | "view_delete") && message["ok"] != true {
+                    taken = None;
+                    board.note(
+                        super::ru::tr(
+                            "The hub did not take the change of the view. It will be sent again.",
+                        )
+                        .into_owned(),
+                        None,
+                    );
+                }
                 answered = board.invites.heard(message);
             }
             OFFERS => {
@@ -230,6 +242,7 @@ impl App {
             }
             "approvals_changed" => board.query_approvals(),
             "routine" => board.routine.hear(&message["state"]),
+            "team_views_changed" => board.hear_views(message),
             "team_navigation_changed" => board.menu_changed(message),
             "team_visibility_changed" => board.seen_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
@@ -414,6 +427,7 @@ impl App {
             window.lists_heard(refused.as_deref());
             window.arm_holder_timer();
         }
+        self.views_came(taken, message["t"] == "welcome");
         // Moving this computer's tasks waited for the hub's lists.
         if message["t"] == "welcome" && self.local_move {
             self.local_move_now();
@@ -426,6 +440,52 @@ impl App {
         }
         self.tasks_tell();
         self.draw_tasks();
+    }
+
+    /// The views as the hub has them now, joined with this computer's; `taken`: what it took of one.
+    fn views_came(&mut self, taken: Option<(String, Value)>, welcome: bool) {
+        let board = self.planner_mut();
+        let (heard, me) = (board.views_heard.take(), board.me.0.clone());
+        if heard.is_none() && taken.is_none() {
+            return;
+        }
+        let mut saved = match &self.tasks_window {
+            Some(window) => window.saved.clone(),
+            None => self.settings.window_views.clone(),
+        };
+        if let Some((id, view)) = taken {
+            crate::views::told(&mut saved, &me, &id, &view);
+        }
+        if let Some(heard) = heard {
+            let untold = crate::views::join(&mut saved, &heard, &me, &mut new_id);
+            // Told once for each connection: were the hub to keep it otherwise, it would be told without an end.
+            if untold && welcome {
+                self.planner_mut().views_out = crate::views::untold(&saved, &me);
+            }
+        }
+        if saved != self.settings.window_views {
+            self.settings.window_views.clone_from(&saved);
+            self.save_soon();
+        }
+        if let Some(window) = &mut self.tasks_window {
+            window.views_came(saved);
+        }
+    }
+
+    /// The person changed their views in the window: kept here, and told to a hub that keeps them.
+    pub(super) fn views_changed(&mut self, mut saved: Vec<crate::planner::SavedView>) {
+        let board = self.planner_mut();
+        if board.keeps_views() {
+            let me = board.me.0.clone();
+            crate::views::name_new(&mut saved, &me, &mut new_id);
+            board.views_out = crate::views::untold(&saved, &me);
+        }
+        if let Some(window) = &mut self.tasks_window {
+            window.saved.clone_from(&saved);
+        }
+        self.settings.window_views = saved;
+        self.save_soon();
+        self.tasks_tell();
     }
 
     /// Someone invites this person: said on the island; the answer is given under the bell in Tasks.

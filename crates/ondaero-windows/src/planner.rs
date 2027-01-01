@@ -463,7 +463,7 @@ pub enum Filter {
     Completed,
 }
 
-/// What All tasks was narrowed to, kept under a name on this computer.
+/// What All tasks was narrowed to, kept under a name (views.rs).
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SavedView {
@@ -475,6 +475,15 @@ pub struct SavedView {
     pub tag: Option<String>,
     /// A space's id; empty: the person's own lists.
     pub scope: Option<String>,
+    /// Somebody's id; empty: tasks of nobody.
+    pub person: Option<String>,
+    pub more: crate::views::More,
+    /// Its id at the hub; empty: the hub never heard of it.
+    pub hub: String,
+    /// Changed here, and the hub was not told yet.
+    pub unsent: bool,
+    /// Deleted here, and the hub was not told yet: seen nowhere.
+    pub gone: bool,
 }
 
 /// What parts a list's rows: when they are due (in an order made by hand, nothing), or something else.
@@ -619,6 +628,11 @@ pub struct Board {
     /// Orders asked of the hub and not answered yet, by their requests.
     sent_order: HashMap<String, OrderAsked>,
     sent_menus: HashMap<String, Vec<Part>>,
+    /// The person's views as the hub just said them.
+    pub views_heard: Option<Vec<Value>>,
+    /// What it has yet to hear of them: by their id, none for a deleted one. Then as sent, by the request.
+    pub views_out: Vec<(String, Option<Value>)>,
+    sent_views: HashMap<String, (String, Value)>,
     /// What the person hides from themselves (visibility.rs); none where the hub does not keep it.
     pub seen: Option<Visibility>,
     /// Its switches turned here that the hub has yet to hear of, and those it was told of, by their request.
@@ -800,6 +814,8 @@ pub struct TeamCapabilities {
     pub task_order: bool,
     /// A task may come again (again.rs).
     pub task_repeats: bool,
+    /// The hub keeps the person's views of All tasks (views.rs).
+    pub saved_views: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -826,6 +842,7 @@ impl TeamCapabilities {
             space_journal: on("space_journal"),
             task_order: on("task_order"),
             task_repeats: on("task_repeats"),
+            saved_views: on("saved_views"),
             account: on("account"),
         })
     }
@@ -2417,6 +2434,9 @@ impl Board {
             sent_layouts: HashMap::new(),
             sent_order: HashMap::new(),
             sent_menus: HashMap::new(),
+            views_heard: None,
+            views_out: Vec::new(),
+            sent_views: HashMap::new(),
             seen: None,
             seen_turns: Vec::new(),
             sent_seen: HashMap::new(),
@@ -2890,6 +2910,9 @@ impl Board {
         self.last_team = self.team;
         self.files.welcome(message);
         self.routine.welcome(message);
+        self.views_out.clear();
+        self.sent_views.clear();
+        self.hear_views(message);
         self.email_invites = self.team.is_some_and(|team| team.team && team.invite_email);
         if self.me.0 != text(&message["me"], "person_id") {
             self.layouts.retain(|id, _| {
@@ -4265,6 +4288,8 @@ impl Board {
     }
 
     pub fn hub_gone(&mut self) {
+        self.views_out.clear();
+        self.sent_views.clear();
         // A list delete asked and never answered is asked again once the hub is back.
         for delete in &mut self.list_deletes {
             delete.request = None;
@@ -4298,6 +4323,21 @@ impl Board {
 
     // What changed here
 
+    pub fn keeps_views(&self) -> bool {
+        self.online && self.team.is_some_and(|team| team.saved_views)
+    }
+
+    pub fn hear_views(&mut self, message: &Value) {
+        if self.keeps_views() {
+            self.views_heard = message["views"].as_array().cloned();
+        }
+    }
+
+    /// The view that was sent with this request, and what of it.
+    pub fn view_answered(&mut self, request: &str) -> Option<(String, Value)> {
+        self.sent_views.remove(request)
+    }
+
     /// What the hub has yet to hear, as its messages; `told` brought up to date. Changes the person may not make
     /// (a list or task in a space they only view) are undone.
     pub fn changes(
@@ -4329,6 +4369,17 @@ impl Board {
                     self.sent_layouts.insert(request, (id, look));
                 }
             }
+        }
+        for (id, view) in std::mem::take(&mut self.views_out) {
+            let request = new_id();
+            out.push(match view {
+                Some(view) => {
+                    let message = json!({"t":"team","op":"view_set","request_id":request,"id":id,"view":view});
+                    self.sent_views.insert(request, (id, view));
+                    message
+                }
+                None => json!({"t":"team","op":"view_delete","request_id":request,"id":id}),
+            });
         }
         if self.team.is_some_and(|team| team.navigation) && !self.menu_changes.is_empty() {
             let mut menu = json!({});

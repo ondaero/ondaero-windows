@@ -319,8 +319,7 @@ impl TasksWindow {
             View::All => tr("From every list you can see"),
             View::Custom(id) => match self.saved_view(id) {
                 Some(view) => {
-                    let (tag, scope) = (view.tag.as_deref(), view.scope.as_deref());
-                    let words = self.choice_words(&view.filter, tag, scope);
+                    let words = self.choice_words(view);
                     if super::super::ru::bare(&words) == view.name {
                         String::new()
                     } else {
@@ -681,10 +680,15 @@ impl TasksWindow {
             }
             _ => {}
         }
-        let name = match (&self.filter, &self.tag) {
-            (_, None) => filter_name(&self.filter),
-            (Filter::Everything, Some(tag)) => tag_label(tag),
-            (filter, Some(tag)) => format!("{} \u{B7} {}", filter_name(filter), tag_label(tag)),
+        let state = (self.filter != Filter::Everything).then(|| filter_name(&self.filter));
+        let parts = [
+            state,
+            self.more.priority.map(priority_name),
+            self.tag.as_deref().map(tag_label),
+        ];
+        let name = match parts.into_iter().flatten().collect::<Vec<_>>() {
+            none if none.is_empty() => filter_name(&Filter::Everything),
+            some => some.join(" \u{B7} "),
         };
         tools.push((name, "isle-filter", Hit::FilterButton, filtered));
         tools

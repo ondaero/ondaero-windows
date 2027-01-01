@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A view you save of All tasks is on all of your devices: kept, renamed or deleted here, it is so on the site too, also
+  after a time without a connection. It needs a server that keeps views; with an older one they stay on this computer.
+- "Filter" can narrow by priority, and views made on the site by person, priority or when it was done show here the same.
+
 ## 0.13.0
 
 - "My routine" is here too: the next step of the routine your phone keeps stands over My day, with "Done", and its window

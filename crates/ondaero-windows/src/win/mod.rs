@@ -3440,8 +3440,8 @@ impl App {
         if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
             && window.saved != self.settings.window_views
         {
-            self.settings.window_views.clone_from(&window.saved);
-            self.save_soon();
+            let saved = window.saved.clone();
+            self.views_changed(saved);
         }
         if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
             && window.period() != self.settings.window_days
@@ -3452,7 +3452,7 @@ impl App {
     }
 
     /// The settings written a moment from now: many changes close together (a slider dragged) write once.
-    fn save_soon(&mut self) {
+    pub(super) fn save_soon(&mut self) {
         self.unsaved = true;
         unsafe {
             SetTimer(Some(self.island.hwnd), SAVE_TIMER, SAVE_MS, None);
