@@ -19,6 +19,8 @@
 - Clearer names in Settings: Island pages, Account and devices, Start page, Keyboard shortcut.
 - Another time zone in Windows no longer moves the reminders of tasks for everyone.
 - Each account has its own to-do list on the island: with another one signed in, nothing of the first goes to it.
+- The owner of a shared space can hand it over: in the space's menu, "Hand over ownership". The other person is asked
+  first; until they agree nothing changes, and the offer can be taken back.
 - A hub left while it is out of reach takes its tasks off this computer.
 - A timer changed with no connection no longer undoes a newer one from another device.
 - A full disk or a lost connection no longer deletes to-dos for everyone or loses the order of the menu.

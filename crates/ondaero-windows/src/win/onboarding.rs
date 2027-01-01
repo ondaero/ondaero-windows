@@ -1202,6 +1202,7 @@ mod tests {
         super::super::tasks_window::TasksWindow::a_card_is_done_by_its_column(&email);
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
+            super::super::tasks_window::TasksWindow::a_space_changes_hands(&home);
         }
         with_app(super::super::App::finish);
         super::super::APP.with(|slot| slot.borrow_mut().take());

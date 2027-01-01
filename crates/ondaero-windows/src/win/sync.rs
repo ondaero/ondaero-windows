@@ -763,7 +763,11 @@ impl App {
             }
             // The phone's notification or call, and the hub's own notes (a low battery), over protocol 2.
             "event"
-                if (message["kind"] == "note" && message["data"]["code"] != "reminder")
+                if (message["kind"] == "note"
+                    && !message["data"]["code"]
+                        .as_str()
+                        // Those are told of in this program's own words (`tasks_heard`).
+                        .is_some_and(|code| code == "reminder" || code.starts_with("owner_")))
                     || message["kind"] == "call" =>
             {
                 let data = &message["data"];

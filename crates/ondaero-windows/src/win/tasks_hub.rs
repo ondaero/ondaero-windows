@@ -30,6 +30,9 @@ pub const FILE_SAVED: &str = "tasks_file_saved";
 /// The local message a file thread sends back about a file between people.
 pub const PEOPLE_FILE: &str = "people_file";
 
+/// The offers of spaces read from the hub, told to the app's own thread.
+const OFFERS: &str = "owner_offers_read";
+
 pub(super) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -47,6 +50,11 @@ fn at_of(ms: i64) -> Option<At> {
     let wall = super::calendar::wall_at_ms(ms)?;
     let (day, hour, minute, ..) = calendar::civil(wall);
     Some(At::new(day, hour, minute))
+}
+
+/// The day `ms` is on here.
+pub(super) fn day_of(ms: i64) -> Option<calendar::Day> {
+    at_of(ms).map(|at| at.day)
 }
 
 fn ms_of(at: At) -> Option<i64> {
@@ -159,6 +167,11 @@ impl App {
                 board.private_plan_reply(message, clock.today);
                 answered = board.invites.heard(message);
             }
+            OFFERS => {
+                let me = board.me.0.clone();
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.invites.offers_heard(number, &message["offers"], &me);
+            }
             "team_navigation_changed" => board.menu_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
@@ -224,6 +237,22 @@ impl App {
                     task,
                 );
             }
+            // How an offer of a space went, in this program's words; one made to this person is told of with the
+            // invitations (`invite_came`).
+            "event" if message["data"]["code"] == "owner_accepted" => {
+                self.offer_answered(
+                    message,
+                    "{name} is now the owner of \u{201C}{place}\u{201D}",
+                    "You are an editor there",
+                );
+            }
+            "event" if message["data"]["code"] == "owner_declined" => {
+                self.offer_answered(
+                    message,
+                    "{name} did not take \u{201C}{place}\u{201D}",
+                    "You still own it",
+                );
+            }
             _ => return,
         }
         if let Some((file, person)) = offered {
@@ -272,6 +301,26 @@ impl App {
             subtitle: super::ru::tr("Accept or decline it in Tasks").into_owned(),
             action: Some(("Show", super::pages::Action::Invites)),
             millis: 15_000,
+            ..Default::default()
+        });
+    }
+
+    /// Whether an offered space has a new owner: said on the island and kept under the bell.
+    fn offer_answered(&mut self, message: &Value, title: &str, subtitle: &str) {
+        let args = &message["data"]["args"];
+        let title = super::ru::tr(title)
+            .replace("{name}", args["by"].as_str().unwrap_or_default())
+            .replace("{place}", args["space"].as_str().unwrap_or_default());
+        let subtitle = super::ru::tr(subtitle).into_owned();
+        self.planner_mut()
+            .note(format!("{title}. {subtitle}"), None);
+        self.post(super::alert::Alert {
+            key: "invite",
+            id: args["space_id"].as_str().unwrap_or_default().to_owned(),
+            lead: super::alert::Lead::Icon("isle-people"),
+            title,
+            subtitle,
+            millis: 10_000,
             ..Default::default()
         });
     }
@@ -578,6 +627,13 @@ pub(super) fn files(ask: Ask) {
     let _ = thread::Builder::new()
         .name("ondaero-task-file".into())
         .spawn(move || match ask {
+            Ask::Offers(number) => {
+                if let Ok(team) = people_request(&dir, "GET", "/api/v1/spaces") {
+                    super::sync::tell(
+                        json!({"t": OFFERS, "number": number, "offers": team["owner_offers"]}),
+                    );
+                }
+            }
             Ask::Upload { task, path, note } => {
                 let name = path
                     .file_name()

@@ -602,6 +602,8 @@ pub struct TeamCapabilities {
     pub board_invites: bool,
     /// An invitation may be declined (`invite_decline`).
     pub invite_decline: bool,
+    /// A space may be handed over to another of its people (`owner_offer`).
+    pub owner_offers: bool,
     /// The hub keeps the order made by hand (order.rs).
     pub task_order: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
@@ -625,6 +627,7 @@ impl TeamCapabilities {
             board_columns: on("board_columns"),
             board_invites: on("board_invites"),
             invite_decline: on("invite_decline"),
+            owner_offers: on("owner_offers"),
             task_order: on("task_order"),
             account: on("account"),
         })
@@ -1784,6 +1787,8 @@ pub struct Clock<'a> {
 /// Something only the app can do for the window: over HTTP, or with a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
+    /// The offers of spaces to and from this person; the question's number.
+    Offers(u64),
     /// A file put on a task (by its hub id).
     Upload {
         task: String,
@@ -3227,6 +3232,9 @@ impl Board {
             self.invites.may_decline = self.team.is_some_and(|team| team.invite_decline);
             let ask = self.invites.ask(id);
             self.outbox.push(ask);
+            if self.team.is_some_and(|team| team.owner_offers) {
+                self.asks.push(Ask::Offers(self.invites.ask_offers()));
+            }
         }
     }
 
@@ -4368,6 +4376,15 @@ pub fn long_date(day: Day, lang: Lang) -> String {
     match lang {
         Lang::En => format!("{}, {} {}", WEEKDAYS_LONG_EN[w], MONTHS_LONG_EN[m], day.day),
         Lang::Ru => format!("{}, {} {}", WEEKDAYS_LONG_RU[w], day.day, MONTHS_RU[m]),
+    }
+}
+
+/// "December 17" / "17 декабря": inside a sentence, where a weekday would need its own ending.
+pub fn plain_date(day: Day, lang: Lang) -> String {
+    let m = day.month as usize - 1;
+    match lang {
+        Lang::En => format!("{} {}", MONTHS_LONG_EN[m], day.day),
+        Lang::Ru => format!("{} {}", day.day, MONTHS_RU[m]),
     }
 }
 

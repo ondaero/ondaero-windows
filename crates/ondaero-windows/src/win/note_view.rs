@@ -1965,4 +1965,76 @@ impl TasksWindow {
             assert!(w.board.lists.iter().all(|l| l.name != "Меню на февраль"));
         });
     }
+
+    /// The space joined above is offered to this account twice (asked for in files): declined, then taken; then handed
+    /// back from here: taken back once, and offered again until the other side says yes.
+    pub fn a_space_changes_hands(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |came: &dyn Fn(&TasksWindow) -> bool| {
+            (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            })
+        };
+        let tell = || {
+            with_app(App::tasks_tell);
+        };
+        let mut space = String::new();
+        window(&mut |w| {
+            let of = |s: &&planner::Space| s.name == "Пекарня на Садовой";
+            space = w.board.spaces.iter().find(of).unwrap().id.clone();
+        });
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        for (file, hit) in [
+            ("offer-1", Hit::DeclineInvite as fn(usize) -> Hit),
+            ("offer-2", Hit::AcceptInvite),
+        ] {
+            std::fs::write(home.join(file), "").unwrap();
+            assert!(wait(&|w| w.board.invites.items.iter().any(|i| i.owner)));
+            with_app(|app| app.open_invites());
+            run_for(900);
+            picture(&format!("10-{file}"), hwnd);
+            window(&mut |w| w.activate(hit(0), false));
+            tell();
+            assert!(wait(&|w| w.board.invites.items.is_empty()));
+        }
+        assert!(wait(&|w| w.board.role(&space) == "owner"));
+        window(&mut |w| w.close_over(false));
+        for taken_back in [true, false] {
+            window(&mut |w| {
+                w.open_hand_over(&space);
+                w.activate(Hit::DialogPick(0), false);
+                w.activate(Hit::DialogSure, false);
+            });
+            run_for(600);
+            picture("11-hand-over", hwnd);
+            window(&mut |w| w.activate(Hit::DialogYes, false));
+            tell();
+            assert!(wait(&|w| w.board.invites.given_for(&space).is_some()));
+            run_for(600);
+            if taken_back {
+                window(&mut |w| w.open_hand_over(&space));
+                run_for(600);
+                picture("12-offered", hwnd);
+                window(&mut |w| w.activate(Hit::DialogYes, false));
+                tell();
+                assert!(wait(&|w| w.board.invites.given_for(&space).is_none()));
+            }
+        }
+        std::fs::write(home.join("take-it"), "").unwrap();
+        assert!(wait(&|w| w.board.role(&space) == "editor"));
+        run_for(900);
+        picture("13-editor-again", hwnd);
+        window(&mut |w| {
+            assert!(!w.may_hand_over(&space) && w.board.invites.given_for(&space).is_none())
+        });
+    }
 }

@@ -1255,6 +1255,71 @@ const LINES: &[(&str, &str)] = &[
         "Доска \u{ab}{name}\u{bb} теперь вам открыта",
     ),
     ("The invitation is declined", "Приглашение отклонено"),
+    // A space handed over, in the site's words.
+    ("Hand over ownership", "Передать права владельца"),
+    (
+        "Who becomes the owner of \u{201C}{place}\u{201D}? If they agree, you become an editor: you can no \
+         longer invite or remove people, or rename or delete the space, and only the new owner can give \
+         this back. Lists, tasks and files stay as they are.",
+        "Кто станет владельцем пространства \u{ab}{place}\u{bb}? Если этот человек согласится, вы станете \
+         редактором: не сможете приглашать и убирать людей, переименовать или удалить пространство. Вернуть \
+         права сможет только новый владелец. Списки, задачи и файлы не изменятся.",
+    ),
+    (
+        "{name} becomes the owner of \u{201C}{place}\u{201D} if they agree. Until then you own it. The offer \
+         lasts until {day}.",
+        "{name} получит права владельца в \u{ab}{place}\u{bb}, если согласится. До ответа владелец вы. \
+         Предложение действует до {day}.",
+    ),
+    (
+        "I understand that I stop being the owner",
+        "Понимаю, что перестану быть владельцем",
+    ),
+    ("Offer ownership", "Предложить права"),
+    ("Cancel the offer", "Отменить предложение"),
+    (
+        "Choose who becomes the owner",
+        "Выберите, кто станет владельцем",
+    ),
+    (
+        "Offered. You stay the owner until they agree.",
+        "Предложение отправлено. До согласия владелец вы.",
+    ),
+    (
+        "The offer is taken back. You stay the owner.",
+        "Предложение отменено. Владелец по-прежнему вы.",
+    ),
+    (
+        "{name} offers to make you the owner of \u{201C}{place}\u{201D}",
+        "{name} предлагает вам стать владельцем \u{ab}{place}\u{bb}",
+    ),
+    (
+        "{name} offers to make you the owner",
+        "{name} предлагает вам стать владельцем",
+    ),
+    ("Become the owner", "Стать владельцем"),
+    (
+        "You are now the owner of \u{201C}{name}\u{201D}",
+        "Теперь вы владелец \u{ab}{name}\u{bb}",
+    ),
+    (
+        "You did not take the space. Its owner is told.",
+        "Вы отказались. Владелец узнает об этом.",
+    ),
+    (
+        "It is no longer there: taken back or run out.",
+        "Этого уже нет: отменили или вышел срок.",
+    ),
+    (
+        "{name} is now the owner of \u{201C}{place}\u{201D}",
+        "{name} теперь владеет \u{ab}{place}\u{bb}",
+    ),
+    ("You are an editor there", "Вы там редактор"),
+    (
+        "{name} did not take \u{201C}{place}\u{201D}",
+        "{name}: отказ от прав владельца \u{ab}{place}\u{bb}",
+    ),
+    ("You still own it", "Владелец по-прежнему вы"),
     ("You are invited", "Вас приглашают"),
     ("{name} invites you", "{name} приглашает вас"),
     ("Space", "Пространство"),

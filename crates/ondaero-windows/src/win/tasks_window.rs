@@ -162,6 +162,8 @@ enum Hit {
     /// Whether the spaces start as they were left.
     KeepOpen,
     ManageSpace(usize),
+    /// A space handed over to another of its people.
+    HandOver(usize),
     EmptyList(usize),
     PreviewSpace,
     /// A workspace's menu: deleting it, asked first.
@@ -471,6 +473,8 @@ impl Picker {
 enum Dialog {
     ManageSpace,
     DeleteSpace,
+    /// A new owner for a space, or the offer that waits for an answer.
+    HandOver,
     EmptyList,
     /// A list and its tasks, for everyone in its space: the one delete that asks first (it can't be undone).
     DeleteList(u32),
@@ -524,6 +528,9 @@ pub(super) mod drag_view;
 #[path = "note_view.rs"]
 mod note_view;
 /// The page: lists, a board, the week, the calendar.
+#[path = "owner_view.rs"]
+mod owner_view;
+
 #[path = "page_view.rs"]
 pub(super) mod page_view;
 /// What is round the page: the island, the rail, the person's menu.
@@ -933,6 +940,7 @@ fn candidates<'a>(board: &'a Board, space: &str) -> Vec<&'a planner::Member> {
 /// Who invites this person and where.
 pub(super) fn invite_words(invite: &crate::invites::Invite) -> String {
     let words = match (invite.inviter.is_empty(), invite.board) {
+        _ if invite.owner => "{name} offers to make you the owner of \u{201C}{place}\u{201D}",
         (true, false) => "You are invited to \u{201C}{place}\u{201D}",
         (true, true) => "You are invited to the board \u{201C}{place}\u{201D}",
         (false, false) => "{name} invites you to \u{201C}{place}\u{201D}",
@@ -1545,6 +1553,9 @@ impl TasksWindow {
         let managed = self.board.team.is_some_and(|v| v.space_manage);
         if managed && writable && space.role == "owner" {
             actions.push(("Manage workspace", Hit::ManageSpace(i)));
+            if self.may_hand_over(id) {
+                actions.push(("Hand over ownership", Hit::HandOver(i)));
+            }
             actions.push(("Delete workspace", Hit::DeleteSpace(i)));
         }
         actions
@@ -3195,6 +3206,10 @@ impl TasksWindow {
         let (title, line, yes): (String, String, &str) = match dialog {
             Dialog::ManageSpace => (tr("Manage workspace"), tr("Workspace name"), "Save"),
             Dialog::EmptyList => (tr("New list"), tr("List name"), "Add"),
+            Dialog::HandOver => {
+                let (words, yes, _) = self.hand_over_words(p.lang);
+                (tr("Hand over ownership"), words, yes)
+            }
             Dialog::DeleteSpace => {
                 let v = &self.managed_space;
                 (
@@ -3334,7 +3349,13 @@ impl TasksWindow {
             .max(WRONG * s);
         let title_h = lines(&title, &p.f.title);
         let line_h = lines(&line, &p.f.body);
+        let hand_room =
+            (f64::from(self.size.1) - dialog_height(title_h, line_h, wrong_h, s)) / s - 24.0;
         let content = match dialog {
+            Dialog::HandOver => {
+                let people = self.hand_over_height(hand_room) * s;
+                if people > 0.0 { people + wrong_h } else { 0.0 }
+            }
             Dialog::DeleteSpace => 42.0 * s + wrong_h,
             Dialog::ManageSpace => 118.0 * s + wrong_h,
             Dialog::EmptyList => 80.0 * s + wrong_h,
@@ -3419,35 +3440,12 @@ impl TasksWindow {
                 self.draw_give(p, id, x, y, inner, r[1] + r[3] - FOOT * s);
             }
             Dialog::DeleteSpace => {
-                let r = [x, y, inner, 36. * s];
-                if p.lit(Hit::DialogSure) {
-                    p.fill(r, RADIUS * s, ui.card_hover);
-                }
-                let b = [x + 8. * s, y + 9. * s, 18. * s, 18. * s];
-                if self.dialog_sure {
-                    p.fill(b, 5. * s, ui.accent);
-                    p.icon(
-                        "isle-check-symbolic",
-                        b[0] + 2. * s,
-                        b[1] + 2. * s,
-                        14. * s,
-                        ui.on_accent,
-                    );
-                } else {
-                    p.stroke_width(b, 5. * s, ui.accent, 1.5 * s);
-                }
-                let left = x + 36. * s;
-                p.text_mid(
-                    &tr("I understand, delete it for everyone"),
-                    &p.f.body,
-                    left,
-                    r,
-                    ui.text,
-                    x + inner - left - 8. * s,
-                );
-                p.hit(r, Hit::DialogSure);
-                p.ring_if(Hit::DialogSure, r, RADIUS * s);
+                self.draw_tick(p, [x, y, inner], "I understand, delete it for everyone");
                 say(y + 42. * s);
+            }
+            Dialog::HandOver => {
+                self.draw_hand_over(p, [x, y, inner], hand_room);
+                say(y + self.hand_over_height(hand_room) * s);
             }
             Dialog::ManageSpace | Dialog::EmptyList => {
                 let f = [x, y, inner, 36. * s];
@@ -3485,17 +3483,21 @@ impl TasksWindow {
         let foot = r[1] + r[3] - FOOT * s;
         let bw = (p.measure(&tr(yes), &p.f.body) + 32.0 * s).max(110.0 * s);
         let no = 110.0 * s;
+        let cancel = match dialog {
+            Dialog::HandOver => self.hand_over_words(p.lang).2,
+            _ => "Cancel",
+        };
         p.pill_button(
             [x + inner - bw - no - 8.0 * s, foot, no, 34.0 * s],
             "",
-            "Cancel",
+            cancel,
             Hit::DialogNo,
             false,
         );
         let b = [x + inner - bw, foot, bw, 34.0 * s];
         match dialog {
             // Not sure yet: the button is there, and says what is to be ticked first.
-            Dialog::DeleteSpace if !self.dialog_sure => {
+            Dialog::DeleteSpace | Dialog::HandOver if !self.dialog_sure => {
                 p.pill_button(b, "", yes, Hit::DialogYes, false);
             }
             Dialog::DeleteSpace
@@ -3504,6 +3506,39 @@ impl TasksWindow {
             | Dialog::ClearDone(_) => p.grave_button(b, yes, Hit::DialogYes),
             _ => p.main_button(b, "", yes, Hit::DialogYes),
         }
+    }
+
+    /// What must be ticked before a dialog's main button does anything.
+    fn draw_tick(&self, p: &Painter, [x, y, inner]: [f64; 3], words: &str) {
+        let (s, ui) = (p.s, p.ui);
+        let r = [x, y, inner, 36. * s];
+        if p.lit(Hit::DialogSure) {
+            p.fill(r, RADIUS * s, ui.card_hover);
+        }
+        let b = [x + 8. * s, y + 9. * s, 18. * s, 18. * s];
+        if self.dialog_sure {
+            p.fill(b, 5. * s, ui.accent);
+            p.icon(
+                "isle-check-symbolic",
+                b[0] + 2. * s,
+                b[1] + 2. * s,
+                14. * s,
+                ui.on_accent,
+            );
+        } else {
+            p.stroke_width(b, 5. * s, ui.accent, 1.5 * s);
+        }
+        let left = x + 36. * s;
+        p.text_mid(
+            &tr(words),
+            &p.f.body,
+            left,
+            r,
+            ui.text,
+            x + inner - left - 8. * s,
+        );
+        p.hit(r, Hit::DialogSure);
+        p.ring_if(Hit::DialogSure, r, RADIUS * s);
     }
 
     fn draw_hub_chat(&self, p: &Painter) {
@@ -3783,6 +3818,13 @@ impl TasksWindow {
     pub(super) fn invite_said(&mut self, said: &crate::invites::Said) {
         use crate::invites::Said;
         let words = match said {
+            Said::Joined(one) if one.owner => {
+                tr("You are now the owner of \u{201C}{name}\u{201D}").replace("{name}", &one.place)
+            }
+            Said::Declined(one) if one.owner => {
+                tr("You did not take the space. Its owner is told.")
+            }
+            Said::Gone => tr("It is no longer there: taken back or run out."),
             Said::Joined(one) => tr(if one.board {
                 "The board \u{201C}{name}\u{201D} is open to you now"
             } else {
@@ -3856,21 +3898,32 @@ impl TasksWindow {
                 ui.text,
                 wide,
             );
-            let from = if invite.inviter.is_empty() {
+            let from = if invite.owner {
+                tr("{name} offers to make you the owner").replace("{name}", &invite.inviter)
+            } else if invite.inviter.is_empty() {
                 tr("You are invited")
             } else {
                 tr("{name} invites you").replace("{name}", &invite.inviter)
             };
             let what = tr(if invite.board { "Board" } else { "Space" });
-            let more = format!(
-                "{from} \u{b7} {what} \u{b7} {}",
-                tr(member_role(&invite.role))
-            );
+            let more = if invite.owner {
+                from
+            } else {
+                format!(
+                    "{from} \u{b7} {what} \u{b7} {}",
+                    tr(member_role(&invite.role))
+                )
+            };
+            let accept = if invite.owner {
+                "Become the owner"
+            } else {
+                "Accept"
+            };
             p.text(&more, &p.f.small, words, y + 33.0 * s, ui.muted, wide);
-            let yes = p.ink().capsule_width(false, &tr("Accept"));
+            let yes = p.ink().capsule_width(false, &tr(accept));
             let c = [words, y + 57.0 * s, yes, 32.0 * s];
-            p.pill_button(c, "", "Accept", Hit::AcceptInvite(i), true);
-            if self.board.invites.may_decline {
+            p.pill_button(c, "", accept, Hit::AcceptInvite(i), true);
+            if invite.owner || self.board.invites.may_decline {
                 let no = p.ink().capsule_width(false, &tr("Decline"));
                 let c = [words + yes + 8.0 * s, y + 57.0 * s, no, 32.0 * s];
                 p.pill_button(c, "", "Decline", Hit::DeclineInvite(i), false);
@@ -4941,6 +4994,9 @@ impl TasksWindow {
                     ("invite_email", Some("mail_failed")) => {
                         Some("The email invitation could not be queued.")
                     }
+                    ("owner_cancel", Some("not_found")) => {
+                        Some("It is no longer there: taken back or run out.")
+                    }
                     ("invite_email_claim", _) => {
                         Some("This invitation code could not be accepted.")
                     }
@@ -4966,6 +5022,8 @@ impl TasksWindow {
                     }
                     "space_delete" => Some("Workspace deleted"),
                     "space_rename" => Some("Workspace renamed"),
+                    "owner_offer" => Some("Offered. You stay the owner until they agree."),
+                    "owner_cancel" => Some("The offer is taken back. You stay the owner."),
                     "invite_create"
                         if message["result"]["id"]
                             .as_str()
@@ -5358,6 +5416,7 @@ impl TasksWindow {
                     self.close_over(false);
                 }else{self.error=Some((Edit::Dialog,"Try again later"));}
             }
+            Dialog::HandOver => self.hand_over(),
             Dialog::ClearDone(view) => {
                 self.close_over(false);
                 self.clear_done(view);
@@ -5984,6 +6043,11 @@ impl TasksWindow {
             Hit::DeleteSpace(i) => {
                 self.activate(Hit::ManageSpace(i), keyboard);
                 self.activate(Hit::PreviewSpace, keyboard);
+            }
+            Hit::HandOver(i) => {
+                if let Some(id) = self.board.shared_spaces().get(i).map(|s| s.id.clone()) {
+                    self.open_hand_over(&id);
+                }
             }
             Hit::DialogSure => {
                 self.dialog_sure = !self.dialog_sure;
@@ -6664,6 +6728,7 @@ impl TasksWindow {
             }
             Hit::PickCancel | Hit::DialogNo => self.close_over(keyboard),
             Hit::DialogYes => self.dialog_yes(),
+            Hit::DialogPick(i) if self.dialog == Some(Dialog::HandOver) => self.pick_heir(i),
             Hit::DialogPick(i) => self.dialog_pick = i,
             Hit::DialogField => self.edit = Some(Edit::Dialog),
             Hit::Given(press) => self.given(press),
@@ -7107,6 +7172,9 @@ impl TasksWindow {
         };
         self.focus = Some(rows[next]);
         if let Hit::DialogPick(i) = rows[next] {
+            if self.dialog == Some(Dialog::HandOver) {
+                self.pick_heir(i);
+            }
             self.dialog_pick = i;
         }
     }
@@ -7667,6 +7735,8 @@ pub fn first_place() -> (i32, i32, i32, i32) {
 
 #[cfg(test)]
 mod layout_tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -8260,6 +8330,7 @@ mod layout_tests {
                 id: id.into(),
                 place: place.into(),
                 board,
+                owner: false,
                 role: "editor".into(),
                 inviter: inviter.into(),
             };
@@ -8276,7 +8347,38 @@ mod layout_tests {
             w.show_feed();
             shot(&mut w, "24-invites");
             w.board.invites.items.clear();
+            // A space offered to this person, then one of theirs handed over.
+            w.board.team.as_mut().unwrap().owner_offers = true;
+            let me = w.board.me.0.clone();
+            let space = w.board.shared_spaces()[0].id.clone();
+            let offers = |w: &mut TasksWindow, offer: serde_json::Value| {
+                let asked = w.board.invites.ask_offers();
+                let me = w.board.me.0.clone();
+                w.board.invites.offers_heard(asked, &json!([offer]), &me);
+            };
+            offers(
+                &mut w,
+                json!({"id": "o", "space_name": "Пекарня на Садовой", "from_id": "x", "from_name": "Ольга", "to_id": me}),
+            );
+            w.show_feed();
+            shot(&mut w, "24-owner-asked");
             w.close_over(false);
+            offers(&mut w, json!({}));
+            w.open_hand_over(&space);
+            w.activate(Hit::DialogPick(0), false);
+            shot(&mut w, "26-hand-over");
+            w.activate(Hit::DialogYes, false);
+            shot(&mut w, "26-hand-over-untold");
+            w.close_over(false);
+            offers(
+                &mut w,
+                json!({"id": "g", "space_id": space, "from_id": me, "to_id": "x", "to_name": "Ольга",
+                       "expires_ms": 1_799_000_000_000_i64}),
+            );
+            w.open_hand_over(&space);
+            shot(&mut w, "26-offered");
+            w.close_over(false);
+            offers(&mut w, json!({}));
             w.activate(Hit::Search, false);
             w.text = "по".into();
             w.hover = Some(Hit::Found(task(&w, "p4")));
@@ -9246,6 +9348,48 @@ mod layout_tests {
         w.activate(Hit::Symbol(0), true);
         assert_eq!(w.text, "🚀 Studio");
         w.draw(&g, false)?;
+        // Handed over only where the hub can, to somebody chosen, once it is understood.
+        assert!(!w.may_hand_over("s"));
+        w.board.team.as_mut().unwrap().owner_offers = true;
+        w.close_over(false);
+        w.activate(Hit::WorkspaceMenu(0), true);
+        w.pick(4);
+        assert_eq!(w.dialog, Some(Dialog::HandOver));
+        w.draw(&g, false)?;
+        let before = w.board.outbox.len();
+        w.dialog_yes();
+        w.activate(Hit::DialogPick(1), true);
+        w.dialog_yes();
+        assert_eq!(
+            (w.error.unwrap().1, w.board.outbox.len()),
+            ("Tick the box above first", before)
+        );
+        w.activate(Hit::DialogSure, true);
+        w.draw(&g, false)?;
+        w.dialog_yes();
+        let offer = w.board.outbox.last().unwrap();
+        assert_eq!(
+            (&offer["op"], &offer["space_id"], &offer["person_id"]),
+            (&json!("owner_offer"), &json!("s"), &json!("1"))
+        );
+        w.team_request = None;
+        // The offer that waits is taken back from the same place.
+        let asked = w.board.invites.ask_offers();
+        let waits = json!([{"id": "o", "space_id": "s", "from_id": "owner", "to_id": "1", "to_name": "Person 1"}]);
+        w.board.invites.offers_heard(asked, &waits, "owner");
+        w.open_hand_over("s");
+        w.draw(&g, false)?;
+        w.dialog_yes();
+        let back = w.board.outbox.last().unwrap();
+        assert_eq!(
+            (&back["op"], &back["offer_id"]),
+            (&json!("owner_cancel"), &json!("o"))
+        );
+        w.team_request = None;
+        let asked = w.board.invites.ask_offers();
+        w.board.invites.offers_heard(asked, &json!([]), "owner");
+        w.board.team.as_mut().unwrap().owner_offers = false;
+        w.activate(Hit::ManageSpace(0), true);
         w.activate(Hit::PreviewSpace, true);
         let request = w.board.outbox.last().unwrap()["request_id"].clone();
         w.team_result(&json!({"t":"team_result","op":"space_preview","request_id":request,"ok":true,"result":{"space_id":"s","lists":1,"tasks":0,"name":"🚀 Studio","revision":"v1"}}));
