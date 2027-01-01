@@ -1366,6 +1366,63 @@ const LINES: &[(&str, &str)] = &[
         "Пока пусто. Откройте задачу и нажмите \u{ab}Начать работу\u{bb}.",
     ),
     ("My time", "Моё время"),
+    ("My routine", "Мой распорядок"),
+    ("Skip", "Пропустить"),
+    ("My routine:", "Мой распорядок:"),
+    ("In 10 minutes", "Через 10 минут"),
+    ("Your day is on", "Ваш день идёт"),
+    ("A short sleep", "Короткий сон"),
+    (
+        "The phone asks whether you are up",
+        "Телефон спрашивает, проснулись ли вы",
+    ),
+    (
+        "The phone asks whether your day is over",
+        "Телефон спрашивает, закончился ли ваш день",
+    ),
+    ("You are resting", "Вы отдыхаете"),
+    ("{done} of {total} done", "Выполнено {done} из {total}"),
+    ("Sent to the phone", "Передано на телефон"),
+    (
+        "Sent to the phone. It changes here once the phone has taken it in.",
+        "Передано на телефон. Здесь изменится, как только телефон это примет.",
+    ),
+    (
+        "No connection to the hub: mark it on the phone for now.",
+        "Нет связи с сервером: пока отметьте на телефоне.",
+    ),
+    (
+        "Nothing is ahead. What you do every day is added on the phone.",
+        "Впереди ничего нет. Ежедневные дела добавляются на телефоне.",
+    ),
+    (
+        "Only you see it. Your phone keeps the routine: change it there, in Settings, \u{201C}My routine\u{201D}.",
+        "Видите только вы. Распорядок хранится в телефоне: изменить его можно там, в настройках, «Мой распорядок».",
+    ),
+    (
+        "What you do every day, one step after another. Your phone keeps it and reminds you; here you see the next step and mark it done.",
+        "То, что вы делаете каждый день, шаг за шагом. Телефон хранит распорядок и напоминает, а здесь видно следующий шаг и его можно отметить.",
+    ),
+    (
+        "To see it on this computer",
+        "Чтобы видеть его на этом компьютере",
+    ),
+    (
+        "On your phone open Ondaero, then Settings, then \u{201C}My routine\u{201D}.",
+        "На телефоне откройте Ondaero, затем «Настройки» и «Мой распорядок».",
+    ),
+    (
+        "Turn it on and add what you do every day: breakfast, lunch, a walk.",
+        "Включите его и добавьте то, что делаете каждый день: завтрак, обед, прогулку.",
+    ),
+    (
+        "Lower on that page, under \u{201C}Personal devices\u{201D}, choose this computer.",
+        "Ниже на той же странице, в разделе «Личные устройства», выберите этот компьютер.",
+    ),
+    (
+        "Only you see it: not your team, and not assistants.",
+        "Видите только вы: ни команда, ни помощники его не видят.",
+    ),
     ("Start working", "Начать работу"),
     ("Stop working", "Закончить"),
     ("{hours} h {minutes} min", "{hours} ч {minutes} мин"),
@@ -5028,6 +5085,25 @@ mod tests {
             })
             .filter(|words| words != "1:30" && !words.starts_with("{}"));
         let time: Vec<String> = time.collect();
+        // Every sentence and heading of the routine's window.
+        let routine = include_str!("routine_view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+            .split('"')
+            .skip(1)
+            .step_by(2);
+        let routine = routine
+            .map(|l| {
+                l.replace("\\u{201C}", "\u{201C}")
+                    .replace("\\u{201D}", "\u{201D}")
+            })
+            .filter(|l| l.starts_with(char::is_uppercase) || l.contains("{done} of"));
+        let routine: Vec<String> = routine.collect();
+        assert!(routine.len() > 20);
+        for words in &routine {
+            assert!(translated(words), "\"{words}\" has no Russian");
+        }
         let work = include_str!("work_view.rs").lines();
         let work =
             work.filter(|l| l.contains("tr(\"") || l.contains("=> \"") || l.contains("part(\""));

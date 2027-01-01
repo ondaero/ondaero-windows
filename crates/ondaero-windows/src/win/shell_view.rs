@@ -594,6 +594,10 @@ impl TasksWindow {
         if self.board.hub_chat() {
             lines.push(("Hub chat", "isle-chat", Hit::HubChat, 0));
         }
+        if self.board.routine.known {
+            let hit = Hit::Routine(super::routine_view::Press::Open);
+            lines.push(("My routine", "isle-repeat", hit, 0));
+        }
         if self.board.files.ready {
             let waiting = self.board.files.waiting();
             lines.push(("Files", "isle-file", Hit::Files, waiting));

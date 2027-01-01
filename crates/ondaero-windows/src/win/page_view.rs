@@ -238,6 +238,9 @@ impl TasksWindow {
             top += p.wrapped(&words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
         }
         top += self.draw_time_bar(p, x, top, full);
+        if self.view == View::MyDay && !self.waiting() {
+            top += self.draw_routine_bar(p, x, top, full);
+        }
         top = self.draw_tools(p, x, top, full) + 4.0 * s;
         self.block_top.set(top);
         self.strip.set(BoardStrip::default());

@@ -712,6 +712,9 @@ impl App {
         }
         // The Tasks window's planner hears all of it first (spaces, lists, tasks, comments).
         self.tasks_heard(message);
+        if message["t"] == "welcome" || message["t"] == "routine" {
+            self.routine_tell();
+        }
         // Onboarding, the profile, approvals and person invites (win/onboarding.rs).
         if self.onboarding_heard(message) {
             return;

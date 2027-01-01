@@ -264,6 +264,8 @@ pub struct Settings {
     pub window_views: Vec<crate::planner::SavedView>,
     /// How many days the calendar of Tasks shows (42: a month's page).
     pub window_days: u8,
+    /// Windows was shut down by the person the last time: the next start is the computer turned on.
+    pub turned_off: bool,
     pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
@@ -449,6 +451,7 @@ impl Default for Settings {
             window_groups: Default::default(),
             window_views: Vec::new(),
             window_days: 7,
+            turned_off: false,
             tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,

@@ -547,6 +547,8 @@ pub struct Board {
     pub work: crate::task_work::Shown,
     /// This person's own time on their tasks.
     pub time: crate::my_time::MyTime,
+    /// The person's own routine, as their phone shares it.
+    pub routine: crate::my_routine::Routine,
     pub prefs: Prefs,
     /// Whether the page in sight shows its done tasks, where that was chosen for it; else `prefs` say.
     pub page_done: Option<bool>,
@@ -2240,6 +2242,8 @@ pub enum Ask {
     },
     /// This person's own time on their tasks: read, started, stopped.
     Time(crate::my_time::Request),
+    /// What was pressed on a step of the routine, as the hub's message.
+    Routine(serde_json::Value),
     /// A task taken from the assistant that has it.
     Free {
         task: String,
@@ -2373,6 +2377,7 @@ impl Board {
             approvals: crate::approvals::Approvals::default(),
             work: crate::task_work::Shown::default(),
             time: crate::my_time::MyTime::default(),
+            routine: Default::default(),
             prefs: Prefs::default(),
             page_done: None,
             day_of_ms: |ms| Some(Day::from_number(ms.div_euclid(86_400_000))),
@@ -2884,6 +2889,7 @@ impl Board {
         self.team = TeamCapabilities::of(message);
         self.last_team = self.team;
         self.files.welcome(message);
+        self.routine.welcome(message);
         self.email_invites = self.team.is_some_and(|team| team.team && team.invite_email);
         if self.me.0 != text(&message["me"], "person_id") {
             self.layouts.retain(|id, _| {

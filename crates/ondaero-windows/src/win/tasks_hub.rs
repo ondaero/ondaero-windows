@@ -229,6 +229,7 @@ impl App {
                 board.query_approvals();
             }
             "approvals_changed" => board.query_approvals(),
+            "routine" => board.routine.hear(&message["state"]),
             "team_navigation_changed" => board.menu_changed(message),
             "team_visibility_changed" => board.seen_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
@@ -965,6 +966,7 @@ pub(super) fn files(ask: Ask) {
                     super::sync::tell(json!({"t": WORK, "number": number, "work": work}));
                 }
             }
+            Ask::Routine(message) => super::sync::send(&message),
             Ask::Time(request) => {
                 let wait = std::time::Duration::from_secs(20);
                 let answer = with_hub(&dir, |host, port, pin, token| {

@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 
+- "My routine" is here too: the next step of the routine your phone keeps stands over My day, with "Done", and its window
+  puts it off for 10 minutes or skips it. Choose this computer on the phone first (Settings, "My routine"); the window
+  says how. If you let the phone follow your devices, this computer tells it when you turn it on, wake it or shut it down,
+  not when it does so by itself.
 - A task can come again: "Repeat" in an open task, with the usual choices, every so many days, weeks, months or years,
   days of the week, and an end. Once it is done the next one is there with its new due date, and the message says the day.
   It needs a server that knows of it. The reminder's own repeat is now called "Reminds".

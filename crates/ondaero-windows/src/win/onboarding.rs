@@ -1224,6 +1224,9 @@ mod tests {
             super::super::tasks_window::TasksWindow::an_assistant_asks();
             super::super::tasks_window::TasksWindow::a_task_is_timed();
             super::super::tasks_window::TasksWindow::a_task_comes_again();
+            if let Some(file) = std::env::var_os("ONDAERO_TEST_PHONE") {
+                super::super::tasks_window::TasksWindow::a_routine_is_shared(file.as_ref());
+            }
         }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);

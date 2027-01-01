@@ -143,6 +143,8 @@ enum Hit {
     Time(time_view::Press),
     /// How the open task comes again.
     Repeat(repeat_view::Press),
+    /// The person's own routine.
+    Routine(routine_view::Press),
     HubChatField,
     HubChatSend,
     HubChatCopy,
@@ -631,6 +633,7 @@ enum Over {
     Approvals,
     Time,
     Repeat,
+    Routine,
     HubChat,
     Pop,
     Picker,
@@ -656,6 +659,8 @@ mod hosted_chat;
 mod approvals_view;
 #[path = "repeat_view.rs"]
 pub(super) mod repeat_view;
+#[path = "routine_view.rs"]
+pub(super) mod routine_view;
 #[path = "time_view.rs"]
 pub(super) mod time_view;
 #[path = "work_view.rs"]
@@ -744,6 +749,7 @@ pub struct TasksWindow {
     asked: approvals_view::State,
     timed: time_view::State,
     repeats: repeat_view::State,
+    routine: routine_view::State,
     give: give_view::State,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
@@ -1344,6 +1350,7 @@ impl TasksWindow {
             asked: approvals_view::State::default(),
             timed: time_view::State::default(),
             repeats: repeat_view::State::default(),
+            routine: routine_view::State::default(),
             hwnd,
             wants_settings: false,
             wants_pick: None,
@@ -2532,6 +2539,7 @@ impl TasksWindow {
                     Over::Approvals => self.draw_approvals(&p),
                     Over::Time => self.draw_my_time(&p),
                     Over::Repeat => self.draw_repeat(&p),
+                    Over::Routine => self.draw_routine(&p),
                     Over::Viewer => self.draw_viewer(&p),
                 }
             }
@@ -3096,7 +3104,7 @@ impl TasksWindow {
             PopKind::Remind => Some("Remind me"),
             PopKind::Due | PopKind::PickDue => Some("Due"),
             PopKind::List | PopKind::PickMove => Some("Move to"),
-            PopKind::Repeat => Some("Repeat"),
+            PopKind::Repeat => Some("Reminds"),
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter of this page"),
             PopKind::Groups => Some("Groups"),
@@ -5084,6 +5092,9 @@ impl TasksWindow {
         if self.over == Some(Over::Repeat) {
             return self.repeat_wheel(step);
         }
+        if self.over == Some(Over::Routine) {
+            return self.routine_wheel(step);
+        }
         if self.over == Some(Over::Dialog) && matches!(self.dialog, Some(Dialog::Give(_))) {
             return self.give_wheel(step);
         }
@@ -5670,6 +5681,7 @@ impl TasksWindow {
                 Some(Hit::Repeat(repeat_view::Press::Until))
             }
             Some(Over::Repeat) => Some(Hit::Repeat(repeat_view::Press::Open)),
+            Some(Over::Routine) => Some(Hit::Routine(routine_view::Press::Open)),
             Some(Over::Picker) => Some(if remind {
                 Hit::RemindButton
             } else {
@@ -7661,6 +7673,7 @@ impl TasksWindow {
             Hit::Approval(press) => self.approval_press(press, keyboard),
             Hit::Time(press) => self.time_press(press, keyboard),
             Hit::Repeat(press) => self.repeat_press(press, keyboard),
+            Hit::Routine(press) => self.routine_press(press, keyboard),
             Hit::Bell => self.show_feed(),
             Hit::AppSettings => self.wants_settings = true,
             // What can be set of the page in sight; the app's own settings are at the menu's foot.
@@ -8501,6 +8514,10 @@ impl TasksWindow {
         if self.over == Some(Over::Repeat) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
             return self.repeat_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Routine) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.routine_wheel(if key == VK_UP.0 { step } else { -step });
         }
         // Files copied in Explorer go onto the open task.
         if self.over.is_none()
@@ -11438,6 +11455,35 @@ mod layout_tests {
             w.board.online = online;
             // A task that comes again: the usual ones, every part of the rule, its last day, and what "done" says then.
             use repeat_view::Press as Again;
+            {
+                use crate::my_routine::Act;
+                use routine_view::Press as Day;
+                let was = w.view;
+                w.close_side(false);
+                w.go(View::MyDay);
+                w.board.online = true;
+                w.board.routine.welcome(&json!({"routine": null}));
+                w.activate(Hit::Routine(Day::Open), false);
+                shot(&mut w, "25-routine-how");
+                let day = json!({"title": "Обед", "key": "c.1", "phase": "active", "at": clock - 60_000,
+                                 "done": 3, "total": 8, "auto": true});
+                w.board.routine.hear(&day);
+                shot(&mut w, "25-routine-day");
+                w.activate(Hit::Routine(Day::Now(Act::Later)), false);
+                assert!(matches!(w.board.asks.last(),
+                    Some(planner::Ask::Routine(one)) if one["op"] == "later" && one["key"] == "c.1"));
+                shot(&mut w, "25-routine-sent");
+                w.close_over(false);
+                w.board.routine.hear(&day);
+                shot(&mut w, "25-routine-bar");
+                w.board.routine.hear(&json!({"phase": "asleep", "key": ""}));
+                w.activate(Hit::Routine(Day::Open), false);
+                shot(&mut w, "25-routine-rest");
+                w.close_over(false);
+                w.board.routine = Default::default();
+                w.board.online = online;
+                w.go(was);
+            }
             w.board.team.as_mut().unwrap().task_repeats = true;
             let side = w.side;
             let of = |w: &TasksWindow| match w.side {

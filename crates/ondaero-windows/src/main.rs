@@ -73,6 +73,7 @@ mod media;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod motion;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod my_routine;
 mod my_time;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod note;

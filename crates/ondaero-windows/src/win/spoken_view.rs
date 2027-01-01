@@ -78,6 +78,7 @@ impl TasksWindow {
             }),
             Hit::Time(press) => return self.time_named(press),
             Hit::Repeat(press) => return self.repeat_named(press),
+            Hit::Routine(press) => return self.routine_named(press),
             Hit::Approval(press) => tr(match press {
                 approvals_view::Press::Open => "Show",
                 approvals_view::Press::Close => "Close",
@@ -131,6 +132,7 @@ impl TasksWindow {
             }
             Hit::Approval(press) => self.approval_named(press),
             Hit::Time(press) => self.time_whose(press),
+            Hit::Routine(press) => self.routine_whose(press),
             Hit::UploadStop(number) | Hit::UploadAgain(number) => {
                 self.board.uploads.get(number).map(|one| one.name())
             }

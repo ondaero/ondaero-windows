@@ -702,6 +702,7 @@ unsafe fn start() -> windows::core::Result<App> {
     app.usage_settings();
     app.lyrics_settings();
     app.assistant_shortcut();
+    app.routine_starts();
     // The assistant as it looks in Settings, beside an alert that asks too.
     decision::set_bot_look(&app.settings);
     // A phase that ran out while Isle was off ends now; one still running ends on time.
@@ -1995,10 +1996,15 @@ impl App {
                     self.tick_timer();
                     self.replace();
                 }
+                // Woken by the person, not by a job of its own.
+                if message == WM_POWERBROADCAST && wparam.0 as u32 == PBT_APMRESUMESUSPEND {
+                    self.routine_signal(crate::my_routine::Signal::Resume);
+                }
                 // Signing out or shutting down: Windows ends Isle once this returns, so what is unsaved is
                 // written now.
                 if message == WM_ENDSESSION && wparam.0 != 0 {
                     self.finish();
+                    self.routine_ends(lparam.0 as u32);
                     // Asked to close for an update or an uninstall (Restart Manager, ENDSESSION_CLOSEAPP): Isle
                     // ends itself, its icon and the rest let go.
                     if lparam.0 as u32 & 0x1 != 0 {
