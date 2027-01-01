@@ -2556,6 +2556,8 @@ const LINES: &[(&str, &str)] = &[
         "Comments were not searched: no connection to the hub.",
         "В комментариях поискать не удалось: нет связи с сервером.",
     ),
+    ("Everywhere", "Везде"),
+    ("In this list", "В этом списке"),
     ("In comments and reports", "В комментариях и отчётах"),
     ("Looking in comments\u{2026}", "Ищу в комментариях\u{2026}"),
     ("Create", "Создать"),

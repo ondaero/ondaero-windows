@@ -230,6 +230,7 @@ impl TasksWindow {
             }
             Hit::Nav(view) => Spoken::Pick(self.view == view && !self.mine()),
             Hit::Mine => Spoken::Pick(self.mine()),
+            Hit::SearchHere(here) => Spoken::Pick(self.searches_here() == here),
             Hit::Look(look) => Spoken::Pick(self.board_look() == look),
             Hit::CalPeriod(n) => Spoken::Pick(self.period == n),
             Hit::TeamTab(add) => Spoken::Pick(self.team_adding == add),

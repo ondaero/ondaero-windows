@@ -670,6 +670,10 @@ impl TasksWindow {
     pub fn marks_wait_for_the_hub() {
         live::marks_wait_for_the_hub();
     }
+
+    pub fn marks_go_after_a_start() {
+        live::marks_go_after_a_start();
+    }
 }
 
 /// The priority and being hot with a real hub: changed elsewhere, here with the hub away, and kept over a restart.
@@ -827,9 +831,7 @@ mod live {
     }
 
     /// The same program started again, the hub still away; then back.
-    #[test]
-    #[ignore = "needs a hub of its own: run by the stand after an_account_is_made_in_the_window"]
-    fn marks_go_after_a_start() {
+    pub(super) fn marks_go_after_a_start() {
         unsafe {
             crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
             windows::Win32::System::Ole::OleInitialize(None).unwrap();

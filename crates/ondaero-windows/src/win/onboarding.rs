@@ -1118,6 +1118,13 @@ mod tests {
     use super::super::shelf::tests::{picture, run_for};
     use super::*;
 
+    /// What was changed while the hub was away, sent by the program started anew; after the test below, on its home.
+    #[test]
+    #[ignore = "needs a hub of its own that is stopped and started: ONDAERO_TEST_SWITCH"]
+    fn marks_go_after_a_start() {
+        super::super::tasks_window::TasksWindow::marks_go_after_a_start();
+    }
+
     /// The whole app's Welcome against a test cloud hub with sign-up open (`ONDAERO_CLOUD_URL`), its data in
     /// `ONDAERO_TEST_HOME`, the hub's mail in the file `ONDAERO_TEST_MAIL` (a line of JSON a letter: `to`, `body`): an
     /// address without an account is told so, the account is made, and signing up with it again is refused. With

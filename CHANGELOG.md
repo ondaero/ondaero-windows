@@ -53,7 +53,8 @@
 - A priority or a hot mark the server could not take just then is sent again by itself; if that takes long, the task says
   that the server has not confirmed it, as it does for its other changes.
 - Search also looks in comments and test reports, as the site does, and shows everything it found in one list that
-  scrolls and is gone through with the arrows, not only the first eight.
+  scrolls and is gone through with the arrows, not only the first eight. Opened over a list, it can look
+  through that list only.
 
 ## 0.13.0
 

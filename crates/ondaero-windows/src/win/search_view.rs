@@ -16,19 +16,27 @@ pub(super) struct State {
     limit: Cell<f64>,
     /// How much of the list is in sight.
     room: Cell<f64>,
+    /// The list or board it was opened over, and whether only that one is looked through.
+    list: Option<u32>,
+    here: bool,
 }
 
 impl TasksWindow {
     /// What was found, in its order on the screen.
     fn found_rows(&self) -> Vec<Hit> {
+        let only = self.found.list.filter(|_| self.found.here);
         let lists = self.board.search_lists(&self.text).into_iter();
+        let lists = lists.filter(|_| only.is_none());
+        let fits = |task: &planner::Task| only.is_none_or(|list| task.list == list);
         let tasks = self.board.search(&self.text).into_iter();
+        let tasks = tasks.filter(|task| fits(task));
+        let there = |hub: &str| (self.board.task_by_hub(hub)).and_then(|id| self.board.task(id));
         let said = self.board.said.found.iter().enumerate();
         lists
             .map(|list| Hit::FoundList(list.id))
             .chain(tasks.map(|task| Hit::Found(task.id)))
             .chain(
-                said.filter(|(_, one)| self.board.task_by_hub(&one.task).is_some())
+                said.filter(|(_, one)| there(&one.task).is_some_and(fits))
                     .map(|(at, _)| Hit::FoundSaid(at)),
             )
             .collect()
@@ -39,6 +47,28 @@ impl TasksWindow {
         let first = rows.iter().position(|hit| matches!(hit, Hit::FoundSaid(_)));
         let heading = first.is_some_and(|first| at >= first);
         at as f64 * 48.0 * s + if heading { 36.0 * s } else { 0.0 }
+    }
+
+    /// Opened: over a list it can be looked through by itself.
+    pub(super) fn search_opened(&mut self) {
+        self.found.list = match self.view {
+            View::List(id) => Some(id),
+            _ => None,
+        };
+        self.found.here = false;
+        self.search_typed();
+    }
+
+    pub(super) fn searches_here(&self) -> bool {
+        self.found.here
+    }
+
+    /// Everywhere, or only in the list it was opened over; the words stay.
+    pub(super) fn search_here(&mut self, here: bool) {
+        self.found.here = here;
+        self.found.scroll = 0.0;
+        self.edit = Some(Edit::Search);
+        self.focus = Some(Hit::SearchField);
     }
 
     /// Other words: the list from its start, and the hub asked what was written with them.
@@ -109,15 +139,20 @@ impl TasksWindow {
         } else {
             None
         };
+        let scope = if self.found.list.is_some() {
+            42.0 * s
+        } else {
+            0.0
+        };
         let high = Self::found_y(&rows, rows.len(), s);
         let foot = if note.is_some() && typed {
             30.0 * s
         } else {
             0.0
         };
-        let most = (f64::from(self.size.1) - (BAR + 22.0 + 92.0) * s - foot).max(48.0 * s);
+        let most = (f64::from(self.size.1) - (BAR + 22.0 + 92.0) * s - foot - scope).max(48.0 * s);
         let room = high.clamp(48.0 * s, SHOWN * 48.0 * s).min(most);
-        let r = self.modal(p, 560.0 * s, 92.0 * s + room + foot, true);
+        let r = self.modal(p, 560.0 * s, 92.0 * s + scope + room + foot, true);
         let (x, inner) = (r[0] + 16.0 * s, r[2] - 32.0 * s);
         let f = [x, r[1] + 16.0 * s, inner, 38.0 * s];
         let asks = "Search lists, tasks, notes and tags";
@@ -125,7 +160,16 @@ impl TasksWindow {
         let glass = [f[0] + f[2] - 28.0 * s, f[1] + 10.0 * s];
         p.icon("isle-search", glass[0], glass[1], 18.0 * s, ui.muted);
         p.hit(f, Hit::SearchField);
-        let top = f[1] + 50.0 * s;
+        if self.found.list.is_some() {
+            let mut at = x;
+            for (words, here) in [("Everywhere", false), ("In this list", true)] {
+                let wide = p.ink().capsule_width(false, &tr(words));
+                let r = [at, f[1] + 46.0 * s, wide, 32.0 * s];
+                p.pill_button(r, "", words, Hit::SearchHere(here), self.found.here == here);
+                at += wide + 8.0 * s;
+            }
+        }
+        let top = f[1] + 50.0 * s + scope;
         self.found.room.set(room);
         self.found.limit.set((high - room).max(0.0));
         if !typed {

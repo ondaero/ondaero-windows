@@ -350,6 +350,8 @@ enum Hit {
     SearchField,
     Found(u32),
     FoundList(u32),
+    /// The search goes through the open list only, or through everything.
+    SearchHere(bool),
     /// What was written under a task, by its place in what the hub found.
     FoundSaid(usize),
     FeedItem(usize),
@@ -7860,7 +7862,7 @@ impl TasksWindow {
                 self.over = Some(Over::Search);
                 self.edit = Some(Edit::Search);
                 self.text.clear();
-                self.search_typed();
+                self.search_opened();
                 self.focus = Some(Hit::SearchField);
             }
             Hit::Files => self.open_files(),
@@ -8472,6 +8474,7 @@ impl TasksWindow {
             Hit::SearchField => self.edit = Some(Edit::Search),
             Hit::Found(id) => self.found(id),
             Hit::FoundSaid(at) => self.found_said(at),
+            Hit::SearchHere(here) => self.search_here(here),
             Hit::FoundList(id) => {
                 self.close_over(false);
                 self.go(View::List(id));
@@ -12213,6 +12216,29 @@ mod layout_tests {
                 "{seen:?}"
             );
             shot(&mut w, "25-search-said-end");
+            // Only the list it was opened over: its tasks and what was written under them.
+            assert!(seen.iter().any(|hit| matches!(hit, Hit::FoundList(_))));
+            w.activate(Hit::SearchHere(true), false);
+            assert_eq!((w.text.as_str(), w.edit), ("по", Some(Edit::Search)));
+            shot(&mut w, "25-search-here");
+            let here: Vec<Hit> = w.targets.borrow().iter().map(|(_, hit)| *hit).collect();
+            assert!(
+                !here
+                    .iter()
+                    .any(|hit| matches!(hit, Hit::FoundList(_) | Hit::FoundSaid(_)))
+            );
+            let View::List(open) = w.view else {
+                panic!("{:?}", w.view)
+            };
+            let mine = here.iter().filter_map(|hit| match hit {
+                Hit::Found(id) => Some(w.board.task(*id).unwrap().list),
+                _ => None,
+            });
+            let mine: Vec<u32> = mine.collect();
+            assert!(!mine.is_empty() && mine.iter().all(|list| *list == open));
+            w.activate(Hit::SearchHere(false), false);
+            (w.focus, w.edit) = (seen.last().copied(), None);
+            w.draw(&g, false).unwrap();
             for _ in 0..seen.len() {
                 w.key(VK_UP.0, false, false);
                 w.draw(&g, false).unwrap();
