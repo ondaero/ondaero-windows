@@ -1199,6 +1199,96 @@ mod tests {
                 window.draw(&g).unwrap();
             }
         }
+        // The ways of an Ondaero account, and what a hub answers, by name.
+        let home = || crate::onboarding::FoundHub {
+            name: "Home Hub".into(),
+            email_signin: true,
+            ..crate::onboarding::FoundHub::cloud()
+        };
+        type Set<'a> = (&'a str, &'a dyn Fn(&mut panel::HubNote));
+        let sets: [Set; 13] = [
+            ("cloud-email", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::Email);
+            }),
+            ("cloud-create", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::Email);
+                n.flow.creating(true);
+            }),
+            ("cloud-code", &|n| {
+                n.flow.cloud();
+                n.texts.insert(Entry::Email, "olga@example.com".into());
+                n.flow.go(Step::EmailCode);
+            }),
+            ("cloud-code-wrong", &|n| {
+                n.flow.cloud();
+                n.texts.insert(Entry::Email, "olga@example.com".into());
+                n.flow.go(Step::EmailCode);
+                n.texts.insert(Entry::AccountCode, "123456".into());
+                n.flow
+                    .failed_at(Entry::AccountCode, crate::cloud::Problem::WrongCode.words());
+            }),
+            ("cloud-wait", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::EmailCode);
+                n.flow.pending("554856", Some(86_400_000), 0);
+            }),
+            ("cloud-wait-day", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::EmailCode);
+                n.flow.pending("554856", Some(1), 2);
+            }),
+            ("cloud-recover", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::EmailCode);
+                n.flow.pending("554856", Some(1), 2);
+                n.flow.recover();
+            }),
+            ("cloud-offline", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::Email);
+                n.flow.failed(crate::cloud::Problem::NotReached.words());
+            }),
+            ("cloud-phone", &|n| {
+                n.flow.cloud();
+                n.flow.go(Step::PhoneQr);
+            }),
+            ("cloud-done", &|n| {
+                n.flow.cloud();
+                n.flow.joined("Ondaero", 0);
+            }),
+            ("cloud-done-move", &|n| {
+                n.flow.cloud();
+                n.flow.joined("Ondaero", 3);
+            }),
+            ("hub-found", &|n| {
+                n.flow.go(Step::Find);
+                n.flow.found = vec![home()];
+            }),
+            ("hub-signin", &|n| {
+                n.flow.choose(home());
+                n.flow.go(Step::SignIn);
+            }),
+        ];
+        for (shade, scale) in [("dark", 1.0), ("light", 1.0), ("light", 1.5)] {
+            nav::set_dark(Some(shade == "dark"));
+            pictures::display(Some(scale), false);
+            for (name, set) in sets {
+                panel::note_hub(|note| {
+                    *note = panel::HubNote::default();
+                    note.flow.open();
+                    set(note);
+                });
+                let size = ((1000.0 * scale) as u32, (760.0 * scale) as u32);
+                window.size = size;
+                window.hover = None;
+                window.draw(&g).unwrap();
+                let name = format!("{name}-{shade}-{}.bmp", (scale * 100.0) as u32);
+                pictures::next(dir.join(name), size);
+                window.draw(&g).unwrap();
+            }
+        }
         pictures::display(None, false);
         nav::set_dark(None);
         panel::note_hub(|note| *note = panel::HubNote::default());

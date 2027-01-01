@@ -1368,6 +1368,14 @@ const LINES: &[(&str, &str)] = &[
         "Откройте «Предложения», чтобы выбрать дела на сегодня, или добавьте задачу выше.",
     ),
     (
+        "The other tasks are in All tasks. Here is what you add for today.",
+        "Остальные задачи — во «Всех задачах». Здесь то, что вы добавите на сегодня.",
+    ),
+    (
+        "Add what you want to do today above.",
+        "Добавьте выше то, что хотите сделать сегодня.",
+    ),
+    (
         "Nothing matches the filter",
         "Под фильтр ничего не подходит",
     ),
@@ -3576,10 +3584,10 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("Find your hub", "Найдите свой сервер"),
     ("Or enter it yourself", "Или введите его сами"),
-    ("Enter address", "Введите адрес"),
+    ("Hub address", "Адрес сервера"),
     (
-        "host, host:port or https://host",
-        "хост, хост:порт или https://хост",
+        "For example 192.168.1.20 or https://hub.example.net",
+        "Например, 192.168.1.20 или https://hub.example.net",
     ),
     ("Use this address", "Использовать этот адрес"),
     (
@@ -3648,7 +3656,10 @@ const LINES: &[(&str, &str)] = &[
         "Show a QR code to scan in Ondaero.",
         "Показать QR-код для сканирования в Ondaero.",
     ),
-    ("Enter a device code", "Ввести код устройства"),
+    (
+        "Use a code from another device",
+        "Войти кодом с другого устройства",
+    ),
     ("Sign in with your phone", "Войти с помощью телефона"),
     ("Approved on your phone", "Вход подтверждён на телефоне"),
     (
@@ -3670,7 +3681,10 @@ const LINES: &[(&str, &str)] = &[
         "Отсканируйте QR-код в Ondaero на телефоне",
     ),
     ("Show QR", "Показать QR"),
-    ("I already have a code", "У меня уже есть код"),
+    (
+        "I already have a code from the e-mail",
+        "У меня уже есть код из письма",
+    ),
     (
         "Request a fresh code 24 hours after the first approval request. You can close Ondaero while you wait.",
         "Запросите новый код через 24 часа после первой попытки входа с подтверждением. Пока ждёте, Ondaero можно закрыть.",
@@ -3698,8 +3712,12 @@ const LINES: &[(&str, &str)] = &[
         "Подключить по QR-ссылке или коду",
     ),
     (
-        "On the connected device, open Devices and enter the code below its QR here.",
-        "На подключённом устройстве откройте «Устройства». Введите здесь код под QR или вставьте ссылку.",
+        "On a connected device, open Devices (on a computer or in a browser they are in Settings) and press Add a device. Enter the code under the QR here.",
+        "На подключённом устройстве откройте «Устройства» (на компьютере и в браузере они в «Настройках») и нажмите «Добавить устройство». Введите здесь код под QR.",
+    ),
+    (
+        "On a connected device, open Devices (on a computer or in a browser they are in Settings) and press Add a device.",
+        "На подключённом устройстве откройте «Устройства» (на компьютере и в браузере они в «Настройках») и нажмите «Добавить устройство».",
     ),
     ("Ondaero account", "Аккаунт Ondaero"),
     (
@@ -3709,8 +3727,8 @@ const LINES: &[(&str, &str)] = &[
     ("Soon", "Скоро"),
     ("Your own server", "Свой сервер"),
     (
-        "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
-        "Self-host: Ondaero Hub дома, на Raspberry Pi или NAS.",
+        "Ondaero Hub at home, on a Raspberry Pi or NAS.",
+        "Ondaero Hub дома, на Raspberry Pi или NAS.",
     ),
     (
         "Ondaero\u{2019}s cloud is being prepared. Until then, use Ondaero on this device or connect your own server \u{2014} your tasks can move to the account later.",
@@ -4324,7 +4342,7 @@ mod tests {
             "Sign in with e-mail. Sync without your own server.",
             "Soon",
             "Your own server",
-            "Self-host: Ondaero Hub at home, on a Raspberry Pi or NAS.",
+            "Ondaero Hub at home, on a Raspberry Pi or NAS.",
             "Use on this device",
             "Connect to my server",
             "The hub is already running at home or at work.",

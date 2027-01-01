@@ -21,6 +21,8 @@
 - Each account has its own to-do list on the island: with another one signed in, nothing of the first goes to it.
 - The owner of a shared space can hand it over: in the space's menu, "Hand over ownership". The other person is asked
   first; until they agree nothing changes, and the offer can be taken back.
+- The first start and signing in: clearer names for the ways in, an example of a hub's address, and the same words as on the
+  site and the phone. An empty My day says where the other tasks are.
 - A hub left while it is out of reach takes its tasks off this computer.
 - A timer changed with no connection no longer undoes a newer one from another device.
 - A full disk or a lost connection no longer deletes to-dos for everyone or loses the order of the menu.

@@ -933,7 +933,7 @@ impl TasksWindow {
             y += r[3];
         }
         if tasks.is_empty() {
-            let (head, line) = self.empty_words(late + due > 0);
+            let (head, line) = self.empty_words(late + due > 0, today);
             return y - top + self.empty(p, [x, y, width], head, line);
         }
         if self.board.by_hand(self.view) {
@@ -979,7 +979,7 @@ impl TasksWindow {
         y - top
     }
 
-    fn empty_words(&self, due: bool) -> (&'static str, &'static str) {
+    fn empty_words(&self, due: bool, today: Day) -> (&'static str, &'static str) {
         match self.view {
             View::MyDay if due => (
                 "Nothing picked for today yet",
@@ -987,7 +987,13 @@ impl TasksWindow {
             ),
             View::MyDay => (
                 "Your day is clear",
-                "Open Suggestions to pick what to do today, or add a task above.",
+                if !self.board.suggestions(today).is_empty() {
+                    "Open Suggestions to pick what to do today, or add a task above."
+                } else if self.board.tasks.iter().any(|task| !task.done) {
+                    "The other tasks are in All tasks. Here is what you add for today."
+                } else {
+                    "Add what you want to do today above."
+                },
             ),
             _ if self.filtered()
                 || (self.assignee.is_some() && !self.mine())

@@ -1917,6 +1917,50 @@ impl TasksWindow {
         window(&mut |w| assert!(w.board.task(ids[0]).unwrap().done));
     }
 
+    /// The first task made here; then a browser (told of in a file) signs in with the same e-mail, is allowed here once
+    /// its number is the same, sees the task, and a task made there comes here.
+    pub fn a_second_device_comes(home: &std::path::Path, email: &str) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        use crate::onboarding::Act;
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        run_for(900);
+        window(&mut |w| {
+            let list = w.capture_list().unwrap();
+            w.board.add("Первая задача", list, 0, None, false).unwrap();
+            w.go(View::MyDay);
+        });
+        with_app(App::tasks_tell);
+        run_for(1500);
+        if let Some(hwnd) = with_app(|app| app.shell.as_ref().map(|s| s.hwnd)).unwrap() {
+            picture("7-empty-day", hwnd);
+        }
+        std::fs::write(home.join("second"), email).unwrap();
+        let asked = (0..300).any(|_| {
+            run_for(100);
+            !crate::panel::hub_note().approvals.is_empty()
+        });
+        assert!(asked, "nobody asked to come in");
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        run_for(900);
+        picture("7-second-asks", hwnd);
+        let check = crate::panel::hub_note().approvals[0].check.clone();
+        std::fs::write(home.join("check"), check).unwrap();
+        super::super::onboarding::press(Act::Allow);
+        let came = (0..300).any(|_| {
+            run_for(100);
+            let mut there = false;
+            window(&mut |w| there = w.board.tasks.iter().any(|t| t.title == "Задача с сайта"));
+            there
+        });
+        assert!(came, "the browser's task did not come");
+        picture("8-second-in", hwnd);
+    }
+
     /// Someone on the test hub invites this account (asked for in a file) to a space and to a board: both are told of
     /// and wait under the bell; one is accepted, the other declined.
     pub fn invitations_are_answered(home: &std::path::Path, email: &str) {
