@@ -2019,6 +2019,7 @@ impl TasksWindow {
             window(&mut |w| w.activate(Hit::DialogYes, false));
             tell();
             assert!(wait(&|w| w.board.invites.given_for(&space).is_some()));
+            window(&mut |w| assert!(w.over.is_none() && w.dialog.is_none() && w.toast.is_some()));
             run_for(600);
             if taken_back {
                 window(&mut |w| w.open_hand_over(&space));
@@ -2032,6 +2033,17 @@ impl TasksWindow {
         std::fs::write(home.join("take-it"), "").unwrap();
         assert!(wait(&|w| w.board.role(&space) == "editor"));
         run_for(900);
+        window(&mut |w| {
+            assert!(w.over.is_none() && w.dialog.is_none());
+            assert!(
+                w.board
+                    .feed
+                    .iter()
+                    .any(|n| n.text.contains("Пекарня на Садовой"))
+            );
+        });
+        // Drawn by what the hub said, with nothing pressed here.
+        window(&mut |w| assert!(!w.focusable().contains(&Hit::DialogYes)));
         picture("13-editor-again", hwnd);
         window(&mut |w| {
             assert!(!w.may_hand_over(&space) && w.board.invites.given_for(&space).is_none())
