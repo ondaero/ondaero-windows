@@ -4,6 +4,7 @@
 //! days and the calendar; at the right in black, what a day holds.
 
 use super::*;
+use crate::win::ru::{list_name, own};
 
 /// The page's name, the line under it, its tools, and where its blocks start (from the window's top).
 const TITLE: (f64, f64) = (76.0, 38.0);
@@ -245,7 +246,7 @@ impl TasksWindow {
                         .map(|l| self.board.space_name(&l.space))
                         .unwrap_or_default();
                     let people = format!("{} {}", tr("People:"), self.people(id).len());
-                    if space == title || space.is_empty() {
+                    if list_name(&space) == title || space.is_empty() {
                         people
                     } else {
                         format!("{space}, {}", people.to_lowercase())
@@ -808,9 +809,9 @@ impl TasksWindow {
         );
         let draft = self.draft(Edit::Quick);
         let (words, ink) = if draft.is_empty() {
-            (hint, ui.muted)
+            (hint.to_owned(), ui.muted)
         } else {
-            (draft, ui.text)
+            (own(draft), ui.text)
         };
         let mut end = r[0] + r[2] - SIDE * s;
         if self.view == View::MyDay && places.time.is_some() {
@@ -827,7 +828,7 @@ impl TasksWindow {
             );
         }
         let at = from + 30.0 * s;
-        p.text_mid(words, &p.f.body, at, r, ink, end - at - 12.0 * s);
+        p.text_mid(&words, &p.f.body, at, r, ink, end - at - 12.0 * s);
         p.hit(r, hit);
         p.ring_if(hit, lit, 14.0 * s);
         r[3]
@@ -1091,7 +1092,7 @@ impl TasksWindow {
         } else {
             [r[0], mid - 21.0 * s, r[2], 22.0 * s]
         };
-        p.text_mid(&task.title, &p.f.task, x, line, ink, room);
+        p.text_mid(&own(&task.title), &p.f.task, x, line, ink, room);
         if !bits.is_empty() {
             p.bits(&bits, x, mid + 4.0 * s, room, 1, true);
         }
@@ -1126,7 +1127,7 @@ impl TasksWindow {
                     list.name
                 )
             } else {
-                tr(&list.name)
+                list_name(&list.name)
             };
             put(None, words, ui.muted);
         }
@@ -1522,7 +1523,7 @@ impl TasksWindow {
     fn lay_card(&self, p: &Painter, task: &planner::Task, width: f64) -> Card {
         let s = p.s;
         let room = width - (2.0 * COLUMN_SIDE + 28.0) * s;
-        let title = Text::lines(p.g, &task.title, &p.f.task, room.max(10.0), 3).ok();
+        let title = Text::lines(p.g, &own(&task.title), &p.f.task, room.max(10.0), 3).ok();
         let tall = title.as_ref().map_or(20.0 * s, |t| t.height);
         let bits = self.bits(p, task, false, true);
         let people = task.assignees.len().min(3) as f64 * 22.0 * s;
@@ -1867,7 +1868,7 @@ impl TasksWindow {
         let ink = if task.done { ui.muted } else { ui.text };
         match minute.filter(|_| r[3] >= 38.0 * s) {
             Some(minute) => {
-                p.text(&task.title, &p.f.small, x, r[1] + 3.0 * s, ink, room);
+                p.text(&own(&task.title), &p.f.small, x, r[1] + 3.0 * s, ink, room);
                 let words = planner::time_words(minute, p.twelve);
                 let y = r[1] + 20.0 * s;
                 let used = p.text(&words, &p.f.small, x, y, ui.muted, room);
@@ -1877,7 +1878,7 @@ impl TasksWindow {
                 }
             }
             None => {
-                p.text_mid(&task.title, &p.f.small, x, r, ink, room);
+                p.text_mid(&own(&task.title), &p.f.small, x, r, ink, room);
             }
         }
         p.hit(r, hit);
@@ -2022,7 +2023,7 @@ impl TasksWindow {
             bits.truncate(2);
             let room = inner - 44.0 * s;
             let title = [x, y + 5.0 * s, room, 22.0 * s];
-            p.text_mid(&task.title, &p.f.task, x, title, ui.text, room);
+            p.text_mid(&own(&task.title), &p.f.task, x, title, ui.text, room);
             p.bits(&bits, x, y + 30.0 * s, room, 1, true);
             let d = 32.0 * s;
             let add = [r[0] + r[2] - SIDE * s - d + 4.0 * s, y + 10.0 * s, d, d];

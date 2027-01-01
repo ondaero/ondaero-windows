@@ -685,10 +685,13 @@ impl TasksWindow {
             }
         }
         let title = match held {
-            Held::Task(id) => self.board.task(*id).map(|t| t.title.clone()),
+            Held::Task(id) => self.board.task(*id).map(|t| crate::win::ru::own(&t.title)),
             Held::Step(_, title) => Some(title.clone()),
             Held::Space(id) => Some(self.board.space_name(id)),
-            Held::List(id) | Held::Pinned(id) => self.board.list(*id).map(|l| tr(&l.name)),
+            Held::List(id) | Held::Pinned(id) => self
+                .board
+                .list(*id)
+                .map(|l| crate::win::ru::list_name(&l.name)),
         };
         self.draw_held(p, &(when + &title.unwrap_or_default()));
     }

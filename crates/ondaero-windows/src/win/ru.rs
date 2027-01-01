@@ -63,7 +63,32 @@ fn words() -> &'static HashMap<&'static str, &'static str> {
 }
 
 /// `text` as Isle shows it in Russian; as it is where there is no translation.
+/// Before a person's own words (a task's name, a comment): they are drawn as written, never translated. A word
+/// joiner, which nobody types; `tr` takes it out again.
+const OWN: char = '\u{2060}';
+
+/// A person's own words, to be drawn as they are: a task called "Home" stays "Home".
+pub fn own(words: &str) -> String {
+    format!("{OWN}{words}")
+}
+
+/// A list's name: Ondaero's own first lists in the language now, a person's as written.
+pub fn list_name(name: &str) -> String {
+    match name {
+        "Tasks" | "Personal" | crate::planner::KEPT_LIST => tr(name).into_owned(),
+        _ => own(name),
+    }
+}
+
 pub fn tr(text: &str) -> Cow<'_, str> {
+    if let Some(words) = text.strip_prefix(OWN)
+        && !words.contains(OWN)
+    {
+        return Cow::Borrowed(words);
+    }
+    if text.contains(OWN) {
+        return Cow::Owned(text.replace(OWN, ""));
+    }
     if !on() || text.is_empty() {
         return Cow::Borrowed(text);
     }
@@ -4087,6 +4112,15 @@ mod tests {
                 "\"{english}\" is not English"
             );
         }
+    }
+
+    #[test]
+    fn a_persons_own_words_are_never_translated() {
+        assert!(lines().contains_key("Home"));
+        assert_eq!(tr(&own("Home")), "Home");
+        assert_eq!(tr(&format!("2. {}", own("Home"))), "2. Home");
+        assert_eq!(tr(&list_name("Home")), "Home");
+        assert_eq!(tr(&own("")), "");
     }
 
     #[test]

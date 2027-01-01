@@ -1864,7 +1864,11 @@ impl TasksWindow {
             View::All if self.mine() => tr("Assigned to me"),
             View::All => tr("All tasks"),
             View::Calendar => tr("Calendar"),
-            View::List(id) => self.board.list(id).map(|l| tr(&l.name)).unwrap_or_default(),
+            View::List(id) => self
+                .board
+                .list(id)
+                .map(|l| super::ru::list_name(&l.name))
+                .unwrap_or_default(),
             View::Custom(id) => self
                 .board
                 .views
@@ -2205,7 +2209,7 @@ impl TasksWindow {
                         String::new()
                     };
                     (
-                        format!("{indent}{}", tr(&l.name)),
+                        format!("{indent}{}", super::ru::list_name(&l.name)),
                         String::new(),
                         task.is_some_and(|t| t.list == l.id),
                     )
@@ -3141,7 +3145,10 @@ impl TasksWindow {
                     "\u{201C}{}\u{201D}. {} {}.\n{}",
                     match view {
                         View::List(id) => {
-                            self.board.list(id).map(|l| tr(&l.name)).unwrap_or_default()
+                            self.board
+                                .list(id)
+                                .map(|l| super::ru::list_name(&l.name))
+                                .unwrap_or_default()
                         }
                         _ => self.view_name(),
                     },
@@ -3195,7 +3202,7 @@ impl TasksWindow {
                         if short.len() < line.len() {
                             short.push('\u{2026}');
                         }
-                        short
+                        super::ru::own(&short)
                     })
                     .unwrap_or_default(),
                 "Start",
@@ -3298,7 +3305,7 @@ impl TasksWindow {
                     .board
                     .first_list()
                     .and_then(|l| self.board.list(l))
-                    .map(|l| tr(&l.name))
+                    .map(|l| super::ru::list_name(&l.name))
                     .unwrap_or_default();
                 p.text(
                     &format!("{} \u{ab}{}\u{bb}", tr("Goes to"), list),
@@ -3601,7 +3608,7 @@ impl TasksWindow {
             let icon = if board { "isle-board" } else { list.icon };
             p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
             let words = inner - 28.0 * s;
-            let name = tr(&list.name);
+            let name = super::ru::list_name(&list.name);
             p.text(&name, &p.f.body, x + 28.0 * s, y + 4.0 * s, ui.text, words);
             let sub = if board {
                 self.board.space_name(&list.space)
@@ -3624,14 +3631,16 @@ impl TasksWindow {
             }
             let ink = if task.done { ui.muted } else { ui.text };
             p.text(
-                &task.title,
+                &super::ru::own(&task.title),
                 &p.f.body,
                 x + 28.0 * s,
                 y + 4.0 * s,
                 ink,
                 inner - 180.0 * s,
             );
-            let mut sub = list.map(|l| tr(&l.name)).unwrap_or_default();
+            let mut sub = list
+                .map(|l| super::ru::list_name(&l.name))
+                .unwrap_or_default();
             if task.done {
                 sub = format!("{sub} \u{2022} {}", tr("Completed"));
             }
@@ -4829,7 +4838,7 @@ impl TasksWindow {
                         let name = self
                             .board
                             .list(list)
-                            .map(|l| tr(&l.name))
+                            .map(|l| super::ru::list_name(&l.name))
                             .unwrap_or_default();
                         self.toast = Some(format!("{} {name}", tr("Added to")));
                         if matches!(self.view, View::List(_) | View::All) && !self.panel_over() {
@@ -5209,7 +5218,7 @@ impl TasksWindow {
                 format!(
                     "{} \u{201C}{}\u{201D}: {when}. {}",
                     tr("Reminder set for"),
-                    tr(&title),
+                    title,
                     tr("The hub reminds you on your devices.")
                 ),
                 Some(id),
@@ -5325,7 +5334,7 @@ impl TasksWindow {
                     let name = self
                         .board
                         .list(list)
-                        .map(|l| tr(&l.name))
+                        .map(|l| super::ru::list_name(&l.name))
                         .unwrap_or_default();
                     self.toast = Some(format!("{} {name}", tr("Moved to")));
                 }
@@ -5944,11 +5953,7 @@ impl TasksWindow {
                     task.done = !task.done;
                     if task.done {
                         let title = task.title.clone();
-                        self.toast = Some(format!(
-                            "{} \u{201C}{}\u{201D}",
-                            tr("Completed"),
-                            tr(&title)
-                        ));
+                        self.toast = Some(format!("{} \u{201C}{}\u{201D}", tr("Completed"), title));
                     }
                 }
             }
@@ -7317,7 +7322,7 @@ impl Painter<'_> {
                     ui.text,
                 );
             }
-        } else if let Ok(t) = Text::new(self.g, text, &self.f.body, 0.0) {
+        } else if let Ok(t) = Text::new(self.g, &super::ru::own(text), &self.f.body, 0.0) {
             let (caret, anchor) = self.typing_in(text, active);
             // The caret stays in view.
             let most = r[2] - 24.0 * s;
