@@ -90,6 +90,12 @@ static WINDOW_ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "isle-member-out",
+        symbol!(
+            "M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M13 7a4 4 0 1 1 -8 0 4 4 0 0 1 8 0 M16 9h6"
+        ),
+    ),
+    (
         "isle-board",
         symbol!("M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Z M7.5 7v8 M12 7v4 M16.5 7v6"),
     ),

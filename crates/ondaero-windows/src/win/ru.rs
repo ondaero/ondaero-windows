@@ -977,6 +977,76 @@ const LINES: &[(&str, &str)] = &[
         "В других пространствах пока нет контактов. Приглашения по почте на этом сервере отключены.",
     ),
     ("Members", "Участники"),
+    ("No answer yet", "Ещё нет ответа"),
+    ("Close access", "Закрыть доступ"),
+    ("you", "вы"),
+    ("Invited to the board", "Приглашение на доску"),
+    (
+        "Invited to the whole workspace",
+        "Приглашение во всё пространство",
+    ),
+    (
+        "No answer yet. The invitation lasts until {day}.",
+        "Ответа пока нет. Приглашение действует до {day}.",
+    ),
+    (
+        "Taken back, the link and the code in the email no longer work.",
+        "Если отозвать, ссылка и код из письма больше не сработают.",
+    ),
+    ("Take back the invitation", "Отозвать приглашение"),
+    (
+        "The invitation for {email} is taken back.",
+        "Приглашение для {email} отозвано.",
+    ),
+    ("No longer a member here", "Этого человека здесь уже нет"),
+    ("What they may do here", "Что здесь можно этому человеку"),
+    (
+        "A change works at once on all of their devices.",
+        "Изменение сразу действует на всех устройствах человека.",
+    ),
+    ("Remove from the board", "Убрать с доски"),
+    ("Remove from the workspace", "Убрать из пространства"),
+    (
+        "{name} loses this board at once. Tasks stay, but are no longer assigned to them. Only a new invitation \
+         brings them back.",
+        "{name}: доступ к этой доске пропадёт сразу. Задачи останутся, но без этого исполнителя. Вернуть можно \
+         только новым приглашением.",
+    ),
+    (
+        "{name} loses every list of this workspace at once. Their own tasks and other workspaces are not touched. \
+         Only a new invitation brings them back.",
+        "{name}: доступ ко всем спискам этого пространства пропадёт сразу. Личные задачи и другие пространства \
+         человека не затронуты. Вернуть можно только новым приглашением.",
+    ),
+    (
+        "Unfinished tasks here: {count}. Who takes them over?",
+        "Незавершённых задач здесь: {count}. Кому передать?",
+    ),
+    (
+        "Nobody: they stay unassigned",
+        "Никому, оставить без исполнителя",
+    ),
+    (
+        "{name}: now \u{201C}{role}\u{201D}.",
+        "{name}: теперь «{role}».",
+    ),
+    ("{name} is no longer here.", "Доступ закрыт: {name}."),
+    (
+        "Tasks handed to {to}: {count}.",
+        "Задачи переданы: {to} ({count}).",
+    ),
+    (
+        "Nothing has changed: the hub refused. Try again.",
+        "Ничего не изменилось: сервер отказал. Попробуйте ещё раз.",
+    ),
+    (
+        "You may only look here. To change tasks, ask the owner to let you edit.",
+        "Вы можете только смотреть. Чтобы менять задачи, попросите у владельца права на изменение.",
+    ),
+    (
+        "You may change lists and tasks. The owner invites people and sets what they may do.",
+        "Вы можете менять списки и задачи. Приглашает людей и меняет права владелец.",
+    ),
     ("Owner", "Владелец"),
     ("Can edit", "Может менять"),
     ("View only", "Только просмотр"),

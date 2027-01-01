@@ -2199,6 +2199,163 @@ impl TasksWindow {
         picture("16-once-more", hwnd);
     }
 
+    /// This person's own space: somebody from another one is invited, may only look, then is taken out and their work
+    /// handed on, and comes back; an invitation mailed is taken back. The web says what it sees of each.
+    pub fn a_member_is_managed(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const SPACE: &str = "Кондитерская";
+        const TASK: &str = "Испечь торт";
+        const MAILED: &str = "nobody@example.invalid";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, came: &dyn Fn(&TasksWindow) -> bool| {
+            let there = (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            });
+            assert!(there, "{what}");
+        };
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let shot = |name: &str| {
+            with_app(App::draw_tasks);
+            run_for(700);
+            picture(name, hwnd);
+        };
+        let press = |hit: Hit| {
+            window(&mut |w| w.activate(hit, false));
+            with_app(App::tasks_tell);
+        };
+        let of = |w: &TasksWindow| {
+            let space = w.board.spaces.iter().find(|s| s.name == SPACE);
+            space.map(|s| s.id.clone())
+        };
+        let list = |w: &TasksWindow| {
+            let space = of(w)?;
+            let list = w.board.lists.iter().find(|l| l.space == space);
+            list.map(|l| (l.id, l.hub.clone()))
+        };
+        let member = |w: &TasksWindow| {
+            let (space, me) = (of(w)?, w.board.me.0.clone());
+            let of = |m: &&planner::Member| m.space == space && m.person != me;
+            w.board
+                .members
+                .iter()
+                .find(of)
+                .map(|m| (m.person.clone(), m.role.clone()))
+        };
+        let quiet = |w: &TasksWindow| w.team_request.is_none() && w.mailed_ask.is_none();
+        window(&mut |w| {
+            w.start_edit(Edit::NewWorkspace, SPACE.into());
+            w.commit();
+        });
+        with_app(App::tasks_tell);
+        wait("no space of their own", &|w| of(w).is_some());
+        window(&mut |w| {
+            let space = of(w).unwrap();
+            if list(w).is_none() {
+                w.board.add_to_space(&space, "Заказы").unwrap();
+            }
+        });
+        with_app(App::tasks_tell);
+        wait("no list", &|w| list(w).is_some_and(|l| !l.1.is_empty()));
+        // Invited as somebody known from another space.
+        let invite = || {
+            window(&mut |w| {
+                let id = list(w).unwrap().0;
+                let person = w.board.members.iter().find(|m| m.name.starts_with("Анна"));
+                let person = person.unwrap().person.clone();
+                w.open_team(id, false, true);
+                w.recipient = Some(person);
+                w.activate(Hit::SendInvite, false);
+            });
+            with_app(App::tasks_tell);
+            wait("not invited", &|w| quiet(w) && w.over.is_none());
+        };
+        invite();
+        std::fs::write(home.join("member"), "").unwrap();
+        wait("no member", &|w| {
+            member(w).is_some_and(|m| m.1 == "editor")
+                && w.board
+                    .tasks
+                    .iter()
+                    .any(|t| t.title == TASK && !t.assignees.is_empty())
+        });
+        let mut anchor = 0;
+        window(&mut |w| {
+            anchor = list(w).unwrap().0;
+            w.go(View::List(anchor));
+            w.open_team(anchor, false, true);
+            w.start_edit(Edit::InviteEmail(anchor), MAILED.into());
+            w.activate(Hit::SendInvite, false);
+        });
+        with_app(App::tasks_tell);
+        wait("not mailed", &|w| quiet(w) && w.over.is_none());
+        window(&mut |w| w.open_team(anchor, false, false));
+        with_app(App::tasks_tell);
+        wait("the mailed one is not listed", &|w| {
+            w.line_count(anchor) == 3
+        });
+        shot("15-people");
+        press(Hit::TeamLine(2));
+        shot("15-invited");
+        press(Hit::MemberOut);
+        wait("not taken back", &|w| quiet(w) && w.line_count(anchor) == 2);
+        let line = || {
+            let mut at = 0;
+            window(&mut |w| {
+                let space = of(w).unwrap();
+                let here = w.board.members.iter().filter(|m| m.space == space);
+                at = here
+                    .enumerate()
+                    .find(|(_, m)| m.person != w.board.me.0)
+                    .unwrap()
+                    .0;
+            });
+            Hit::TeamLine(at)
+        };
+        press(line());
+        press(Hit::MemberRole(true));
+        wait("still an editor", &|w| {
+            quiet(w) && member(w).is_some_and(|m| m.1 == "viewer")
+        });
+        shot("15-viewer");
+        std::fs::write(home.join("looks"), "").unwrap();
+        wait("the web did not say so", &|_| home.join("looked").exists());
+        press(Hit::MemberOut);
+        press(Hit::NextHands(1));
+        shot("15-take-out");
+        press(Hit::MemberOutYes);
+        wait("still in, or the task is nobody's", &|w| {
+            let me = [w.board.me.0.clone()];
+            quiet(w)
+                && member(w).is_none()
+                && w.board
+                    .tasks
+                    .iter()
+                    .any(|t| t.title == TASK && t.assignees == me)
+        });
+        shot("15-out");
+        window(&mut |w| w.close_over(false));
+        // Invited again: there once.
+        invite();
+        std::fs::write(home.join("again"), "").unwrap();
+        wait("not back in", &|w| {
+            member(w).is_some_and(|m| m.1 == "editor")
+        });
+        window(&mut |w| {
+            let space = of(w).unwrap();
+            assert_eq!(
+                w.board.members.iter().filter(|m| m.space == space).count(),
+                2
+            );
+        });
+        std::fs::write(home.join("managed"), "").unwrap();
+    }
+
     /// This person, Claude and Codex write under one task, all with this account (the two from outside, once the files
     /// ask them to): three writers are seen, whoever has the task then.
     pub fn three_write_in_one_task(home: &std::path::Path) {

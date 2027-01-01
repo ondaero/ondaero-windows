@@ -623,6 +623,8 @@ pub struct TeamCapabilities {
     pub invite_decline: bool,
     /// A space may be handed over to another of its people (`owner_offer`).
     pub owner_offers: bool,
+    /// The hub keeps who did what with a space's people, and hands on the work of whoever is taken out.
+    pub space_journal: bool,
     /// The hub keeps the order made by hand (order.rs).
     pub task_order: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
@@ -648,6 +650,7 @@ impl TeamCapabilities {
             board_invites: on("board_invites"),
             invite_decline: on("invite_decline"),
             owner_offers: on("owner_offers"),
+            space_journal: on("space_journal"),
             task_order: on("task_order"),
             account: on("account"),
         })

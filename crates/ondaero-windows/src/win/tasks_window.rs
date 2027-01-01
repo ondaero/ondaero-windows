@@ -176,6 +176,14 @@ enum Hit {
     People(usize),
     AddPeople(u32),
     TeamClose,
+    /// A person, or an invitation nobody answered, in the window of people; and their page's buttons.
+    TeamLine(usize),
+    TeamBack,
+    MemberRole(bool),
+    MemberOut,
+    MemberOutYes,
+    MemberStay,
+    NextHands(usize),
     TeamPage(usize),
     TeamTab(bool),
     BoardTeam(u32),
@@ -551,6 +559,8 @@ mod note_view;
 /// The page: lists, a board, the week, the calendar.
 #[path = "owner_view.rs"]
 mod owner_view;
+#[path = "people_view.rs"]
+mod people_view;
 
 #[path = "page_view.rs"]
 pub(super) mod page_view;
@@ -625,6 +635,15 @@ pub struct TasksWindow {
     recipient: Option<String>,
     team_page: usize,
     team_adding: bool,
+    /// Whose page is open in the window of people, and whether taking them out is asked about there.
+    team_open: Option<people_view::Opened>,
+    team_out: bool,
+    heir_page: usize,
+    /// What was mailed for this space and not answered, and the question to the hub about it.
+    mailed: Vec<people_view::Mailed>,
+    mailed_ask: Option<String>,
+    /// What to say once the hub agrees to what was asked of it.
+    team_said: Option<String>,
     read_only: bool,
     pub wants_devices: bool,
     side: Side,
@@ -1151,6 +1170,12 @@ impl TasksWindow {
             recipient: None,
             team_page: 0,
             team_adding: false,
+            team_open: None,
+            team_out: false,
+            heir_page: 0,
+            mailed: Vec::new(),
+            mailed_ask: None,
+            team_said: None,
             read_only: false,
             wants_devices: false,
             side: Side::Nothing,
@@ -1923,6 +1948,7 @@ impl TasksWindow {
             Hit::ExpandTask if self.full_task() => "Smaller",
             Hit::ExpandTask => "Whole window",
             Hit::Close | Hit::TeamClose => "Close",
+            Hit::TeamBack => "Back",
             Hit::CardDay(_) => "My day",
             Hit::CardDue(_) => "Due",
             Hit::CardAssign(_) => "Assigned to",
@@ -2826,6 +2852,7 @@ impl TasksWindow {
             self.read_only = board_only;
             self.over = Some(Over::Team(anchor));
             self.focus = Some(Hit::TeamTab(adding));
+            self.team_reset();
         }
     }
 
@@ -2834,12 +2861,7 @@ impl TasksWindow {
         let Some(space) = &self.inviting else {
             return 140.0;
         };
-        let members = if self.board_only {
-            self.people(anchor).len()
-        } else {
-            let of = |m: &&planner::Member| m.space == *space;
-            self.board.members.iter().filter(of).count()
-        };
+        let members = self.line_count(anchor);
         let list = 172.0 + 42.0 * members.max(1) as f64;
         let contacts = candidates(&self.board, space).len();
         let invite = if self.board.role(space) == "owner" && self.board.teams() {
@@ -2847,7 +2869,8 @@ impl TasksWindow {
         } else {
             0.0
         };
-        list.max(invite).min(538.0)
+        let page = self.person_height().unwrap_or(0.0);
+        list.max(invite).max(page).min(538.0)
     }
 
     fn draw_team(&self, p: &Painter, anchor: u32) {
@@ -2878,6 +2901,10 @@ impl TasksWindow {
             );
             return;
         };
+        if self.team_open.is_some() {
+            self.draw_person(p, [x, y, w, bottom]);
+            return;
+        }
         let workspace_name = self.board.space_name(space);
         p.text_mid(
             if self.board_only {
@@ -2893,7 +2920,9 @@ impl TasksWindow {
         );
         y += 38. * s;
         y += p.wrapped(
-            if !self.board_only {
+            if let Some(words) = self.own_rights(space) {
+                words
+            } else if !self.board_only {
                 "Members have access to every list and board in this workspace."
             } else if self.board_capable() {
                 "Only this board. The person must already have an account on this hub."
@@ -2911,15 +2940,12 @@ impl TasksWindow {
         let adding = owner && self.team_adding;
         let half = (w - 8. * s) / 2.;
         let members = if self.board_only {
-            self.people(anchor)
+            self.people(anchor).len()
         } else {
-            self.board
-                .members
-                .iter()
-                .filter(|m| m.space == space)
-                .collect()
+            let of = |m: &&planner::Member| m.space == space;
+            self.board.members.iter().filter(of).count()
         };
-        let count = format!("{} · {}", tr("Members"), members.len());
+        let count = format!("{} · {members}", tr("Members"));
         p.pill_button(
             [x, y, if owner { half } else { w }, 34. * s],
             "isle-people",
@@ -3073,48 +3099,24 @@ impl TasksWindow {
             p.text("From other spaces", &p.f.small, x, y, ui.muted, w);
             y += 24. * s;
         }
-        let rows = if adding { contacts } else { members };
-        let (page, pages, per) = team_pages(rows.len(), (end - y) / s, self.team_page);
-        let start = page * per;
-        for (i, m) in rows.iter().enumerate().skip(start).take(per) {
+        if !adding {
+            let (page, pages) = self.draw_members(p, anchor, [x, y, w, end]);
+            self.draw_pager(p, [x, end - 32. * s, w], page, pages);
+            return;
+        }
+        let (page, pages, per) = team_pages(contacts.len(), (end - y) / s, self.team_page);
+        for (i, m) in contacts.iter().enumerate().skip(page * per).take(per) {
             let line = [x, y, w, 40. * s];
-            let chosen = adding && self.recipient.as_ref() == Some(&m.person);
+            let chosen = self.recipient.as_ref() == Some(&m.person);
             let hit = Hit::PickPerson(i);
-            if adding {
-                let wide = [x - 8. * s, y, w + 16. * s, 40. * s];
-                if chosen {
-                    p.chosen(wide, RADIUS * s);
-                }
-                p.ink().tint(wide, RADIUS * s, p.state(hit));
-                p.hit(wide, hit);
-                p.ring_if(hit, wide, RADIUS * s);
+            let wide = [x - 8. * s, y, w + 16. * s, 40. * s];
+            if chosen {
+                p.chosen(wide, RADIUS * s);
             }
-            let label = if adding {
-                self.board.space_name(&m.space)
-            } else if self.board_only {
-                format!(
-                    "{} · {}",
-                    tr(if m.space.starts_with("board:") {
-                        "Board only"
-                    } else {
-                        "Entire team"
-                    }),
-                    tr(member_role(&m.role))
-                )
-            } else {
-                tr(member_role(&m.role))
-            };
-            let mut line = line;
-            if !adding && self.board.files.ready && m.person != self.board.me.0 {
-                // The person's own send button, at the row's end.
-                p.button_icon(
-                    [x + w - 32. * s, y + 4. * s, 32. * s, 32. * s],
-                    "isle-send-symbolic",
-                    Hit::FilesPress(files_view::Press::To(crate::people_files::key(&m.person))),
-                );
-                line[2] -= 38. * s;
-            }
-            let w = line[2];
+            p.ink().tint(wide, RADIUS * s, p.state(hit));
+            p.hit(wide, hit);
+            p.ring_if(hit, wide, RADIUS * s);
+            let label = self.board.space_name(&m.space);
             let right = (p.measure(&label, &p.f.small) + 8. * s).min(w * 0.44);
             if chosen {
                 let at = 18. * s;
@@ -3128,43 +3130,12 @@ impl TasksWindow {
             } else {
                 p.avatar(&m.name, [x, y + 9. * s, 22. * s, 22. * s]);
             }
-            p.text_mid(
-                &m.name,
-                &p.f.body,
-                x + 34. * s,
-                line,
-                ui.text,
-                w - 44. * s - right,
-            );
+            let room = w - 44. * s - right;
+            p.text_mid(&m.name, &p.f.body, x + 34. * s, line, ui.text, room);
             p.text_right(&label, &p.f.small, x + w, line, ui.muted);
             y += 42. * s;
         }
-        if pages > 1 {
-            let row = [x, end - 32. * s, w, 32. * s];
-            if page > 0 {
-                p.button_icon(
-                    [x, row[1], 36. * s, row[3]],
-                    "isle-chevron-left-symbolic",
-                    Hit::TeamPage(page - 1),
-                );
-            }
-            if page + 1 < pages {
-                p.button_icon(
-                    [x + w - 36. * s, row[1], 36. * s, row[3]],
-                    "isle-chevron-right-symbolic",
-                    Hit::TeamPage(page + 1),
-                );
-            }
-            let n = format!("{} / {}", page + 1, pages);
-            p.text_mid(
-                &n,
-                &p.f.small,
-                x + (w - p.measure(&n, &p.f.small)) / 2.,
-                row,
-                ui.muted,
-                w,
-            );
-        }
+        self.draw_pager(p, [x, end - 32. * s, w], page, pages);
     }
 
     fn draw_picker(&self, p: &Painter) {
@@ -4779,6 +4750,8 @@ impl TasksWindow {
         if matches!(was, Some(Over::Team(_))) {
             self.inviting = None;
             self.recipient = None;
+            self.team_open = None;
+            self.team_out = false;
             if matches!(self.edit, Some(Edit::InviteEmail(_))) {
                 self.finish_edit(false);
             }
@@ -5098,6 +5071,7 @@ impl TasksWindow {
             .is_some_and(|(_, _, since)| since.elapsed() >= TEAM_WAIT)
         {
             let op = self.team_request.take().map(|(_, op, _)| op);
+            self.team_said = None;
             let note = match op {
                 Some("invite_email" | "invite_create" | "board_invite_create") => {
                     "No reply from the hub. Check the invitation before sending it again."
@@ -5135,20 +5109,34 @@ impl TasksWindow {
     pub(super) fn team_result(&mut self, message: &serde_json::Value) {
         if message["t"] == "offline" {
             self.team_request = None;
+            self.team_said = None;
+            self.team_open = None;
+            self.team_out = false;
             self.inviting = None;
             self.recipient = None;
             if matches!(self.edit, Some(Edit::InviteEmail(_))) {
                 self.finish_edit(false);
             }
         }
+        self.mailed_heard(message);
         if let Some((id, op, _)) = &self.team_request
             && message["request_id"].as_str() == Some(id)
             && message["op"].as_str() == Some(*op)
         {
             let op = *op;
             self.team_request = None;
+            let said = self.team_said.take();
+            if said.is_some() && message["ok"] == true {
+                self.toast = said;
+                self.ask_mailed();
+                return;
+            }
             let note = if message["ok"] != true {
                 match (op, message["error"].as_str()) {
+                    // Somebody else is taken out, not this person leaving.
+                    ("member_remove", _) if said.is_some() => {
+                        Some("Nothing has changed: the hub refused. Try again.")
+                    }
                     ("member_remove", _) => Some("Couldn\u{2019}t leave. Try again."),
                     ("space_delete", _) => {
                         Some("Deletion failed. Check the workspace and try again.")
@@ -6371,7 +6359,14 @@ impl TasksWindow {
                 );
             }
             Hit::TeamClose => self.close_over(keyboard),
+            Hit::TeamPage(page) if self.team_out => self.heir_page = page,
             Hit::TeamPage(page) => self.team_page = page,
+            Hit::TeamLine(at) => self.open_line(at),
+            Hit::TeamBack | Hit::MemberStay => {
+                self.team_back();
+            }
+            Hit::NextHands(at) => self.pick_hands(at),
+            Hit::MemberRole(_) | Hit::MemberOut | Hit::MemberOutYes => self.member_press(hit),
             Hit::TeamTab(add) => {
                 if self.team_adding != add {
                     self.finish_edit(false);
@@ -7147,6 +7142,7 @@ impl TasksWindow {
             if self.cancel_drag() {
             } else if self.over.is_none() && self.note_link {
                 self.note_link = false;
+            } else if self.team_back() {
             } else if self.over.is_some() {
                 self.close_over(true);
             } else if let Some(edit) = self.edit {
@@ -7883,7 +7879,7 @@ impl Painter<'_> {
         if on {
             self.chosen(r, radius);
         }
-        if hit == Hit::Delete || hit == Hit::PreviewSpace {
+        if matches!(hit, Hit::Delete | Hit::PreviewSpace | Hit::MemberOut) {
             ink.ui.text = self.ui.danger;
         }
         if label.is_empty() {
@@ -8068,6 +8064,121 @@ mod layout_tests {
             let root = g.compositor.CreateContainerVisual().unwrap();
             (g, hwnd, root, queue)
         }
+    }
+
+    /// The hub's answer that one invitation to the bakery waits.
+    fn mailed_to(w: &mut TasksWindow, email: &str) {
+        let asked = w.board.outbox.last().unwrap();
+        assert_eq!(
+            (&asked["op"], &asked["space_id"]),
+            (&"invites_mailed".into(), &"s".into())
+        );
+        let one = serde_json::json!({"email": email, "role": "viewer", "list_id": null, "list_name": null,
+            "expires_ms": 1_799_000_000_000_i64});
+        let answer = serde_json::json!({"t": "team_result", "op": "invites_mailed", "ok": true,
+            "request_id": asked["request_id"], "result": [one]});
+        w.team_result(&answer);
+    }
+
+    // The owner changes what somebody may do, hands on their work and takes them out, and takes an invitation back;
+    // nobody else can. Escape goes a step back.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn the_people_of_a_space_are_managed_by_its_owner() {
+        use serde_json::json;
+        let (g, hwnd, root, _queue) = hidden();
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (1180, 760);
+        let list = w.board.lists.iter().find(|l| l.hub == "b").unwrap().id;
+        let answered = |w: &mut TasksWindow, ok: bool| {
+            let (id, op, _) = w.team_request.clone().unwrap();
+            let answer =
+                json!({"t": "team_result", "op": op, "ok": ok, "request_id": id, "result": {}});
+            w.team_result(&answer);
+            w.toast.clone().unwrap()
+        };
+        w.board.email_invites = true;
+        w.open_team(list, false, false);
+        mailed_to(&mut w, "new@bakery.example");
+        w.draw(&g, false).unwrap();
+        let shown = w.focusable();
+        // The owner's own line opens nothing.
+        assert!(!shown.contains(&Hit::TeamLine(0)));
+        assert!(shown.contains(&Hit::TeamLine(1)) && shown.contains(&Hit::TeamLine(2)));
+        w.activate(Hit::TeamLine(1), true);
+        w.draw(&g, false).unwrap();
+        assert!(w.focusable().contains(&Hit::MemberOut));
+        let before = w.board.outbox.len();
+        w.activate(Hit::MemberRole(false), true);
+        assert_eq!(w.board.outbox.len(), before, "nothing to change");
+        w.activate(Hit::MemberRole(true), true);
+        let asked = w.board.outbox.last().unwrap();
+        assert_eq!(
+            [
+                &asked["op"],
+                &asked["space_id"],
+                &asked["person_id"],
+                &asked["role"]
+            ],
+            ["member_role", "s", "olga", "viewer"]
+        );
+        assert!(answered(&mut w, true).contains("Ольга Ким"));
+        // Asked about first; one step back with Escape, then another.
+        w.activate(Hit::MemberOut, true);
+        assert_eq!(
+            w.focus,
+            Some(Hit::MemberStay),
+            "Enter does not take them out"
+        );
+        w.key(VK_ESCAPE.0, false, false);
+        assert!(w.team_open.is_some() && !w.team_out);
+        let before = w.board.outbox.len();
+        w.activate(Hit::MemberOutYes, true);
+        assert_eq!(w.board.outbox.len(), before, "not before it is asked");
+        // An older hub hands nothing on, and is not asked to.
+        w.activate(Hit::MemberOut, true);
+        w.draw(&g, false).unwrap();
+        assert!(!w.focusable().contains(&Hit::NextHands(0)));
+        w.board.team.as_mut().unwrap().space_journal = true;
+        w.draw(&g, false).unwrap();
+        assert!(w.focusable().contains(&Hit::NextHands(1)));
+        w.activate(Hit::NextHands(1), true);
+        w.activate(Hit::MemberOutYes, true);
+        let asked = w.board.outbox.last().unwrap();
+        assert_eq!(
+            [&asked["op"], &asked["person_id"], &asked["hand_to"]],
+            ["member_remove", "olga", "anna"]
+        );
+        let refused = answered(&mut w, false);
+        assert_eq!(
+            refused,
+            tr("Nothing has changed: the hub refused. Try again.")
+        );
+        // The invitation.
+        assert!(w.over.is_some() && w.team_open.is_none());
+        w.activate(Hit::TeamLine(2), true);
+        w.draw(&g, false).unwrap();
+        w.activate(Hit::MemberOut, true);
+        let asked = w.board.outbox.last().unwrap();
+        assert_eq!(asked["op"], "invite_email_revoke");
+        assert_eq!(asked["email"], "new@bakery.example");
+        assert!(asked.get("list_id").is_none());
+        assert!(answered(&mut w, true).contains("new@bakery.example"));
+        assert_eq!(w.board.outbox.last().unwrap()["op"], "invites_mailed");
+        // On the board's own list, whoever is of the team is changed with the team.
+        w.close_over(true);
+        w.open_team(list, true, false);
+        w.draw(&g, false).unwrap();
+        assert!(!w.focusable().contains(&Hit::TeamLine(1)));
+        w.close_over(true);
+        // Nobody else may, nor asks who was invited.
+        w.board.spaces[1].role = "editor".into();
+        let before = w.board.outbox.len();
+        w.open_team(list, false, false);
+        w.activate(Hit::TeamLine(1), true);
+        w.draw(&g, false).unwrap();
+        assert!(w.team_open.is_none() && w.board.outbox.len() == before);
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
     }
 
     /// Made-up tasks of a bakery, as its hub says them.
@@ -8670,6 +8781,29 @@ mod layout_tests {
             );
             w.open_hand_over(&space);
             shot(&mut w, "26-offered");
+            w.close_over(false);
+            offers(&mut w, json!({}));
+            // Its people: what one of them may do, taking them out, and an invitation nobody answered.
+            w.board.team.as_mut().unwrap().space_journal = true;
+            w.board.email_invites = true;
+            w.open_team(list(&w, "b"), false, false);
+            mailed_to(&mut w, "novaya.sotrudnitsa@pekarnya.example");
+            shot(&mut w, "60-people");
+            w.activate(Hit::TeamLine(1), false);
+            shot(&mut w, "61-person");
+            w.activate(Hit::MemberOut, false);
+            shot(&mut w, "62-take-out");
+            w.close_over(false);
+            w.open_team(list(&w, "b"), false, false);
+            mailed_to(&mut w, "novaya.sotrudnitsa@pekarnya.example");
+            w.activate(Hit::TeamLine(2), false);
+            shot(&mut w, "63-invited");
+            w.close_over(false);
+            let owner = std::mem::replace(&mut w.board.spaces[1].role, "viewer".into());
+            w.open_team(list(&w, "b"), false, false);
+            shot(&mut w, "64-people-viewer");
+            w.close_over(false);
+            w.board.spaces[1].role = owner;
             w.close_over(false);
             offers(&mut w, json!({}));
             w.activate(Hit::Search, false);

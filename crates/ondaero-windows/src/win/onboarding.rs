@@ -1214,6 +1214,7 @@ mod tests {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
             super::super::tasks_window::TasksWindow::a_space_changes_hands(&home);
             super::super::tasks_window::TasksWindow::a_space_and_a_board_are_left(&home);
+            super::super::tasks_window::TasksWindow::a_member_is_managed(&home);
             super::super::tasks_window::TasksWindow::a_guest_joins_the_whole_space(&home);
         }
         with_app(super::super::App::finish);
