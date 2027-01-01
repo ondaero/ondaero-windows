@@ -519,6 +519,7 @@ impl App {
     /// Changes the hub hasn't taken yet written to their file if they changed (removed once it has them all).
     fn unsent_save(&mut self, clock: &Clock) {
         let unsent = self.planner_mut().unsent(clock);
+        self.planner_mut().unsent_count = unsent.as_ref().map_or(0, crate::unsent::Unsent::count);
         if unsent == self.unsent_saved || !self.unsent_writable {
             return;
         }
@@ -526,6 +527,19 @@ impl App {
             && crate::unsent::save(&dir, unsent.as_ref()).is_ok()
         {
             self.unsent_saved = unsent;
+        }
+    }
+
+    /// What was typed and not added, and files still to go, written to their file if they changed.
+    fn drafts_save(&mut self) {
+        let drafts = self.planner_mut().drafts();
+        if drafts == self.drafts_saved {
+            return;
+        }
+        if let Some(dir) = super::sync::dir()
+            && crate::drafts::save(&dir, &drafts).is_ok()
+        {
+            self.drafts_saved = drafts;
         }
     }
 
@@ -542,6 +556,9 @@ impl App {
     /// What the planner has for the hub, sent; what it asks of files, done on threads.
     pub(super) fn tasks_tell(&mut self) {
         self.agents_told();
+        for (id, theirs) in std::mem::take(&mut self.planner_mut().met) {
+            self.met(id, theirs);
+        }
         let clock = Clock {
             at_of: &at_of,
             ms_of: &ms_of,
@@ -564,6 +581,27 @@ impl App {
             files(ask);
         }
         self.local_save();
+        self.drafts_save();
+    }
+
+    /// A task changed here and on another device while they were apart: what of the other's is not in sight.
+    fn met(&mut self, id: u32, theirs: Option<String>) {
+        let tr = super::ru::tr;
+        let board = self.planner_mut();
+        let Some(title) = board.task(id).map(|task| task.title.clone()) else {
+            return;
+        };
+        let words = match theirs {
+            Some(theirs) => tr(
+                "\u{201C}{name}\u{201D} was renamed on another device too. Yours stays. The name there was \u{201C}{theirs}\u{201D}.",
+            )
+            .replace("{theirs}", &theirs),
+            None => tr(
+                "The note of \u{201C}{name}\u{201D} was changed on another device too. Both versions are in it.",
+            )
+            .into_owned(),
+        };
+        board.note(words.replace("{name}", &title), Some(id));
     }
 }
 

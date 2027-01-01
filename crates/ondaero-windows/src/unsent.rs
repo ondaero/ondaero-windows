@@ -68,6 +68,16 @@ pub struct Deleted {
 }
 
 impl Unsent {
+    /// How many things were changed.
+    pub fn count(&self) -> usize {
+        self.lists.len()
+            + self.tasks.len()
+            + self.deleted.len()
+            + self.deleted_lists.len()
+            + self.comments.len()
+            + self.seen.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lists.is_empty()
             && self.tasks.is_empty()

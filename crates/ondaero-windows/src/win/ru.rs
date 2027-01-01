@@ -1847,6 +1847,22 @@ const LINES: &[(&str, &str)] = &[
     ("The hub did not take the file.", "Сервер не принял файл."),
     ("File added:", "Файл добавлен:"),
     (
+        "The file is no longer where it was. Add it again.",
+        "Файла больше нет на прежнем месте. Добавьте его заново.",
+    ),
+    (
+        "Not connected to the hub. Waiting to be sent: {n}. It goes by itself once the hub is back, and closing the app loses nothing.",
+        "Нет связи с сервером. Ждут отправки: {n}. Всё уйдёт само, когда связь вернётся. Программу можно закрыть, ничего не потеряется.",
+    ),
+    (
+        "\u{201C}{name}\u{201D} was renamed on another device too. Yours stays. The name there was \u{201C}{theirs}\u{201D}.",
+        "Задачу «{name}» переименовали и на другом устройстве. Осталось ваше название. Там было «{theirs}».",
+    ),
+    (
+        "The note of \u{201C}{name}\u{201D} was changed on another device too. Both versions are in it.",
+        "Заметку задачи «{name}» изменили и на другом устройстве. В ней остались оба варианта.",
+    ),
+    (
         "The server has not confirmed the last change. So far only this computer has it.",
         "Сервер не подтвердил последнее изменение. Пока оно есть только на этом компьютере.",
     ),

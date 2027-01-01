@@ -1785,6 +1785,63 @@ mod tests {
         let kept = of(&board, "Kept");
         assert_eq!(board.task(kept).unwrap().note, "Edited");
         assert_eq!(board.unsent(&clock), None);
+
+        // One task changed here with the line down, and on another device meanwhile; the app is closed and started.
+        board.hub_gone();
+        let mut phone = Board::empty();
+        phone.keep_unsent(None);
+        let step = |board: &mut Board, title: &str, id: String| {
+            let task = board.task_mut(kept).unwrap();
+            task.subtasks.push(crate::planner::Subtask {
+                id,
+                title: title.into(),
+                done: false,
+            });
+        };
+        step(&mut board, "From the PC", new_id());
+        let task = board.task_mut(kept).unwrap();
+        task.note = "Edited\nhere".into();
+        task.tags = vec!["pc".into()];
+        crate::unsent::save(&dir, board.unsent(&clock).as_ref()).unwrap();
+        let (mut first, ids) = (true, [new_id(), new_id(), new_id()]);
+        stay(
+            &mut |message| {
+                take(&mut phone, message);
+                if std::mem::take(&mut first) {
+                    let id = of(&phone, "Kept");
+                    let task = phone.task_mut(id).unwrap();
+                    task.note = "On the phone\nEdited".into();
+                    task.tags = vec!["phone".into()];
+                    task.title = "Kept, renamed".into();
+                    task.subtasks.push(crate::planner::Subtask {
+                        id: ids[0].clone(),
+                        title: "From the phone".into(),
+                        done: false,
+                    });
+                }
+                phone.changes(now_ms(), &clock, &mut || ids[1].clone())
+            },
+            true,
+        );
+        let mut board = Board::empty();
+        board.keep_unsent(crate::unsent::load(&dir).unwrap());
+        for _ in 0..2 {
+            let mut more = || ids[2].clone();
+            stay(
+                &mut |message| {
+                    take(&mut board, message);
+                    board.changes(now_ms(), &clock, &mut more)
+                },
+                true,
+            );
+            let task = board.task(of(&board, "Kept, renamed")).unwrap();
+            assert_eq!(task.note, "On the phone\nEdited\nhere");
+            assert_eq!(task.tags, ["pc", "phone"]);
+            let steps: Vec<_> = task.subtasks.iter().map(|s| s.title.as_str()).collect();
+            assert_eq!(steps, ["From the PC", "From the phone"]);
+            assert_eq!(board.unsent(&clock), None);
+            board = Board::empty();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

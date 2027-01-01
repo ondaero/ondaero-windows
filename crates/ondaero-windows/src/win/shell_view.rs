@@ -232,8 +232,7 @@ impl TasksWindow {
         // While nothing has come from it yet, the page says so.
         if self.cut_off() && !self.waiting() {
             column.y += 6.0 * p.s;
-            let words = "Not connected to the hub. Changes made now are sent once it is back.";
-            self.rail_note(p, column, words);
+            self.rail_note(p, column, &self.cut_off_words());
         }
     }
 

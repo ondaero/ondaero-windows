@@ -234,8 +234,8 @@ impl TasksWindow {
         // The rail says when the hub is out of reach; where it is folded, the page does.
         // While nothing has come from it yet, the page's block is about that alone.
         if self.cut_off() && !self.waiting() && self.menu_width() == 0.0 {
-            let words = "Not connected to the hub. Changes made now are sent once it is back.";
-            top += p.wrapped(words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
+            let words = self.cut_off_words();
+            top += p.wrapped(&words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
         }
         top = self.draw_tools(p, x, top, full) + 4.0 * s;
         self.block_top.set(top);

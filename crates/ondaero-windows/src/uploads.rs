@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::drafts::Sending;
 use crate::people_files::MOST;
 use crate::planner::{Ask, Attachment};
 
@@ -88,6 +89,7 @@ pub fn refused(status: u16) -> &'static str {
     match status {
         413 => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
         403 => "Only those who may change this task put files on it.",
+        GONE => "The file is no longer where it was. Add it again.",
         0 | LOST => "The hub could not be reached. Try again when it is back.",
         _ => "The hub did not take the file.",
     }
@@ -95,6 +97,9 @@ pub fn refused(status: u16) -> &'static str {
 
 /// The line broke after the hub was reached: it may have the file or not.
 pub const LOST: u16 = 1;
+
+/// The file is no longer on this computer where it was.
+pub const GONE: u16 = 2;
 
 #[derive(Debug, Clone, Default)]
 pub struct Uploads {
@@ -170,6 +175,75 @@ impl Uploads {
         if let Some(one) = self.all.iter_mut().find(|one| one.number == number) {
             one.state = State::Failed(status);
         }
+    }
+
+    /// Those that have not got there, for the app's next run. One that goes now may or may not get there.
+    pub fn kept(&self) -> Vec<Sending> {
+        self.all
+            .iter()
+            .map(|one| Sending {
+                task: one.task.clone(),
+                path: one.path.clone(),
+                note: one.note,
+                size: one.size,
+                failed: match one.state {
+                    State::Waiting => None,
+                    State::Going => Some(LOST),
+                    State::Failed(status) => Some(status),
+                },
+                before: one.before.clone(),
+            })
+            .collect()
+    }
+
+    /// Those of the app's last run.
+    pub fn restore(&mut self, kept: Vec<Sending>) {
+        for one in kept {
+            self.last += 1;
+            self.all.push(Upload {
+                number: self.last,
+                task: one.task,
+                path: one.path,
+                note: one.note,
+                size: one.size,
+                sent: 0,
+                // Until the hub is there and can say what it has.
+                state: State::Failed(one.failed.unwrap_or(0)),
+                stop: Stop::default(),
+                before: one.before,
+            });
+        }
+    }
+
+    /// The hub is there again: those that only missed it go by themselves. One it has after all is done, but where it
+    /// was to go in the note's words its person sends it again.
+    pub fn resume(&mut self, files: impl Fn(&str) -> Vec<Attachment>) {
+        self.all.retain_mut(|one| {
+            let State::Failed(0 | LOST) = one.state else {
+                return true;
+            };
+            let there = one.state == State::Failed(LOST) && {
+                let files = files(&one.task);
+                let before = one.before.as_deref().unwrap_or_default();
+                one.like(&files).any(|file| !before.contains(&file.id))
+            };
+            if !there {
+                one.state = State::Waiting;
+            }
+            !there || one.note
+        });
+    }
+
+    pub fn clear(&mut self) {
+        for one in self.all.drain(..) {
+            one.stop.set();
+        }
+    }
+
+    /// How many have not got there and still may by themselves.
+    pub fn waiting(&self) -> usize {
+        let may = |one: &&Upload| !matches!(one.state, State::Failed(status) if status > LOST);
+        self.all.iter().filter(may).count()
     }
 
     /// It is on its task, or let go: no longer here. One that goes is told to stop.

@@ -37,6 +37,7 @@ use super::nav::{self, Push, blocks};
 use super::paint::{self, Format, Text, color};
 use super::settings_window::{Palette, high_contrast, ring};
 use crate::calendar::{self, Day};
+use crate::drafts::Place as DraftPlace;
 use crate::planner::{
     self, Ask, At, Board, BoardLook, Due, Filter, GroupBy, Kind, Lang, REPEATS, Remind, Repeat,
     Subtask, Theme, View,
@@ -2171,6 +2172,16 @@ impl TasksWindow {
     /// The hub these tasks live on is out of reach.
     fn cut_off(&self) -> bool {
         !self.board.online && !self.board.only_local()
+    }
+
+    /// What is said of that: how much waits to be sent, once anything does.
+    fn cut_off_words(&self) -> String {
+        let waiting = self.board.unsent_count + self.board.uploads.waiting();
+        if waiting == 0 {
+            return tr("Not connected to the hub. Changes made now are sent once it is back.");
+        }
+        tr("Not connected to the hub. Waiting to be sent: {n}. It goes by itself once the hub is back, and closing the app loses nothing.")
+            .replace("{n}", &waiting.to_string())
     }
 
     /// Signed in, and nothing has come from the hub yet.
@@ -5580,27 +5591,34 @@ impl TasksWindow {
     }
 
     /// Where a new task or step is being typed, as its draft is kept by; none for any other field.
-    fn draft_place(&self, edit: Edit) -> Option<String> {
+    fn draft_place(&self, edit: Edit) -> Option<DraftPlace> {
+        let place = |what: String, list, task| Some(DraftPlace { what, list, task });
+        let page = match self.view {
+            View::List(id) => (String::new(), Some(id)),
+            view => (format!("{view:?}"), None),
+        };
         match edit {
-            Edit::Quick => Some(format!("{:?}", self.view)),
-            Edit::QuickDay(day) => Some(format!("{:?} day {day}", self.view)),
+            Edit::Quick => place(format!("new {}", page.0), page.1, None),
+            Edit::QuickDay(day) => place(format!("new {} day {day}", page.0), page.1, None),
             Edit::QuickColumn(i) => {
                 let list = self.board.list(self.board_shown()?)?;
                 let column = list.columns.get(i).map_or("", |c| c.hub.as_str());
-                Some(if column.is_empty() {
-                    format!("list {} column {i}", list.id)
+                let what = if column.is_empty() {
+                    format!("column {i}")
                 } else {
-                    format!("list {} column {column}", list.id)
-                })
+                    format!("column {column}")
+                };
+                place(what, Some(list.id), None)
             }
             Edit::Subtask | Edit::Tag => match self.side {
-                Side::Task(id) if edit == Edit::Tag => Some(format!("tag of {id}")),
-                Side::Task(id) => Some(format!("step of {id}")),
+                Side::Task(id) if edit == Edit::Tag => place("tag".into(), None, Some(id)),
+                Side::Task(id) => place("step".into(), None, Some(id)),
                 _ => None,
             },
-            Edit::Column => Some(format!("column of {}", self.board_shown()?)),
-            Edit::NewList => Some("new list".into()),
-            Edit::NewTeamList(_) | Edit::NewWorkspace => Some(format!("{edit:?}")),
+            Edit::Column => place("new column".into(), Some(self.board_shown()?), None),
+            Edit::NewList => place("new list".into(), None, None),
+            Edit::NewTeamList(list) => place("new list".into(), Some(list), None),
+            Edit::NewWorkspace => place("new space".into(), None, None),
             _ => None,
         }
     }
@@ -9587,6 +9605,20 @@ mod layout_tests {
                     .window_panels
                     .folded
             );
+            // A task typed and not added is in its field when the app runs again.
+            let drafts = |app: &App| {
+                let dir = app.settings_path.parent().unwrap().to_path_buf();
+                crate::drafts::load(&dir).unwrap().unwrap_or_default().words
+            };
+            let window = app.tasks_window.as_mut().unwrap();
+            window.go(View::All);
+            window.start_edit(Edit::Quick, "Не дописано".into());
+            app.finish();
+            let kept = drafts(app);
+            assert!(
+                kept.iter().any(|words| words.text == "Не дописано"),
+                "{kept:?}"
+            );
         })
         .unwrap();
         // What Windows still has to say to its windows.
@@ -10646,6 +10678,9 @@ mod layout_tests {
             w.toast =
                 Some(tr("The hub could not be reached. Try again when it is back.").repeat(2));
             shot(&mut w, "58-not-taken");
+            (w.toast, w.board.online, w.board.unsent_count) = (None, false, 3);
+            shot(&mut w, "59-waiting");
+            (w.board.online, w.board.unsent_count) = (true, 0);
             w.activate(Hit::AsAtHub, false);
             assert_eq!(w.board.task(id).unwrap().title, was);
             assert!(!w.board.unheard(id, long_ago + 60_000));

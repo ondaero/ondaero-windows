@@ -147,11 +147,17 @@ impl TasksWindow {
         }
         y = self.task_note(p, task, [x, y, inner], full) + gap;
         // Above the steps: under a long list of them the files would be out of sight.
-        y = after(
-            y,
-            gap,
-            sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
-        );
+        // With the hub away and no file here there is nothing to show or to add.
+        if self.board.online
+            || !task.attachments.is_empty()
+            || self.board.uploads.of(&task.hub).count() > 0
+        {
+            y = after(
+                y,
+                gap,
+                sheet(p, [x, y, inner], |p, at| self.task_files(p, task, at)),
+            );
+        }
         y = sheet(p, [x, y, inner], |p, at| self.task_steps(p, task, at)) + gap;
         y = after(
             y,

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- What was typed and not added (a task, a step, a comment) and files still on their way outlive closing the app. Files
+  that missed the server go by themselves once it is back.
+- A task changed on this computer without a connection and on another device meanwhile keeps both changes: the lines of
+  the note, the steps, the tags and the people. Before, this computer's replaced the other's.
+- Without a connection the window says how many changes wait to be sent.
 - A change the server did not confirm is no longer passed off as saved: the task's card says so, and can send it again or
   go back to what the server has.
 - A message at the foot of the window goes by itself once it can have been read, and a long one is shown whole.

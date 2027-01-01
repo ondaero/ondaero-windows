@@ -502,7 +502,10 @@ fn put(
     stop: &dyn Fn() -> bool,
 ) -> Result<serde_json::Value, u16> {
     let reached = |_| 0u16;
-    let mut file = std::fs::File::open(path).map_err(reached)?;
+    let mut file = std::fs::File::open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => crate::uploads::GONE,
+        _ => 0,
+    })?;
     let size = file.metadata().map_err(reached)?.len();
     let name = path.file_name().ok_or(0u16)?.to_string_lossy().into_owned();
     let mime = mime_of(&name);

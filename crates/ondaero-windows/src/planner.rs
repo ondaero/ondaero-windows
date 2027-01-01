@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{Value, json};
 
 use crate::calendar::Day;
+use crate::drafts::{Drafts, Place, Words};
 use crate::own_menu::{OwnMenu, Part};
 use crate::unsent::{Deleted, Unsent, UnsentList, UnsentTask};
 use crate::visibility::{self, Switch, Turn, Visibility};
@@ -553,7 +554,15 @@ pub struct Board {
     /// What the hub last announced, also while its line is down.
     last_team: Option<TeamCapabilities>,
     /// New tasks typed and not added yet, by where they were being typed.
-    pub quick_drafts: HashMap<String, String>,
+    pub quick_drafts: HashMap<Place, String>,
+    /// What the last run kept and whose list or task is not here (yet).
+    kept_words: Vec<Words>,
+    /// Whose the drafts are.
+    drafts_of: String,
+    /// Changed here and elsewhere meanwhile: the task, and the other's title if that is what both changed.
+    pub met: Vec<(u32, Option<String>)>,
+    /// How many changes wait for the hub.
+    pub unsent_count: usize,
     /// Comments typed and not sent yet, by task.
     pub comment_drafts: HashMap<u32, String>,
     /// The day `my_day` was last read for.
@@ -610,6 +619,9 @@ struct ListDelete {
     updated_ms: i64,
     request: Option<String>,
 }
+
+/// A comment, among the places drafts are kept by.
+const COMMENT_PLACE: &str = "comment";
 
 /// The hub answers a change it took at once; after this long it did not take it.
 pub const ANSWER_MS: i64 = 15_000;
@@ -2317,6 +2329,10 @@ impl Board {
             kept: None,
             last_team: None,
             quick_drafts: HashMap::new(),
+            kept_words: Vec::new(),
+            drafts_of: String::new(),
+            met: Vec::new(),
+            unsent_count: 0,
             comment_drafts: HashMap::new(),
             today: None,
             layouts: HashMap::new(),
@@ -2773,6 +2789,7 @@ impl Board {
     /// All of it, as one connects: the person, their spaces and people, lists and tasks.
     pub fn hub_welcome(&mut self, message: &Value, clock: &Clock) {
         self.turn_day(clock.today);
+        self.drafts_for(text(&message["me"], "person_id"));
         // What the hub may not have goes back over what it says, below.
         let unsent = self
             .unsent(clock)
@@ -2979,6 +2996,124 @@ impl Board {
                 .push(json!({"t": "comment", "op": "put", "comment": comment}));
         }
         self.prune_workspace_state();
+        self.meet_drafts();
+        let mut uploads = std::mem::take(&mut self.uploads);
+        uploads.resume(|task| self.files_on(task));
+        self.uploads = uploads;
+        self.send_files();
+    }
+
+    /// What was typed and not added, and the files still to go, for the app's next run.
+    pub fn drafts(&self) -> Drafts {
+        let mut words = self.kept_words.clone();
+        let comments = self.comment_drafts.iter().map(|(task, text)| {
+            let place = Place {
+                what: COMMENT_PLACE.into(),
+                list: None,
+                task: Some(*task),
+            };
+            (place, text)
+        });
+        let typed = self
+            .quick_drafts
+            .iter()
+            .map(|(at, text)| (at.clone(), text));
+        for (place, text) in typed.chain(comments) {
+            let list = place.list.and_then(|id| self.list(id));
+            let task = place.task.and_then(|id| self.task(id));
+            // Gone since, or this computer's own task, which has no name of its own to find it by.
+            if (place.list.is_some() && list.is_none())
+                || (place.task.is_some() && task.is_none_or(|task| task.hub.is_empty()))
+            {
+                continue;
+            }
+            let own = match (list, task) {
+                (Some(list), _) => list.space == LOCAL_SPACE,
+                (None, Some(_)) => false,
+                (None, None) => self.drafts_of.is_empty(),
+            };
+            words.push(Words {
+                what: place.what,
+                list: list.map_or_else(String::new, |list| {
+                    if own { &list.name } else { &list.hub }.clone()
+                }),
+                task: task.map_or_else(String::new, |task| task.hub.clone()),
+                own,
+                text: text.clone(),
+            });
+        }
+        words.sort_by(|a, b| (&a.what, &a.list, &a.task).cmp(&(&b.what, &b.list, &b.task)));
+        let mut files = self.uploads.kept();
+        // Of a task that is no more.
+        files.retain(|file| !self.online || self.task_by_hub(&file.task).is_some());
+        Drafts {
+            person: self.drafts_of.clone(),
+            words,
+            files,
+        }
+    }
+
+    /// What the last run kept.
+    pub fn take_drafts(&mut self, drafts: Drafts) {
+        self.drafts_of = drafts.person;
+        self.kept_words = drafts.words;
+        self.uploads.restore(drafts.files);
+        self.meet_drafts();
+    }
+
+    /// Drafts put back in their fields once those are here. What is typed there now stays.
+    fn meet_drafts(&mut self) {
+        for words in std::mem::take(&mut self.kept_words) {
+            let list = match words.own {
+                true => self
+                    .lists
+                    .iter()
+                    .find(|list| list.space == LOCAL_SPACE && list.name == words.list)
+                    .map(|list| list.id),
+                false => self.list_by_hub(&words.list),
+            };
+            let task = self.task_by_hub(&words.task);
+            if (!words.list.is_empty() && list.is_none())
+                || (!words.task.is_empty() && task.is_none())
+            {
+                // Its list or task is gone from the hub, or the hub is not here yet.
+                if !self.online {
+                    self.kept_words.push(words);
+                }
+                continue;
+            }
+            match task.filter(|_| words.what == COMMENT_PLACE) {
+                Some(task) => {
+                    self.comment_drafts.entry(task).or_insert(words.text);
+                }
+                None => {
+                    let place = Place {
+                        what: words.what,
+                        list: list.filter(|_| !words.list.is_empty()),
+                        task: task.filter(|_| !words.task.is_empty()),
+                    };
+                    self.quick_drafts.entry(place).or_insert(words.text);
+                }
+            }
+        }
+    }
+
+    /// Another person's hub: what was typed for the last one is not theirs to see or send.
+    fn drafts_for(&mut self, person: String) {
+        if !self.drafts_of.is_empty() && self.drafts_of != person {
+            self.kept_words.retain(|words| words.own);
+            let own: HashSet<_> = self
+                .lists
+                .iter()
+                .filter(|list| list.space == LOCAL_SPACE)
+                .map(|list| list.id)
+                .collect();
+            self.quick_drafts
+                .retain(|place, _| place.list.is_some_and(|list| own.contains(&list)));
+            self.comment_drafts.clear();
+            self.uploads.clear();
+        }
+        self.drafts_of = person;
     }
 
     /// A list changed here put back over what the hub said of it (`said`; none if it isn't there).
@@ -3036,6 +3171,29 @@ impl Board {
         if said.map_or(!kept.new, |said| taken(said, kept.sent_ms)) {
             return;
         }
+        // Changed there too meanwhile: of a note both stay, and another title is told of.
+        let mut met = Vec::new();
+        if let (Some(base), Some(said)) = (&kept.base, said) {
+            let both = |key: &str| {
+                let [was, mine, theirs] = [base, &kept.task, said].map(|task| text(task, key));
+                (mine != was && theirs != was && mine != theirs).then_some([was, mine, theirs])
+            };
+            if let Some([was, mine, theirs]) = both("note") {
+                let (words, doubled) = crate::note_edit::meet(&was, &mine, &theirs);
+                task["note"] = json!(words);
+                if doubled {
+                    met.push(None);
+                }
+            }
+            for key in ["tags", "assignee_ids", "subtasks"] {
+                if task.get(key).is_some() {
+                    task[key] = met_rows(&base[key], &kept.task[key], &said[key]);
+                }
+            }
+            if let Some([_, _, theirs]) = both("title") {
+                met.push(Some(theirs));
+            }
+        }
         if self
             .list_by_hub(&text(&task, "list_id"))
             .is_none_or(|list| !self.writable(list))
@@ -3059,6 +3217,7 @@ impl Board {
         if let Some(task) = self.task_mut(id) {
             task.attachments = files;
         }
+        self.met.extend(met.into_iter().map(|what| (id, what)));
         match told {
             Some(told) => self.told_tasks.insert(id, told),
             None => self.told_tasks.remove(&id),
@@ -4676,6 +4835,52 @@ fn task_wire(task: &Task, list: &str, column: Option<Value>, clock: &Clock) -> V
     wire
 }
 
+/// A task's tags, people or steps (known by their ids) changed here and elsewhere meanwhile: what either added is
+/// there, what either took away is not, and of one both changed mine stays. Mine are in my order.
+fn met_rows(base: &Value, mine: &Value, theirs: &Value) -> Value {
+    let rows = |of: &Value| of.as_array().cloned().unwrap_or_default();
+    let (base, mine, theirs) = (rows(base), rows(mine), rows(theirs));
+    if mine == base {
+        return Value::Array(theirs);
+    }
+    let same = |a: &Value, b: &Value| match (a.get("id"), b.get("id")) {
+        (Some(a), Some(b)) => a == b,
+        _ => a == b,
+    };
+    let find = |rows: &[Value], row: &Value| rows.iter().find(|one| same(one, row)).cloned();
+    let mut met: Vec<Value> = Vec::new();
+    for row in &mine {
+        match (find(&base, row), find(&theirs, row)) {
+            // Taken away there.
+            (Some(_), None) => {}
+            (Some(was), Some(there)) => {
+                let mut row = row.clone();
+                for (key, value) in row.as_object_mut().into_iter().flatten() {
+                    if was.get(key) == Some(value)
+                        && let Some(there) = there.get(key)
+                    {
+                        *value = there.clone();
+                    }
+                }
+                met.push(row);
+            }
+            (None, _) => met.push(row.clone()),
+        }
+    }
+    for row in theirs {
+        // One there and not here: added there, or taken away here.
+        if find(&mine, &row).is_none() && find(&base, &row).is_none() {
+            met.push(row);
+        }
+    }
+    for (place, row) in met.iter_mut().enumerate() {
+        if let Some(position) = row.get_mut("position") {
+            *position = json!(place);
+        }
+    }
+    Value::Array(met)
+}
+
 /// What of a task (`wire`, as `task_wire` has it) differs from `base`, or from `sent` if that is on its way: the
 /// hub's names of it. The hub takes a due date with its time, and a list with its column, so they go together.
 fn changed_keys<'a>(wire: &'a Value, base: &Value, sent: Option<&Value>) -> Vec<&'a str> {
@@ -5614,6 +5819,168 @@ mod tests {
         board.layout_changed("l1", &json!("list"));
         assert_eq!(board.layouts[&personal], BoardLook::Rows);
         assert_eq!(board.layouts[&viewer], BoardLook::Columns);
+    }
+
+    #[test]
+    fn what_was_typed_and_files_on_their_way_outlive_the_app() {
+        use crate::drafts::{Drafts, Place};
+        let mut board = Board::empty();
+        board.hub_welcome(&team_welcome(), &clock());
+        let list = board.list_by_hub("l1").unwrap();
+        let hub = text(&team_welcome()["tasks"][0], "id");
+        let task = board.task_by_hub(&hub).unwrap();
+        let place = |what: &str, list, task| Place {
+            what: what.into(),
+            list,
+            task,
+        };
+        let at = [
+            place("new", Some(list), None),
+            place("step", None, Some(task)),
+            place("new MyDay", None, None),
+        ];
+        for at in &at {
+            board.quick_drafts.insert(at.clone(), at.what.clone());
+        }
+        board.comment_drafts.insert(task, "Not sent".into());
+        for name in ["going.txt", "waits.txt"] {
+            board.uploads.add(hub.clone(), name.into(), false, 7);
+        }
+        board.send_files();
+        let kept = serde_json::to_string(&board.drafts()).unwrap();
+        let kept: Drafts = serde_json::from_str(&kept).unwrap();
+
+        // The next run, before the hub is there: kept as it was. Then each in its place, and the files go.
+        let mut next = Board::empty();
+        next.fresh();
+        next.take_drafts(kept.clone());
+        assert_eq!(next.quick_drafts.len(), 1);
+        assert_eq!(next.drafts().words.len(), 4);
+        next.hub_welcome(&team_welcome(), &clock());
+        let (list, task) = (next.list_by_hub("l1"), next.task_by_hub(&hub));
+        assert_eq!(next.quick_drafts[&place("new", list, None)], "new");
+        assert_eq!(next.quick_drafts[&place("step", None, task)], "step");
+        assert_eq!(next.comment_drafts[&task.unwrap()], "Not sent");
+        assert!(
+            matches!(&next.asks[..], [Ask::Upload { path, .. }] if path.ends_with("going.txt"))
+        );
+        assert_eq!(next.drafts().words, kept.words);
+
+        // The one that was going had got there: not sent twice.
+        let mut next = Board::empty();
+        next.take_drafts(kept.clone());
+        let mut there = team_welcome();
+        there["tasks"][0]["attachments"] = json!([{"id": "f9", "name": "going.txt", "size": 7}]);
+        next.hub_welcome(&there, &clock());
+        assert!(
+            matches!(&next.asks[..], [Ask::Upload { path, .. }] if path.ends_with("waits.txt"))
+        );
+        assert_eq!(next.drafts().files.len(), 1);
+
+        // Another person: none of it.
+        let mut next = Board::empty();
+        next.take_drafts(kept);
+        let mut other = team_welcome();
+        other["me"]["person_id"] = json!("p9");
+        next.hub_welcome(&other, &clock());
+        assert!(next.drafts().is_empty() && next.asks.is_empty());
+        assert!(next.comment_drafts.is_empty() && next.quick_drafts.is_empty());
+    }
+
+    #[test]
+    fn a_note_changed_here_and_elsewhere_while_apart_keeps_both() {
+        let mut first = team_welcome();
+        first["tasks"] = json!([{"id": "t", "list_id": "l1", "title": "T", "note": "one\ntwo", "updated_ms": 1}]);
+        let mut board = Board::empty();
+        board.hub_welcome(&first, &clock());
+        board.hub_gone();
+        let id = board.task_by_hub("t").unwrap();
+        let task = board.task_mut(id).unwrap();
+        task.note = "ONE\ntwo".into();
+        task.title = "Mine".into();
+        let kept = board.unsent(&clock());
+        let mut then = first.clone();
+        then["tasks"][0]["note"] = json!("one\ntwo\nthree");
+        then["tasks"][0]["title"] = json!("Theirs");
+        then["tasks"][0]["updated_ms"] = json!(5);
+        // With the app closed between, or not.
+        let mut again = Board::empty();
+        again.keep_unsent(kept);
+        for mut board in [board, again] {
+            board.hub_welcome(&then, &clock());
+            let id = board.task_by_hub("t").unwrap();
+            let task = board.task(id).unwrap();
+            assert_eq!(task.note, "ONE\ntwo\nthree");
+            assert_eq!(task.title, "Mine");
+            assert_eq!(
+                std::mem::take(&mut board.met),
+                [(id, Some("Theirs".into()))]
+            );
+            let sent = board.changes(9, &clock(), &mut String::new);
+            assert_eq!(sent[0]["task"]["note"], "ONE\ntwo\nthree");
+            // The same line changed by both: both stand.
+            then["tasks"][0]["note"] = json!("1\ntwo");
+            let mut other = Board::empty();
+            other.hub_welcome(&first, &clock());
+            other.hub_gone();
+            let id = other.task_by_hub("t").unwrap();
+            other.task_mut(id).unwrap().note = "ONE\ntwo".into();
+            other.hub_welcome(&then, &clock());
+            let note = &other.task(id).unwrap().note;
+            assert!(note.contains("ONE") && note.contains("1"), "{note}");
+            assert_eq!(other.met, [(id, None)]);
+            then["tasks"][0]["note"] = json!("one\ntwo\nthree");
+        }
+    }
+
+    #[test]
+    fn steps_and_tags_changed_here_and_elsewhere_while_apart_are_all_there() {
+        let step =
+            |id: &str, title: &str, done: bool| json!({"id": id, "title": title, "done": done});
+        let mut first = team_welcome();
+        first["tasks"] = json!([{"id": "t", "list_id": "l1", "title": "T", "updated_ms": 1, "tags": ["a", "b"],
+            "subtasks": [step("1", "One", false), step("2", "Two", false), step("3", "Three", false)]}]);
+        let mut board = Board::empty();
+        board.hub_welcome(&first, &clock());
+        board.hub_gone();
+        let id = board.task_by_hub("t").unwrap();
+        let task = board.task_mut(id).unwrap();
+        task.tags = vec!["b".into(), "mine".into()];
+        task.subtasks[0].done = true;
+        task.subtasks.remove(2);
+        let mut added = task.subtasks[0].clone();
+        added.id = "4".into();
+        added.title = "Mine".into();
+        added.done = false;
+        task.subtasks.push(added);
+        let mut then = first.clone();
+        then["tasks"][0]["updated_ms"] = json!(5);
+        then["tasks"][0]["tags"] = json!(["a", "b", "theirs"]);
+        then["tasks"][0]["subtasks"] = json!([
+            step("1", "One more", false),
+            step("3", "Three", true),
+            step("5", "Theirs", false)
+        ]);
+        board.hub_welcome(&then, &clock());
+        let task = board.task(id).unwrap();
+        assert_eq!(task.tags, ["b", "mine", "theirs"]);
+        let steps: Vec<_> = task
+            .subtasks
+            .iter()
+            .map(|step| (step.id.as_str(), step.title.as_str(), step.done))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("1", "One more", true),
+                ("4", "Mine", false),
+                ("5", "Theirs", false)
+            ]
+        );
+        // Told, and taken: nothing more to say.
+        let sent = board.changes(9, &clock(), &mut String::new);
+        assert_eq!(sent[0]["task"]["tags"], json!(["b", "mine", "theirs"]));
+        assert!(board.changes(10, &clock(), &mut String::new).is_empty());
     }
 
     #[test]

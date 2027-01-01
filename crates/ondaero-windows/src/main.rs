@@ -37,6 +37,8 @@ mod desk;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod devices;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod drafts;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod drop_light;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod edit;

@@ -309,6 +309,8 @@ struct App {
     unsent_writable: bool,
     /// What the file of changes the hub hasn't taken yet holds now.
     unsent_saved: Option<crate::unsent::Unsent>,
+    /// What the file of drafts holds.
+    drafts_saved: crate::drafts::Drafts,
     local_move: bool,
     /// Sent to every window when Explorer starts again, its taskbar new and empty.
     taskbar_created: u32,
@@ -559,7 +561,7 @@ unsafe fn start() -> windows::core::Result<App> {
     let phonecall = phonecall::Service::start(hwnd);
     let sync = sync::Service::start(hwnd, &dir);
     // This computer's own tasks (with no hub, at least an empty list to write in), and what its file holds now.
-    let (planner, local_saved, unsent_saved, local_writable, unsent_writable) = {
+    let (planner, local_saved, unsent_saved, drafts_saved, local_writable, unsent_writable) = {
         let today = tasks_hub::today();
         let mut board = crate::planner::Board::empty();
         let local = crate::local_tasks::load(&dir);
@@ -578,7 +580,21 @@ unsafe fn start() -> windows::core::Result<App> {
         if crate::line::Hub::load(&dir).is_some() {
             board.keep_unsent(unsent.clone());
         }
-        (board, saved, unsent, local_writable, unsent_writable)
+        let drafts = crate::drafts::load(&dir).ok().flatten().unwrap_or_default();
+        // Without a hub nothing typed for one can go back in its place.
+        board.take_drafts(if dir.join("hub.json").exists() {
+            drafts.clone()
+        } else {
+            drafts.clone().own()
+        });
+        (
+            board,
+            saved,
+            unsent,
+            drafts,
+            local_writable,
+            unsent_writable,
+        )
     };
     let apps = apps::Service::start(hwnd, &dir);
     let devices = devices::Service::start(hwnd, &dir);
@@ -636,6 +652,7 @@ unsafe fn start() -> windows::core::Result<App> {
         planner: Some(planner),
         local_saved,
         unsent_saved,
+        drafts_saved,
         local_writable,
         unsent_writable,
         local_move: false,
