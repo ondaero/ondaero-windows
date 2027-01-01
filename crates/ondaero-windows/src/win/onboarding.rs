@@ -1199,6 +1199,7 @@ mod tests {
             Err(crate::cloud::Problem::AccountExists)
         );
         super::super::tasks_window::TasksWindow::a_photo_goes_in_a_note(&home);
+        super::super::tasks_window::TasksWindow::a_card_is_done_by_its_column(&email);
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
         }
