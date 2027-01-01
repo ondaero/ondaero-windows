@@ -990,7 +990,7 @@ impl TasksWindow {
                 if !self.board.suggestions(today).is_empty() {
                     "Open Suggestions to pick what to do today, or add a task above."
                 } else if self.board.tasks.iter().any(|task| !task.done) {
-                    "The other tasks are in All tasks. Here is what you add for today."
+                    "The other tasks are in All tasks."
                 } else {
                     "Add what you want to do today above."
                 },

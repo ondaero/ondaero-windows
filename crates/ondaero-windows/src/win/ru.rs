@@ -1368,8 +1368,8 @@ const LINES: &[(&str, &str)] = &[
         "Откройте «Предложения», чтобы выбрать дела на сегодня, или добавьте задачу выше.",
     ),
     (
-        "The other tasks are in All tasks. Here is what you add for today.",
-        "Остальные задачи — во «Всех задачах». Здесь то, что вы добавите на сегодня.",
+        "The other tasks are in All tasks.",
+        "Остальные задачи — во «Всех задачах».",
     ),
     (
         "Add what you want to do today above.",
