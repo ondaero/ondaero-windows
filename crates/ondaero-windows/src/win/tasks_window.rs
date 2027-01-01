@@ -1116,7 +1116,7 @@ pub(super) fn name_a_file(
     }
 }
 
-fn lang() -> Lang {
+pub(super) fn lang() -> Lang {
     if super::ru::on() { Lang::Ru } else { Lang::En }
 }
 

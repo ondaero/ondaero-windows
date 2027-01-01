@@ -160,6 +160,17 @@ pub struct AgentWork {
     pub waits: bool,
 }
 
+/// An open hot task, as the island lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HotWork {
+    /// The task's id on the hub.
+    pub task: String,
+    pub title: String,
+    /// Its board or list.
+    pub place: String,
+    pub due: Option<Due>,
+}
+
 impl CommentAgent {
     /// Its mark, by the name it signed in with; one we do not know gets the plain one.
     pub fn icon(&self) -> &'static str {
@@ -4222,6 +4233,21 @@ impl Board {
             .filter(|held| held.until_ms.is_none_or(|until| until > now_ms))
     }
 
+    /// The hot tasks still to do, in the order of their page.
+    pub fn hot_work(&self, today: Day) -> Vec<HotWork> {
+        let open = self.tasks_in(View::Hot, today).into_iter();
+        open.filter(|task| !task.done)
+            .map(|task| HotWork {
+                task: task.hub.clone(),
+                title: task.title.clone(),
+                place: self
+                    .list(task.list)
+                    .map_or_else(String::new, |list| list.name.clone()),
+                due: task.due,
+            })
+            .collect()
+    }
+
     /// The tasks agents have now: those that wait for a person first, then those worked on, then those only given.
     pub fn agents_at_work(&self, now_ms: i64) -> Vec<AgentWork> {
         let mut work: Vec<AgentWork> = self
@@ -7009,6 +7035,8 @@ mod tests {
         let is = board.placed(a).unwrap();
         assert_eq!(marks(&board), (Some(0), true));
         assert!(board.any_hot() && board.tasks_in(View::Hot, today()).len() == 1);
+        let hot = board.hot_work(today());
+        assert_eq!((hot.len(), hot[0].task.as_str()), (1, "a"));
         let both = json!({"hot": true, "priority": "P0"});
         assert_eq!(sent(&mut board), std::slice::from_ref(&both));
         // One change of a task at a time; the hub not reached, it is kept for the next connection.

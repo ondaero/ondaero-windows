@@ -16,7 +16,7 @@ use windows::core::Interface;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{Action, Cx, Rect};
-use crate::planner::{AgentWork, CommentAgent};
+use crate::planner::{self, AgentWork, CommentAgent, HotWork};
 use crate::win::field::{Field, FieldLook};
 use crate::win::paint;
 use crate::win::text::Style;
@@ -49,7 +49,7 @@ const CONTENT_SPACING: f64 = 8.0;
 const REMOVE_ICON: f64 = 12.0;
 const REMOVE_PADDING: f64 = 3.0;
 const CONTENT_END: f64 = 6.0;
-/// An agent's task: its title and how it stands, on a line each.
+/// An agent's task or a hot one: its title and how it stands, on a line each.
 const AGENT_ROW: f64 = 40.0;
 /// The room under a title's row and the strike through a ticked one
 /// (`.isle-reminder-strike`).
@@ -76,6 +76,24 @@ const MAX_LENGTH: usize = crate::reminders::MAX_TITLE;
 pub const NEW: u8 = 0;
 pub const RENAME: u8 = 1;
 
+/// What the page lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Listed {
+    #[default]
+    Mine,
+    Agents,
+    Hot,
+}
+
+/// A task listed in place of the list: pressed, it opens in the Tasks window.
+struct Brief<'a> {
+    task: &'a str,
+    icon: &'static str,
+    title: &'a str,
+    stands: String,
+    ink: D2D1_COLOR_F,
+}
+
 /// What a click on the page asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask {
@@ -93,7 +111,9 @@ pub enum Ask {
     All,
     /// The header's agents: the tasks they have, in place of the list, or the list again.
     Agents,
-    /// A task an agent has (by its id on the hub): opened in the Tasks window.
+    /// The header's hot tasks: they in place of the list, or the list again.
+    Hot,
+    /// A task an agent has or a hot one (by its id on the hub): opened in the Tasks window.
     Work(String),
 }
 
@@ -200,9 +220,11 @@ pub struct RemindersPage {
     /// Each reminder's title height as laid out, measured once rather than on every frame however long the list
     /// is: by its id, with the title it had, at the width, scale and size it was laid out at.
     heights: RefCell<Heights>,
-    /// The tasks agents have, and whether they are shown in place of the list.
+    /// The tasks agents have, the hot ones, and which is shown.
     work: Vec<AgentWork>,
-    agents: bool,
+    hot: Vec<HotWork>,
+    twelve: bool,
+    listed: Listed,
 }
 
 #[derive(Default)]
@@ -229,7 +251,9 @@ impl Default for RemindersPage {
             list: Cell::new(None),
             heights: RefCell::default(),
             work: Vec::new(),
-            agents: false,
+            hot: Vec::new(),
+            twelve: false,
+            listed: Listed::Mine,
         }
     }
 }
@@ -301,6 +325,14 @@ impl RemindersPage {
         news
     }
 
+    /// The hot tasks, their times on a `twelve`-hour clock or not; whether that is news.
+    pub fn set_hot(&mut self, hot: Vec<HotWork>, twelve: bool) -> bool {
+        let news = self.hot != hot || self.twelve != twelve;
+        self.twelve = twelve;
+        self.hot = hot;
+        news
+    }
+
     #[cfg(test)]
     pub fn work(&self) -> &[AgentWork] {
         &self.work
@@ -312,15 +344,16 @@ impl RemindersPage {
         self.work.iter().filter(has).collect()
     }
 
-    /// The agents' tasks shown, or the list again.
-    pub fn show_agents(&mut self, on: bool) {
-        self.agents = on;
+    pub fn show(&mut self, listed: Listed) {
+        self.listed = listed;
         self.scroll.set(0.0);
         self.reveal.set(None);
     }
 
-    pub fn agents_shown(&self) -> bool {
-        self.agents
+    /// `listed` shown, or the list again.
+    pub fn turn(&mut self, listed: Listed) {
+        let again = self.listed == listed;
+        self.show(if again { Listed::Mine } else { listed });
     }
 
     /// The page came on screen.
@@ -345,7 +378,7 @@ impl RemindersPage {
         self.new.edit.clear();
         self.rename = None;
         self.showing = false;
-        self.show_agents(false);
+        self.show(Listed::Mine);
         done
     }
 
@@ -497,16 +530,24 @@ impl RemindersPage {
         let header = Rect::new(area.x, area.y + cx.px(PAGE_TOP), area.w, cx.px(HEADER));
         let work = self.work_at(crate::win::island::now_ms());
         // The last of them is done: the list again.
-        let agents = self.agents && !work.is_empty();
-        self.draw_header(cx, header, &work, agents);
+        let listed = match self.listed {
+            Listed::Agents if work.is_empty() => Listed::Mine,
+            Listed::Hot if self.hot.is_empty() => Listed::Mine,
+            listed => listed,
+        };
+        self.draw_header(cx, header, &work, listed);
         let list = Rect::new(
             area.x,
             header.bottom(),
             area.w,
             (area.bottom() - header.bottom()).max(0.0),
         );
-        if agents {
-            self.draw_agents(cx, list, &work);
+        if listed != Listed::Mine {
+            let briefs = match listed {
+                Listed::Hot => self.hot_briefs(cx),
+                _ => agent_briefs(cx, &work),
+            };
+            self.draw_briefs(cx, list, &briefs);
             return;
         }
         let rows = self.layout(cx, list.w);
@@ -551,8 +592,31 @@ impl RemindersPage {
         }
     }
 
-    /// The tasks agents have: each its agent's mark, its title and how it stands, pressed to open it.
-    fn draw_agents(&self, cx: &Cx, list: Rect, work: &[&AgentWork]) {
+    /// The hot tasks: where each is and when it is due.
+    fn hot_briefs<'a>(&'a self, cx: &Cx) -> Vec<Brief<'a>> {
+        let (today, lang) = (
+            crate::win::tasks_hub::today(),
+            crate::win::tasks_window::lang(),
+        );
+        let brief = |one: &'a HotWork| {
+            let mut stands = crate::win::ru::list_name(&one.place);
+            if let Some(due) = one.due {
+                let due = planner::due_words(due, today, lang, self.twelve);
+                stands = format!("{due} \u{00b7} {stands}");
+            }
+            Brief {
+                task: &one.task,
+                icon: "isle-flame",
+                title: &one.title,
+                stands,
+                ink: cx.muted(),
+            }
+        };
+        self.hot.iter().map(brief).collect()
+    }
+
+    /// Tasks in place of the list: each its mark, its title and how it stands, pressed to open it.
+    fn draw_briefs(&self, cx: &Cx, list: Rect, work: &[Brief]) {
         let row = cx.px(AGENT_ROW);
         let max = (row * work.len() as f64 - list.h).max(0.0);
         let scroll = self.scroll.get().clamp(0.0, max);
@@ -576,7 +640,7 @@ impl RemindersPage {
                 }
                 let size = cx.px(RING);
                 cx.icon_in(
-                    CommentAgent::icon_of(&one.holder.name),
+                    one.icon,
                     whole.x,
                     whole.y + (row - size) / 2.0,
                     size,
@@ -584,18 +648,8 @@ impl RemindersPage {
                 );
                 let x = whole.x + size + cx.px(ROW_SPACING);
                 let width = (whole.right() - cx.px(CONTENT_END) - x).max(1.0);
-                let (words, ink) = match one {
-                    one if one.waits => ("{name} waits for you", cx.tone(crate::look::ORANGE)),
-                    one if one.holder.until_ms.is_none() => ("Assigned: {name}", cx.muted()),
-                    _ => ("{name} is on it", cx.muted()),
-                };
-                let words = crate::win::ru::tr(words).replace("{name}", &one.holder.name);
-                let title = cx.fitted(
-                    &crate::win::ru::own(&one.title),
-                    Style::ReminderTitle,
-                    width,
-                );
-                let stands = cx.fitted(&crate::win::ru::own(&words), Style::Hint, width);
+                let title = cx.fitted(&crate::win::ru::own(one.title), Style::ReminderTitle, width);
+                let stands = cx.fitted(&crate::win::ru::own(&one.stands), Style::Hint, width);
                 let tall = [&title, &stands].into_iter().flatten();
                 let mut y = whole.y + (row - tall.map(|text| text.height).sum::<f64>()) / 2.0;
                 if let Some(title) = &title {
@@ -603,24 +657,29 @@ impl RemindersPage {
                     y += title.height;
                 }
                 if let Some(stands) = &stands {
-                    let _ = stands.draw(cx.context, x, y, ink);
+                    let _ = stands.draw(cx.context, x, y, one.ink);
                 }
-                let open = Action::Reminders(Ask::Work(one.task.clone()));
+                let open = Action::Reminders(Ask::Work(one.task.to_owned()));
                 target_in(cx, whole, list, open);
             }
         });
     }
 
-    /// "Tasks" at the left, the count of those open, the Tasks window and + at the right; the agents at work, if any.
-    fn draw_header(&self, cx: &Cx, header: Rect, work: &[&AgentWork], agents: bool) {
+    /// "Tasks" at the left, the count of those open, the Tasks window and + at the right; the agents at work and the hot
+    /// tasks, if any.
+    fn draw_header(&self, cx: &Cx, header: Rect, work: &[&AgentWork], listed: Listed) {
         let (_, middle) = header.middle();
+        let mut left = header.x;
         // (On a tall tab the line above says it.)
-        if (!cx.upright || agents)
-            && let Some(title) = cx.line(
-                if agents { "AI Agents" } else { "Tasks" },
-                Style::RemindersTitle,
-            )
+        let name = match listed {
+            Listed::Mine => "Tasks",
+            Listed::Agents => "AI Agents",
+            Listed::Hot => "Hot tasks",
+        };
+        if (!cx.upright || listed != Listed::Mine)
+            && let Some(title) = cx.line(name, Style::RemindersTitle)
         {
+            left += title.width + cx.px(HEADER_SPACING);
             let _ = title.draw(cx.context, header.x, middle - title.height / 2.0, cx.text());
         }
         let size = cx.px(ADD_ICON + 2.0 * ADD_PADDING);
@@ -646,38 +705,63 @@ impl RemindersPage {
             Action::Reminders(Ask::All),
         );
         let mut right = all.x - cx.px(HEADER_SPACING);
-        // "AI 3", amber when one of them waits; over their tasks the way back, "Tasks 10".
-        let (mark, word, count, ink) = if agents {
-            ("isle-tasks", "Tasks", self.items.len(), cx.text())
-        } else if work.iter().any(|one| one.waits) {
-            let amber = cx.tone(crate::look::ORANGE);
-            ("isle-sparkle-symbolic", "AI", work.len(), amber)
-        } else {
-            ("isle-sparkle-symbolic", "AI", work.len(), cx.text())
-        };
-        let words = format!("{} {count}", crate::win::ru::tr(word));
-        if !work.is_empty()
-            && let Some(count) = cx.line(&words, Style::RemindersCount)
-        {
+        // "AI 3", amber when one of them waits, and "Hot 2"; over their tasks the way back, "Tasks 10".
+        let chip = |right: f64, mark, words: &str, ink, ask| {
+            let Some(count) = cx.line(words, Style::RemindersCount) else {
+                return right;
+            };
             let icon = cx.px(ADD_ICON);
             let (pad, gap) = (cx.px(ADD_PADDING + 2.0), cx.px(4.0));
             let width = icon + gap + count.width + 2.0 * pad;
             let chip = Rect::new(right - width, add.y, width, size);
             let lit = cx.hover(chip, super::HOVER);
             cx.pill(chip, size / 2.0, cx.field(lit));
-            let y = middle - icon / 2.0;
-            cx.icon_in(mark, chip.x + pad, y, icon, ink);
+            cx.icon_in(mark, chip.x + pad, middle - icon / 2.0, icon, ink);
             cx.at(&count, chip.x + pad + icon + gap, chip, ink);
-            cx.target(chip, Action::Reminders(Ask::Agents));
-            right = chip.x - cx.px(HEADER_SPACING);
+            cx.target(chip, Action::Reminders(ask));
+            chip.x - cx.px(HEADER_SPACING)
+        };
+        let numbered =
+            |word: &'static str, count: usize| format!("{} {count}", crate::win::ru::tr(word));
+        if listed != Listed::Mine {
+            let back = match listed {
+                Listed::Hot => Ask::Hot,
+                _ => Ask::Agents,
+            };
+            let words = numbered("Tasks", self.items.len());
+            chip(right, "isle-tasks", &words, cx.text(), back);
+            return;
         }
-        if !agents
-            && let Some(count) = cx.line(&self.items.len().to_string(), Style::RemindersCount)
-        {
-            let right = right - cx.px(COUNT_PADDING);
+        if !work.is_empty() {
+            let waits = work.iter().any(|one| one.waits);
+            let ink = if waits {
+                cx.tone(crate::look::ORANGE)
+            } else {
+                cx.text()
+            };
+            let words = numbered("AI", work.len());
+            right = chip(right, "isle-sparkle-symbolic", &words, ink, Ask::Agents);
+        }
+        let count = cx.line(&self.items.len().to_string(), Style::RemindersCount);
+        if !self.hot.is_empty() {
+            // Its word too where there is room for it.
+            let taken = count.as_ref().map_or(0.0, |count| count.width)
+                + cx.px(ADD_ICON + 2.0 * ADD_PADDING + 8.0 + HEADER_SPACING + COUNT_PADDING);
+            let whole = numbered("Hot", self.hot.len());
+            let fits = cx
+                .line(&whole, Style::RemindersCount)
+                .is_some_and(|words| right - words.width - taken >= left);
+            let words = if fits {
+                whole
+            } else {
+                self.hot.len().to_string()
+            };
+            right = chip(right, "isle-flame", &words, cx.text(), Ask::Hot);
+        }
+        if let Some(count) = count {
             let _ = count.draw(
                 cx.context,
-                right - count.width,
+                right - cx.px(COUNT_PADDING) - count.width,
                 middle - count.height / 2.0,
                 cx.muted(),
             );
@@ -930,6 +1014,25 @@ impl RemindersPage {
             0.0
         }
     }
+}
+
+/// The tasks agents have: each its agent's mark and how it stands.
+fn agent_briefs<'a>(cx: &Cx, work: &[&'a AgentWork]) -> Vec<Brief<'a>> {
+    let brief = |one: &&'a AgentWork| {
+        let (words, ink) = match one {
+            one if one.waits => ("{name} waits for you", cx.tone(crate::look::ORANGE)),
+            one if one.holder.until_ms.is_none() => ("Assigned: {name}", cx.muted()),
+            _ => ("{name} is on it", cx.muted()),
+        };
+        Brief {
+            task: &one.task,
+            icon: CommentAgent::icon_of(&one.holder.name),
+            title: &one.title,
+            stands: crate::win::ru::tr(words).replace("{name}", &one.holder.name),
+            ink,
+        }
+    };
+    work.iter().map(brief).collect()
 }
 
 /// Milliseconds from `at` to `now`.

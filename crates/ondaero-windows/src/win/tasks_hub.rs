@@ -738,10 +738,13 @@ impl App {
         }
     }
 
-    /// The tasks agents have, told to the island.
+    /// The tasks agents have and the hot ones, told to the island.
     fn agents_told(&mut self) {
-        let work = self.planner_mut().agents_at_work(now_ms());
-        if self.island.reminders.set_work(work)
+        let board = self.planner_mut();
+        let (work, hot) = (board.agents_at_work(now_ms()), board.hot_work(today()));
+        let twelve = super::twelve_hour(&self.settings);
+        let news = self.island.reminders.set_work(work);
+        if (self.island.reminders.set_hot(hot, twelve) || news)
             && self.island.shows_data(super::pages::Kind::Reminders)
         {
             self.redraw();

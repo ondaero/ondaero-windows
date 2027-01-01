@@ -29,7 +29,7 @@ use super::alert::{Alert, Lead};
 use super::field::Said;
 use super::island::now_ms;
 use super::pages::Kind;
-use super::pages::reminders::{Ask, NEW, RENAME};
+use super::pages::reminders::{Ask, Listed, NEW, RENAME};
 use crate::layout::State;
 use crate::reminders::Kept;
 
@@ -162,7 +162,7 @@ impl App {
             // The press already put the caret where it landed (`win::field`).
             Ask::Field(_) => {}
             Ask::New => {
-                self.island.reminders.show_agents(false);
+                self.island.reminders.show(Listed::Mine);
                 self.focus_field((Kind::Reminders, NEW));
                 self.island.reminders.reveal_new();
                 self.redraw();
@@ -195,8 +195,11 @@ impl App {
             }
             Ask::All => self.open_task_window(None),
             Ask::Agents => {
-                let shown = self.island.reminders.agents_shown();
-                self.island.reminders.show_agents(!shown);
+                self.island.reminders.turn(Listed::Agents);
+                self.redraw();
+            }
+            Ask::Hot => {
+                self.island.reminders.turn(Listed::Hot);
                 self.redraw();
             }
             Ask::Work(hub) => self.open_task_window(Some(&hub)),
