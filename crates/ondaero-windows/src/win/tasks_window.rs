@@ -48,6 +48,8 @@ pub const LEAST: (f64, f64) = (520.0, 460.0);
 /// The island's strip at the window's top, over the page and the rail.
 const BAR: f64 = 62.0;
 const PANEL: f64 = 392.0;
+/// How far down the window's own buttons reach.
+const CAPTION: f64 = 40.0;
 /// The middle never narrower than this beside the open task (else the task comes over it); the menu's measures
 /// are the navigation's (`nav.rs`), which Settings shares.
 const LEAST_MIDDLE: f64 = 420.0;
@@ -409,6 +411,22 @@ enum PopKind {
     Assign,
 }
 
+/// What a task's menu offers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum RowAction {
+    Done,
+    Open,
+    MyDay,
+    Pin,
+    Due(Day),
+    NoDue,
+    Evening,
+    /// Shown by itself once a device is unlocked: the tag that says so.
+    Device(&'static str),
+    Shift(bool),
+    Delete,
+}
+
 /// What a list's menu offers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ListAction {
@@ -583,6 +601,8 @@ struct ColumnDrag {
 }
 
 pub const COLUMN_TIMER: usize = 991;
+/// Letters typed in a menu sooner than this after each other are one word.
+const MENU_TYPING: Duration = Duration::from_millis(1000);
 /// The pointer rested on a thing: what it does is said (`TasksWindow::explain`).
 pub const REST_TIMER: usize = 993;
 const REST: u32 = 600;
@@ -612,6 +632,9 @@ pub struct TasksWindow {
     /// How far a menu longer than the window is scrolled, and how far it can be.
     pop_scroll: f64,
     most_pop: Cell<f64>,
+    /// Where it is as drawn, and what was typed to find one of its items.
+    pop_at: Cell<f64>,
+    pop_typed: Option<(String, Instant)>,
     visual: SpriteVisual,
     surface: RefCell<CompositionDrawingSurface>,
     /// What was shown before, over it, going as what is shown now comes (`fade`).
@@ -1151,6 +1174,8 @@ impl TasksWindow {
             block_top: Cell::new(BAR),
             pop_scroll: 0.0,
             most_pop: Cell::new(0.0),
+            pop_at: Cell::new(0.0),
+            pop_typed: None,
             visual,
             surface: RefCell::new(surface),
             ghost,
@@ -2466,20 +2491,17 @@ impl TasksWindow {
                 items
             }
             PopKind::List => self
-                .board
-                .lists
-                .iter()
+                .places()
+                .into_iter()
                 .map(|l| {
-                    let indent = if l.kind == Kind::Board {
-                        "    ".repeat(usize::from(l.depth) + 1)
+                    // Two spaces may have lists of one name.
+                    let of = if l.kind == Kind::Board {
+                        self.board.space_name(&l.space)
                     } else {
                         String::new()
                     };
-                    (
-                        format!("{indent}{}", super::ru::list_name(&l.name)),
-                        String::new(),
-                        task.is_some_and(|t| t.list == l.id),
-                    )
+                    let on = task.is_some_and(|t| t.list == l.id);
+                    (super::ru::list_name(&l.name), of, on)
                 })
                 .collect(),
             PopKind::Repeat => REPEATS
@@ -2505,54 +2527,18 @@ impl TasksWindow {
                 items.push((tr("New tag\u{2026}"), String::new(), false));
                 items
             }
-            PopKind::Row(id) => {
-                let task = self.board.task(*id);
-                let done = task.is_some_and(|t| t.done);
-                let my_day = task.is_some_and(|t| t.my_day);
-                let board = task
-                    .and_then(|t| self.board.list(t.list))
-                    .is_some_and(|l| l.kind == Kind::Board);
-                let mut items = vec![
-                    (
-                        tr(if done {
-                            "Mark as not done"
-                        } else {
-                            "Mark as done"
-                        }),
-                        String::new(),
-                        false,
-                    ),
-                    (
-                        tr(if my_day {
-                            "Remove from My day"
-                        } else {
-                            "Add to My day"
-                        }),
-                        String::new(),
-                        false,
-                    ),
-                    (tr("Due today"), String::new(), false),
-                    (tr("Due tomorrow"), String::new(), false),
-                    (tr("Remind me this evening"), String::new(), false),
-                    (tr("Open"), String::new(), false),
-                    (
-                        tr("On PC unlock"),
-                        String::new(),
-                        task.is_some_and(|t| t.tags.iter().any(|x| x == "ondaero-pc")),
-                    ),
-                    (
-                        tr("On phone unlock"),
-                        String::new(),
-                        task.is_some_and(|t| t.tags.iter().any(|x| x == "ondaero-phone")),
-                    ),
-                ];
-                if board {
-                    items.push((tr("Move to the next column"), String::new(), false));
-                    items.push((tr("Move to the previous column"), String::new(), false));
-                }
-                items.push((tr("Delete"), "Del".to_owned(), false));
-                items
-            }
+            PopKind::Row(id) => self
+                .row_actions(*id)
+                .into_iter()
+                .map(|(words, action, on)| {
+                    let key = if action == RowAction::Delete {
+                        "Del"
+                    } else {
+                        ""
+                    };
+                    (tr(words), key.to_owned(), on)
+                })
+                .collect(),
             PopKind::ColumnMenu(column) => {
                 let mut items = Vec::new();
                 if let Some(list) = self.board_shown()
@@ -2715,7 +2701,9 @@ impl TasksWindow {
         let named = if title.is_some() { 32.0 * s } else { 0.0 };
         let whole = items.len() as f64 * item_h;
         // Longer than the window, its items scroll.
-        let height = (whole + named + 16.0 * s).min(h - 16.0 * s);
+        // Never over the window's own buttons, which stay on top.
+        let top = CAPTION * s;
+        let height = (whole + named + 16.0 * s).min(h - top - 8.0 * s);
         let shown = height - named - 16.0 * s;
         let most = (whole - shown).max(0.0);
         self.most_pop.set(most);
@@ -2728,7 +2716,12 @@ impl TasksWindow {
         }
         let mut y = pop.under[1] + pop.under[3] + 4.0 * s;
         if y + height > h - 8.0 * s {
-            y = (pop.under[1] - height - 4.0 * s).max(8.0 * s);
+            let above = pop.under[1] - height - 4.0 * s;
+            y = if above < top {
+                h - height - 8.0 * s
+            } else {
+                above
+            };
         }
         // The rail's menus open beside it, leaving the names visible.
         let over = self.menu_over && self.narrow();
@@ -2741,7 +2734,7 @@ impl TasksWindow {
         };
         if sidebar && rail + width + 16.0 * s <= w {
             x = rail + 8.0 * s;
-            y = (pop.under[1] - 8.0 * s).clamp(8.0 * s, (h - height - 8.0 * s).max(8.0 * s));
+            y = (pop.under[1] - 8.0 * s).clamp(top, (h - height - 8.0 * s).max(top));
         }
         let box_ = [x, y, width, height];
         p.ink().raised(box_, blocks::MENU_RADIUS);
@@ -2766,6 +2759,7 @@ impl TasksWindow {
             let at = i as f64 * item_h;
             scroll = scroll.min(at).max(at + item_h - shown);
         }
+        self.pop_at.set(scroll);
         p.clip([x, iy, width, shown]);
         iy -= scroll;
         let deletes = [
@@ -4489,8 +4483,10 @@ impl TasksWindow {
             return self.give_wheel(step);
         }
         if self.over == Some(Over::Pop) {
-            let before = self.pop_scroll;
+            let before = self.pop_at.get();
             self.pop_scroll = (before - step).clamp(0.0, self.most_pop.get());
+            // The keys' ring would bring it back.
+            self.ringed = false;
             return before != self.pop_scroll;
         }
         if self.over == Some(Over::Viewer) {
@@ -4738,9 +4734,73 @@ impl TasksWindow {
     fn open_pop(&mut self, kind: PopKind, under: [f64; 4], from: Option<Hit>) {
         self.finish_edit(true);
         self.pop = Some(Pop { kind, under, from });
-        self.pop_scroll = 0.0;
+        self.pop_typed = None;
         self.over = Some(Over::Pop);
-        self.focus = Some(Hit::Pop(0));
+        // One of several that is chosen is where it opens, a few others in sight above it.
+        let at = self.chosen_item().unwrap_or(0);
+        self.focus = Some(Hit::Pop(at));
+        self.pop_scroll = at.saturating_sub(3) as f64 * blocks::ROW * self.scale();
+    }
+
+    fn chosen_item(&self) -> Option<usize> {
+        let kind = &self.pop.as_ref()?.kind;
+        let one = matches!(
+            kind,
+            PopKind::List | PopKind::Stage | PopKind::Repeat | PopKind::Filter
+        );
+        let items = one.then(|| self.pop_items(kind, lang(), true))?;
+        items.iter().position(|(_, _, on)| *on)
+    }
+
+    /// Several are ticked one after another: the menu stays, where it was.
+    fn keep_pop(&mut self, pop: Pop, scrolled: f64, index: usize) {
+        self.open_pop(pop.kind, pop.under, pop.from);
+        self.pop_scroll = scrolled;
+        self.focus = Some(Hit::Pop(index));
+    }
+
+    /// A letter while a menu is open: to the item that starts with what was typed just before it too, as in Windows'
+    /// own lists; the same letter again goes to the next one. Whether it was taken.
+    pub fn menu_letter(&mut self, c: char) -> bool {
+        if self.over != Some(Over::Pop) || self.edit.is_some() || !c.is_alphanumeric() {
+            return false;
+        }
+        let Some(pop) = &self.pop else {
+            return false;
+        };
+        let plain = |words: &str| words.trim().to_lowercase().replace('ё', "е");
+        let names: Vec<String> = self
+            .pop_items(&pop.kind, lang(), true)
+            .iter()
+            .map(|(name, _, _)| {
+                plain(name)
+                    .trim_start_matches(['\u{2060}', '#', '«', '"', ' '])
+                    .to_owned()
+            })
+            .collect();
+        let before = self
+            .pop_typed
+            .take()
+            .filter(|(_, at)| at.elapsed() < MENU_TYPING)
+            .map_or(String::new(), |(typed, _)| typed);
+        let c = plain(&c.to_string());
+        let again = before == c;
+        let typed = if again { before } else { before + &c };
+        let here = match self.focus {
+            Some(Hit::Pop(i)) => i,
+            _ => 0,
+        };
+        // A new first letter looks past the one it is on; a longer word may be that one still.
+        let from = here + usize::from(typed.chars().count() == 1);
+        let found = (0..names.len())
+            .map(|i| (from + i) % names.len())
+            .find(|i| names[*i].starts_with(&typed));
+        self.pop_typed = Some((typed, Instant::now()));
+        if let Some(i) = found {
+            self.focus = Some(Hit::Pop(i));
+            self.ringed = true;
+        }
+        true
     }
 
     fn close_over(&mut self, keyboard: bool) {
@@ -5787,7 +5847,8 @@ impl TasksWindow {
         };
         let items = self.pop_items(&pop.kind, lang(), true).len();
         let keyboard = self.ringed;
-        let scrolled = self.pop_scroll;
+        let scrolled = self.pop_at.get();
+        let again = pop.clone();
         self.close_over(false);
         self.focus = pop.from;
         match pop.kind {
@@ -5840,9 +5901,10 @@ impl TasksWindow {
                 }
             }
             PopKind::List => {
-                if let (Some(task), Some(list)) = (task, self.board.lists.get(index).map(|l| l.id))
+                if let (Some(task), Some(list)) = (task, self.places().get(index).map(|l| l.id))
+                    && list != task.list
+                    && self.board.move_to(task.id, list)
                 {
-                    self.board.move_to(task.id, list);
                     let name = self
                         .board
                         .list(list)
@@ -5870,6 +5932,7 @@ impl TasksWindow {
                     } else {
                         t.tags.push(tag);
                     }
+                    self.keep_pop(again, scrolled, index);
                 }
             }
             PopKind::Filter => {
@@ -5892,7 +5955,11 @@ impl TasksWindow {
                 }
                 self.scroll = 0.0;
             }
-            PopKind::Row(id) => self.quick_action(id, index),
+            PopKind::Row(id) => {
+                if let Some((_, action, _)) = self.row_actions(id).get(index).copied() {
+                    self.row_action(id, action);
+                }
+            }
             PopKind::ColumnMenu(column) => {
                 if let Some(list) = self.board_shown() {
                     match index {
@@ -5951,10 +6018,7 @@ impl TasksWindow {
                 if let Some((kind, id, _, on)) = self.in_all_rows().into_iter().nth(index) {
                     self.board
                         .turn_seen(kind, &id, crate::visibility::Switch::InAll, !on);
-                    // Several are ticked one after another: it stays, where it was.
-                    self.open_pop(PopKind::InAll, pop.under, pop.from);
-                    self.pop_scroll = scrolled;
-                    self.focus = Some(Hit::Pop(index));
+                    self.keep_pop(again, scrolled, index);
                 }
             }
             PopKind::Person => self.own_action(index, keyboard),
@@ -6000,6 +6064,7 @@ impl TasksWindow {
                         } else {
                             t.assignees.push(person);
                         }
+                        self.keep_pop(again, scrolled, index);
                     }
                 }
             }
@@ -6016,36 +6081,90 @@ impl TasksWindow {
         }
     }
 
-    /// A row's quick action, from its menu.
-    fn quick_action(&mut self, id: u32, index: usize) {
-        if index == 1 {
-            self.change_my_day(id, None);
-            return;
+    /// What a task's own menu offers: whoever may only look plans their own day, no more.
+    fn row_actions(&self, id: u32) -> Vec<(&'static str, RowAction, bool)> {
+        let Some(task) = self.board.task(id) else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        let writable = self.board.writable(task.list);
+        if writable {
+            let words = if task.done {
+                "Mark as not done"
+            } else {
+                "Mark as done"
+            };
+            actions.push((words, RowAction::Done, false));
         }
+        actions.push(("Open", RowAction::Open, false));
+        let words = if task.my_day {
+            "Remove from My day"
+        } else {
+            "Add to My day"
+        };
+        actions.push((words, RowAction::MyDay, false));
+        if !writable {
+            return actions;
+        }
+        let words = if task.pinned { "Unpin" } else { "Pin" };
+        actions.push((words, RowAction::Pin, false));
         let today = now().day;
-        let board = self
-            .board
-            .task(id)
-            .and_then(|t| self.board.list(t.list))
-            .is_some_and(|l| l.kind == Kind::Board);
+        let due = task.due.map(|d| d.day);
+        for (words, day) in [("Due today", today), ("Due tomorrow", today.add(1))] {
+            if due != Some(day) {
+                actions.push((words, RowAction::Due(day), false));
+            }
+        }
+        if due.is_some() {
+            actions.push(("No due date", RowAction::NoDue, false));
+        }
+        actions.push(("Remind me this evening", RowAction::Evening, false));
+        for (words, tag) in [
+            ("On PC unlock", "ondaero-pc"),
+            ("On phone unlock", "ondaero-phone"),
+        ] {
+            let on = task.tags.iter().any(|x| x == tag);
+            actions.push((words, RowAction::Device(tag), on));
+        }
+        let columns = self.board.list(task.list).map_or(0, |l| l.columns.len());
+        if task.column + 1 < columns {
+            actions.push(("Move to the next column", RowAction::Shift(true), false));
+        }
+        if task.column > 0 && columns > 0 {
+            actions.push((
+                "Move to the previous column",
+                RowAction::Shift(false),
+                false,
+            ));
+        }
+        actions.push(("Delete", RowAction::Delete, false));
+        actions
+    }
+
+    fn row_action(&mut self, id: u32, action: RowAction) {
+        match action {
+            RowAction::Open => return self.open_task(id, Some(Hit::Row(id))),
+            RowAction::MyDay => return self.change_my_day(id, None),
+            RowAction::Shift(right) => return self.shift_card(id, right),
+            RowAction::Delete => return self.delete_tasks(&[id], "Task deleted"),
+            _ => {}
+        }
         let Some(task) = self.board.task_mut(id) else {
             return;
         };
-        match (index, board) {
-            (0, _) => task.done = !task.done,
-            (2, _) => {
-                task.due = Some(Due {
-                    day: today,
-                    minute: task.due.and_then(|d| d.minute),
-                })
+        match action {
+            RowAction::Done => {
+                task.done = !task.done;
+                let (done, title) = (task.done, task.title.clone());
+                self.toast = Some(finished_words(done, &title));
             }
-            (3, _) => {
-                task.due = Some(Due {
-                    day: today.add(1),
-                    minute: task.due.and_then(|d| d.minute),
-                })
+            RowAction::Pin => task.pinned = !task.pinned,
+            RowAction::Due(day) => {
+                let minute = task.due.and_then(|d| d.minute);
+                task.due = Some(Due { day, minute });
             }
-            (4, _) => {
+            RowAction::NoDue => task.due = None,
+            RowAction::Evening => {
                 let at = planner::this_evening(now())
                     .unwrap_or(planner::tomorrow_morning(now(), 9 * 60));
                 let repeat = task.remind.map(|r| r.repeat).unwrap_or_default();
@@ -6053,25 +6172,35 @@ impl TasksWindow {
                 let words = planner::exact(at, lang(), self.twelve.get());
                 self.toast = Some(format!("{} {words}", tr("Reminder saved:")));
             }
-            (5, _) => self.open_task(id, Some(Hit::Row(id))),
-            (6 | 7, _) => {
-                if !task.toggle_device(if index == 6 {
-                    "ondaero-pc"
-                } else {
-                    "ondaero-phone"
-                }) {
+            RowAction::Device(tag) => {
+                if !task.toggle_device(tag) {
                     self.toast = Some(tr("Remove a tag first"));
                 }
             }
-            (8, true) => {
-                self.shift_card(id, true);
-            }
-            (9, true) => {
-                self.shift_card(id, false);
-            }
-            (8, false) | (10, true) => self.delete_tasks(&[id], "Task deleted"),
             _ => {}
         }
+    }
+
+    /// Where the open task may go, a space's lists together, this person's own first: only where they may change
+    /// tasks, and never between this computer's lists and a hub's (`Board::move_to`). Its own is there in any case.
+    fn places(&self) -> Vec<&planner::List> {
+        let Side::Task(id) = self.side else {
+            return Vec::new();
+        };
+        let Some(list) = self.board.task(id).map(|t| t.list) else {
+            return Vec::new();
+        };
+        let local = self.board.local_lists();
+        let here = local.contains(&list);
+        let may = |l: &&planner::List| self.board.writable(l.id) && local.contains(&l.id) == here;
+        let of = |l: &planner::List| {
+            let space = self.board.spaces.iter().position(|s| s.id == l.space);
+            (l.kind == Kind::Board, space)
+        };
+        let lists = self.board.lists.iter();
+        let mut places: Vec<_> = lists.filter(|l| l.id == list || may(l)).collect();
+        places.sort_by_key(|l| of(l));
+        places
     }
 
     /// A card one column over; what that did to its being done is said.
@@ -6116,6 +6245,7 @@ impl TasksWindow {
                     | Hit::RemindButton
                     | Hit::RemindOff
                     | Hit::RepeatButton
+                    | Hit::PinButton
             )
         {
             self.toast = Some(tr(
@@ -7280,6 +7410,17 @@ impl TasksWindow {
                 }
                 true
             }
+            // Home and End: a menu's first and last.
+            k if (k == 0x24 || k == 0x23) && self.over == Some(Over::Pop) => {
+                let kind = self.pop.as_ref().map(|pop| pop.kind.clone());
+                let count = kind.map_or(0, |kind| self.pop_items(&kind, lang(), true).len());
+                self.focus = Some(Hit::Pop(if k == 0x24 {
+                    0
+                } else {
+                    count.saturating_sub(1)
+                }));
+                true
+            }
             k if k == VK_DOWN.0 || k == VK_UP.0 => {
                 self.row_step(k == VK_DOWN.0);
                 true
@@ -8066,6 +8207,85 @@ mod layout_tests {
         }
     }
 
+    // A menu opens on what is chosen, is stepped through by keys and letters, stays while several are ticked, and
+    // offers only what this person may do.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_menu_offers_what_may_be_done_and_is_found_by_letters() {
+        let (g, hwnd, root, _queue) = hidden();
+        super::super::ru::choose(crate::settings::Language::Russian);
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (1180, 760);
+        let of = |w: &TasksWindow, hub: &str| w.board.task_by_hub(hub).unwrap();
+        let (menu, own) = (of(&w, "t1"), of(&w, "p1"));
+        let names = |w: &TasksWindow| -> Vec<(String, String, bool)> {
+            w.pop_items(&w.pop.as_ref().unwrap().kind, lang(), true)
+        };
+        let words = |w: &TasksWindow| -> Vec<String> {
+            names(w)
+                .iter()
+                .map(|(a, b, _)| format!("{}|{b}", a.trim_start_matches('\u{2060}')))
+                .collect()
+        };
+        w.open_task(menu, None);
+        w.activate(Hit::ListButton, false);
+        w.draw(&g, false).unwrap();
+        assert_eq!(
+            words(&w),
+            [
+                "Личные дела|",
+                "Покупки|",
+                "Сайт|Пекарня",
+                "Рецепты|Пекарня"
+            ]
+        );
+        assert_eq!(w.focus, Some(Hit::Pop(2)), "on the list it is in");
+        // «п», then the next one that starts with it; a longer word.
+        for (typed, at) in [("п", 1), ("п", 1), ("р", 3)] {
+            w.pop_typed = None;
+            assert!(w.menu_letter(typed.chars().next().unwrap()));
+            assert_eq!(w.focus, Some(Hit::Pop(at)), "{typed}");
+        }
+        w.pop_typed = None;
+        "ли".chars().for_each(|c| assert!(w.menu_letter(c)));
+        assert_eq!(w.focus, Some(Hit::Pop(0)));
+        w.key(0x23, false, false);
+        assert_eq!(w.focus, Some(Hit::Pop(3)));
+        w.key(0x24, false, false);
+        assert_eq!(w.focus, Some(Hit::Pop(0)));
+        w.key(VK_ESCAPE.0, false, false);
+        assert_eq!((w.over, w.focus), (None, Some(Hit::ListButton)));
+        // Two people are ticked in one go.
+        w.activate(Hit::AssignButton, false);
+        w.draw(&g, false).unwrap();
+        let before = names(&w).iter().filter(|i| i.2).count();
+        for i in 0..2 {
+            w.activate(Hit::Pop(i), false);
+            w.draw(&g, false).unwrap();
+            assert_eq!((w.over, w.focus), (Some(Over::Pop), Some(Hit::Pop(i))));
+        }
+        assert_eq!((before, names(&w).iter().filter(|i| i.2).count()), (1, 1));
+        w.close_over(false);
+        w.close_side(false);
+        // A list this person may only look at takes no task, and its own task's menu changes nothing in it.
+        w.board.spaces[1].role = "viewer".into();
+        w.open_task(own, None);
+        w.activate(Hit::ListButton, false);
+        assert_eq!(words(&w), ["Личные дела|", "Покупки|"]);
+        w.activate(Hit::Pop(1), false);
+        assert_eq!(w.board.task(own).unwrap().list, w.board.lists[1].id);
+        w.close_side(false);
+        w.activate(Hit::RowMenu(menu), false);
+        let offered: Vec<_> = w.row_actions(menu).iter().map(|a| a.1).collect();
+        assert_eq!(offered, [RowAction::Open, RowAction::MyDay]);
+        w.close_over(false);
+        w.open_task(menu, None);
+        w.activate(Hit::PinButton, false);
+        assert!(!w.board.task(menu).unwrap().pinned && w.toast.is_some());
+        super::super::ru::choose(crate::settings::Language::System);
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
     /// The hub's answer that one invitation to the bakery waits.
     fn mailed_to(w: &mut TasksWindow, email: &str) {
         let asked = w.board.outbox.last().unwrap();
@@ -8514,6 +8734,16 @@ mod layout_tests {
             w.activate(Hit::RowMenu(task(&w, "p5")), false);
             shot(&mut w, "27-row-menu");
             w.close_over(false);
+            let t1 = task(&w, "t1");
+            w.open_task(t1, None);
+            shot(&mut w, "27-before");
+            w.activate(Hit::ListButton, false);
+            shot(&mut w, "28-move-to");
+            w.close_over(false);
+            w.activate(Hit::AssignButton, false);
+            shot(&mut w, "28-assign");
+            w.close_over(false);
+            w.close_side(false);
             w.side = Side::Suggestions;
             shot(&mut w, "03-suggestions");
             w.go(View::All);

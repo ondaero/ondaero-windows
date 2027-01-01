@@ -14,6 +14,10 @@
 - The owner of a shared space opens somebody in its list of members to let them edit or only look, or to take them out,
   their unfinished tasks handed to somebody else if wanted. Invitations mailed and not answered are listed there and can
   be taken back. Everyone else reads there what they may do.
+- "Move to" offers only the lists you may change and says which space each is in; before, a task could seem moved where it
+  was not. A menu opens on what is chosen, letters, Home and End go to an item, and people and tags are ticked one after
+  another without opening it again.
+- A task's menu also pins it and takes its date away, and offers only what you may do.
 - "Add to" on All tasks no longer offers hidden lists.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
 - A note changed here and on another device at once keeps both changes.

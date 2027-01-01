@@ -3948,10 +3948,11 @@ impl App {
                 if window.swallow() {
                     return done;
                 }
-                if !window.typing() {
+                if window.typing() {
+                    window.typed_unit(wparam.0 as u16);
+                } else if !char::from_u32(wparam.0 as u32).is_some_and(|c| window.menu_letter(c)) {
                     return done;
                 }
-                window.typed_unit(wparam.0 as u16);
                 true
             }
             WM_KEYDOWN => {
