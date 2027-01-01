@@ -2400,13 +2400,13 @@ impl TasksWindow {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         let fonts = Fonts {
             nav: nav::Fonts::new(graphics, s)?,
-            big: font(26.0, 600.0)?,
-            title: font(20.0, 600.0)?,
-            head: font(14.0, 600.0)?,
-            task: font(14.0, 500.0)?,
-            count: font(16.0, 400.0)?,
-            body: font(14.0, 400.0)?,
-            small: font(12.0, 400.0)?,
+            big: font(blocks::TITLE, 600.0)?,
+            title: font(blocks::TASK, 600.0)?,
+            head: font(blocks::BODY, 600.0)?,
+            task: font(blocks::BODY, 500.0)?,
+            count: font(blocks::HEADING, 400.0)?,
+            body: font(blocks::BODY, 400.0)?,
+            small: font(blocks::SMALL, 400.0)?,
         };
         self.strip.set(BoardStrip::default());
         self.targets.borrow_mut().clear();
@@ -2763,7 +2763,7 @@ impl TasksWindow {
             44.0 * s
         };
         let r = [x, h - 28.0 * s - high - foot, width, high];
-        p.fill(r, 22.0 * s, ui.solid);
+        p.fill(r, blocks::BLOCK_RADIUS * s, ui.solid);
         if tw > most {
             p.wrapped(
                 &words,
@@ -8934,12 +8934,12 @@ impl Painter<'_> {
         if high_contrast() {
             self.ui.surface
         } else {
-            color(0.094, 0.098, 0.118, 1.0)
+            blocks::sheet()
         }
     }
 
     fn sheet(&self, r: [f64; 4]) {
-        let radius = 18.0 * self.s;
+        let radius = blocks::SHEET_RADIUS * self.s;
         self.fill(r, radius, self.sheet_ink());
         if high_contrast() {
             self.stroke(r, radius, self.ui.stroke);

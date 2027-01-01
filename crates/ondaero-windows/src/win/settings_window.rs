@@ -80,7 +80,7 @@ const ROW: f64 = 60.0;
 const ROW_PADDING: f64 = 20.0;
 /// What is under the pointer or has the focus, lit within its block: how far in, and its corners.
 const LIT_INSET: f64 = 8.0;
-const LIT_RADIUS: f64 = 14.0;
+const LIT_RADIUS: f64 = blocks::DRAG_RADIUS;
 /// A block: its heading's top, its rows' (without a heading: `BLOCK_FOOT`), the room under them, and between blocks.
 const HEADING_TOP: f64 = 18.0;
 const HEADING_ROOM: f64 = 48.0;
@@ -887,9 +887,9 @@ impl SettingsWindow {
         let s = self.scale();
         let text = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         let fonts = RowFonts {
-            row: text(14.0, 500.0)?,
-            control: text(14.0, 400.0)?,
-            sub: text(12.0, 400.0)?,
+            row: text(blocks::BODY, 500.0)?,
+            control: text(blocks::BODY, 400.0)?,
+            sub: text(blocks::SMALL, 400.0)?,
         };
         self.measure(graphics, settings, starts_with_windows, &fonts);
         // Rows come and go, and the window changes size: the page never scrolled past its end.
@@ -904,7 +904,10 @@ impl SettingsWindow {
         let pressed = self.pressed;
         let layout = self.layout(settings);
         let section = SECTIONS[self.section.min(SECTIONS.len() - 1)];
-        let (tile_font, tile_clock) = ((text(12.0, 400.0)?, text(12.0, 600.0)?), text(9.5, 600.0)?);
+        let (tile_font, tile_clock) = (
+            (text(blocks::SMALL, 400.0)?, text(blocks::SMALL, 600.0)?),
+            text(9.5, 600.0)?,
+        );
         let (icons, texts, targets, hovers) =
             (&self.icons, &self.texts, &self.targets, &self.hovers);
         let hover = self.hover;

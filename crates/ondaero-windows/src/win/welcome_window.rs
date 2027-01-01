@@ -47,13 +47,13 @@ impl Fonts {
     fn new(graphics: &Graphics, s: f64) -> Result<Self> {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         Ok(Self {
-            title: graphics.display_text((32.0 * s) as f32, 600.0)?,
-            header: graphics.display_text((26.0 * s) as f32, 600.0)?,
-            card: font(16.0, 600.0)?,
-            button: font(14.0, 500.0)?,
-            body: font(14.0, 400.0)?,
-            small: font(12.0, 400.0)?,
-            label: font(13.0, 600.0)?,
+            title: graphics.display_text((blocks::PAGE * s) as f32, 600.0)?,
+            header: graphics.display_text((blocks::TITLE * s) as f32, 600.0)?,
+            card: font(blocks::HEADING, 600.0)?,
+            button: font(blocks::BODY, 500.0)?,
+            body: font(blocks::BODY, 400.0)?,
+            small: font(blocks::SMALL, 400.0)?,
+            label: font(blocks::SMALL, 600.0)?,
             number: font(40.0, 600.0)?,
         })
     }
@@ -799,13 +799,12 @@ impl Pen<'_> {
             r[2] - 16.0 * s,
             r[3] - 4.0 * s,
         ];
-        let radius = 14.0 * s;
+        let radius = blocks::DRAG_RADIUS * s;
         if state.hover || state.pressed {
             if high_contrast() {
                 let _ = paint::outline_pill(c, lit, radius, ui.accent, 2.0 * s);
             } else {
-                let a = if state.pressed { 0.12 } else { 0.06 };
-                self.fill(c, lit, radius, D2D1_COLOR_F { a, ..ui.text });
+                self.fill(c, lit, radius, ui.lit(state.pressed));
             }
         }
         let mid = r[1] + r[3] / 2.0;

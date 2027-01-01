@@ -812,11 +812,11 @@ impl TasksWindow {
             Some(rest) if !space.is_empty() && self.space_renamable(id).is_some() => {
                 let wide = p.measure(&space, &p.f.body).min(most * 0.6);
                 let r = [x - 8.0 * s, y - 2.0 * s, wide + 14.0 * s, 24.0 * s];
-                p.ink().tint(r, 8.0 * s, p.state(hit));
+                p.ink().tint(r, blocks::CHIP_RADIUS * s, p.state(hit));
                 let ink = if p.lit(hit) { ui.text } else { ui.muted };
                 p.text(&space, &p.f.body, x, y, ink, wide + s);
                 p.hit(r, hit);
-                p.ring_if(hit, r, 8.0 * s);
+                p.ring_if(hit, r, blocks::CHIP_RADIUS * s);
                 let after = x + wide;
                 p.text(rest, &p.f.body, after, y, ui.muted, most - wide);
             }
@@ -910,7 +910,7 @@ impl TasksWindow {
             r[2] - 16.0 * s,
             r[3] - 4.0 * s,
         ];
-        p.ink().tint(lit, 14.0 * s, p.state(hit));
+        p.ink().tint(lit, blocks::DRAG_RADIUS * s, p.state(hit));
         let from = places.time.unwrap_or(places.check);
         p.icon(
             "isle-plus-symbolic",
@@ -942,7 +942,7 @@ impl TasksWindow {
         let at = from + 30.0 * s;
         p.text_mid(&words, &p.f.body, at, r, ink, end - at - 12.0 * s);
         p.hit(r, hit);
-        p.ring_if(hit, lit, 14.0 * s);
+        p.ring_if(hit, lit, blocks::DRAG_RADIUS * s);
         r[3]
     }
 
@@ -1981,11 +1981,11 @@ impl TasksWindow {
                 } else {
                     words
                 };
-                p.ink().tint(r, 8.0 * s, p.state(hit));
+                p.ink().tint(r, blocks::CHIP_RADIUS * s, p.state(hit));
                 let ink = if p.lit(hit) { ui.text } else { ui.muted };
                 p.text_mid(&words, &p.f.small, r[0] + 9.0 * s, r, ink, r[2] - 14.0 * s);
                 p.hit(r, hit);
-                p.ring_if(hit, r, 8.0 * s);
+                p.ring_if(hit, r, blocks::CHIP_RADIUS * s);
             }
         }
         // Hours.
@@ -2032,8 +2032,8 @@ impl TasksWindow {
                     let hit = Hit::CalSlot(start.add(i).number(), hour);
                     p.hit(r, hit);
                     let inner = [cx + 3.0 * s, y + s, col_w - 6.0 * s, hour_h - 2.0 * s];
-                    p.ink().tint(inner, 8.0 * s, p.state(hit));
-                    p.ring_if(hit, inner, 8.0 * s);
+                    p.ink().tint(inner, blocks::CHIP_RADIUS * s, p.state(hit));
+                    p.ring_if(hit, inner, blocks::CHIP_RADIUS * s);
                 }
             }
         }
@@ -2159,14 +2159,7 @@ impl TasksWindow {
             ];
             let radius = blocks::FIELD_RADIUS * s;
             if beside && day == chosen {
-                p.fill(
-                    inner,
-                    radius,
-                    D2D1_COLOR_F {
-                        a: 0.14,
-                        ..ui.accent
-                    },
-                );
+                p.fill(inner, radius, ui.nav_on);
                 if high_contrast() {
                     p.stroke(inner, radius, ui.accent);
                 }
@@ -2489,7 +2482,7 @@ impl TasksWindow {
     /// The page dimmed behind what lies over it: a press there closes that.
     pub(super) fn scrim(&self, p: &Painter) {
         let r = [0.0, 0.0, f64::from(self.size.0), f64::from(self.size.1)];
-        p.fill(r, 0.0, color(0.0, 0.0, 0.0, 0.4));
+        p.fill(r, 0.0, color(0.0, 0.0, 0.0, blocks::SCRIM));
         p.hit(r, Hit::Scrim);
     }
 
@@ -2559,7 +2552,7 @@ impl Painter<'_> {
     fn row_ring(&self, r: [f64; 4], hit: Hit) {
         let o = 3.0 * self.s;
         let ring = [r[0] + o, r[1] + o, r[2] - 2.0 * o, r[3] - 2.0 * o];
-        self.ring_if(hit, ring, 10.0 * self.s);
+        self.ring_if(hit, ring, blocks::ROW_RADIUS * self.s);
     }
 
     /// `bits` one after another from (`x`, `y`), over `most` lines at most; how many lines, and where the last ends.

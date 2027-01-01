@@ -351,13 +351,13 @@ impl TasksWindow {
             })
         };
         Some(Types {
-            body: typed(0, p.g.system_text((14.0 * s) as f32, 400.0))?,
+            body: typed(0, p.g.system_text((blocks::BODY * s) as f32, 400.0))?,
             heads: [
-                typed(1, head(24.0))?,
-                typed(2, head(19.0))?,
-                typed(3, head(16.0))?,
+                typed(1, head(blocks::TITLE))?,
+                typed(2, head(blocks::TASK))?,
+                typed(3, head(blocks::HEADING))?,
             ],
-            strong: typed(4, p.g.system_text((14.0 * s) as f32, 600.0))?,
+            strong: typed(4, p.g.system_text((blocks::BODY * s) as f32, 600.0))?,
             code: typed(5, code())?,
         })
     }
@@ -815,7 +815,7 @@ impl TasksWindow {
                         a: 0.35,
                         ..ui.accent
                     };
-                    p.fill(r, 10.0 * s, tint);
+                    p.fill(r, blocks::ROW_RADIUS * s, tint);
                 }
                 continue;
             };
@@ -849,7 +849,7 @@ impl TasksWindow {
                     let under = if last { 0.0 } else { 12.0 * s };
                     p.clip_inner(r, || {
                         let whole = [r[0], r[1] - over, r[2], r[3] + over + under];
-                        p.fill(whole, 10.0 * s, ui.island);
+                        p.fill(whole, blocks::ROW_RADIUS * s, ui.island);
                     });
                 }
                 Line::Cell(line, column, wide) => {
@@ -1792,7 +1792,7 @@ impl TasksWindow {
                 (true, "isle-chevron-right-symbolic", w - 56.0 * s),
             ] {
                 let r = [x, y, 44.0 * s, 44.0 * s];
-                p.fill(r, 22.0 * s, p.sheet_ink());
+                p.fill(r, blocks::BLOCK_RADIUS * s, p.sheet_ink());
                 p.button_icon(r, icon, Hit::Viewer(Viewing::Turn(next)));
             }
         }

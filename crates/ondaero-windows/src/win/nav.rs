@@ -84,7 +84,11 @@ fn ground(dark: bool) -> [f64; 3] {
 }
 
 /// How much of the colour is in what is chosen, over the window's own.
-const TINT: f64 = 0.14;
+const TINT: f64 = 0.135;
+/// Over what is under the pointer; the same two on black, where less would not be seen.
+const HOVER: f32 = 0.06;
+const ISLAND_TINT: f32 = 0.18;
+const ISLAND_HOVER: f32 = 0.1;
 
 /// What is drawn on black, whatever the theme: `ui`'s accent as the dark window has it.
 fn island_colors(ui: &Palette) -> Palette {
@@ -98,18 +102,30 @@ fn island_colors(ui: &Palette) -> Palette {
         raised: night.raised,
         control: ui.island_field,
         text: ui.island_text,
-        muted: ui.island_muted,
-        secondary: ui.island_muted,
+        muted: night.muted,
+        secondary: night.muted,
         line: ui.island_line,
         stroke: ui.island_line,
         separator: ui.island_line,
         solid: ui.island_text,
-        on_solid: hex(0x000000),
+        on_solid: hex(0x141414),
         accent: night.accent,
         on_nav: night.accent,
         on_accent: night.on_accent,
         success: hex(0x45d19f),
         danger: hex(0xff827d),
+        nav_on: D2D1_COLOR_F {
+            a: ISLAND_TINT,
+            ..night.accent
+        },
+        nav_hover: D2D1_COLOR_F {
+            a: ISLAND_HOVER,
+            ..ui.island_text
+        },
+        card_hover: D2D1_COLOR_F {
+            a: ISLAND_HOVER,
+            ..ui.island_text
+        },
         focus: ui.island_text,
         focus_inner: ui.island,
         ..night
@@ -155,8 +171,8 @@ pub fn window_colors(dark: bool) -> Palette {
     ui.stroke = ui.line;
     ui.separator = ui.line;
     ui.control = pair(0x2b2d35, 0xf3f3f1);
-    ui.nav_hover = breath(0.06);
-    ui.card_hover = breath(0.06);
+    ui.nav_hover = breath(HOVER);
+    ui.card_hover = breath(HOVER);
     ui.focus = ui.text;
     ui.focus_inner = ui.background;
     let accent = shown_color(chosen_color(), dark);
@@ -246,11 +262,11 @@ impl Fonts {
     pub fn new(graphics: &Graphics, s: f64) -> Result<Self> {
         let font = |size: f64, weight: f32| graphics.system_text((size * s) as f32, weight);
         Ok(Self {
-            body: font(14.0, 400.0)?,
-            page: graphics.display_text((32.0 * s) as f32, 600.0)?,
-            block: font(16.0, 600.0)?,
-            strong: font(14.0, 600.0)?,
-            label: font(12.0, 600.0)?,
+            body: font(blocks::BODY, 400.0)?,
+            page: graphics.display_text((blocks::PAGE * s) as f32, 600.0)?,
+            block: font(blocks::HEADING, 600.0)?,
+            strong: font(blocks::BODY, 600.0)?,
+            label: font(blocks::SMALL, 600.0)?,
             initials: font(9.0, 600.0)?,
         })
     }
@@ -402,8 +418,7 @@ pub(super) fn push_box(
         Push::Danger => (ui.danger, ui.background),
         Push::Plain | Push::Quiet => {
             if lit && !contrast {
-                let a = if state.pressed { 0.12 } else { 0.06 };
-                fill(D2D1_COLOR_F { a, ..ui.text });
+                fill(ui.lit(state.pressed));
             }
             if contrast && lit {
                 edge(ui.accent, rim);

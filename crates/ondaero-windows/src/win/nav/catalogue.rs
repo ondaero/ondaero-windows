@@ -683,3 +683,109 @@ fn what_is_said_of_each_part_is_true() {
         assert!(made.contains(&name), "{name} is not drawn any more");
     }
 }
+
+/// What the apps share (docs/design-tokens.json, the same file as ondaero-web's) is what is drawn here.
+#[test]
+fn the_window_keeps_to_the_contract_of_the_apps() {
+    let all: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../docs/design-tokens.json")).unwrap();
+    let hex = |c: D2D1_COLOR_F| {
+        let [r, g, b] = [c.r, c.g, c.b].map(|n| (n * 255.0).round() as u8);
+        format!("#{r:02x}{g:02x}{b:02x}")
+    };
+    let number = |group: &str, name: &str| all[group][name].as_f64().unwrap();
+    pictures::display(Some(1.0), false);
+    let near = |a: f32, b: f64| (f64::from(a) - b).abs() < 1e-6;
+    for (dark, theme) in [(true, "dark"), (false, "light")] {
+        let ui = window_colors(dark);
+        for (name, ink) in [
+            ("bg", ui.background),
+            ("surface", ui.surface),
+            ("raised", ui.raised),
+            ("text", ui.text),
+            ("muted", ui.muted),
+            ("line", ui.line),
+            ("accent", ui.accent),
+            ("on-accent", ui.on_accent),
+            ("success", ui.success),
+            ("danger", ui.danger),
+            ("solid", ui.solid),
+            ("on-solid", ui.on_solid),
+            ("island", ui.island),
+        ] {
+            assert_eq!(all["colors"][name][theme], hex(ink), "{name}, {theme}");
+        }
+        assert!(near(ui.nav_on.a, number("tints", "chosen")));
+        assert!(near(ui.card_hover.a, number("tints", "hover")));
+        let black = ui.on_island();
+        for (name, ink) in [
+            ("text", black.text),
+            ("muted", black.muted),
+            ("nav", black.island_muted),
+            ("sheet", blocks::sheet()),
+            ("line", black.line),
+            ("field", black.control),
+            ("accent", black.accent),
+            ("success", black.success),
+            ("danger", black.danger),
+            ("on-solid", black.on_solid),
+        ] {
+            assert_eq!(all["island"][name], hex(ink), "{name} on black, {theme}");
+        }
+        assert!(near(black.nav_on.a, number("tints", "island-chosen")));
+        assert!(near(black.card_hover.a, number("tints", "island-hover")));
+    }
+    for (group, name, here) in [
+        ("sizes", "small", blocks::SMALL),
+        ("sizes", "body", blocks::BODY),
+        ("sizes", "block", blocks::HEADING),
+        ("sizes", "task", blocks::TASK),
+        ("sizes", "title", blocks::TITLE),
+        ("sizes", "page", blocks::PAGE),
+        ("radii", "radius-chip", blocks::CHIP_RADIUS),
+        ("radii", "radius-row", blocks::ROW_RADIUS),
+        ("radii", "radius-field", blocks::FIELD_RADIUS),
+        ("radii", "radius-drag", blocks::DRAG_RADIUS),
+        ("radii", "radius-menu", blocks::MENU_RADIUS),
+        ("radii", "radius-sheet", blocks::SHEET_RADIUS),
+        ("radii", "radius-block", blocks::BLOCK_RADIUS),
+        ("radii", "radius-panel", blocks::ISLAND_RADIUS),
+        ("heights", "island", blocks::ISLAND),
+        ("heights", "rail-row", blocks::ROW),
+        ("heights", "control", CONTROL),
+        ("tints", "scrim", blocks::SCRIM),
+        ("shadow", "down", blocks::SHADOW.0),
+        ("shadow", "soft", blocks::SHADOW.1),
+        ("shadow", "dark", blocks::SHADOW.2),
+        ("shadow", "light", blocks::SHADOW.3),
+    ] {
+        assert_eq!(number(group, name), here, "{group}: {name}");
+    }
+}
+
+/// A size of words is one of the contract's, by its name: a new one is made there first.
+#[test]
+fn no_window_has_a_text_size_of_its_own() {
+    for (file, source) in [
+        ("nav.rs", include_str!("../nav.rs")),
+        ("tasks_window.rs", include_str!("../tasks_window.rs")),
+        ("note_view.rs", include_str!("../note_view.rs")),
+        ("settings_window.rs", include_str!("../settings_window.rs")),
+        ("welcome_window.rs", include_str!("../welcome_window.rs")),
+    ] {
+        let tests = |line: &&str| line.contains("mod ") && line.ends_with("tests {");
+        let code = source.lines().take_while(|line| !tests(line));
+        for (i, line) in code.enumerate() {
+            let by_hand = [" font(", "text(", "text((", "head("].iter().any(|call| {
+                line.split(call)
+                    .skip(1)
+                    .any(|after| after.starts_with(|c: char| c.is_ascii_digit()))
+            });
+            // A person's letters, a code of six digits and the clock in a picture of the island fit their places.
+            let fits = ["initials:", "number:", "text(9.5"]
+                .iter()
+                .any(|own| line.contains(own));
+            assert!(!by_hand || fits, "{file}:{}: {line}", i + 1);
+        }
+    }
+}

@@ -230,7 +230,7 @@ impl TasksWindow {
         let wide = (p.measure(&place, &p.f.small) + 40.0 * s).min(most);
         let at = [r[0] - 10.0 * s, r[1] + 4.0 * s, wide, 28.0 * s];
         let hit = Hit::ListButton;
-        p.ink().tint(at, 14.0 * s, p.state(hit));
+        p.ink().tint(at, blocks::DRAG_RADIUS * s, p.state(hit));
         let used = p.text_mid(&place, &p.f.small, r[0], at, ui.muted, wide - 34.0 * s);
         p.icon(
             "isle-chevron-down-symbolic",
@@ -240,7 +240,7 @@ impl TasksWindow {
             ui.muted,
         );
         p.hit(at, hit);
-        p.ring_if(hit, at, 14.0 * s);
+        p.ring_if(hit, at, blocks::DRAG_RADIUS * s);
     }
 
     /// Its circle and its name; where they end.
@@ -278,14 +278,15 @@ impl TasksWindow {
             let font = if full { &p.f.big } else { &p.f.title };
             let r = |used: f64| [at - 8.0 * s, y - 4.0 * s, room + 16.0 * s, used + 8.0 * s];
             let tall = p.wrapped_height(&headline, font, room);
-            p.ink().tint(r(tall), 10.0 * s, p.state(Hit::Title));
+            p.ink()
+                .tint(r(tall), blocks::ROW_RADIUS * s, p.state(Hit::Title));
             let mut used = p.wrapped(&headline, font, at, y, room, ink);
             if has_body {
                 used += 8.0 * s;
                 used += p.wrapped(&body, &p.f.body, at, y + used, room, ink);
             }
             p.hit(r(used), Hit::Title);
-            p.ring_if(Hit::Title, r(used), 10.0 * s);
+            p.ring_if(Hit::Title, r(used), blocks::ROW_RADIUS * s);
             y += used + 10.0 * s;
         }
         if !self.board.task_writable(task.id) {
@@ -654,7 +655,7 @@ impl TasksWindow {
         p.ring_if(check, ring, ring[3] / 2.0);
         if !renamed {
             p.hit(words, title);
-            p.ring_if(title, words, 8.0 * s);
+            p.ring_if(title, words, blocks::CHIP_RADIUS * s);
         }
         let bin = [r[0] + r[2] - 34.0 * s, y + 3.0 * s, 28.0 * s, 28.0 * s];
         let remove = Hit::SubRemove(i);

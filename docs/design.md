@@ -2,8 +2,10 @@
 
 Tasks, Settings and Welcome are drawn from the same parts, in `crates/ondaero-windows/src/win/nav.rs` and
 `win/nav/blocks.rs`. What the look is, its colours and sizes are the same as on the web: `docs/design.md` and
-`docs/design-tokens.json` of ondaero-web. The colours are written in `nav::window_colors`, the corners and heights at the
-top of `blocks.rs`; the web's `tests/design-tokens.test.ts` fails when the colours differ.
+`docs/design-tokens.json` of ondaero-web. [design-tokens.json](design-tokens.json) here is a copy of that file, never changed
+by itself. The colours are written in `nav::window_colors` and `island_colors`, the sizes, corners, heights and the shadow
+at the top of `blocks.rs`; `the_window_keeps_to_the_contract_of_the_apps` fails when they differ from the copy, and the
+web's `npm run gate` when the copy differs from the original. A size of words is never a number in a window's code.
 
 The island at the top of the screen and its pages have a look of their own and are not here.
 
@@ -24,8 +26,8 @@ a part is drawn that this page does not name.
 3. A new part gets its states in `catalogue.rs` and a section here: when to use it, what not to do, how the keyboard and
    a screen reader get it. Every thing pressed has a name in `spoken_view.rs` or its window.
 4. What it lets a person do gets a line in `docs/parity.md` of ondaero-web: there on the web, missing, or not meant.
-5. What a person sees differently gets a line in CHANGELOG.md; a colour or size changes on the web too, with the version
-   of the tokens.
+5. What a person sees differently gets a line in CHANGELOG.md; a colour or size changes in ondaero-web's contract first, with its
+   version, and the file is copied here.
 
 The pictures are kept on one computer only: fonts are drawn differently from one to another. Gate.ps1 compares them too.
 
@@ -48,7 +50,7 @@ Drawn by: `button`.
 - Use: an action known by its icon alone (⋯, close, fold), with a hint under the pointer.
 - Not: an icon that needs guessing; two that look alike side by side.
 - Keyboard and reader: a name of its own, as there are no words to read.
-- Tokens: `text`, its 6 and 12 %. On the web: Buttons.
+- Tokens: `text`, the tints `hover` and twice as much when pressed. On the web: Buttons.
 
 ### `parts-choices`
 
@@ -111,7 +113,7 @@ Drawn by: `property`, `on_island`.
 Drawn by: `block`, `black`, `raised`, `person`, `tint`, `words`, `icon`.
 
 - Use: a block for what belongs together, black for what is open or live, raised for what lies over the page. Colours by
-  their meaning, text by its five sizes.
+  their meaning, text by the contract's sizes.
 - Not: a block in a block; an edge round every block; a colour or a size written by hand; colour alone to say something.
 - Keyboard and reader: in high contrast a surface has an edge, as its colour is the window's own.
 - Tokens: all of them. On the web: Colours and text.

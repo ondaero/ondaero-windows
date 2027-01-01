@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tasks look the same here and on the site: menus and dialogs have a shadow in the dark, what is under the pointer is seen
+  on black, and headings in a note and words in Welcome have the sizes the site has.
 - In a contrast theme a switch that cannot be changed now is grey and no longer looks ready; a delete button, a tick, a
   switch and a field show the pointer, and a button shows that it is pressed.
 - Settings → Account and devices: "A copy of your data" and "Connected assistants" open their place on the site; a device
