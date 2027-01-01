@@ -1040,6 +1040,8 @@ pub struct HubDevice {
     pub me: bool,
     /// When the hub last heard from it (ms), 0 where it doesn't say.
     pub seen: i64,
+    /// The day of it, said ("today", "27 Nov"); empty where that is not known.
+    pub last: String,
 }
 
 /// The records left by earlier sign-ins of a device (their places in `devices`): each sign-in is a new device to the
@@ -1122,6 +1124,7 @@ pub struct HubNote {
     /// A short notice: a device of someone's signed in by e-mail or invite (`device_signed_in`).
     pub notice: Option<String>,
     pub me_name: String,
+    pub me_email: String,
     pub profile: bool,
     pub profile_status: Option<String>,
     /// Inviting a person: the form open, the workspace picked (0 none, then `spaces`' place + 1), the workspaces this
@@ -1168,6 +1171,23 @@ impl HubNote {
     /// What is typed in `entry`.
     pub fn text(&self, entry: Entry) -> String {
         self.texts.get(&entry).cloned().unwrap_or_default()
+    }
+
+    /// Who this is, as the hub has it. A name or an address being typed here stays: only what was the hub's is replaced.
+    pub fn profile_heard(&mut self, name: &str, email: &str) {
+        for (entry, was, now) in [
+            (Entry::ProfileName, &mut self.me_name, name),
+            (Entry::ProfileEmail, &mut self.me_email, email),
+        ] {
+            let typed = self.texts.get(&entry).is_some_and(|text| {
+                let text = text.trim();
+                text != was.trim() && text != now
+            });
+            if !typed {
+                self.texts.insert(entry, now.to_owned());
+            }
+            *was = now.to_owned();
+        }
     }
 
     /// The people an approval may give the device to: this person's own first, the others, then someone new.
@@ -1395,6 +1415,7 @@ fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
                 online: true,
                 me: true,
                 seen: 9,
+                last: String::new(),
             },
             HubDevice {
                 id: "d2".into(),
@@ -1404,6 +1425,7 @@ fn an_account_s_page_shows_its_e_mail_and_signs_this_device_out() {
                 online: false,
                 me: false,
                 seen: 5,
+                last: "27 Nov".into(),
             },
         ],
         ..HubNote::default()
@@ -1504,6 +1526,25 @@ fn an_account_makes_and_revokes_api_keys_here() {
 }
 
 #[test]
+fn what_the_hub_says_of_a_person_does_not_replace_what_is_being_typed() {
+    let mut note = HubNote::default();
+    note.profile_heard("Anna", "anna@example.test");
+    assert_eq!(note.text(Entry::ProfileName), "Anna");
+    // Changed on another device: shown at once.
+    note.profile_heard("Anna B", "anna@example.test");
+    assert_eq!(note.text(Entry::ProfileName), "Anna B");
+    note.texts.insert(Entry::ProfileName, "Anna Bel".into());
+    note.profile_heard("Anna C", "new@example.test");
+    assert_eq!(note.text(Entry::ProfileName), "Anna Bel");
+    assert_eq!(note.text(Entry::ProfileEmail), "new@example.test");
+    assert_eq!(note.me_name, "Anna C");
+    // Saved: the field is the hub's again.
+    note.profile_heard("Anna Bel", "new@example.test");
+    note.profile_heard("Anna D", "new@example.test");
+    assert_eq!(note.text(Entry::ProfileName), "Anna D");
+}
+
+#[test]
 fn an_account_s_new_e_mail_and_its_deleting_wait_for_their_codes() {
     let mut note = HubNote {
         hub: Some("Ondaero".into()),
@@ -1516,6 +1557,7 @@ fn an_account_s_new_e_mail_and_its_deleting_wait_for_their_codes() {
     };
     let keys = keys_of(&devices_groups(&note));
     assert!(keys.contains(&Key::DeleteAccount) && !keys.contains(&Key::Entry(Entry::DeleteCode)));
+    assert!(keys.contains(&Key::Do(Act::MyData)));
     assert!(crate::questions::question(Key::DeleteAccount).is_some());
     note.email_pending = true;
     note.delete_sent = true;
@@ -1682,6 +1724,12 @@ fn key_rows(note: &HubNote) -> Vec<Row> {
         subtitle: "A key lets a script or an AI assistant work with your tasks and shared spaces",
         control: Control::Button("How to"),
     }];
+    rows.push(Row {
+        key: Key::Do(Act::Connected),
+        title: "Connected assistants",
+        subtitle: "What each may see and change, and whether it asks you first: on ondaero.com",
+        control: Control::Button("Open the site"),
+    });
     if note.key_made.is_some() {
         // The key is not drawn: it goes to the clipboard, and nowhere else.
         rows.push(Row {
@@ -1918,6 +1966,12 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
     }
     if note.cloud {
         rows.push(Row {
+            key: Key::Do(Act::MyData),
+            title: "A copy of your data",
+            subtitle: "Lists, tasks, comments and files in one archive, from your account on ondaero.com",
+            control: Control::Button("Open the site"),
+        });
+        rows.push(Row {
             key: Key::SignOut,
             title: "Sign out of this device",
             subtitle: "Your tasks stay in your account; this computer stops syncing them",
@@ -2039,8 +2093,10 @@ fn hub_groups(note: &HubNote, hub: &str) -> Vec<Group> {
                     "this computer"
                 } else if device.online {
                     "online"
-                } else {
+                } else if device.last.is_empty() {
                     "offline"
+                } else {
+                    kept(&format!("last online {}", device.last))
                 }
             )),
             control: if owner && !device.me {
@@ -3931,6 +3987,7 @@ mod tests {
             online,
             me: false,
             seen,
+            last: String::new(),
         };
         let old = phone("a", "Pixel", false, 10);
         assert!(earlier_sign_ins(std::slice::from_ref(&old)).is_empty());
@@ -3966,6 +4023,22 @@ mod tests {
             .rows;
         let keys: Vec<Key> = rows.iter().map(|row| row.key).collect();
         assert_eq!(keys, [Key::HubDevice(1), Key::EarlierSignIns]);
+        // One that is away says since when: a forgotten one is told from one in a pocket.
+        let away = HubNote {
+            hub: Some("Ondaero".into()),
+            devices: vec![HubDevice {
+                last: "27 Nov".into(),
+                ..phone("d", "Old", false, 30)
+            }],
+            ..HubNote::default()
+        };
+        let said = devices_groups(&away)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .find(|row| row.key == Key::HubDevice(0))
+            .unwrap()
+            .subtitle;
+        assert!(said.ends_with("last online 27 Nov"), "{said}");
     }
 
     #[test]

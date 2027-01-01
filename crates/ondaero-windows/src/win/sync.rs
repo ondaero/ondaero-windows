@@ -608,6 +608,20 @@ impl App {
                 online: *online,
                 me: *id == self.sync.me,
                 seen: self.sync.seen.get(id).copied().unwrap_or_default(),
+                last: self
+                    .sync
+                    .seen
+                    .get(id)
+                    .filter(|at| **at > 0 && !online)
+                    .map(|at| {
+                        let ahead = super::calendar::now_wall() - now_ms();
+                        crate::updating::checked_when(
+                            *at as u64 / 1000,
+                            now,
+                            ahead.div_euclid(1000),
+                        )
+                    })
+                    .unwrap_or_default(),
             })
             .collect();
         let online = self.sync.online();
@@ -662,6 +676,9 @@ impl App {
                 note.profile = false;
                 note.person_invites = false;
                 note.me_name.clear();
+                note.me_email.clear();
+                note.texts.remove(&crate::onboarding::Entry::ProfileName);
+                note.texts.remove(&crate::onboarding::Entry::ProfileEmail);
                 note.said_account = false;
                 note.email_pending = false;
                 note.delete_sent = false;

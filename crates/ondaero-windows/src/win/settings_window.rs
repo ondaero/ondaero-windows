@@ -3566,6 +3566,24 @@ pub(super) mod tests {
         panel::note_hub(|n| {
             n.hub = Some("Ondaero".into());
             (n.cloud, n.online, n.keys_asked) = (true, true, true);
+            (n.role, n.account) = ("owner".into(), "anna@example.test".into());
+            n.profile = true;
+            n.profile_heard("Анна", "anna@example.test");
+            n.devices = [
+                ("PC", "windows", true, ""),
+                ("Pixel", "phone", false, "27 Nov"),
+            ]
+            .map(|(name, kind, me, last)| panel::HubDevice {
+                id: name.into(),
+                name: name.into(),
+                kind: kind.into(),
+                role: "owner".into(),
+                online: me,
+                me,
+                seen: 0,
+                last: last.into(),
+            })
+            .into();
             n.keys = Some(vec![crate::cloud::ApiKey {
                 id: "k".into(),
                 name: "Script".into(),

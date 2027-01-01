@@ -147,7 +147,7 @@ pub fn update_row(
 
 /// "today", "yesterday", or the day ("27 Nov") GitHub last answered, by the clock here (prefs.js's
 /// `checkedWhen`).
-fn checked_when(at: u64, now: u64, offset: i64) -> String {
+pub fn checked_when(at: u64, now: u64, offset: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];

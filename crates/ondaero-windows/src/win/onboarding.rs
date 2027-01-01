@@ -222,8 +222,13 @@ pub(super) fn press(act: Act) {
         Act::Deny => answer(&now, false),
         Act::ConfirmEmail => super::account::confirm_email(&now),
         Act::DeleteAccount => super::account::delete(&now),
-        Act::ApiGuide => unsafe {
-            let page = format!("{}/developers", crate::cloud::endpoint().origin());
+        Act::ApiGuide | Act::MyData | Act::Connected => unsafe {
+            let path = match act {
+                Act::MyData => "app/settings#settings-data",
+                Act::Connected => "app/settings#settings-assistants",
+                _ => "developers",
+            };
+            let page = format!("{}/{path}", crate::cloud::endpoint().origin());
             let _ = ShellExecuteW(
                 None,
                 w!("open"),
@@ -880,12 +885,15 @@ impl App {
                 let name = me["name"].as_str().unwrap_or_default().to_owned();
                 let email = me["email"].as_str().unwrap_or_default().to_owned();
                 panel::note_hub(|n| {
+                    // Somebody else signed in: nothing typed before is theirs.
+                    if n.me_id != id {
+                        n.texts.remove(&Entry::ProfileName);
+                        n.texts.remove(&Entry::ProfileEmail);
+                    }
                     n.me_id = id;
                     n.profile = profile;
                     n.person_invites = person_invites;
-                    n.texts.insert(Entry::ProfileName, name.clone());
-                    n.texts.insert(Entry::ProfileEmail, email.clone());
-                    n.me_name = name;
+                    n.profile_heard(&name, &email);
                 });
                 super::account::heard_email(&email);
                 self.draw_settings();
@@ -1042,11 +1050,12 @@ impl App {
         let name = me["name"].as_str().unwrap_or_default().to_owned();
         let email = me["email"].as_str().unwrap_or_default().to_owned();
         panel::note_hub(|n| {
-            if !name.is_empty() {
-                n.me_name = name.clone();
-                n.texts.insert(Entry::ProfileName, name);
-            }
-            n.texts.insert(Entry::ProfileEmail, email.clone());
+            let name = if name.is_empty() {
+                n.me_name.clone()
+            } else {
+                name
+            };
+            n.profile_heard(&name, &email);
             n.profile = true;
         });
         super::account::heard_email(&email);
@@ -1211,6 +1220,7 @@ mod tests {
         super::super::tasks_window::TasksWindow::a_photo_goes_in_a_note(&home);
         super::super::tasks_window::TasksWindow::a_card_is_done_by_its_column(&email);
         if std::env::var_os("ONDAERO_TEST_ASKS").is_some() {
+            a_name_goes_between_devices();
             super::super::tasks_window::TasksWindow::an_assistant_asks();
         }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
@@ -1222,5 +1232,53 @@ mod tests {
         }
         with_app(super::super::App::finish);
         super::super::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    /// The name changed on the site is in Settings here at once, unless another is being typed; that one, saved, is
+    /// the hub's.
+    fn a_name_goes_between_devices() {
+        use super::super::shelf::tests::run_for;
+        use super::super::tasks_hub::ask_hub;
+        let wait = |what: &str, came: &dyn Fn(&HubNote) -> bool| {
+            let came = (0..100).any(|_| {
+                run_for(100);
+                came(&panel::hub_note())
+            });
+            assert!(
+                came,
+                "{what}: {:?}",
+                panel::hub_note().text(Entry::ProfileName)
+            );
+        };
+        let elsewhere = |name: &str| {
+            ask_hub(
+                "PATCH",
+                "/api/v1/me",
+                None,
+                &serde_json::json!({"name": name}),
+            )
+        };
+        elsewhere("Анна с сайта");
+        wait("not heard", &|n| {
+            n.text(Entry::ProfileName) == "Анна с сайта"
+        });
+        panel::note_hub(|n| {
+            n.texts.insert(Entry::ProfileName, "Анна Пек".into());
+        });
+        elsewhere("Анна с телефона");
+        wait("not heard", &|n| n.me_name == "Анна с телефона");
+        assert_eq!(panel::hub_note().text(Entry::ProfileName), "Анна Пек");
+        press(Act::SaveProfile);
+        wait("not saved", &|n| {
+            n.profile_status.as_deref() == Some("Saved")
+        });
+        assert_eq!(panel::hub_note().me_name, "Анна Пек");
+        let has = ask_hub(
+            "PATCH",
+            "/api/v1/me",
+            None,
+            &serde_json::json!({"name": "Анна Пек"}),
+        );
+        assert!(has.to_string().contains("Анна Пек"), "{has}");
     }
 }

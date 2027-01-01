@@ -109,12 +109,23 @@ pub fn tr(text: &str) -> Cow<'_, str> {
         if let Some(rest) = text.strip_prefix(start)
             && !rest.is_empty()
         {
-            let rest = lines().get(rest).copied().unwrap_or(rest);
+            let rest = match lines().get(rest) {
+                Some(found) => Cow::Borrowed(*found),
+                None if rest.starts_with("last online ") => tr(rest),
+                None if rest.starts_with("member \u{2022} last online ") => Cow::Owned(format!(
+                    "участник \u{2022} {}",
+                    tr(&rest["member \u{2022} ".len()..])
+                )),
+                None => Cow::Borrowed(rest),
+            };
             return Cow::Owned(format!("{russian}{rest}"));
         }
     }
     if let Some(time) = text.strip_prefix("resets in ").and_then(span) {
         return Cow::Owned(format!("сброс через {time}"));
+    }
+    if let Some(day) = text.strip_prefix("last online ") {
+        return Cow::Owned(format!("последний раз в сети {}", tr(day)));
     }
     if let Some(time) = span(text) {
         return Cow::Owned(time);
@@ -3053,6 +3064,8 @@ const LINES: &[(&str, &str)] = &[
     ("Never Keep Copies From", "Не сохранять копии из"),
     ("online", "в сети"),
     ("offline", "не в сети"),
+    ("last online today", "последний раз в сети сегодня"),
+    ("last online yesterday", "последний раз в сети вчера"),
     ("this computer", "этот компьютер"),
     ("member \u{2022} online", "участник \u{2022} в сети"),
     ("member \u{2022} offline", "участник \u{2022} не в сети"),
@@ -4484,6 +4497,17 @@ const LINES: &[(&str, &str)] = &[
     ("Delete account", "Удалить аккаунт"),
     ("API keys", "API-ключи"),
     ("Work through the API", "Работа через API"),
+    ("Connected assistants", "Подключённые ассистенты"),
+    (
+        "What each may see and change, and whether it asks you first: on ondaero.com",
+        "Что каждый может видеть и менять и спрашивает ли вас сначала: на ondaero.com",
+    ),
+    ("A copy of your data", "Копия ваших данных"),
+    (
+        "Lists, tasks, comments and files in one archive, from your account on ondaero.com",
+        "Списки, задачи, комментарии и файлы одним архивом, в вашем аккаунте на ondaero.com",
+    ),
+    ("Open the site", "Открыть сайт"),
     (
         "A key lets a script or an AI assistant work with your tasks and shared spaces",
         "Ключ даёт скрипту или ИИ-ассистенту работать с вашими задачами и общими пространствами",
@@ -4823,6 +4847,18 @@ mod tests {
             ("resets in 6d 3h", "сброс через 6 д 3 ч"),
             ("20m", "20 мин"),
             ("Ondaero 0.8.0 for Windows", "Ondaero 0.8.0 для Windows"),
+            (
+                "Windows \u{2022} last online today",
+                "Windows \u{2022} последний раз в сети сегодня",
+            ),
+            (
+                "Phone \u{2022} last online 27 Nov",
+                "Телефон \u{2022} последний раз в сети 27 ноя",
+            ),
+            (
+                "Phone \u{2022} member \u{2022} last online yesterday",
+                "Телефон \u{2022} участник \u{2022} последний раз в сети вчера",
+            ),
             (
                 "Sign in to Codex to choose from your plan\u{2019}s models",
                 "Войдите в Codex, чтобы выбрать модель из вашего тарифа",
