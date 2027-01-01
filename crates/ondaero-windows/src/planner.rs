@@ -611,6 +611,9 @@ struct ListDelete {
     request: Option<String>,
 }
 
+/// The hub answers a change it took at once; after this long it did not take it.
+pub const ANSWER_MS: i64 = 15_000;
+
 /// How long a delete can be undone.
 pub const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -2081,6 +2084,47 @@ impl Board {
             }
         }
         tags
+    }
+
+    /// Whether the hub is there and has not taken what was last changed in this task (`now_ms` by its clock).
+    pub fn unheard(&self, id: u32, now_ms: i64) -> bool {
+        self.online
+            && self
+                .sent_tasks
+                .get(&id)
+                .is_some_and(|sent| sent.at + ANSWER_MS <= now_ms)
+    }
+
+    /// When the next change sent should have been answered.
+    pub fn next_unheard(&self, now_ms: i64) -> Option<i64> {
+        let due = self.sent_tasks.values().map(|sent| sent.at + ANSWER_MS);
+        due.filter(|at| self.online && *at > now_ms).min()
+    }
+
+    /// Whether the hub has this task at all: it can be as it is there.
+    pub fn at_hub(&self, id: u32) -> bool {
+        self.told_tasks.contains_key(&id)
+    }
+
+    /// As if the hub had answered everything sent to it.
+    #[cfg(test)]
+    pub fn take_all_as_told(&mut self) {
+        for (id, sent) in self.sent_tasks.drain() {
+            self.told_tasks.insert(id, sent.wire);
+        }
+    }
+
+    /// A change the hub did not take, sent once more with the next ones.
+    pub fn send_again(&mut self, id: u32) {
+        self.sent_tasks.remove(&id);
+    }
+
+    /// A task as the hub has it, without the change it did not take.
+    pub fn as_at_hub(&mut self, id: u32, clock: &Clock) {
+        if let Some(told) = self.told_tasks.get(&id).cloned() {
+            self.sent_tasks.remove(&id);
+            self.hub_task(&told, clock);
+        }
     }
 
     /// The next file on its way to a task asked of the app, if none goes now.
@@ -5570,6 +5614,51 @@ mod tests {
         board.layout_changed("l1", &json!("list"));
         assert_eq!(board.layouts[&personal], BoardLook::Rows);
         assert_eq!(board.layouts[&viewer], BoardLook::Columns);
+    }
+
+    #[test]
+    fn a_change_the_hub_did_not_take_is_known() {
+        let mut board = Board::empty();
+        board.hub_welcome(&team_welcome(), &clock());
+        let list = board.list_by_hub("l1").unwrap();
+        board.hub_task(
+            &json!({"id": "t", "list_id": "l1", "title": "Was", "updated_ms": 1}),
+            &clock(),
+        );
+        let id = board.task_by_hub("t").unwrap();
+        board.task_mut(id).unwrap().title = "Now".into();
+        assert_eq!(board.changes(100, &clock(), &mut String::new).len(), 1);
+        assert_eq!(board.next_unheard(100), Some(100 + ANSWER_MS));
+        assert!(!board.unheard(id, 99 + ANSWER_MS) && board.unheard(id, 100 + ANSWER_MS));
+        // Sent again, and not taken again.
+        board.send_again(id);
+        let now = 200 + ANSWER_MS;
+        assert_eq!(board.changes(now, &clock(), &mut String::new).len(), 1);
+        assert!(!board.unheard(id, now));
+        assert!(board.unheard(id, now + ANSWER_MS));
+        // As it is there: nothing more to send, and nothing said.
+        board.as_at_hub(id, &clock());
+        assert_eq!(board.task(id).unwrap().title, "Was");
+        assert!(
+            board
+                .changes(now + 1, &clock(), &mut String::new)
+                .is_empty()
+        );
+        assert!(!board.unheard(id, i64::MAX / 2));
+        // One the hub took is heard of.
+        board.task_mut(id).unwrap().title = "Then".into();
+        board.changes(now + 2, &clock(), &mut String::new);
+        board.hub_task(
+            &json!({"id": "t", "list_id": "l1", "title": "Then", "updated_ms": now + 2}),
+            &clock(),
+        );
+        assert_eq!(board.next_unheard(now + 2), None);
+        // A new one it did not take has nothing to go back to.
+        let new = board.add("New", list, 0, None, false).unwrap();
+        board.changes(now + 3, &clock(), &mut || "n".into());
+        assert!(board.unheard(new, now + 3 + ANSWER_MS) && !board.at_hub(new));
+        board.hub_gone();
+        assert!(!board.unheard(new, i64::MAX / 2));
     }
 
     #[test]

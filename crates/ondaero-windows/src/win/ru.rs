@@ -1846,6 +1846,12 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("The hub did not take the file.", "Сервер не принял файл."),
     ("File added:", "Файл добавлен:"),
+    (
+        "The server has not confirmed the last change. So far only this computer has it.",
+        "Сервер не подтвердил последнее изменение. Пока оно есть только на этом компьютере.",
+    ),
+    ("Send again", "Отправить снова"),
+    ("As on the server", "Вернуть как на сервере"),
     ("Waits its turn", "Ждёт очереди"),
     ("Delete the file?", "Удалить файл?"),
     (

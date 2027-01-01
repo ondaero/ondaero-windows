@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A change the server did not confirm is no longer passed off as saved: the task's card says so, and can send it again or
+  go back to what the server has.
+- A message at the foot of the window goes by itself once it can have been read, and a long one is shown whole.
 - A file on its way to a task is seen in its card: how much of it has gone, which ones wait, and a cross to let it go.
   One that did not get there stays with the reason and "Try again"; a pasted picture is no longer lost with it.
 - Deleting a task's file asks first: it is gone for everyone and can't be brought back.

@@ -682,6 +682,15 @@ fn offered(number: u64, send: impl FnOnce() -> Option<Result<Value, u16>>) {
     });
 }
 
+/// `work` with the clock here and today.
+pub(super) fn with_clock<T>(work: impl FnOnce(&Clock) -> T) -> T {
+    work(&Clock {
+        at_of: &at_of,
+        ms_of: &ms_of,
+        today: today(),
+    })
+}
+
 /// A picture from the clipboard was written only to be sent: it is on its task, or let go.
 pub(super) fn sent_and_gone(path: &std::path::Path) {
     if path.starts_with(super::shelf::clipboard::pasted_dir()) {

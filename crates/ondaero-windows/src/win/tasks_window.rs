@@ -297,6 +297,9 @@ enum Hit {
     FileAdd,
     FileOpen(usize),
     FileRemove(usize),
+    /// A change the hub did not take: sent again, or the task as it is there.
+    SendAgain,
+    AsAtHub,
     /// A file on its way: let go, or sent again (its number).
     UploadStop(u64),
     UploadAgain(u64),
@@ -798,10 +801,12 @@ pub struct TasksWindow {
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
     toast: Option<String>,
+    /// The toast last drawn, and until when it stays.
+    toast_seen: std::cell::RefCell<Option<(String, Instant)>>,
     /// The file asked about before it is deleted: its id and name.
     deleting: Option<(String, String)>,
     /// The toast says that what was typed does not fit: it goes once the words get shorter.
-    cut: bool,
+    cut: Option<String>,
     /// Where the caret was drawn, for an input method's window.
     caret_at: Cell<Option<[f64; 4]>>,
     /// Deletes that can be undone a while (the newest shows with its Undo).
@@ -1297,7 +1302,7 @@ impl TasksWindow {
             most_pop: Cell::new(0.0),
             pop_at: Cell::new(0.0),
             pop_typed: None,
-            cut: false,
+            cut: None,
             caret_at: Cell::new(None),
             visual,
             surface: RefCell::new(surface),
@@ -1351,6 +1356,7 @@ impl TasksWindow {
             caret: crate::typing::Caret::default(),
             error: None,
             toast: None,
+            toast_seen: std::cell::RefCell::default(),
             deleting: None,
             undos: planner::Undos::default(),
             give: give_view::State::default(),
@@ -1664,7 +1670,17 @@ impl TasksWindow {
         use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
         unsafe {
             let _ = KillTimer(Some(self.hwnd), UNDO_TIMER);
-            if let Some(until) = self.undos.next() {
+            let now = super::sync::hub_now_ms();
+            let unheard = self.board.next_unheard(now).map(|at| {
+                let wait = u64::try_from(at - now).unwrap_or(0);
+                Instant::now() + std::time::Duration::from_millis(wait)
+            });
+            let toast = self.toast_seen.borrow().as_ref().map(|(_, until)| *until);
+            if let Some(until) = [self.undos.next(), unheard, toast]
+                .into_iter()
+                .flatten()
+                .min()
+            {
                 let wait = until.saturating_duration_since(Instant::now());
                 let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
                 SetTimer(Some(self.hwnd), UNDO_TIMER, ms, None);
@@ -1712,13 +1728,46 @@ impl TasksWindow {
         ))
     }
 
-    /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub); whether anything changed.
+    /// How long a message stays: long enough to read it.
+    fn toast_for(words: &str) -> std::time::Duration {
+        std::time::Duration::from_millis((2000 + words.chars().count() as u64 * 80).max(6000))
+    }
+
+    /// The message in sight, timed from when it is first drawn; that of a field too full stays with the field.
+    fn time_toast(&self) {
+        let mut seen = self.toast_seen.borrow_mut();
+        let shown = self
+            .toast
+            .as_ref()
+            .filter(|words| self.cut.as_ref() != Some(words));
+        if seen.as_ref().map(|(words, _)| words) != shown {
+            *seen = shown.map(|words| (words.clone(), Instant::now() + Self::toast_for(words)));
+        }
+        drop(seen);
+        self.arm_undo_timer();
+    }
+
+    /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub), a message read by now gone, a change the
+    /// hub should have answered by now; whether anything changed.
     pub(super) fn undo_expired(&mut self) -> bool {
+        let now = super::sync::hub_now_ms();
+        let unheard = self.board.tasks.iter().any(|t| {
+            let id = t.id;
+            self.board.unheard(id, now) && !self.board.unheard(id, now - 2000)
+        });
+        let read = self
+            .toast_seen
+            .borrow_mut()
+            .take_if(|(_, until)| *until <= Instant::now())
+            .is_some();
+        if read {
+            self.toast = None;
+        }
         let before = self.undos.count();
         let ids = self.undos.expire(Instant::now());
         self.board.release(&ids);
         self.arm_undo_timer();
-        self.undos.count() != before
+        read || unheard || self.undos.count() != before
     }
 
     fn spaces_actions(&self) -> Vec<(&'static str, Hit)> {
@@ -2391,6 +2440,7 @@ impl TasksWindow {
                 self.scrim(&p);
                 self.draw_rail(&p, true);
             }
+            self.time_toast();
             if let Some(undo) = self.undos.last(Instant::now()) {
                 self.draw_toast(&p, &undo.words, true);
             } else if let Some(words) = &self.toast {
@@ -2652,12 +2702,34 @@ impl TasksWindow {
         let around = if undo { u + 34.0 * s } else { 36.0 * s };
         let (x, width) = toast_place(left, right, w, tw + around, s);
         let foot = self.pick_room(p, left, (right - left).max(80.0 * s));
-        let r = [x, h - 72.0 * s - foot, width, 44.0 * s];
-        p.fill(r, r[3] / 2.0, ui.solid);
         let most = width - around + 2.0 * s;
-        p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.on_solid, most);
+        // What does not fit in one line goes on in the next.
+        let high = if tw > most {
+            (p.wrapped_height(&words, &p.f.body, most) + 24.0 * s).max(44.0 * s)
+        } else {
+            44.0 * s
+        };
+        let r = [x, h - 28.0 * s - high - foot, width, high];
+        p.fill(r, 22.0 * s, ui.solid);
+        if tw > most {
+            p.wrapped(
+                &words,
+                &p.f.body,
+                r[0] + 18.0 * s,
+                r[1] + 12.0 * s,
+                most,
+                ui.on_solid,
+            );
+        } else {
+            p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.on_solid, most);
+        }
         if undo {
-            let u = [r[0] + r[2] - u - 6.0 * s, r[1] + 6.0 * s, u, 32.0 * s];
+            let u = [
+                r[0] + r[2] - u - 6.0 * s,
+                r[1] + (high - 32.0 * s) / 2.0,
+                u,
+                32.0 * s,
+            ];
             // On the solid ground the words' colour is the other one.
             let quiet = |a| D2D1_COLOR_F { a, ..ui.on_solid };
             if p.lit(Hit::ToastUndo) {
@@ -7761,6 +7833,19 @@ impl TasksWindow {
                     self.focus = Some(Hit::DialogNo);
                 }
             }
+            Hit::SendAgain => {
+                if let Side::Task(id) = self.side {
+                    self.finish_edit(true);
+                    self.board.send_again(id);
+                }
+            }
+            Hit::AsAtHub => {
+                if let Side::Task(id) = self.side {
+                    self.finish_edit(false);
+                    super::tasks_hub::with_clock(|clock| self.board.as_at_hub(id, clock));
+                    self.focus = Some(Hit::Title);
+                }
+            }
             Hit::UploadStop(number) => {
                 if let Some(one) = self.board.uploads.take(number)
                     && one.state != crate::uploads::State::Going
@@ -8012,7 +8097,7 @@ impl TasksWindow {
         if self.caret.cut && !short {
             let words = tr("It did not all fit. The most characters here:");
             let words = format!("{words} {}", self.most());
-            self.cut = true;
+            self.cut = Some(words.clone());
             if self.edit == Some(Edit::Dialog) {
                 // A dialog covers the toast.
                 self.error = Some((
@@ -8022,7 +8107,9 @@ impl TasksWindow {
             } else {
                 self.toast = Some(words);
             }
-        } else if std::mem::take(&mut self.cut) {
+        } else if let Some(words) = self.cut.take()
+            && self.toast.as_ref() == Some(&words)
+        {
             self.toast = None;
         }
     }
@@ -10543,6 +10630,31 @@ mod layout_tests {
             shot(&mut w, "54-month");
             w.open_task(task(&w, "p1"), None);
             shot(&mut w, "55-month-task");
+            // The hub is silent about a change made here.
+            let id = task(&w, "p1");
+            let was = w.board.task(id).unwrap().title.clone();
+            let long_ago = super::super::sync::hub_now_ms() - 60_000;
+            let tell = |w: &mut TasksWindow| {
+                super::super::tasks_hub::with_clock(|clock| {
+                    w.board.changes(long_ago, clock, &mut || "r".into());
+                });
+            };
+            tell(&mut w);
+            w.board.take_all_as_told();
+            w.board.task_mut(id).unwrap().title = "Записаться к стоматологу на пятницу".into();
+            tell(&mut w);
+            w.toast =
+                Some(tr("The hub could not be reached. Try again when it is back.").repeat(2));
+            shot(&mut w, "58-not-taken");
+            w.activate(Hit::AsAtHub, false);
+            assert_eq!(w.board.task(id).unwrap().title, was);
+            assert!(!w.board.unheard(id, long_ago + 60_000));
+            // A message goes once it is read.
+            w.toast = Some("x".into());
+            w.time_toast();
+            assert!(!w.undo_expired() && w.toast.is_some());
+            w.toast_seen.borrow_mut().as_mut().unwrap().1 = Instant::now();
+            assert!(w.undo_expired() && w.toast.is_none());
             // Files on their way: one goes, one waits, one did not get there, one is too big.
             let hub = w.board.task(task(&w, "p1")).unwrap().hub.clone();
             let big = crate::people_files::MOST + 1;

@@ -139,6 +139,9 @@ impl TasksWindow {
         let gap = GAP * s;
         let start = body_top + 4.0 * s - self.panel_scroll;
         let mut y = self.task_title(p, task, [x, start, inner], full) + 6.0 * s;
+        if self.board.unheard(id, crate::win::sync::hub_now_ms()) {
+            y = self.task_unheard(p, id, [x, y, inner]) + gap;
+        }
         if second.is_none() {
             y = sheet(p, [x, y, inner], |p, at| self.task_properties(p, task, at)) + gap;
         }
@@ -711,6 +714,33 @@ impl TasksWindow {
             y += STEP * s;
         }
         y + 4.0 * s
+    }
+
+    /// The hub did not take what was changed here: said, and what can be done; the y under it.
+    fn task_unheard(&self, p: &Painter, id: u32, [x, y, inner]: [f64; 3]) -> f64 {
+        let (s, ui) = (p.s, p.ui);
+        let words =
+            "The server has not confirmed the last change. So far only this computer has it.";
+        let mut y = y + p.wrapped(words, &p.f.body, x, y, inner, ui.danger) + 8.0 * s;
+        let mut left = x;
+        let back = self.board.at_hub(id);
+        for (label, hit) in [
+            ("Send again", Hit::SendAgain),
+            ("As on the server", Hit::AsAtHub),
+        ] {
+            if hit == Hit::AsAtHub && !back {
+                continue;
+            }
+            let label = tr(label);
+            let wide = p.measure(&label, &p.f.body) + 28.0 * s;
+            if left > x && left + wide > x + inner {
+                left = x;
+                y += 36.0 * s;
+            }
+            p.pill_button([left, y, wide, 30.0 * s], "", &label, hit, false);
+            left += wide + 8.0 * s;
+        }
+        y + 30.0 * s
     }
 
     /// A file on its way: how much of it has gone, or why it did not get there and what to do; the y under it.
