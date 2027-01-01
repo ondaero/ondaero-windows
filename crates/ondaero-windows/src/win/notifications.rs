@@ -469,6 +469,7 @@ impl App {
 
     /// The island opened: Do Not Disturb and access as they are now, and looked at while it stays open.
     pub(super) fn notifications_opened(&mut self) {
+        self.island.notifications.to_top();
         // Read where Windows keeps it: once more now, so one past its time since is gone from the page.
         if self.notifications.wake.is_some() {
             self.notifications.tell(Work::Read);
@@ -613,9 +614,10 @@ impl App {
         page.muted = self.settings.notifications_muted;
         page.reach = reach;
         page.set_logos(read.logos);
+        let page_top = page.at_top();
         let list = page.list.get_mut();
         let arrived = list.update(read.items);
-        if on_page {
+        if on_page && page_top {
             // On screen: seen at once, the tab's dot never lit.
             list.see_all();
         }
@@ -1130,4 +1132,226 @@ fn local_day(universal: i64) -> (u32, u32, u32) {
         u32::from(local.wDay),
         u32::from(local.wMonth),
     )
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::win::pages::Action;
+    use crate::win::shelf::tests::{find, picture, run_for};
+    use crate::win::{APP, PRETEND, with_app};
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    };
+
+    /// The body of `side_tests::the_notifications_page_keeps_its_place`.
+    pub(in crate::win) fn the_page(edge: &str, started: fn(&str) -> PathBuf) {
+        started(edge);
+        // None of this computer's own: they are neither read nor put away.
+        with_app(|app| {
+            assert!(!app.notifications.direct);
+            app.notifications.listener = None;
+            app.notifications.work = None;
+            app.notifications.reach = Reach::Reading;
+            app.island.notifications.reach = Reach::Reading;
+        });
+        let item = |id: u32| Item {
+            id,
+            app_name: "Почта".into(),
+            title: format!("Письмо {id}"),
+            body: match id % 4 {
+                0 => String::new(),
+                1 => "Коротко".into(),
+                2 => "Длинное сообщение без конца, которое не помещается в одну строку. ".repeat(9),
+                _ => "Слово".repeat(80),
+            },
+            at_ms: crate::win::island::now_ms() - 3_600_000 + i64::from(id) * 1000,
+            buttons: (id % 5 == 0)
+                .then(|| crate::notifications::Button {
+                    label: "Понятно".into(),
+                    link: String::new(),
+                })
+                .into_iter()
+                .collect(),
+            ..Item::default()
+        };
+        // As a read of Windows' list does.
+        let read = |ids: &[u32]| {
+            with_app(|app| {
+                let items = ids.iter().map(|id| item(*id)).collect();
+                *app.notifications.read.lock().unwrap() = Some(Read {
+                    items,
+                    logos: HashMap::new(),
+                });
+                app.notifications_read();
+            });
+            run_for(300);
+        };
+        let unseen =
+            || with_app(|app| app.island.notifications.list.borrow().unseen_count()).unwrap();
+        let there = || {
+            with_app(|app| {
+                let list = app.island.notifications.list.borrow();
+                list.items().iter().map(|i| i.id).collect::<Vec<_>>()
+            })
+            .unwrap()
+        };
+        let card = |id: u32| {
+            let at = find(|a| *a == Action::Notifications(Ask::Open(id)));
+            at.map(|at| (at.x, at.y))
+        };
+        let any = |wanted: fn(&Ask) -> bool| {
+            find(|a| matches!(a, Action::Notifications(ask) if wanted(ask))).map(|a| (a.x, a.y))
+        };
+        let send = |message: u32, at: (i32, i32), wparam: usize| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| {
+                let mut to = POINT { x: at.0, y: at.1 };
+                unsafe {
+                    if message != WM_MOUSEWHEEL {
+                        let _ =
+                            windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                    }
+                    let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                    PostMessageW(Some(app.island.hwnd), message, WPARAM(wparam), place).unwrap();
+                }
+            });
+            run_for(40);
+        };
+        let shot = |name: &str| {
+            picture(
+                &format!("{edge}-{name}"),
+                with_app(|app| app.island.hwnd).unwrap(),
+            );
+        };
+        let show = || {
+            with_app(|app| app.open_on(Kind::Notifications));
+            run_for(1000);
+            with_app(|app| {
+                assert_eq!(app.island.state, State::Open, "{edge}");
+                assert_eq!(app.island.page(), Kind::Notifications);
+                app.redraw();
+            });
+        };
+
+        // Empty: said so, and nothing to clear.
+        read(&[]);
+        show();
+        assert!(any(|ask| matches!(ask, Ask::Clear)).is_none());
+        assert!(any(|ask| matches!(ask, Ask::DoNotDisturb)).is_some());
+        shot("empty");
+
+        // Come while another page is open: counted, and seen on the page alone.
+        show();
+        with_app(|app| {
+            app.open_on(Kind::Mixer);
+        });
+        run_for(900);
+        let all: Vec<u32> = (1..=40).collect();
+        read(&all);
+        assert_eq!(unseen(), 40, "{edge}");
+        show();
+        assert_eq!((unseen(), there().len()), (0, 40), "{edge}");
+        assert!(card(40).is_some(), "{edge}: the newest first");
+        shot("full");
+        show();
+
+        // Scrolled: another above does not move what is read, and waits unseen.
+        let over = card(40).unwrap();
+        send(WM_MOUSEMOVE, over, 0);
+        for _ in 0..6 {
+            send(WM_MOUSEWHEEL, over, (-120i32 as usize & 0xFFFF) << 16);
+        }
+        // The first one whole: its top is where it starts.
+        let whole = |from: &[u32]| {
+            let mut seen: Vec<_> = from
+                .iter()
+                .filter_map(|id| Some((*id, card(*id)?)))
+                .collect();
+            seen.sort_by_key(|(_, at)| at.1);
+            // (The last may be a sliver at the list's edge, there or not by a part of a pixel.)
+            seen.pop();
+            seen
+        };
+        let before = whole(&all);
+        let two = |seen: Vec<(u32, (i32, i32))>| seen.into_iter().take(2).collect::<Vec<_>>();
+        assert!(before.len() >= 2, "{edge}: {before:?}");
+        assert!(
+            before.iter().all(|(id, _)| *id < 40),
+            "{edge}: not scrolled"
+        );
+        let more: Vec<u32> = (1..=42).collect();
+        read(&more);
+        assert_eq!(two(whole(&more)), two(before.clone()), "{edge}: moved");
+        assert_eq!(unseen(), 2, "{edge}");
+        // Gone above it: the same.
+        read(&(1..=41).filter(|id| *id != 40).collect::<Vec<_>>());
+        assert_eq!(
+            two(whole(&more)),
+            two(before.clone()),
+            "{edge}: moved as one went"
+        );
+
+        // To its end and no further, the last one in view.
+        for _ in 0..90 {
+            with_app(|app| {
+                app.island.notifications.wheel(-120, app.island.scale());
+                app.redraw();
+            });
+        }
+        run_for(100);
+        assert!(card(1).is_some(), "{edge}: no end");
+        shot("end");
+        // Come to again: from the newest.
+        with_app(|app| app.island.go(&app.graphics, State::Closed, &app.settings));
+        run_for(900);
+        show();
+        assert!(card(41).is_some(), "{edge}: not at the top");
+        assert_eq!(unseen(), 0, "{edge}");
+
+        // A press on one (its app unknown) puts it away, and the page stays; so do its × and its button.
+        let press = |at: (i32, i32)| {
+            send(WM_MOUSEMOVE, at, 0);
+            run_for(200);
+            send(WM_LBUTTONDOWN, at, 1);
+            send(WM_LBUTTONUP, at, 0);
+            run_for(300);
+            assert_eq!(
+                with_app(|app| app.island.state),
+                Some(State::Open),
+                "{edge}"
+            );
+        };
+        press(card(41).unwrap());
+        assert!(!there().contains(&41), "{edge}");
+        let next = card(39).expect("the next one");
+        send(WM_MOUSEMOVE, next, 0);
+        run_for(300);
+        let cross = find(|a| *a == Action::Notifications(Ask::Dismiss(39))).expect("its cross");
+        press((cross.x + 4, cross.y + 4));
+        assert!(!there().contains(&39), "{edge}");
+        read(&[35]);
+        let button = find(|a| *a == Action::Notifications(Ask::Button(35, 0))).expect("its button");
+        press((button.x + 4, button.y + 4));
+        assert!(there().is_empty(), "{edge}");
+
+        // Do Not Disturb, by the bell: said so; again, off.
+        read(&[1, 2]);
+        let bell = any(|ask| matches!(ask, Ask::DoNotDisturb)).unwrap();
+        press((bell.0 + 4, bell.1 + 4));
+        assert_eq!(with_app(|app| app.settings.notifications_muted), Some(true));
+        shot("quiet");
+        show();
+        with_app(|app| app.notifications_ask(Ask::DoNotDisturb));
+        // Cleared (the page's own list: nothing listens to Windows' here).
+        let clear = any(|ask| matches!(ask, Ask::Clear)).unwrap();
+        press((clear.0 + 4, clear.1 + 4));
+        assert!(there().is_empty(), "{edge}");
+
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(App::finish);
+        APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
 }

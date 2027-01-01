@@ -46,6 +46,8 @@
   that ends in ".part", not one that looks complete. The Shelf's hint is no longer cut short in Russian.
 - The mixer follows the volume and the output at once. Headphones connected while a sound slider is held no longer get the
   level meant for the speakers: the slider is let go of. An app is no longer shown under the name of one closed before it.
+- The island's notifications stay where they are while you read further down: one that comes meanwhile no longer pushes them
+  away, and counts as unread until you are back at the top. The page opens from the newest again.
 
 ## 0.13.0
 

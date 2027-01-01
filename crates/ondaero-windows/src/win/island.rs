@@ -1870,6 +1870,9 @@ impl Island {
                 started: Instant::now(),
             });
         }
+        if kind == Kind::Notifications {
+            self.notifications.to_top();
+        }
         self.page = kind;
     }
 

@@ -129,6 +129,9 @@ pub struct NotificationsPage {
     /// How far the list is scrolled (CSS px), and its height and the room it has (pixels), as last drawn.
     scroll: Cell<f64>,
     extent: Cell<(f64, f64)>,
+    /// The first card in view as last drawn, and where it is in the list (CSS px): scrolled, it stays under the
+    /// eyes as others come or go above it.
+    first: Cell<Option<(u32, f64)>>,
 }
 
 impl NotificationsPage {
@@ -190,6 +193,17 @@ impl NotificationsPage {
         bitmap
     }
 
+    /// The list from its newest again: the page is come to.
+    pub fn to_top(&self) {
+        self.scroll.set(0.0);
+        self.first.set(None);
+    }
+
+    /// Whether the newest are in view.
+    pub fn at_top(&self) -> bool {
+        self.scroll.get() <= 0.5
+    }
+
     /// The wheel over the page: the list scrolls (St's step: the room's height to the power ⅔, a notch); whether it
     /// moved.
     pub fn wheel(&self, delta: i32, scale: f64) -> bool {
@@ -206,8 +220,9 @@ impl NotificationsPage {
     }
 
     pub fn draw(&self, cx: &Cx, area: Rect) {
-        // On screen: seen, as GNOME's opening the page acknowledges them all.
-        if cx.live {
+        // On screen: seen, as GNOME's opening the page acknowledges them all. Those that come while it is scrolled
+        // down are above it: seen once it is back at the top.
+        if cx.live && self.at_top() {
             self.list.borrow_mut().see_all();
         }
         // To the page area's edges, as the other pages run (GNOME's page keeps a fixed 560 px; the island's
@@ -415,8 +430,29 @@ impl NotificationsPage {
             + cx.px(LIST_SPACING) * cards.len().saturating_sub(1) as f64;
         self.extent.set((content, view.h));
         let most = (content - view.h).max(0.0);
-        let offset = (self.scroll.get() * cx.scale).clamp(0.0, most);
+        // Where each card is in the list.
+        let mut y = cx.px(SCROLL_PADDING);
+        let places: Vec<(u32, f64, f64)> = items
+            .iter()
+            .zip(&cards)
+            .map(|(item, card)| {
+                let top = y;
+                y += card.height + cx.px(LIST_SPACING);
+                (item.id, top, top + card.height)
+            })
+            .collect();
+        let mut scrolled = self.scroll.get();
+        if scrolled > 0.5
+            && let Some((first, was)) = self.first.get()
+            && let Some((_, top, _)) = places.iter().find(|(id, ..)| *id == first)
+        {
+            scrolled += top / cx.scale - was;
+        }
+        let offset = (scrolled * cx.scale).clamp(0.0, most);
         self.scroll.set(offset / cx.scale);
+        let first = places.iter().find(|(.., bottom)| *bottom > offset);
+        self.first
+            .set(first.map(|(id, top, _)| (*id, top / cx.scale)));
         // More below: the list stops after the last card it shows whole, its fade over the room under it.
         let more = offset < most - 0.5;
         let whole = more

@@ -1021,3 +1021,13 @@ fn apps_come_to_the_mixer_and_go() {
         std::fs::remove_file(home.join(name)).unwrap();
     }
 }
+
+/// The notifications' page on made-up ones, at the top and at the side: empty, and long; scrolled, what is read
+/// stays in its place as others come and go; each is put away alone, and the page stays open meanwhile.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_notifications_page_keeps_its_place() {
+    for edge in ["top", "left"] {
+        super::notifications::tests::the_page(edge, started);
+    }
+}
