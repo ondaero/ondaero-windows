@@ -6427,7 +6427,8 @@ impl TasksWindow {
                             said = format!("{said}. {}", tr("This view does not show it"));
                         }
                         self.toast = Some(said);
-                        if matches!(self.view, View::List(_) | View::All) && !self.panel_over() {
+                        // Its card beside the page: everything else about it can be said at once.
+                        if self.side != Side::Suggestions && !self.panel_over() {
                             self.open_task(id, Some(Hit::Row(id)));
                             self.start_edit(Edit::Quick, String::new());
                             self.focus = Some(Hit::Quick);

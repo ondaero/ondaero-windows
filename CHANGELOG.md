@@ -12,6 +12,8 @@
 - A task is renamed right in its row or card: "Rename" in its menu, or F2. Enter keeps the name, Esc leaves it as it was.
 - The island's tasks have "Hot" above them when something is to be done first: its tasks with their due dates, each
   opened by a press.
+- A task added in My Day, Hot tasks and a view opens beside the page too, as in a list: its date, people and reminder
+  are set at once. The field stays ready for the next one.
 - "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it
   back as it was. "Bin" in the menu keeps deleted tasks for 30 days: "Put back" returns one to its list. Both need a
   server that keeps them.
