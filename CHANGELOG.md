@@ -31,7 +31,7 @@
 - A message at the foot of the window goes by itself once it can have been read, and a long one is shown whole.
 - A file on its way to a task is seen in its card: how much of it has gone, which ones wait, and a cross to let it go.
   One that did not get there stays with the reason and "Try again"; a pasted picture is no longer lost with it.
-- Deleting a task's file asks first: it is gone for everyone and can't be brought back.
+- Deleting a task's file or a comment of yours asks first: it is gone for everyone and can't be brought back.
 - The calendar shows a month too, in a list as well, and opens with as many days as it had the last time. A new task goes on the day that is chosen.
 - Started from its shortcut, Ondaero opens Tasks, not Settings; also when it runs already.
 - Settings → General can put a shortcut on the desktop and take it away.

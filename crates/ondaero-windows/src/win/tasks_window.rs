@@ -600,6 +600,8 @@ enum Dialog {
     ClearDone(View),
     /// A task's file, by its place, for everyone who sees the task.
     DeleteFile(u32, usize),
+    /// One's own comment on a task, for everyone who sees it.
+    DeleteComment(u32),
     CreateView,
     /// A new task on a day (and at a time) from the calendar: its title asked for.
     NewTask(Due),
@@ -3816,6 +3818,15 @@ impl TasksWindow {
                 ),
                 "Delete",
             ),
+            Dialog::DeleteComment(_) => (
+                tr("Delete the comment?"),
+                format!(
+                    "\u{201C}{}\u{201D}. {}",
+                    self.deleting.as_ref().map_or("", |(_, words)| words),
+                    tr("It disappears for everyone who sees this task. This can't be undone.")
+                ),
+                "Delete",
+            ),
             Dialog::ClearDone(view) => (
                 tr("Clear completed tasks?"),
                 format!(
@@ -3936,6 +3947,7 @@ impl TasksWindow {
             Dialog::DeleteList(_)
             | Dialog::ClearDone(_)
             | Dialog::DeleteFile(..)
+            | Dialog::DeleteComment(_)
             | Dialog::DeleteColumn(..) => 0.0,
         };
         let height = dialog_height(title_h, line_h, content, s);
@@ -4047,6 +4059,7 @@ impl TasksWindow {
             | Dialog::DeleteList(_)
             | Dialog::DeleteColumn(..)
             | Dialog::DeleteFile(..)
+            | Dialog::DeleteComment(_)
             | Dialog::ClearDone(_) => p.grave_button(b, yes, Hit::DialogYes),
             _ => p.main_button(b, "", yes, Hit::DialogYes),
         }
@@ -6462,6 +6475,14 @@ impl TasksWindow {
                     self.board.asks.push(Ask::Remove { id, name });
                 }
             }
+            Dialog::DeleteComment(task) => {
+                self.close_over(false);
+                if let Some((comment, _)) = self.deleting.take()
+                    && let Some(message) = self.board.uncomment(task, &comment)
+                {
+                    self.board.outbox.push(message);
+                }
+            }
             Dialog::ClearDone(view) => {
                 self.close_over(false);
                 self.clear_done(view);
@@ -7991,15 +8012,16 @@ impl TasksWindow {
             }
             Hit::CommentRemove(i) => {
                 if let Side::Task(id) = self.side
-                    && let Some(comment) = self
-                        .board
-                        .comments
-                        .get(&id)
-                        .and_then(|c| c.get(i))
-                        .map(|c| c.id.clone())
-                    && let Some(message) = self.board.uncomment(id, &comment)
+                    && let Some(comment) = self.board.comments.get(&id).and_then(|c| c.get(i))
                 {
-                    self.board.outbox.push(message);
+                    let mut words: String = comment.text.chars().take(80).collect();
+                    if words.len() < comment.text.len() {
+                        words = format!("{}\u{2026}", words.trim_end());
+                    }
+                    self.deleting = Some((comment.id.clone(), words));
+                    self.dialog = Some(Dialog::DeleteComment(id));
+                    self.show_dialog();
+                    self.focus = Some(Hit::DialogNo);
                 }
             }
             Hit::Done => {
@@ -11027,6 +11049,34 @@ mod layout_tests {
             ));
             w.board.asks.clear();
             w.board.task_mut(id).unwrap().attachments.clear();
+            // So is a comment: after No it is still there.
+            let me = w.board.me.0.clone();
+            w.board.comments.insert(
+                id,
+                vec![planner::Comment {
+                    id: "c1".into(),
+                    text: "Позвонить поставщику до обеда".into(),
+                    by: me,
+                    by_name: "Анна".into(),
+                    agent: None,
+                    created_ms: 0,
+                    updated_ms: 0,
+                }],
+            );
+            w.board.outbox.clear();
+            w.activate(Hit::CommentRemove(0), false);
+            shot(&mut w, "57-delete-comment");
+            w.activate(Hit::DialogNo, false);
+            assert!(w.board.outbox.is_empty() && w.board.comments[&id].len() == 1);
+            w.activate(Hit::CommentRemove(0), false);
+            assert!(w.board.outbox.is_empty() && w.focus == Some(Hit::DialogNo));
+            w.activate(Hit::DialogYes, false);
+            assert_eq!(
+                w.board.outbox,
+                [serde_json::json!({"t": "comment", "op": "delete", "id": "c1"})]
+            );
+            assert!(w.board.comments[&id].is_empty());
+            w.board.outbox.clear();
             w.close_side(false);
             w.activate(Hit::CalPeriod(7), false);
             w.go(View::List(board));

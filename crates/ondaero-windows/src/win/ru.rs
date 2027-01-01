@@ -2008,6 +2008,11 @@ const LINES: &[(&str, &str)] = &[
     ("As on the server", "Вернуть как на сервере"),
     ("Waits its turn", "Ждёт очереди"),
     ("Delete the file?", "Удалить файл?"),
+    ("Delete the comment?", "Удалить комментарий?"),
+    (
+        "It disappears for everyone who sees this task. This can't be undone.",
+        "Он исчезнет у всех, кто видит задачу. Вернуть его нельзя.",
+    ),
     (
         "Everyone who sees this task loses it. This can't be undone.",
         "Файл исчезнет у всех, кто видит эту задачу. Вернуть его нельзя.",
