@@ -510,7 +510,12 @@ fn battery(properties: &windows_collections::IMapView<HSTRING, IInspectable>) ->
         .ok()?
         .cast()
         .ok()?;
-    number(&value).map(|level| level.min(100) as u8)
+    level(number(&value)?)
+}
+
+/// A level as Windows keeps it: over 100 (255, as a device that does not know says) is none.
+fn level(value: u32) -> Option<u8> {
+    u8::try_from(value).ok().filter(|level| *level <= 100)
 }
 
 /// A device's level from its parts': the lowest, the one that runs out first. No other is made up from them.

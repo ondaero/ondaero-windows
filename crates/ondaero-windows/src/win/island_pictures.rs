@@ -307,6 +307,36 @@ fn pages(e: &Easel) {
         i.apps.stats.today.clear();
     });
     e.page("page-devices", Kind::Devices, |_| {});
+    // What is not known of a charge: a receiver that could not be asked, a phone gone a while ago, a speaker without one.
+    let unsure = |i: &mut Island| {
+        use crate::devices::{Device, Link, Via, device_icon};
+        let device = |id: &str, name: &str, kind, battery, via| Device {
+            id: id.into(),
+            name: name.into(),
+            icon: device_icon(kind),
+            battery,
+            via,
+            ..Default::default()
+        };
+        i.devices.devices = vec![
+            Device {
+                link: Link::Closed,
+                ..device(
+                    "a",
+                    "AJAZZ AK980 PRO",
+                    "input-keyboard",
+                    None,
+                    Via::Receiver,
+                )
+            },
+            Device {
+                age: Some(5),
+                ..device("b", "S23 Ultra", "phone", Some(12), Via::Network)
+            },
+            device("c", "JBL Flip 6", "audio-speakers", None, Via::Bluetooth),
+        ];
+    };
+    e.page("page-devices-unsure", Kind::Devices, unsure);
     e.page("page-devices-empty", Kind::Devices, |i| {
         i.devices.devices.clear();
     });

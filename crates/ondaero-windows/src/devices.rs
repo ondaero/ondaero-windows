@@ -172,6 +172,8 @@ pub enum Link {
     Connected,
     /// Its receiver is plugged in; the device itself does not answer (asleep, off or on its cable).
     Receiver,
+    /// Its receiver is plugged in, but Windows does not let it be asked (another program has it, say).
+    Closed,
 }
 
 /// What a device is connected through, where that is known: its cable tells nothing of its radio.
@@ -247,9 +249,7 @@ impl Device {
             }
             _ if self.charging => ("Charging".into(), Tone::Good),
             _ if self.low() => ("Low battery".into(), Tone::Bad),
-            _ if self.link == Link::Receiver && self.battery.is_none() => {
-                ("Receiver only".into(), Tone::Neutral)
-            }
+            _ if let Some(words) = self.silent() => (words.into(), Tone::Neutral),
             _ => ("Connected".into(), Tone::Good),
         };
         let through = match self.via {
@@ -271,17 +271,22 @@ impl Device {
         }
     }
 
+    /// What is known of a device that says nothing of itself, its receiver alone being here.
+    fn silent(&self) -> Option<&'static str> {
+        match self.link {
+            _ if self.battery.is_some() => None,
+            Link::Connected => None,
+            Link::Receiver => Some("Receiver only"),
+            Link::Closed => Some("Receiver can\u{2019}t be read"),
+        }
+    }
+
     /// The same beside its level where there is little room: its level's age, or that it charges.
     pub fn short(&self) -> Option<String> {
         match self.age {
             Some(minutes) => Some(ago(minutes)),
             None => self.charging.then(|| "Charging".into()),
         }
-    }
-
-    /// Asked over its receiver: it says itself how old its level is.
-    fn asked(&self) -> bool {
-        self.id.starts_with("dongle-")
     }
 }
 
@@ -301,6 +306,9 @@ pub struct Bluetooth {
     /// Connected, told of once BATTERY_GRACE_MS has passed (by their id, and since when).
     waiting: Vec<(String, i64)>,
     lows: DeviceBatteries,
+    /// The last level each device shown told, to see it go down past a reading without one. Never shown itself: how old
+    /// it is is not known.
+    last: std::collections::HashMap<String, u8>,
     /// Windows has listed what was there as Isle started: those are shown without an alert.
     started: bool,
 }
@@ -318,6 +326,9 @@ impl Bluetooth {
             if complete {
                 self.started = true;
                 self.shown = connected.to_vec();
+                for device in connected {
+                    self.keep(device);
+                }
             }
             return Vec::new();
         }
@@ -328,23 +339,22 @@ impl Bluetooth {
         for device in std::mem::take(&mut self.shown) {
             match here(&device.id) {
                 Some(now) => {
-                    let mut next = now.clone();
                     // Its first reading (or one before it is told of) is no way down.
                     // Nor is an old one, or one while it charges, anything to act on.
-                    if let (Some(before), Some(level)) = (device.battery, now.battery)
+                    if let (Some(before), Some(level)) =
+                        (self.last.get(&device.id).copied(), now.battery)
                         && now.age.is_none()
                         && !now.charging
                         && self.lows.reading(&device.id, before, level).is_some()
                     {
-                        events.push(Event::Low(next.clone()));
+                        events.push(Event::Low(now.clone()));
                     }
-                    if next.battery.is_none() && !next.asked() {
-                        next.battery = device.battery;
-                    }
-                    kept.push(next);
+                    self.keep(now);
+                    kept.push(now.clone());
                 }
                 None => {
                     self.lows.forget(&device.id);
+                    self.last.remove(&device.id);
                     events.push(Event::Disconnected(device));
                 }
             }
@@ -365,11 +375,18 @@ impl Bluetooth {
         self.waiting = waiting;
         for (id, _) in due {
             if let Some(device) = here(&id) {
+                self.keep(device);
                 self.shown.push(device.clone());
                 events.push(Event::Connected(device.clone()));
             }
         }
         events
+    }
+
+    fn keep(&mut self, device: &Device) {
+        if let Some(level) = device.battery {
+            self.last.insert(device.id.clone(), level);
+        }
     }
 
     /// When the next device waiting is due to be told of (epoch ms).
@@ -534,8 +551,8 @@ pub fn device_told(event: &Event) -> Told {
         title: device.name.clone(),
         subtitle: if low {
             "Low battery"
-        } else if connected && device.link == Link::Receiver && battery.is_none() {
-            "Receiver only"
+        } else if connected && let Some(words) = device.silent() {
+            words
         } else if connected {
             "Connected"
         } else {
@@ -544,7 +561,7 @@ pub fn device_told(event: &Event) -> Told {
         value: percent.map(percent_text),
         tone: if low {
             Tone::Bad
-        } else if !connected || device.link == Link::Receiver && battery.is_none() {
+        } else if !connected || device.silent().is_some() {
             Tone::Neutral
         } else if device.low() {
             Tone::Bad
@@ -625,6 +642,10 @@ mod tests {
         assert_eq!(
             status(of(None, None, false, dongle)),
             is("Receiver only", Tone::Neutral)
+        );
+        assert_eq!(
+            status(of(None, None, false, Link::Closed)),
+            is("Receiver can\u{2019}t be read", Tone::Neutral)
         );
     }
 
@@ -831,9 +852,13 @@ mod tests {
                 .update(3, &[device("a", Some(19))], true)
                 .is_empty()
         );
-        // A reading without a level keeps the last one.
-        bluetooth.update(4, &[device("a", None)], true);
-        assert_eq!(bluetooth.devices()[0].battery, Some(19));
+        // A reading without a level: none is shown, and the next one is still seen to have gone down.
+        assert!(bluetooth.update(4, &[device("a", None)], true).is_empty());
+        assert_eq!(bluetooth.devices()[0].battery, None);
+        assert_eq!(
+            bluetooth.update(5, &[device("a", Some(10))], true),
+            [Event::Low(device("a", Some(10)))]
+        );
     }
 
     fn battery(percent: f64, plugged: bool) -> Option<Battery> {

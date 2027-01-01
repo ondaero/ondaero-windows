@@ -717,6 +717,8 @@ impl App {
                 for device in message["devices"].as_array().into_iter().flatten() {
                     self.sync_device(device);
                 }
+                let names = &self.sync.names;
+                super::dongles::hub_keeps(|id| names.contains_key(id));
                 self.sync.media = message["media"]
                     .as_object()
                     .into_iter()
@@ -815,6 +817,7 @@ impl App {
                 self.sync.roles.remove(&id);
                 self.sync.seen.remove(&id);
                 self.sync.peers.remove(&id);
+                super::dongles::hub_keeps(|one| one != id);
                 if self.sync.media.remove(&id).is_some() {
                     self.playing_changed();
                 }
@@ -889,24 +892,23 @@ impl App {
     }
 
     fn sync_device(&mut self, device: &Value) {
-        // Another device's battery, where the first version's line put it: the phone's, or a computer's.
+        // Another device's battery: the phone's, or a computer's.
         if let (Some(id), Some(level)) = (device["id"].as_str(), device["battery"].as_u64())
             && id != self.sync.me
             && device["legacy"].as_bool() != Some(true)
             && level <= 100
         {
-            let level = level as u8;
-            let charging = device["charging"].as_bool().unwrap_or(false);
-            let name = device["name"].as_str().unwrap_or(id).to_owned();
-            super::dongles::told(if device["kind"] == "phone" {
-                super::phonecall::Pushed::Battery(level)
-            } else {
-                super::phonecall::Pushed::Device {
-                    id: id.to_owned(),
-                    name,
-                    level,
-                    charging,
-                }
+            let online = device["online"].as_bool().unwrap_or(false);
+            let seen = device["last_seen_ms"].as_i64().unwrap_or_default();
+            super::dongles::hub_told(super::dongles::Remote {
+                id: id.to_owned(),
+                name: device["name"].as_str().unwrap_or(id).to_owned(),
+                phone: device["kind"] == "phone",
+                level: level as u8,
+                charging: device["charging"].as_bool().unwrap_or(false),
+                // What the hub kept of a device that is away is of when it was last there.
+                heard: if online { now_ms() } else { seen },
+                online: Some(online),
             });
         }
         if let (Some(id), Some(name)) = (device["id"].as_str(), device["name"].as_str()) {

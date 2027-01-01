@@ -86,11 +86,12 @@ impl DevicesPage {
             area.w,
             (area.h - cx.px(PAGE_TOP) - below).max(0.0),
         );
-        // Up to three a row each, then two side by side; three rows to the page share its height, 52 px at most.
-        let columns = if count <= 3 || cx.upright { 1 } else { 2 };
-        let rows = count.div_ceil(columns);
         let (gap, between) = (cx.px(ROW_GAP), cx.px(COLUMNS));
         let row = cx.px(ROW);
+        // A row each while all are in sight so, else two side by side.
+        let single = count as f64 * (row + gap) - gap <= view.h;
+        let columns = if single || cx.upright { 1 } else { 2 };
+        let rows = count.div_ceil(columns);
         let content = rows as f64 * row + (rows - 1) as f64 * gap;
         let most = (content - view.h).max(0.0);
         self.most.set(most);

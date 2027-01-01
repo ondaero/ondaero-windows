@@ -271,7 +271,6 @@ const PATTERNS: &[(&str, &str)] = &[
         "Не удалось включить уведомления {}",
     ),
     ("Using {} for now", "Пока отвечает {}"),
-    ("Charge as of {}", "Заряд на {}"),
     ("Enjoy a {}-minute break", "Перерыв, минут: {}"),
     ("From Codex, {}", "Из Codex, {}"),
     (
@@ -2378,6 +2377,7 @@ const LINES: &[(&str, &str)] = &[
     ("Low battery", "Низкий заряд"),
     ("No battery info", "Нет данных о заряде"),
     ("Receiver only", "Только приёмник"),
+    ("Receiver can\u{2019}t be read", "Приёмник недоступен"),
     ("No devices connected", "Устройства не подключены"),
     (
         "Bluetooth is off. Turn it on above to see your devices",
@@ -4280,6 +4280,22 @@ mod tests {
         );
         // Not a size: someone's own words, and bare numbers.
         assert!(size("12 MB photo").is_none() && size("5 of 10").is_none());
+    }
+
+    /// A wider pattern before a narrower one takes its lines and leaves half of them in English ("Заряд на 5 min ago").
+    #[test]
+    fn no_line_with_a_name_is_taken_by_another_s_pattern() {
+        let mut taken = Vec::new();
+        for (english, russian) in PATTERNS {
+            let line = english.replace("{}", "7");
+            let first = PATTERNS
+                .iter()
+                .find_map(|(english, russian)| fill(&line, english, russian));
+            if first.as_deref() != Some(&*russian.replace("{}", "7")) {
+                taken.push(format!("{english}: {first:?}"));
+            }
+        }
+        assert!(taken.is_empty(), "{taken:#?}");
     }
 
     #[test]

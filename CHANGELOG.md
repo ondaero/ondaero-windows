@@ -23,6 +23,8 @@
   first; until they agree nothing changes, and the offer can be taken back.
 - The first start and signing in: clearer names for the ways in, an example of a hub's address, and the same words as on the
   site and the phone. An empty My day says where the other tasks are.
+- Devices: a charge that is not known is never shown as 100%, and one of a while ago says so: a phone or computer that
+  went away, and Phone Link's. Two phones are two, each with its own charge.
 - A hub left while it is out of reach takes its tasks off this computer.
 - A timer changed with no connection no longer undoes a newer one from another device.
 - A full disk or a lost connection no longer deletes to-dos for everyone or loses the order of the menu.
