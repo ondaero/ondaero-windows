@@ -468,7 +468,14 @@ impl TasksWindow {
                 .map(|one| one.title.clone())
         });
         let alert = alert.flatten().unwrap_or_default();
-        assert!(alert.contains("Claude Code"), "the island: {alert}");
+        let why = with_app(|app| {
+            let by = crate::win::island::CLOSED_BY.with(|by| by.get());
+            format!(
+                "{:?}, hidden {}, {by:?}",
+                app.island.state, app.island.hidden
+            )
+        });
+        assert!(alert.contains("Claude Code"), "the island: {alert} {why:?}");
         with_app(App::open_approvals);
         run_for(300);
         wait("not heard", &|w| w.board.approvals.heard == Some(true));

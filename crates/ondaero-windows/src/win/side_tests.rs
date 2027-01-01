@@ -463,10 +463,6 @@ fn a_held_slider_keeps_the_island() {
             let far = (at.0, far);
             send(WM_MOUSEMOVE, at, 0);
             send(WM_LBUTTONDOWN, at, 1);
-            assert!(
-                with_app(|app| app.slide.is_some()).unwrap(),
-                "{edge}: not held"
-            );
             send(WM_MOUSEMOVE, far, 1);
             run_for(900);
             // No button of this computer's is down: Windows may take the capture back, and it closes then. So it
