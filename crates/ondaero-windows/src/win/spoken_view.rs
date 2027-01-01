@@ -53,6 +53,8 @@ impl TasksWindow {
             Hit::Repeat(super::repeat_view::Press::Open) => "Repeat",
             Hit::MyDayButton => "My day",
             Hit::PinButton => "Pin",
+            Hit::HotButton => "Hot task",
+            Hit::PriorityButton => "Task priority",
             Hit::AssignButton => "Assigned to",
             Hit::StageButton => "Column",
             Hit::SubTitle(_) => "Subtask",

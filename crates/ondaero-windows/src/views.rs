@@ -62,10 +62,18 @@ impl Period {
 #[serde(default)]
 pub struct More {
     /// `Some(None)`: those without one.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "there")]
     pub priority: Option<Option<u8>>,
     pub period: Option<Period>,
     /// `pc` or `phone`: shown at sign-in there.
     pub device: Option<String>,
+    /// Only hot ones.
+    pub hot: bool,
+}
+
+/// What is written is meant, `null` too: that is "no priority".
+fn there<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Option<u8>>, D::Error> {
+    serde::Deserialize::deserialize(from).map(Some)
 }
 
 fn state(filter: Filter) -> &'static str {
@@ -105,6 +113,7 @@ fn read(value: &Value, me: &str) -> Option<SavedView> {
                 .map(|one| one.strip_prefix('P').and_then(|n| n.parse().ok())),
             period: Period::of(&value["period"]),
             device: words("device").filter(|_| value["tag"].is_string()),
+            hot: value["hot"] == true,
         },
         hub: words("id")?,
         unsent: false,
@@ -114,6 +123,15 @@ fn read(value: &Value, me: &str) -> Option<SavedView> {
 
 /// As the hub keeps it.
 pub fn wire(view: &SavedView) -> Value {
+    let mut wire = wire_of(view);
+    // An older hub knows no such key.
+    if view.more.hot {
+        wire["hot"] = json!(true);
+    }
+    wire
+}
+
+fn wire_of(view: &SavedView) -> Value {
     let of_tag = view.tag.as_deref().and_then(|tag| tag.strip_prefix(DEVICE));
     let of_tag = of_tag.filter(|one| matches!(*one, "pc" | "phone"));
     json!({
@@ -225,11 +243,15 @@ mod tests {
                    "tag": null, "space": "s", "priority": "none", "person": "none", "device": "pc"}),
             json!({"id": "c", "name": "All", "status": "all", "period": {"kind": "week"}, "tag": null, "space": null,
                    "priority": null, "person": "boris", "device": null}),
+            json!({"id": "d", "name": "Hot", "status": "open", "period": null, "tag": null, "space": null,
+                   "priority": "none", "person": null, "device": null, "hot": true}),
         ] {
             let view = read(&hub, "anna").unwrap();
             let mut back = wire(&view);
             back["id"] = json!(view.hub);
             assert_eq!(back, hub);
+            let file = serde_json::to_string(&view).unwrap();
+            assert_eq!(serde_json::from_str::<SavedView>(&file).unwrap(), view);
         }
     }
 

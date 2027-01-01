@@ -59,6 +59,7 @@ pub fn tell_island(board: &Board) {
     let me = &board.me.1;
     blocks::set_person((!me.trim().is_empty()).then(|| (initials(me), person_color(me))));
     blocks::set_unread(board.unseen() > 0);
+    blocks::set_hot(board.any_hot());
 }
 
 impl TasksWindow {
@@ -77,6 +78,7 @@ impl TasksWindow {
             View::Next7 => Go::Next7,
             View::All if self.mine() => Go::Assigned,
             View::All => Go::All,
+            View::Hot => Go::Hot,
             View::Calendar => Go::Calendar,
             _ => return None,
         })
@@ -89,6 +91,7 @@ impl TasksWindow {
             Go::MyDay => Hit::Nav(View::MyDay),
             Go::Next7 => Hit::Nav(View::Next7),
             Go::All => Hit::Nav(View::All),
+            Go::Hot => Hit::Nav(View::Hot),
             Go::Assigned => Hit::Mine,
             Go::Calendar => Hit::Nav(View::Calendar),
             Go::Search => Hit::Search,
@@ -122,12 +125,16 @@ impl TasksWindow {
 
     pub(super) fn draw_island(&self, p: &Painter) {
         tell_island(&self.board);
+        // The page in sight keeps its place, its last task done too.
+        if self.view == View::Hot {
+            blocks::set_hot(true);
+        }
         let ink = p.ink();
         let mut items: Vec<Go> = Vec::new();
         if self.narrow() {
             items.push(Go::Drawer);
         }
-        items.extend(Go::PLACES);
+        items.extend(Go::places());
         let chosen = self.place();
         let count = chosen.map_or(0, |_| self.place_count(p));
         let bar = blocks::bar(

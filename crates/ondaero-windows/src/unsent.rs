@@ -4,10 +4,11 @@
 //! `%APPDATA%\Ondaero\tasks-unsent.json`, so it outlives the line going down and the app closing. The planner makes
 //! it (`Board::unsent`) and puts it back over what the hub says on connecting (`Board::hub_welcome`).
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// The file's name, beside the settings.
 pub const FILE: &str = "tasks-unsent.json";
@@ -28,6 +29,9 @@ pub struct Unsent {
     /// What was hidden, brought back, or left out of All tasks here.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub seen: Vec<crate::visibility::Turn>,
+    /// What was said here of a task's priority and of its being hot, by the task's hub id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +80,7 @@ impl Unsent {
             + self.deleted_lists.len()
             + self.comments.len()
             + self.seen.len()
+            + self.marks.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -85,6 +90,7 @@ impl Unsent {
             && self.deleted_lists.is_empty()
             && self.comments.is_empty()
             && self.seen.is_empty()
+            && self.marks.is_empty()
     }
 }
 

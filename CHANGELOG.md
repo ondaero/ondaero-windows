@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Hot tasks: what is to be done before the rest can be marked so, in a task's menu or in the open task. They come first in
+  My day and have a page of their own at the top while there are any. Filter, views and a change of several at once know
+  them. A task's date and place stay as they are. It needs a server that keeps them.
+- A task's priority is set in the open task too, for several at once, and without a connection: it is sent once the
+  connection is back.
 - "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it
   back as it was. "Bin" in the menu keeps deleted tasks for 30 days: "Put back" returns one to its list. Both need a
   server that keeps them.

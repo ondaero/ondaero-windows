@@ -280,6 +280,8 @@ enum Hit {
     RepeatButton,
     MyDayButton,
     PinButton,
+    PriorityButton,
+    HotButton,
     /// The view in the order made by hand, or by date.
     OwnOrder,
     GroupButton,
@@ -425,6 +427,7 @@ enum PopKind {
     Tag,
     /// How important a task is.
     Priority(u32),
+    PickPriority,
     Row(u32),
     /// A list's own menu (a right click on it in the menu).
     ListMenu(u32),
@@ -479,6 +482,7 @@ enum RowAction {
     Device(&'static str),
     Shift(bool),
     Priority,
+    Hot,
     /// Several tasks picked, this one first.
     Several,
     /// To it on the web.
@@ -493,7 +497,7 @@ impl RowAction {
             Self::Open | Self::Done | Self::MyDay | Self::Pin => 0,
             Self::Due(_) | Self::NoDue => 1,
             Self::Evening | Self::Device(_) => 2,
-            Self::Shift(_) | Self::Priority => 3,
+            Self::Shift(_) | Self::Priority | Self::Hot => 3,
             Self::Several | Self::Link | Self::Delete => 4,
         }
     }
@@ -2067,8 +2071,10 @@ impl TasksWindow {
                     .into_iter()
                     .map(|action| (action.words(), PageAction::List(action), false)),
             );
-        } else if matches!(self.view, View::MyDay | View::All | View::Custom(_))
-            && !self.done_shown(self.view).is_empty()
+        } else if matches!(
+            self.view,
+            View::MyDay | View::All | View::Hot | View::Custom(_)
+        ) && !self.done_shown(self.view).is_empty()
         {
             actions.push(("Clear completed\u{2026}", PageAction::ClearDone, false));
         }
@@ -2274,6 +2280,7 @@ impl TasksWindow {
             Hit::Nav(View::MyDay) => "My day",
             Hit::Nav(View::Next7) => "Next 7 days",
             Hit::Nav(View::All) => "All tasks",
+            Hit::Nav(View::Hot) => "Hot tasks",
             Hit::Nav(View::Calendar) => "Calendar",
             Hit::CalStep(false) => "Earlier",
             Hit::CalStep(true) => "Later",
@@ -2344,6 +2351,7 @@ impl TasksWindow {
             Hit::Device(true) => "Shows this task when you unlock a PC",
             Hit::Device(false) => "Shows this task when you unlock a phone",
             Hit::MyDayButton => "Your plan for today. The due date stays as it is",
+            Hit::HotButton => "Everyone who sees the task will find it among the hot ones",
             Hit::PinButton => "Keeps the task at the top of its list and in My day",
             Hit::Edge(_) => "Drag to change the width. A double click brings the usual one back",
             _ => return None,
@@ -2428,6 +2436,7 @@ impl TasksWindow {
             View::Next7 => tr("Next 7 days"),
             View::All if self.mine() => tr("Assigned to me"),
             View::All => tr("All tasks"),
+            View::Hot => tr("Hot tasks"),
             View::Calendar => tr("Calendar"),
             View::List(id) => self
                 .board
@@ -2643,6 +2652,7 @@ impl TasksWindow {
         );
         words.extend(of.tag.as_deref().map(tag_label));
         words.extend(of.more.priority.map(priority_name));
+        words.extend(of.more.hot.then(|| tr("Hot")));
         words.extend(of.person.as_deref().map(|id| match id {
             "" => tr("Unassigned"),
             _ if id == self.board.me.0 => tr("Assigned to me"),
@@ -2747,8 +2757,10 @@ impl TasksWindow {
             priority,
             period,
             device,
+            hot,
         } = &self.more;
-        if priority.is_some_and(|one| self.board.marks(t).0 != one)
+        if (*hot && !self.board.is_hot(t))
+            || priority.is_some_and(|one| self.board.marks(t).0 != one)
             || device
                 .as_ref()
                 .is_some_and(|one| !t.tags.contains(&format!("{}{one}", crate::views::DEVICE)))
@@ -2927,6 +2939,7 @@ impl TasksWindow {
             self.view != View::All || !matches!(tag.as_str(), "ondaero-pc" | "ondaero-phone")
         };
         let tags = self.board.tags_in(self.view, now().day);
+        let hot = self.view != View::Hot && (self.more.hot || self.board.any_hot());
         let ranked = self.more.priority.is_some()
             || (self.board.tasks.iter()).any(|t| self.board.marks(t).0.is_some());
         [
@@ -2938,6 +2951,7 @@ impl TasksWindow {
         ]
         .into_iter()
         .map(Narrow::State)
+        .chain(hot.then_some(Narrow::Hot))
         .chain(
             PRIORITIES
                 .map(|(one, _)| Narrow::Priority(one))
@@ -3063,6 +3077,12 @@ impl TasksWindow {
                     .map(|(p, words)| (tr(words), String::new(), now == Some(*p)))
                     .collect()
             }
+            PopKind::PickPriority => {
+                let words = PRIORITIES.iter();
+                words
+                    .map(|(_, words)| (tr(words), String::new(), false))
+                    .collect()
+            }
             PopKind::ColumnMenu(column) => self
                 .column_actions(*column)
                 .into_iter()
@@ -3166,6 +3186,7 @@ impl TasksWindow {
                 .map(|one| {
                     let (label, on) = match one {
                         Narrow::Tag(tag) => (tag_label(&tag), self.tag.as_ref() == Some(&tag)),
+                        Narrow::Hot => (tr("Hot"), self.more.hot),
                         Narrow::Priority(one) => {
                             (priority_name(one), self.more.priority == Some(one))
                         }
@@ -3200,7 +3221,7 @@ impl TasksWindow {
             PopKind::Hidden => Some("Press to bring back"),
             PopKind::InAll => Some("Show in All tasks"),
             PopKind::Stage => Some("Column"),
-            PopKind::Priority(_) => Some("Task priority"),
+            PopKind::Priority(_) | PopKind::PickPriority => Some("Task priority"),
             PopKind::Assign => Some("Assigned to"),
             PopKind::Spaces
             | PopKind::Workspace(_)
@@ -5254,6 +5275,9 @@ impl TasksWindow {
             self.toast = Some(tr("Your tasks show here once this computer reaches it."));
             return;
         }
+        if !self.may_add_here() {
+            self.go(View::All);
+        }
         let hit = match self.view {
             View::Next7 => Hit::QuickDay(now().day.number()),
             View::Calendar => Hit::CalAdd,
@@ -5440,6 +5464,7 @@ impl TasksWindow {
             View::MyDay => "my_day".into(),
             View::Next7 => "next7".into(),
             View::All => "all".into(),
+            View::Hot => "hot".into(),
             View::Calendar => "calendar".into(),
             View::Custom(id) => format!("view-{id}"),
             View::List(id) => match self.board.list(id).map(|l| l.hub.as_str()) {
@@ -6329,6 +6354,10 @@ impl TasksWindow {
                     Some(id) => {
                         self.text.clear();
                         self.error = None;
+                        if self.view == View::Hot || self.more.hot {
+                            self.board.name_task(id, super::tasks_hub::new_id());
+                            self.board.heat(id, true);
+                        }
                         // A view by a tag takes what is added in it.
                         if matches!(self.view, View::Custom(_))
                             && let Some(tag) = self.tag.clone()
@@ -6986,6 +7015,7 @@ impl TasksWindow {
                     Some(Narrow::Priority(one)) => {
                         self.more.priority = (self.more.priority != Some(one)).then_some(one);
                     }
+                    Some(Narrow::Hot) => self.more.hot = !self.more.hot,
                     Some(Narrow::Tag(tag)) => {
                         self.tag = (self.tag.as_ref() != Some(&tag)).then_some(tag);
                     }
@@ -7024,6 +7054,7 @@ impl TasksWindow {
             }
             PopKind::PickDue => self.pick_due(index),
             PopKind::PickMove => self.pick_move(index),
+            PopKind::PickPriority => self.pick_priority(index),
             PopKind::Priority(id) => {
                 if let Some((priority, _)) = PRIORITIES.get(index) {
                     self.board.prioritize(id, *priority);
@@ -7261,6 +7292,14 @@ impl TasksWindow {
         if self.board.may_prioritize(task) {
             actions.push(("Task priority", RowAction::Priority, false));
         }
+        if self.board.may_heat(task) {
+            let words = if self.board.is_hot(task) {
+                "Not hot any more"
+            } else {
+                "Mark as hot"
+            };
+            actions.push((words, RowAction::Hot, false));
+        }
         actions.extend(several);
         actions.extend(link);
         actions.push(("Delete", RowAction::Delete, false));
@@ -7274,6 +7313,10 @@ impl TasksWindow {
             RowAction::Shift(right) => return self.shift_card(id, right),
             RowAction::Several => return self.start_picking(id),
             RowAction::Delete => return self.delete_tasks(&[id], "Task deleted"),
+            RowAction::Hot => {
+                let hot = self.board.task(id).is_some_and(|t| self.board.is_hot(t));
+                return self.board.heat(id, !hot);
+            }
             RowAction::Priority => {
                 let under = self.rect_of(Hit::RowMenu(id));
                 return self.open_pop(PopKind::Priority(id), under, Some(Hit::Row(id)));
@@ -7401,6 +7444,8 @@ impl TasksWindow {
                     | Hit::RepeatButton
                     | Hit::Repeat(_)
                     | Hit::PinButton
+                    | Hit::PriorityButton
+                    | Hit::HotButton
             )
         {
             self.toast = Some(tr(
@@ -8123,6 +8168,17 @@ impl TasksWindow {
             Hit::MyDayButton => {
                 if let Side::Task(id) = self.side {
                     self.change_my_day(id, None);
+                }
+            }
+            Hit::PriorityButton => {
+                if let Side::Task(id) = self.side {
+                    let under = self.rect_of(hit);
+                    self.open_pop(PopKind::Priority(id), under, Some(hit));
+                }
+            }
+            Hit::HotButton => {
+                if let Side::Task(id) = self.side {
+                    self.row_action(id, RowAction::Hot);
                 }
             }
             Hit::PinButton => {
@@ -9073,6 +9129,7 @@ impl Sift {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Narrow {
     State(Filter),
+    Hot,
     Priority(Option<u8>),
     Tag(String),
 }
@@ -9796,14 +9853,7 @@ mod layout_tests {
         assert_eq!(w.focus, Some(Hit::Pop(4)), "no priority yet");
         w.activate(Hit::Pop(1), false);
         assert_eq!(w.board.marks(w.board.task(menu).unwrap()).0, Some(1));
-        assert!(matches!(
-            w.board.asks.last(),
-            Some(crate::planner::Ask::Priority {
-                priority: Some(1),
-                was: None,
-                ..
-            })
-        ));
+        assert!(!has(&w, RowAction::Hot), "an older hub keeps no hot ones");
         w.board.spaces[1].role = "viewer".into();
         w.open_task(menu, None);
         w.activate(Hit::PinButton, false);
@@ -10373,6 +10423,7 @@ mod layout_tests {
                 priority: Some(Some(0)),
                 period: week,
                 device: None,
+                hot: false,
             },
             hub: "h".into(),
             ..Default::default()
@@ -11084,6 +11135,24 @@ mod layout_tests {
             w.row_action(t2, RowAction::Priority);
             shot(&mut w, "27-priority");
             w.close_over(false);
+            w.board.keeps_hot(true);
+            w.board.heat(t2, true);
+            shot(&mut w, "27-hot-list");
+            w.activate(Hit::RowMenu(t2), false);
+            shot(&mut w, "27-hot-menu");
+            w.close_over(false);
+            w.activate(Hit::Nav(View::Hot), false);
+            shot(&mut w, "27-hot-page");
+            w.open_task(t2, None);
+            w.draw(&g, false).unwrap();
+            w.panel_scroll = w.most_panel.get().min(220.0 * scale);
+            shot(&mut w, "27-hot-task");
+            w.close_side(false);
+            w.start_picking(t2);
+            shot(&mut w, "27-hot-pick");
+            w.stop_picking();
+            w.board.heat(t2, false);
+            shot(&mut w, "27-hot-none");
             w.activate(Hit::ColumnMenu(1), false);
             shot(&mut w, "27-column-menu");
             w.close_over(false);

@@ -13,6 +13,8 @@ pub(super) enum Act {
     Done,
     MyDay,
     Due,
+    Priority,
+    Hot,
     Move,
     Delete,
 }
@@ -131,6 +133,11 @@ impl TasksWindow {
                 });
             }
             Act::Due => self.open_pop(PopKind::PickDue, under, Some(hit)),
+            Act::Priority => self.open_pop(PopKind::PickPriority, under, Some(hit)),
+            Act::Hot => {
+                let on = !self.all_picks(|t| self.board.is_hot(t));
+                self.change_picks(|w, id| w.board.heat(id, on));
+            }
             Act::Move => self.open_pop(PopKind::PickMove, under, Some(hit)),
             Act::Delete => {
                 let ids = self.picks();
@@ -192,6 +199,12 @@ impl TasksWindow {
                 task.set_due(day.map(|day| Due { day, minute }));
             }
         });
+    }
+
+    pub(super) fn pick_priority(&mut self, index: usize) {
+        if let Some((priority, _)) = PRIORITIES.get(index) {
+            self.change_picks(|w, id| w.board.prioritize(id, *priority));
+        }
     }
 
     /// The places all the picked ones may go to: their list's columns, then the other lists.
@@ -280,6 +293,18 @@ impl TasksWindow {
             }
             if writable {
                 acts.push(("isle-calendar", "Due", Act::Due));
+                let may = |may: fn(&planner::Board, &planner::Task) -> bool| {
+                    let mut tasks = picks.iter().filter_map(|id| self.board.task(*id));
+                    tasks.all(|t| may(&self.board, t))
+                };
+                if may(planner::Board::may_prioritize) {
+                    acts.push(("isle-flag", "Task priority", Act::Priority));
+                }
+                if may(planner::Board::may_heat) {
+                    let hot = self.all_picks(|t| self.board.is_hot(t));
+                    let words = if hot { "Not hot any more" } else { "Hot task" };
+                    acts.push(("isle-flame", words, Act::Hot));
+                }
                 if !self.pick_places().is_empty() {
                     acts.push(("isle-board", "Move", Act::Move));
                 }
@@ -585,6 +610,33 @@ mod tests {
         });
         click(&|_| Hit::Pick(Act::Due));
         shot("p06-due");
+        // Hot, and of one priority, together; undone together too.
+        window(&mut |w| {
+            w.close_over(false);
+            w.board.keeps_hot(true);
+            let marks = |w: &TasksWindow| {
+                let one = |hub| (w.board.marks(&of(w, hub)).0, w.board.is_hot(&of(w, hub)));
+                [one("p1"), one("p2")]
+            };
+            let both = |w: &mut TasksWindow| {
+                for hub in ["p1", "p2"] {
+                    let id = task(w, hub);
+                    w.start_picking(id);
+                }
+            };
+            w.pick_act(Act::Hot);
+            assert_eq!(marks(w), [(None, true); 2]);
+            both(w);
+            w.pick_act(Act::Priority);
+            w.pick(1);
+            assert_eq!(marks(w), [(Some(1), true); 2]);
+            assert!(w.key(0x5A, false, true) && marks(w) == [(None, true); 2]);
+            both(w);
+            w.pick_act(Act::Hot);
+            assert_eq!(marks(w), [(None, false); 2]);
+            both(w);
+        });
+        click(&|_| Hit::Pick(Act::Due));
         window(&mut |w| {
             w.pick(1);
             let due = |hub| of(w, hub).due.map(|d| d.day);

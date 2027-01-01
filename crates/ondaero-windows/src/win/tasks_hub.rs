@@ -17,8 +17,8 @@ use crate::planner::{Ask, At, Board, Clock};
 
 /// The local message a file thread sends back when the hub said no to it.
 pub const FILE_REFUSED: &str = "tasks_file_refused";
-/// The hub did not take a task's new priority (`status`, 0: not reached): it is `was` again.
-pub const PRIORITY_REFUSED: &str = "tasks_priority_refused";
+/// The hub's answer to a task's marks sent (`change`; `status`, 0: not reached).
+pub const MARKS_TOLD: &str = "tasks_marks_told";
 
 /// The local message of a file put on a task, once the hub has it.
 pub const FILE_UP: &str = "tasks_file_up";
@@ -356,15 +356,16 @@ impl App {
                 ),
                 None,
             ),
-            PRIORITY_REFUSED => {
-                let was = message["was"].as_u64().and_then(|p| u8::try_from(p).ok());
-                board.mark_priority(&text("task"), was);
-                let words = match message["status"].as_u64() {
-                    Some(403) => "Only those who may change this task set its priority.",
-                    Some(0) | None => "The hub could not be reached: the priority is as it was.",
-                    _ => "The hub did not take the priority: it is as it was.",
-                };
-                board.note(super::ru::tr(words).into_owned(), None);
+            MARKS_TOLD => {
+                let status = message["status"].as_u64().unwrap_or_default();
+                let status = u16::try_from(status).unwrap_or_default();
+                if board.marks_told(&text("task"), &message["change"], status) {
+                    let words = match status {
+                        403 => "Only those who may change this task mark it.",
+                        _ => "The hub did not take the mark: the task is as it was.",
+                    };
+                    board.note(super::ru::tr(words).into_owned(), None);
+                }
             }
             FILE_REFUSED => {
                 let status = message["status"]
@@ -1269,19 +1270,12 @@ pub(super) fn files(ask: Ask) {
                     Err(status) => super::sync::tell(json!({"t": PEOPLE_FILE, "status": status})),
                 }
             }
-            Ask::Priority {
-                task,
-                priority,
-                was,
-            } => {
-                let body = json!({"priority": priority.map(|p| format!("P{p}"))});
-                let status = change_work(&dir, &task, &body);
+            Ask::Marks { task, change } => {
+                let status = change_work(&dir, &task, &change);
                 // The hub tells every device once it has it.
-                if !(200..300).contains(&status) {
-                    super::sync::tell(
-                        json!({"t": PRIORITY_REFUSED, "status": status, "task": task, "was": was}),
-                    );
-                }
+                super::sync::tell(
+                    json!({"t": MARKS_TOLD, "status": status, "task": task, "change": change}),
+                );
             }
             Ask::Remove { id, name } => {
                 let done = with_hub(&dir, |host, port, pin, token| {

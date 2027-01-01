@@ -2346,12 +2346,10 @@ impl TasksWindow {
         });
         with_app(App::tasks_tell);
         window(&mut |w| {
-            let (_, hub, now) = urgent(w);
-            assert_eq!(now, Some(1));
-            w.board.mark_priority(&hub, None);
+            assert_eq!(urgent(w).2, Some(1));
         });
         wait("the hub did not take the priority", &|w| {
-            urgent(w).2 == Some(1)
+            urgent(w).2 == Some(1) && !w.board.marks_wait()
         });
         let mut anchor = 0;
         window(&mut |w| {

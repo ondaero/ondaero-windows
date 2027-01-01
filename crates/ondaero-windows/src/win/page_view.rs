@@ -252,7 +252,7 @@ impl TasksWindow {
                 p.ink().block([x, top, width, h - top + PAST * s]);
                 self.draw_waiting(p, [x, top, width]);
             }
-            View::MyDay | View::All | View::Custom(_) => {
+            View::MyDay | View::All | View::Hot | View::Custom(_) => {
                 self.draw_list_page(p, [x, top, width, h - top]);
             }
             View::List(id) => match self.look(id) {
@@ -317,6 +317,7 @@ impl TasksWindow {
             View::All if self.mine() => tr("From every list you can see"),
             View::All if self.left_out() > 0 => tr("From the lists you chose"),
             View::All => tr("From every list you can see"),
+            View::Hot => tr("What to do first"),
             View::Custom(id) => match self.saved_view(id) {
                 Some(view) => {
                     let words = self.choice_words(view);
@@ -684,6 +685,7 @@ impl TasksWindow {
         let parts = [
             state,
             self.more.priority.map(priority_name),
+            self.more.hot.then(|| tr("Hot")),
             self.tag.as_deref().map(tag_label),
         ];
         let name = match parts.into_iter().flatten().collect::<Vec<_>>() {
@@ -869,7 +871,7 @@ impl TasksWindow {
                 "You can look at this list but not change it. Ask its owner for the right to edit.";
             let wide = x + width - 24.0 * s - places.title;
             y += p.wrapped(words, &p.f.body, places.title, y + 11.0 * s, wide, ui.muted) + 18.0 * s;
-        } else {
+        } else if self.may_add_here() {
             y += self.draw_quick(p, [x, y, width, ROW * s], &places);
         }
         let bottom = top + height;
@@ -878,6 +880,12 @@ impl TasksWindow {
         p.unclip();
         self.most_scroll
             .set((used - (bottom - y) + 16.0 * s).max(0.0));
+    }
+
+    /// What is added on the page of hot tasks is hot: no field where the list it goes to can't have such.
+    pub(super) fn may_add_here(&self) -> bool {
+        self.view != View::Hot
+            || (self.capture_list()).is_some_and(|list| self.board.may_heat_in(list))
     }
 
     /// Signed in, and nothing has come from the hub yet: that, instead of saying that there are no tasks, and where
@@ -903,6 +911,7 @@ impl TasksWindow {
             let field = [r[0] + 14.0 * s, r[1] + 6.0 * s, r[2] - 28.0 * s, 40.0 * s];
             let hint = match self.view {
                 View::MyDay => hint,
+                View::Hot => "What cannot wait?",
                 _ => "Add a task \u{b7} tomorrow 09:30 #work @pc",
             };
             self.entry(p, field, hint, "Add", None);
@@ -1055,7 +1064,10 @@ impl TasksWindow {
         let ids = |ids: &[u32]| -> Vec<&planner::Task> {
             ids.iter().filter_map(|id| self.board.task(*id)).collect()
         };
-        if self.view == View::MyDay {
+        if self.view == View::Hot {
+            // One after another: what comes first is what matters most.
+            y += self.rows(p, &open, [x, y, width], places, true);
+        } else if self.view == View::MyDay {
             // Picked for today: when each is due matters only once it is past.
             shown.push(("Overdue", ids(&groups[0]), Some(Zone::Overdue)));
             shown.push(("Today", ids(&groups[1..].concat()), Some(Zone::Day(today))));
@@ -1120,6 +1132,10 @@ impl TasksWindow {
                 } else {
                     "Add what you want to do today above."
                 },
+            ),
+            View::Hot if !self.filtered() => (
+                "No hot tasks now",
+                "Mark one in its menu or in the open task.",
             ),
             View::Custom(_) => (
                 "Nothing here now",
@@ -1340,6 +1356,9 @@ impl TasksWindow {
         if task.my_day && self.view != View::MyDay && !task.done {
             let words = if card { String::new() } else { tr("My day") };
             put(Some("isle-sun-symbolic"), words, ui.muted);
+        }
+        if self.board.is_hot(task) && self.view != View::Hot {
+            put(Some("isle-flame"), tr("Hot task"), ui.text);
         }
         for words in self.mark_words(task) {
             put(None, words, ui.text);

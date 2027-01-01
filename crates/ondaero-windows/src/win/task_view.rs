@@ -417,6 +417,28 @@ impl TasksWindow {
             hit: Hit::PinButton,
             clear: None,
         });
+        if self.board.may_prioritize(task) {
+            let priority = self.board.marks(task).0;
+            put(Property {
+                icon: "isle-flag",
+                name: "Task priority",
+                value: &priority_name(priority),
+                set: priority.is_some(),
+                hit: Hit::PriorityButton,
+                clear: None,
+            });
+        }
+        if self.board.may_heat(task) {
+            let hot = self.board.is_hot(task);
+            put(Property {
+                icon: "isle-flame",
+                name: "Hot task",
+                value: &tr(if hot { "Yes" } else { "No" }),
+                set: hot,
+                hit: Hit::HotButton,
+                clear: None,
+            });
+        }
         if self.board.task_writable(task.id) {
             // Where the task shows by itself once a device is unlocked.
             let row = [x, y, width, PROPERTY * s];

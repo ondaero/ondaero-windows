@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::again::Rule;
 use crate::calendar::Day;
@@ -435,6 +435,8 @@ fn columns_of(value: &Value) -> Option<Vec<Column>> {
 pub enum View {
     MyDay,
     Next7,
+    /// What is to be done before the rest (`hot`).
+    Hot,
     All,
     Calendar,
     List(u32),
@@ -577,6 +579,10 @@ pub struct Board {
     holder_offset_ms: i64,
     /// How important tasks are (0 to 3) and whether they are blocked, by the task's hub id.
     marks: HashMap<String, (Option<u8>, bool)>,
+    /// The hot ones, by the task's hub id.
+    hot: HashSet<String>,
+    /// What was said here of a task's priority and of its being hot, over what the hub says, until it has it.
+    wanted: BTreeMap<String, Wanted>,
     /// The hub keeps them (an older one says nothing of them).
     marks_kept: bool,
     /// The tasks whose comments are all here since the hub last connected (others may have a few, told live).
@@ -709,6 +715,21 @@ pub struct Placed {
     /// Its column by the hub's id: others may move the columns meanwhile.
     column: String,
     day_rank: Option<String>,
+    /// Its priority, and whether it is hot.
+    marks: (Option<u8>, bool),
+}
+
+/// Marks of a task as the hub's `PATCH …/work` has them (`priority`, `hot`), and those of them on their way.
+#[derive(Debug, Clone, Default)]
+struct Wanted {
+    change: Map<String, Value>,
+    sent: Option<Value>,
+}
+
+/// "P0" to "P3" as a number.
+fn priority_of(value: &Value) -> Option<u8> {
+    let n = value.as_str()?.strip_prefix('P')?.parse().ok()?;
+    (n <= 3).then_some(n)
 }
 
 /// An own order asked of the hub, for when it says no.
@@ -820,6 +841,8 @@ pub struct TeamCapabilities {
     pub saved_views: bool,
     /// The hub tells what a task said before, and keeps deleted tasks for a while (past.rs).
     pub task_past: bool,
+    /// Tasks may be marked as hot.
+    pub hot_tasks: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -848,6 +871,7 @@ impl TeamCapabilities {
             task_repeats: on("task_repeats"),
             saved_views: on("saved_views"),
             task_past: on("task_past"),
+            hot_tasks: on("hot_tasks"),
             account: on("account"),
         })
     }
@@ -1151,10 +1175,15 @@ impl Board {
     }
 
     /// Whether `task` belongs in `view` (done or not).
-    fn in_view(task: &Task, view: View, today: Day) -> bool {
+    fn in_view(&self, task: &Task, view: View, today: Day) -> bool {
         match view {
             View::MyDay => task.my_day || (task.pinned && !task.done),
             View::All | View::Custom(_) => true,
+            // Of a list left out of All tasks: only what is this person's to do.
+            View::Hot => {
+                self.mark_of(&task.hub).2
+                    && (self.in_all(task.list) || task.assignees.contains(&self.me.0))
+            }
             View::List(id) => task.list == id,
             View::Next7 => task.due.is_some_and(|d| d.day <= today.add(6)),
             View::Calendar => task.due.is_some(),
@@ -1184,7 +1213,7 @@ impl Board {
         let shown = |t: &&Task| {
             view != View::All || self.in_all(t.list) || t.assignees.contains(&self.me.0)
         };
-        let here = self.tasks.iter().filter(|t| Self::in_view(t, view, today));
+        let here = self.tasks.iter().filter(|t| self.in_view(t, view, today));
         let here = here.filter(shown);
         let mut tags: Vec<String> = here.flat_map(|t| t.tags.iter().cloned()).collect();
         tags.sort_by_key(|tag| tag.to_lowercase());
@@ -1198,12 +1227,12 @@ impl Board {
         let mut tasks: Vec<&Task> = self
             .tasks
             .iter()
-            .filter(|t| Self::in_view(t, view, today) && show_done(t) && passes(filter, t, today))
+            .filter(|t| self.in_view(t, view, today) && show_done(t) && passes(filter, t, today))
             .collect();
         // My day by what matters first, as on the web; without a priority a task is an ordinary one.
         let weight = |t: &Task| match view {
-            View::MyDay => self.marks(t).0.unwrap_or(2),
-            _ => 0,
+            View::MyDay | View::Hot => (!self.is_hot(t), self.marks(t).0.unwrap_or(2)),
+            _ => (false, 0),
         };
         tasks.sort_by_key(|t| (t.done, !t.pinned, weight(t), t.due.is_none(), t.due, t.id));
         if self.by_hand(view) {
@@ -1373,6 +1402,10 @@ impl Board {
                 .map(|c| c.hub.clone())
                 .unwrap_or_default(),
             day_rank: self.day_ranks.get(&task.hub).cloned(),
+            marks: {
+                let (priority, _, hot) = self.mark_of(&task.hub);
+                (priority, hot)
+            },
             task,
         })
     }
@@ -1421,6 +1454,13 @@ impl Board {
             task.subtasks.clone_from(&was.task.subtasks);
         }
         let hub = task.hub.clone();
+        let (priority, _, hot) = self.mark_of(&hub);
+        if priority == is.marks.0 {
+            self.prioritize(id, was.marks.0);
+        }
+        if hot == is.marks.1 {
+            self.heat(id, was.marks.1);
+        }
         if was.day_rank != is.day_rank && self.day_ranks.get(&hub) == is.day_rank.as_ref() {
             self.ask_day_rank(hub, was.day_rank.clone(), request);
         }
@@ -1487,7 +1527,7 @@ impl Board {
     pub fn completed_in(&self, view: View, today: Day) -> Vec<u32> {
         self.tasks
             .iter()
-            .filter(|t| t.done && Self::in_view(t, view, today) && self.writable(t.list))
+            .filter(|t| t.done && self.in_view(t, view, today) && self.writable(t.list))
             .map(|t| t.id)
             .collect()
     }
@@ -1581,15 +1621,15 @@ impl Board {
             .collect()
     }
 
-    /// Open tasks that could go into My day: overdue, due today or within two days. Shown, never added on their own.
+    /// Open tasks that could go into My day: hot, overdue, due today or within two days. Shown, never added on their own.
     pub fn suggestions(&self, today: Day) -> Vec<&Task> {
         let mut tasks: Vec<&Task> = self
             .tasks
             .iter()
             .filter(|t| !t.my_day && !t.done)
-            .filter(|t| t.due.is_some_and(|d| d.day <= today.add(2)))
+            .filter(|t| self.hot_for_me(t) || t.due.is_some_and(|d| d.day <= today.add(2)))
             .collect();
-        tasks.sort_by_key(|t| (t.due, t.id));
+        tasks.sort_by_key(|t| (!self.hot_for_me(t), t.due.is_none(), t.due, t.id));
         tasks
     }
 
@@ -1598,7 +1638,7 @@ impl Board {
         let days: Vec<Day> = self
             .tasks
             .iter()
-            .filter(|t| !t.done && !Self::in_view(t, View::MyDay, today))
+            .filter(|t| !t.done && !self.in_view(t, View::MyDay, today))
             .filter_map(|t| t.due.map(|due| due.day))
             .collect();
         (
@@ -2306,11 +2346,10 @@ pub enum Ask {
         id: String,
         name: String,
     },
-    /// How important a task (by its hub id) is from now on, and was: 0 (critical) to 3.
-    Priority {
+    /// A task's marks (by its hub id): what of them changed, as the hub takes it.
+    Marks {
         task: String,
-        priority: Option<u8>,
-        was: Option<u8>,
+        change: Value,
     },
     /// A file offered to a person; `number` is its row while it goes to the hub.
     Offer {
@@ -2414,6 +2453,8 @@ impl Board {
             holders: HashMap::new(),
             holder_offset_ms: 0,
             marks: HashMap::new(),
+            hot: HashSet::new(),
+            wanted: BTreeMap::new(),
             marks_kept: false,
             comments_read: HashSet::new(),
             online: false,
@@ -3089,6 +3130,9 @@ impl Board {
         }
         // The hub keeps a comment once however often it is told, and answers only to a newer one.
         let now = message["server_ms"].as_i64().unwrap_or_default();
+        self.wanted = (unsent.marks.into_iter())
+            .map(|(task, change)| (task, Wanted { change, sent: None }))
+            .collect();
         self.sent_comments = unsent.comments;
         self.sent_comments.retain(|comment| {
             let hub = text(comment, "task_id");
@@ -3351,6 +3395,9 @@ impl Board {
         let mut unsent = Unsent {
             person: self.me.0.clone(),
             comments: self.sent_comments.clone(),
+            marks: (self.wanted.iter())
+                .map(|(task, wanted)| (task.clone(), wanted.change.clone()))
+                .collect(),
             ..Unsent::default()
         };
         for list in self
@@ -3896,6 +3943,7 @@ impl Board {
     pub fn hub_holders(&mut self, welcome: &Value, now_ms: i64) {
         self.holders.clear();
         self.marks.clear();
+        self.hot.clear();
         self.marks_kept = welcome["task_work"].is_array();
         self.holder_offset_ms = welcome["server_ms"].as_i64().map_or(0, |at| at - now_ms);
         for held in welcome["task_work"].as_array().into_iter().flatten() {
@@ -3907,19 +3955,9 @@ impl Board {
     pub fn hub_holder(&mut self, value: &Value) {
         let (task, name) = (text(value, "task_id"), text(&value["agent"], "name"));
         self.holders.remove(&task);
-        let priority = match value["priority"].as_str() {
-            Some("P0") => Some(0),
-            Some("P1") => Some(1),
-            Some("P2") => Some(2),
-            Some("P3") => Some(3),
-            _ => None,
-        };
-        let blocked = value["blocked"] == true;
-        if priority.is_some() || blocked {
-            self.marks.insert(task.clone(), (priority, blocked));
-        } else {
-            self.marks.remove(&task);
-        }
+        let priority = priority_of(&value["priority"]);
+        self.mark(&task, priority, value["blocked"] == true);
+        self.mark_hot(&task, value["hot"] == true);
         if !task.is_empty() && !name.is_empty() {
             let until_ms = value["until_ms"]
                 .as_i64()
@@ -3933,40 +3971,178 @@ impl Board {
         if task.done {
             return (None, false);
         }
-        self.marks.get(&task.hub).copied().unwrap_or_default()
+        let (priority, blocked, _) = self.mark_of(&task.hub);
+        (priority, blocked)
+    }
+
+    /// Whether an open task is to be done before the rest.
+    pub fn is_hot(&self, task: &Task) -> bool {
+        !task.done && self.mark_of(&task.hub).2
+    }
+
+    /// A hot one that is this person's to do, or nobody's.
+    fn hot_for_me(&self, task: &Task) -> bool {
+        self.is_hot(task) && (task.assignees.is_empty() || task.assignees.contains(&self.me.0))
+    }
+
+    /// Whether a task is hot now: only then is there a page of them.
+    pub fn any_hot(&self) -> bool {
+        (self.tasks.iter()).any(|t| !t.done && self.in_view(t, View::Hot, Day::from_number(0)))
+    }
+
+    /// A task's priority, whether it is blocked and whether it is hot, done or not; what was said here goes first.
+    fn mark_of(&self, hub: &str) -> (Option<u8>, bool, bool) {
+        let (mut priority, blocked) = self.marks.get(hub).copied().unwrap_or_default();
+        let mut hot = self.hot.contains(hub);
+        if let Some(wanted) = self.wanted.get(hub) {
+            if let Some(value) = wanted.change.get("priority") {
+                priority = priority_of(value);
+            }
+            if let Some(value) = wanted.change.get("hot") {
+                hot = *value == true;
+            }
+        }
+        (priority, blocked, hot)
     }
 
     /// Whether this person may say how important a task is: an open one, where they may change tasks.
     pub fn may_prioritize(&self, task: &Task) -> bool {
         self.marks_kept
-            && self.online
             && !task.done
             && !task.hub.is_empty()
             && self.writable(task.list)
+            && !self.local_lists().contains(&task.list)
     }
 
-    /// Said here, and asked of the hub, which tells everyone.
+    /// Whether this person may mark it as hot, or take that off it.
+    pub fn may_heat(&self, task: &Task) -> bool {
+        self.last_team.is_some_and(|team| team.hot_tasks) && self.may_prioritize(task)
+    }
+
+    /// Whether what is added to this list may be hot.
+    pub fn may_heat_in(&self, list: u32) -> bool {
+        self.marks_kept
+            && self.last_team.is_some_and(|team| team.hot_tasks)
+            && self.writable(list)
+            && !self.local_lists().contains(&list)
+    }
+
+    /// Said here, and told to the hub with the next changes; it tells everyone.
     pub fn prioritize(&mut self, id: u32, priority: Option<u8>) {
         let Some(task) = self.task(id).filter(|t| self.may_prioritize(t)) else {
             return;
         };
-        let (task, was) = (task.hub.clone(), self.marks(task).0);
-        if was != priority {
-            self.mark_priority(&task, priority);
-            self.asks.push(Ask::Priority {
-                task,
-                priority,
-                was,
-            });
+        if self.marks(task).0 != priority {
+            let task = task.hub.clone();
+            self.want(task, "priority", json!(priority.map(|p| format!("P{p}"))));
         }
+    }
+
+    /// The same for its being hot.
+    pub fn heat(&mut self, id: u32, hot: bool) {
+        let Some(task) = self.task(id).filter(|t| self.may_heat(t)) else {
+            return;
+        };
+        if self.is_hot(task) != hot {
+            let task = task.hub.clone();
+            self.want(task, "hot", json!(hot));
+        }
+    }
+
+    /// A task made here is known by this id from now on, so that it can be marked before the hub has it.
+    pub fn name_task(&mut self, id: u32, hub: String) {
+        if let Some(task) = self.task_mut(id).filter(|t| t.hub.is_empty()) {
+            task.hub = hub;
+        }
+    }
+
+    /// Connected to a hub that keeps marks, hot ones too or not.
+    #[cfg(test)]
+    pub fn keeps_hot(&mut self, hot: bool) {
+        self.marks_kept = true;
+        self.last_team = Some(TeamCapabilities {
+            hot_tasks: hot,
+            ..(self.last_team.or(self.team)).unwrap_or_default()
+        });
+    }
+
+    #[cfg(test)]
+    pub fn marks_wait(&self) -> bool {
+        !self.wanted.is_empty()
+    }
+
+    fn want(&mut self, task: String, key: &str, value: Value) {
+        let wanted = self.wanted.entry(task).or_default();
+        wanted.change.insert(key.to_owned(), value);
+    }
+
+    /// What of them the hub has to hear of: of tasks it has, and one change of a task at a time.
+    fn tell_marks(&mut self) {
+        let here: HashSet<&String> = self.tasks.iter().map(|t| &t.hub).collect();
+        self.wanted.retain(|task, _| here.contains(task));
+        let told: HashSet<&String> = (self.tasks.iter())
+            .filter(|t| self.told_tasks.contains_key(&t.id))
+            .map(|t| &t.hub)
+            .collect();
+        for (task, wanted) in &mut self.wanted {
+            if wanted.sent.is_none() && told.contains(task) {
+                let change = Value::Object(wanted.change.clone());
+                wanted.sent = Some(change.clone());
+                self.asks.push(Ask::Marks {
+                    task: task.clone(),
+                    change,
+                });
+            }
+        }
+    }
+
+    /// The hub's answer to marks sent (0: it was not reached). Whether it refused them: then they are as they were.
+    pub fn marks_told(&mut self, task: &str, change: &Value, status: u16) -> bool {
+        let refused = (400..500).contains(&status) && !matches!(status, 401 | 408 | 429);
+        let taken = (200..300).contains(&status);
+        if !refused && !taken {
+            // Kept, and sent again once the hub is back.
+            return false;
+        }
+        if let Some(wanted) = self.wanted.get_mut(task) {
+            wanted.sent = None;
+            // Changed again meanwhile: that is still to go.
+            wanted
+                .change
+                .retain(|key, value| change.get(key) != Some(&*value));
+            if wanted.change.is_empty() {
+                self.wanted.remove(task);
+            }
+        }
+        if taken {
+            if let Some(value) = change.get("priority") {
+                self.mark_priority(task, priority_of(value));
+            }
+            if let Some(value) = change.get("hot") {
+                self.mark_hot(task, *value == true);
+            }
+        }
+        refused
     }
 
     pub fn mark_priority(&mut self, task: &str, priority: Option<u8>) {
         let blocked = self.marks.get(task).is_some_and(|mark| mark.1);
+        self.mark(task, priority, blocked);
+    }
+
+    fn mark(&mut self, task: &str, priority: Option<u8>, blocked: bool) {
         if priority.is_some() || blocked {
             self.marks.insert(task.to_owned(), (priority, blocked));
         } else {
             self.marks.remove(task);
+        }
+    }
+
+    pub fn mark_hot(&mut self, task: &str, hot: bool) {
+        if hot {
+            self.hot.insert(task.to_owned());
+        } else {
+            self.hot.remove(task);
         }
     }
 
@@ -4371,6 +4547,7 @@ impl Board {
         if !self.online {
             return out;
         }
+        self.tell_marks();
         if self.team.is_some_and(|team| team.list_layouts) {
             for (id, look) in std::mem::take(&mut self.pending_layouts) {
                 if let Some(list) = self.list(id).filter(|l| !l.hub.is_empty()) {
@@ -6729,6 +6906,90 @@ mod tests {
         assert_eq!(b.marks(b.task(3).unwrap()), (Some(0), true));
         b.hub_holder(&mark("urgent", Value::Null, false));
         assert_eq!(b.marks(b.task(3).unwrap()), (None, false));
+        // Hot ones come before the rest, a pinned one still first; done ones are hot no more.
+        b.hub_holder(&json!({"task_id": "low", "agent": null, "priority": "P3", "hot": true}));
+        assert_eq!(names(&b, View::MyDay), ["pinned", "low", "plain", "urgent"]);
+        assert_eq!(names(&b, View::All)[0], "pinned");
+        b.tasks[0].done = true;
+        assert!(!b.is_hot(b.task(1).unwrap()));
+    }
+
+    #[test]
+    fn marks_said_here_wait_for_the_hub_and_outlive_a_lost_connection() {
+        let mut welcome = welcome();
+        welcome["team_capabilities"] = json!({"team": true, "hot_tasks": true});
+        welcome["lists"] = json!([{"id": "b", "space_id": "s2", "name": "Site"}]);
+        welcome["tasks"] =
+            json!([{"id": "a", "list_id": "b", "title": "A", "created_ms": 1, "updated_ms": 1}]);
+        welcome["task_work"] = json!([{"task_id": "a", "priority": "P3"}]);
+        let connect = |board: &mut Board| {
+            board.hub_welcome(&welcome, &clock());
+            board.hub_holders(&welcome, 0);
+        };
+        let marks = |board: &Board| {
+            let task = board.task(board.task_by_hub("a").unwrap()).unwrap();
+            (board.marks(task).0, board.is_hot(task))
+        };
+        let sent = |board: &mut Board| -> Vec<Value> {
+            board.changes(5, &clock(), &mut fresh_ids());
+            let asks = std::mem::take(&mut board.asks).into_iter();
+            asks.filter_map(|ask| match ask {
+                Ask::Marks { change, .. } => Some(change),
+                _ => None,
+            })
+            .collect()
+        };
+        let mut board = Board::empty();
+        connect(&mut board);
+        let a = board.task_by_hub("a").unwrap();
+        assert!(!board.any_hot());
+        let was = board.placed(a).unwrap();
+        board.heat(a, true);
+        board.prioritize(a, Some(0));
+        let is = board.placed(a).unwrap();
+        assert_eq!(marks(&board), (Some(0), true));
+        assert!(board.any_hot() && board.tasks_in(View::Hot, today()).len() == 1);
+        let both = json!({"hot": true, "priority": "P0"});
+        assert_eq!(sent(&mut board), std::slice::from_ref(&both));
+        // One change of a task at a time; the hub not reached, it is kept for the next connection.
+        board.prioritize(a, Some(1));
+        assert!(sent(&mut board).is_empty());
+        assert!(!board.marks_told("a", &both, 0));
+        assert!(sent(&mut board).is_empty());
+        // The program started anew meanwhile.
+        let kept = serde_json::to_string(&board.unsent(&clock()).unwrap()).unwrap();
+        let mut again = Board::empty();
+        again.keep_unsent(Some(serde_json::from_str(&kept).unwrap()));
+        connect(&mut again);
+        assert_eq!(marks(&again), (Some(1), true));
+        let now = json!({"hot": true, "priority": "P1"});
+        assert_eq!(sent(&mut again), std::slice::from_ref(&now));
+        assert!(!again.marks_told("a", &now, 200));
+        assert_eq!(
+            (marks(&again), again.unsent(&clock())),
+            ((Some(1), true), None)
+        );
+        // Refused: as the hub has it.
+        let a = again.task_by_hub("a").unwrap();
+        again.prioritize(a, None);
+        assert_eq!(sent(&mut again), [json!({"priority": null})]);
+        assert!(again.marks_told("a", &json!({"priority": null}), 403));
+        assert_eq!(marks(&again), (Some(1), true));
+        // Undo takes both back.
+        connect(&mut board);
+        assert!(board.move_back(&was, &is, "r".into()));
+        assert!(!marks(&board).1);
+        // A task made here is told of first.
+        let list = board.list_by_hub("b").unwrap();
+        let new = board.add("New", list, 0, None, false).unwrap();
+        board.name_task(new, "n".into());
+        board.heat(new, true);
+        assert!(board.is_hot(board.task(new).unwrap()));
+        let told = sent(&mut board);
+        assert!(!told.contains(&json!({"hot": true})), "{told:?}");
+        // An older hub knows no hot ones.
+        board.keeps_hot(false);
+        assert!(!board.may_heat(board.task(board.task_by_hub("a").unwrap()).unwrap()));
     }
 
     #[test]

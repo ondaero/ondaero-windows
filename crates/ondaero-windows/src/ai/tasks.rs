@@ -91,7 +91,7 @@ pub(super) fn answer_schema() -> String {
     ] {
         fields[key] = json!({"type":"array","items":{"type":"string"}});
     }
-    for key in ["important", "my_day", "blocked", "remove"] {
+    for key in ["important", "my_day", "blocked", "hot", "remove"] {
         fields[key] = json!({"type":"boolean"});
     }
     *item = json!({"anyOf":[desktop,{"type":"object","required":["type"],"properties":fields}]});
@@ -300,6 +300,9 @@ fn task_line(board: &Board, task: &crate::planner::Task, clock: Clock) -> String
     let (priority, blocked) = board.marks(task);
     if let Some(priority) = priority {
         line.push_str(&format!("; priority P{priority}"));
+    }
+    if board.is_hot(task) {
+        line.push_str("; hot");
     }
     if blocked {
         line.push_str("; blocked");
@@ -725,7 +728,7 @@ fn when_of(text: &str, today: Day) -> Result<When, String> {
 }
 
 /// The tasks `find_tasks` asks for: by words (in the title, note, tags and subtasks), list, space, person, tag,
-/// due date, done or not and on which day, importance, priority, blocked or not, and My day.
+/// due date, done or not and on which day, importance, priority, hot or not, blocked or not, and My day.
 fn find(board: &Board, action: &Value, today: Day, clock: Clock) -> Result<String, String> {
     let words = text_of(action, "query").to_lowercase();
     let list = match action.get("list").filter(|v| !v.is_null()) {
@@ -790,6 +793,7 @@ fn find(board: &Board, action: &Value, today: Day, clock: Clock) -> Result<Strin
         _ => return Err("priority is P0, P1, P2 or P3".into()),
     };
     let blocked = action["blocked"].as_bool();
+    let hot = action["hot"].as_bool();
     let important = action["important"].as_bool();
     let my_day = action["my_day"].as_bool();
     let mut found: Vec<&Task> = board
@@ -812,6 +816,7 @@ fn find(board: &Board, action: &Value, today: Day, clock: Clock) -> Result<Strin
         .filter(|t| my_day.is_none_or(|m| t.my_day == m))
         .filter(|t| priority.is_none_or(|p| board.marks(t).0 == Some(p)))
         .filter(|t| blocked.is_none_or(|b| board.marks(t).1 == b))
+        .filter(|t| hot.is_none_or(|h| board.is_hot(t) == h))
         .filter(|t| {
             done_on.is_none_or(|(from, to)| {
                 t.done_at_ms

@@ -649,7 +649,7 @@ pub fn instructions(notifications: bool, apps: &[String]) -> String {
          move_task, done_task, reopen_task and remove_task take ids: [...] for several tasks at once\n\
          - find_tasks {{query, list, space, person (a name, me, or nobody), tag, due: today | tomorrow | overdue | \
          week | none | YYYY-MM-DD | YYYY-MM-DD..YYYY-MM-DD, done: false (the default) | true | any, done_on \
-         (days as in due), priority: P0 to P3, blocked, important, \
+         (days as in due), priority: P0 to P3, hot, blocked, important, \
          my_day}}: all optional; it tells you the tasks found, done ones too, so send it with done false and answer \
          from what it found (\"what was finished yesterday\": done_on). It is known when a task was done, not who did \
          it, and an AI agent on a task is no proof of work: say so. show_task {{id}} \

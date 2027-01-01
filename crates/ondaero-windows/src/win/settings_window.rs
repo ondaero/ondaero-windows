@@ -1264,7 +1264,7 @@ impl SettingsWindow {
             let bar = blocks::bar(
                 f64::from(size.0),
                 s,
-                &Go::PLACES,
+                &Go::places(),
                 (None, 0),
                 &|words, bold| ink.bar_words(words, bold),
             );
@@ -1834,7 +1834,7 @@ impl SettingsWindow {
                 }
                 k if k == VK_LEFT.0 || k == VK_RIGHT.0 => match self.focus {
                     Some(Spot::Island(go)) => {
-                        let all = Go::PLACES;
+                        let all = Go::places();
                         let at = all.iter().position(|g| *g == go).unwrap_or(0);
                         let next = if k == VK_RIGHT.0 {
                             (at + 1).min(all.len() - 1)
