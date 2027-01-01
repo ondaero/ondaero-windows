@@ -17,6 +17,8 @@ use crate::planner::{Ask, At, Board, Clock};
 
 /// The local message a file thread sends back when the hub said no to it.
 pub const FILE_REFUSED: &str = "tasks_file_refused";
+/// The hub did not take a task's new priority (`status`, 0: not reached): it is `was` again.
+pub const PRIORITY_REFUSED: &str = "tasks_priority_refused";
 
 /// The local message of a file put on a task for its note, once the hub has it.
 pub const FILE_NOTED: &str = "tasks_file_noted";
@@ -219,6 +221,16 @@ impl App {
                 ),
                 None,
             ),
+            PRIORITY_REFUSED => {
+                let was = message["was"].as_u64().and_then(|p| u8::try_from(p).ok());
+                board.mark_priority(&text("task"), was);
+                let words = match message["status"].as_u64() {
+                    Some(403) => "Only those who may change this task set its priority.",
+                    Some(0) | None => "The hub could not be reached: the priority is as it was.",
+                    _ => "The hub did not take the priority: it is as it was.",
+                };
+                board.note(super::ru::tr(words).into_owned(), None);
+            }
             FILE_REFUSED => {
                 let words = match message["status"].as_u64() {
                     Some(413) => "The file is too big for the hub: 25 MB a file, 100 MB a task.",
@@ -784,6 +796,28 @@ pub(super) fn files(ask: Ask) {
                 match people_request(&dir, "DELETE", &path) {
                     Ok(_) | Err(404) => blocks(&dir),
                     Err(status) => super::sync::tell(json!({"t": PEOPLE_FILE, "status": status})),
+                }
+            }
+            Ask::Priority {
+                task,
+                priority,
+                was,
+            } => {
+                let path = format!("/api/v1/tasks/{task}/work");
+                let body = json!({"priority": priority.map(|p| format!("P{p}"))});
+                let wait = std::time::Duration::from_secs(20);
+                let status = with_hub(&dir, |host, port, pin, token| {
+                    let (token, body) = (Some(token), Some(&body));
+                    crate::line::request(host, port, pin, "PATCH", &path, token, body, wait)
+                        .ok()
+                        .map(|(status, _)| status)
+                })
+                .unwrap_or(0);
+                // The hub tells every device once it has it.
+                if !(200..300).contains(&status) {
+                    super::sync::tell(
+                        json!({"t": PRIORITY_REFUSED, "status": status, "task": task, "was": was}),
+                    );
                 }
             }
             Ask::Remove { id } => {

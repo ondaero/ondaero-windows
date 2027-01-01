@@ -17,7 +17,9 @@
 - "Move to" offers only the lists you may change and says which space each is in; before, a task could seem moved where it
   was not. A menu opens on what is chosen, letters, Home and End go to an item, and people and tags are ticked one after
   another without opening it again.
-- A task's menu also pins it and takes its date away, and offers only what you may do.
+- A task's menu also pins it, takes its date away or sets it a week ahead, sets its priority and copies a link to it on
+  the web. It is parted into groups, in the web's order, and offers only what you may do.
+- A board column's menu moves it left and right; it could only be dragged.
 - "Add to" on All tasks no longer offers hidden lists.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
 - A note changed here and on another device at once keeps both changes.

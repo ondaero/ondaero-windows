@@ -396,6 +396,8 @@ enum PopKind {
     List,
     Repeat,
     Tag,
+    /// How important a task is.
+    Priority(u32),
     Row(u32),
     /// A list's own menu (a right click on it in the menu).
     ListMenu(u32),
@@ -411,6 +413,24 @@ enum PopKind {
     Assign,
 }
 
+/// What a board column's menu offers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ColumnAction {
+    /// To stand there among the others.
+    To(usize),
+    Rename,
+    Delete,
+}
+
+/// How important a task may be, in words.
+const PRIORITIES: [(Option<u8>, &str); 5] = [
+    (Some(0), "P0 · critical"),
+    (Some(1), "P1 · high"),
+    (Some(2), "P2 · normal"),
+    (Some(3), "P3 · low"),
+    (None, "No priority"),
+];
+
 /// What a task's menu offers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum RowAction {
@@ -424,7 +444,23 @@ enum RowAction {
     /// Shown by itself once a device is unlocked: the tag that says so.
     Device(&'static str),
     Shift(bool),
+    Priority,
+    /// To it on the web.
+    Link,
     Delete,
+}
+
+impl RowAction {
+    /// The group it stands in: a line parts one from the next.
+    fn group(self) -> u8 {
+        match self {
+            Self::Open | Self::Done | Self::MyDay | Self::Pin => 0,
+            Self::Due(_) | Self::NoDue => 1,
+            Self::Evening | Self::Device(_) => 2,
+            Self::Shift(_) | Self::Priority => 3,
+            Self::Link | Self::Delete => 4,
+        }
+    }
 }
 
 /// What a list's menu offers.
@@ -1538,12 +1574,10 @@ impl TasksWindow {
     /// How important a task is and whether it is blocked, in words.
     fn mark_words(&self, task: &planner::Task) -> Vec<String> {
         let (priority, blocked) = self.board.marks(task);
-        let priority = priority.map(|priority| match priority {
-            0 => tr("P0 · critical"),
-            1 => tr("P1 · high"),
-            2 => tr("P2 · normal"),
-            _ => tr("P3 · low"),
-        });
+        let named = PRIORITIES
+            .iter()
+            .find(|(p, _)| p.is_some() && *p == priority);
+        let priority = named.map(|(_, words)| tr(words));
         priority
             .into_iter()
             .chain(blocked.then(|| tr("Blocked")))
@@ -2531,26 +2565,30 @@ impl TasksWindow {
                 .row_actions(*id)
                 .into_iter()
                 .map(|(words, action, on)| {
-                    let key = if action == RowAction::Delete {
-                        "Del"
-                    } else {
-                        ""
+                    let detail = match action {
+                        RowAction::Delete => "Del".to_owned(),
+                        RowAction::Priority => self
+                            .board
+                            .task(*id)
+                            .and_then(|t| self.board.marks(t).0)
+                            .map_or(String::new(), |p| format!("P{p}")),
+                        _ => String::new(),
                     };
-                    (tr(words), key.to_owned(), on)
+                    (tr(words), detail, on)
                 })
                 .collect(),
-            PopKind::ColumnMenu(column) => {
-                let mut items = Vec::new();
-                if let Some(list) = self.board_shown()
-                    && self.board.columns_editable(list)
-                {
-                    items.push((tr("Rename column"), String::new(), false));
-                    if self.board.column_deletable(list, *column) {
-                        items.push((tr("Delete column\u{2026}"), String::new(), false));
-                    }
-                }
-                items
+            PopKind::Priority(id) => {
+                let now = self.board.task(*id).map(|t| self.board.marks(t).0);
+                PRIORITIES
+                    .iter()
+                    .map(|(p, words)| (tr(words), String::new(), now == Some(*p)))
+                    .collect()
             }
+            PopKind::ColumnMenu(column) => self
+                .column_actions(*column)
+                .into_iter()
+                .map(|(words, _)| (tr(words), String::new(), false))
+                .collect(),
             PopKind::Spaces | PopKind::Workspace(_) => {
                 let actions = if let PopKind::Workspace(id) = kind {
                     self.workspace_actions(id)
@@ -2665,6 +2703,7 @@ impl TasksWindow {
             PopKind::Hidden => Some("Press to bring back"),
             PopKind::InAll => Some("Show in All tasks"),
             PopKind::Stage => Some("Column"),
+            PopKind::Priority(_) => Some("Task priority"),
             PopKind::Assign => Some("Assigned to"),
             PopKind::Spaces
             | PopKind::Workspace(_)
@@ -2762,6 +2801,10 @@ impl TasksWindow {
         self.pop_at.set(scroll);
         p.clip([x, iy, width, shown]);
         iy -= scroll;
+        let groups: Vec<u8> = match pop.kind {
+            PopKind::Row(id) => self.row_actions(id).iter().map(|a| a.1.group()).collect(),
+            _ => Vec::new(),
+        };
         let deletes = [
             "Delete",
             "Delete column\u{2026}",
@@ -2773,6 +2816,12 @@ impl TasksWindow {
             let r = [x + 6.0 * s, iy, width - 12.0 * s, item_h];
             let hit = Hit::Pop(i);
             let radius = 10.0 * s;
+            if i > 0 && groups.get(i - 1) != groups.get(i) {
+                let y = (iy - s / 2.0).round();
+                let thick = s.max(1.0).round();
+                let line = [r[0] + 14.0 * s, y, r[2] - 28.0 * s, thick];
+                p.fill(line, 0.0, ui.line);
+            }
             let mut state = p.state(hit);
             state.hover |= state.focus;
             p.ink().tint(r, radius, state);
@@ -4746,7 +4795,11 @@ impl TasksWindow {
         let kind = &self.pop.as_ref()?.kind;
         let one = matches!(
             kind,
-            PopKind::List | PopKind::Stage | PopKind::Repeat | PopKind::Filter
+            PopKind::List
+                | PopKind::Stage
+                | PopKind::Repeat
+                | PopKind::Filter
+                | PopKind::Priority(_)
         );
         let items = one.then(|| self.pop_items(kind, lang(), true))?;
         items.iter().position(|(_, _, on)| *on)
@@ -5955,35 +6008,37 @@ impl TasksWindow {
                 }
                 self.scroll = 0.0;
             }
+            PopKind::Priority(id) => {
+                if let Some((priority, _)) = PRIORITIES.get(index) {
+                    self.board.prioritize(id, *priority);
+                }
+            }
             PopKind::Row(id) => {
                 if let Some((_, action, _)) = self.row_actions(id).get(index).copied() {
                     self.row_action(id, action);
                 }
             }
             PopKind::ColumnMenu(column) => {
-                if let Some(list) = self.board_shown() {
-                    match index {
-                        0 => {
-                            let name = self
-                                .board
-                                .list(list)
-                                .and_then(|l| l.columns.get(column))
-                                .map(|c| c.name.clone())
-                                .unwrap_or_default();
-                            self.start_edit(Edit::RenameColumn(column), name);
+                let action = self.column_actions(column).get(index).map(|a| a.1);
+                let (Some(list), Some(action)) = (self.board_shown(), action) else {
+                    return;
+                };
+                let here = self.board.list(list).and_then(|l| l.columns.get(column));
+                let (name, hub) = here
+                    .map(|c| (c.name.clone(), c.hub.clone()))
+                    .unwrap_or_default();
+                match action {
+                    ColumnAction::To(to) => {
+                        if self.board.move_column(list, column, to) {
+                            self.focus = Some(Hit::ColumnMenu(to));
                         }
-                        1 => {
-                            self.deleting_column = self
-                                .board
-                                .list(list)
-                                .and_then(|l| l.columns.get(column))
-                                .map(|c| c.hub.clone());
-                            self.dialog = Some(Dialog::DeleteColumn(list, column));
-                            self.over = Some(Over::Dialog);
-                            self.focus = Some(Hit::DialogNo);
-                        }
-
-                        _ => {}
+                    }
+                    ColumnAction::Rename => self.start_edit(Edit::RenameColumn(column), name),
+                    ColumnAction::Delete => {
+                        self.deleting_column = Some(hub);
+                        self.dialog = Some(Dialog::DeleteColumn(list, column));
+                        self.over = Some(Over::Dialog);
+                        self.focus = Some(Hit::DialogNo);
                     }
                 }
             }
@@ -6081,12 +6136,39 @@ impl TasksWindow {
         }
     }
 
+    /// What a column's menu offers, in the order of the web's.
+    fn column_actions(&self, column: usize) -> Vec<(&'static str, ColumnAction)> {
+        let mut actions = Vec::new();
+        let Some(list) = self.board_shown() else {
+            return actions;
+        };
+        if !self.board.columns_editable(list) {
+            return actions;
+        }
+        let count = self.board.list(list).map_or(0, |l| l.columns.len());
+        // As `Board::move_column` has it.
+        if self.board.online && self.board.board_columns() {
+            if column > 0 {
+                actions.push(("Move the column left", ColumnAction::To(column - 1)));
+            }
+            if column + 1 < count {
+                actions.push(("Move the column right", ColumnAction::To(column + 1)));
+            }
+        }
+        actions.push(("Rename column", ColumnAction::Rename));
+        if self.board.column_deletable(list, column) {
+            actions.push(("Delete column\u{2026}", ColumnAction::Delete));
+        }
+        actions
+    }
+
     /// What a task's own menu offers: whoever may only look plans their own day, no more.
     fn row_actions(&self, id: u32) -> Vec<(&'static str, RowAction, bool)> {
         let Some(task) = self.board.task(id) else {
             return Vec::new();
         };
-        let mut actions = Vec::new();
+        // In the order of the web's own menu.
+        let mut actions = vec![("Open", RowAction::Open, false)];
         let writable = self.board.writable(task.list);
         if writable {
             let words = if task.done {
@@ -6096,21 +6178,27 @@ impl TasksWindow {
             };
             actions.push((words, RowAction::Done, false));
         }
-        actions.push(("Open", RowAction::Open, false));
         let words = if task.my_day {
             "Remove from My day"
         } else {
             "Add to My day"
         };
         actions.push((words, RowAction::MyDay, false));
+        let link = self.board.link_of(task).is_some();
+        let link = link.then_some(("Copy link", RowAction::Link, false));
         if !writable {
+            actions.extend(link);
             return actions;
         }
         let words = if task.pinned { "Unpin" } else { "Pin" };
         actions.push((words, RowAction::Pin, false));
         let today = now().day;
         let due = task.due.map(|d| d.day);
-        for (words, day) in [("Due today", today), ("Due tomorrow", today.add(1))] {
+        for (words, day) in [
+            ("Due today", today),
+            ("Due tomorrow", today.add(1)),
+            ("Due in a week", today.add(7)),
+        ] {
             if due != Some(day) {
                 actions.push((words, RowAction::Due(day), false));
             }
@@ -6137,6 +6225,10 @@ impl TasksWindow {
                 false,
             ));
         }
+        if self.board.may_prioritize(task) {
+            actions.push(("Task priority", RowAction::Priority, false));
+        }
+        actions.extend(link);
         actions.push(("Delete", RowAction::Delete, false));
         actions
     }
@@ -6147,6 +6239,20 @@ impl TasksWindow {
             RowAction::MyDay => return self.change_my_day(id, None),
             RowAction::Shift(right) => return self.shift_card(id, right),
             RowAction::Delete => return self.delete_tasks(&[id], "Task deleted"),
+            RowAction::Priority => {
+                let under = self.rect_of(Hit::RowMenu(id));
+                return self.open_pop(PopKind::Priority(id), under, Some(Hit::Row(id)));
+            }
+            RowAction::Link => {
+                let link = self.board.task(id).and_then(|t| self.board.link_of(t));
+                let put = link.is_some_and(|l| super::field::set_clipboard(self.hwnd, &l));
+                self.toast = Some(tr(if put {
+                    "Link copied"
+                } else {
+                    "The link could not be copied. Try again."
+                }));
+                return;
+            }
             _ => {}
         }
         let Some(task) = self.board.task_mut(id) else {
@@ -8267,6 +8373,23 @@ mod layout_tests {
         assert_eq!((before, names(&w).iter().filter(|i| i.2).count()), (1, 1));
         w.close_over(false);
         w.close_side(false);
+        // A column steps aside without being dragged.
+        let site = w.board.task(menu).unwrap().list;
+        w.go(View::List(site));
+        w.draw(&g, false).unwrap();
+        let offered = |w: &TasksWindow, i| -> Vec<_> {
+            let actions = w.column_actions(i);
+            actions.iter().map(|a| a.1).collect()
+        };
+        use ColumnAction::{Delete, Rename, To};
+        assert_eq!(offered(&w, 0), [To(1), Rename, Delete]);
+        assert_eq!(offered(&w, 2), [To(1), Rename, Delete]);
+        w.activate(Hit::ColumnMenu(0), false);
+        w.activate(Hit::Pop(0), false);
+        assert_eq!((w.over, w.focus), (None, Some(Hit::ColumnMenu(1))));
+        let columns = &w.board.list(site).unwrap().columns;
+        assert_eq!(columns[1].hub, "c1");
+        assert_eq!(w.board.task(menu).unwrap().column, 1);
         // A list this person may only look at takes no task, and its own task's menu changes nothing in it.
         w.board.spaces[1].role = "viewer".into();
         w.open_task(own, None);
@@ -8279,6 +8402,32 @@ mod layout_tests {
         let offered: Vec<_> = w.row_actions(menu).iter().map(|a| a.1).collect();
         assert_eq!(offered, [RowAction::Open, RowAction::MyDay]);
         w.close_over(false);
+        // An account's hub: a link to the web, for a viewer too; a priority is for those who may change the task.
+        w.board.online = true;
+        w.board.team = crate::planner::TeamCapabilities::of(
+            &serde_json::json!({"team_capabilities": {"team": true, "account": true}}),
+        );
+        w.board
+            .hub_holders(&serde_json::json!({"task_work": []}), 0);
+        let has = |w: &TasksWindow, action| w.row_actions(menu).iter().any(|a| a.1 == action);
+        assert!(has(&w, RowAction::Link) && !has(&w, RowAction::Priority));
+        w.board.spaces[1].role = "editor".into();
+        assert!(has(&w, RowAction::Link) && has(&w, RowAction::Priority));
+        let link = w.board.link_of(w.board.task(menu).unwrap()).unwrap();
+        assert!(link.starts_with("https://ondaero.com/app/lists/") && link.ends_with("?task=t1"));
+        w.row_action(menu, RowAction::Priority);
+        assert_eq!(w.focus, Some(Hit::Pop(4)), "no priority yet");
+        w.activate(Hit::Pop(1), false);
+        assert_eq!(w.board.marks(w.board.task(menu).unwrap()).0, Some(1));
+        assert!(matches!(
+            w.board.asks.last(),
+            Some(crate::planner::Ask::Priority {
+                priority: Some(1),
+                was: None,
+                ..
+            })
+        ));
+        w.board.spaces[1].role = "viewer".into();
         w.open_task(menu, None);
         w.activate(Hit::PinButton, false);
         assert!(!w.board.task(menu).unwrap().pinned && w.toast.is_some());
@@ -8734,6 +8883,22 @@ mod layout_tests {
             w.activate(Hit::RowMenu(task(&w, "p5")), false);
             shot(&mut w, "27-row-menu");
             w.close_over(false);
+            w.board
+                .hub_holders(&serde_json::json!({"task_work": []}), 0);
+            w.board.team.as_mut().unwrap().account = true;
+            let t2 = task(&w, "t2");
+            w.go(View::List(w.board.task(t2).unwrap().list));
+            w.draw(&g, false).unwrap();
+            w.board.prioritize(t2, Some(1));
+            w.activate(Hit::RowMenu(t2), false);
+            shot(&mut w, "27-card-menu");
+            w.row_action(t2, RowAction::Priority);
+            shot(&mut w, "27-priority");
+            w.close_over(false);
+            w.activate(Hit::ColumnMenu(1), false);
+            shot(&mut w, "27-column-menu");
+            w.close_over(false);
+            w.go(View::MyDay);
             let t1 = task(&w, "t1");
             w.open_task(t1, None);
             shot(&mut w, "27-before");

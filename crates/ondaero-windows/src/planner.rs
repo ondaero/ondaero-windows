@@ -455,6 +455,8 @@ pub struct Board {
     holder_offset_ms: i64,
     /// How important tasks are (0 to 3) and whether they are blocked, by the task's hub id.
     marks: HashMap<String, (Option<u8>, bool)>,
+    /// The hub keeps them (an older one says nothing of them).
+    marks_kept: bool,
     /// The tasks whose comments are all here since the hub last connected (others may have a few, told live).
     pub comments_read: HashSet<u32>,
     /// Whether the hub has spoken (its tasks are here).
@@ -1843,6 +1845,12 @@ pub enum Ask {
     Remove {
         id: String,
     },
+    /// How important a task (by its hub id) is from now on, and was: 0 (critical) to 3.
+    Priority {
+        task: String,
+        priority: Option<u8>,
+        was: Option<u8>,
+    },
     /// A file offered to a person; `number` is its row while it goes to the hub.
     Offer {
         number: u64,
@@ -1941,6 +1949,7 @@ impl Board {
             holders: HashMap::new(),
             holder_offset_ms: 0,
             marks: HashMap::new(),
+            marks_kept: false,
             comments_read: HashSet::new(),
             online: false,
             email_invites: false,
@@ -3261,6 +3270,7 @@ impl Board {
     pub fn hub_holders(&mut self, welcome: &Value, now_ms: i64) {
         self.holders.clear();
         self.marks.clear();
+        self.marks_kept = welcome["task_work"].is_array();
         self.holder_offset_ms = welcome["server_ms"].as_i64().map_or(0, |at| at - now_ms);
         for held in welcome["task_work"].as_array().into_iter().flatten() {
             self.hub_holder(held);
@@ -3298,6 +3308,52 @@ impl Board {
             return (None, false);
         }
         self.marks.get(&task.hub).copied().unwrap_or_default()
+    }
+
+    /// Whether this person may say how important a task is: an open one, where they may change tasks.
+    pub fn may_prioritize(&self, task: &Task) -> bool {
+        self.marks_kept
+            && self.online
+            && !task.done
+            && !task.hub.is_empty()
+            && self.writable(task.list)
+    }
+
+    /// Said here, and asked of the hub, which tells everyone.
+    pub fn prioritize(&mut self, id: u32, priority: Option<u8>) {
+        let Some(task) = self.task(id).filter(|t| self.may_prioritize(t)) else {
+            return;
+        };
+        let (task, was) = (task.hub.clone(), self.marks(task).0);
+        if was != priority {
+            self.mark_priority(&task, priority);
+            self.asks.push(Ask::Priority {
+                task,
+                priority,
+                was,
+            });
+        }
+    }
+
+    pub fn mark_priority(&mut self, task: &str, priority: Option<u8>) {
+        let blocked = self.marks.get(task).is_some_and(|mark| mark.1);
+        if priority.is_some() || blocked {
+            self.marks.insert(task.to_owned(), (priority, blocked));
+        } else {
+            self.marks.remove(task);
+        }
+    }
+
+    /// Where a task opens in a browser: only an account's hub has the app on the web.
+    pub fn link_of(&self, task: &Task) -> Option<String> {
+        let list = self.list(task.list)?;
+        let account = self.team.as_ref().is_some_and(|team| team.account);
+        (account && !task.hub.is_empty() && !list.hub.is_empty()).then(|| {
+            format!(
+                "https://ondaero.com/app/lists/{}?task={}",
+                list.hub, task.hub
+            )
+        })
     }
 
     /// The agent on an open task.

@@ -695,9 +695,9 @@ pub(super) fn clipboard(hwnd: HWND) -> Option<String> {
     }
 }
 
-/// Puts `words` on the clipboard.
-pub(super) fn set_clipboard(hwnd: HWND, words: &str) {
-    put_clipboard(hwnd, words, false);
+/// Puts `words` on the clipboard; whether they got there.
+pub(super) fn set_clipboard(hwnd: HWND, words: &str) -> bool {
+    put_clipboard(hwnd, words, false)
 }
 
 /// A secret on the clipboard: left out of Windows' clipboard history, its sync, and Ondaero's own (clips.rs). Whether

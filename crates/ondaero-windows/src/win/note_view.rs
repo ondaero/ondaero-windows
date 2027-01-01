@@ -2217,7 +2217,16 @@ impl TasksWindow {
                 window(&mut |w| there = came(w));
                 there
             });
-            assert!(there, "{what}");
+            let mut seen = String::new();
+            window(&mut |w| {
+                let space = w.board.spaces.iter().find(|s| s.name == SPACE);
+                let task = w.board.tasks.iter().find(|t| t.title == TASK);
+                let of = task.map(|t| (&t.hub, &t.assignees, w.board.marks(t)));
+                let here = |m: &&planner::Member| space.is_some_and(|s| s.id == m.space);
+                let members: Vec<_> = w.board.members.iter().filter(here).collect();
+                seen = format!("online {}, {of:?}, {members:?}", w.board.online);
+            });
+            assert!(there, "{what}: {seen}");
         };
         let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
         let shot = |name: &str| {
@@ -2283,6 +2292,24 @@ impl TasksWindow {
                     .tasks
                     .iter()
                     .any(|t| t.title == TASK && !t.assignees.is_empty())
+        });
+        // Its priority goes to the hub, which says it back to every device.
+        let urgent = |w: &TasksWindow| {
+            let task = w.board.tasks.iter().find(|t| t.title == TASK).unwrap();
+            (task.id, task.hub.clone(), w.board.marks(task).0)
+        };
+        window(&mut |w| {
+            let (id, ..) = urgent(w);
+            w.board.prioritize(id, Some(1));
+        });
+        with_app(App::tasks_tell);
+        window(&mut |w| {
+            let (_, hub, now) = urgent(w);
+            assert_eq!(now, Some(1));
+            w.board.mark_priority(&hub, None);
+        });
+        wait("the hub did not take the priority", &|w| {
+            urgent(w).2 == Some(1)
         });
         let mut anchor = 0;
         window(&mut |w| {
