@@ -1020,19 +1020,8 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     // A test's pointer is somewhere: this computer's own, lying over the island, says nothing.
     #[cfg(test)]
-    if message == WM_MOUSEMOVE
-        && let Some((x, y)) = PRETEND.get()
-    {
-        let mut at = POINT {
-            x: i32::from(lparam.0 as i16),
-            y: i32::from((lparam.0 >> 16) as i16),
-        };
-        unsafe {
-            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at);
-        }
-        if (at.x - x).abs() > 2 || (at.y - y).abs() > 2 {
-            return LRESULT(0);
-        }
+    if not_pretended(hwnd, message, lparam) {
+        return LRESULT(0);
     }
     let handled = with_app(|app| {
         let handled = app.handle(message, wparam, lparam);
@@ -1114,6 +1103,22 @@ const GRAB_AFTER: f64 = 8.0;
 thread_local! {
     /// Where a test says the pointer is: the person's own is never moved.
     static PRETEND: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a move is of this computer's own pointer while a test has one of its own.
+#[cfg(test)]
+fn not_pretended(hwnd: HWND, message: u32, lparam: LPARAM) -> bool {
+    let Some((x, y)) = PRETEND.get().filter(|_| message == WM_MOUSEMOVE) else {
+        return false;
+    };
+    let mut at = POINT {
+        x: i32::from(lparam.0 as i16),
+        y: i32::from((lparam.0 >> 16) as i16),
+    };
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at);
+    }
+    (at.x - x).abs() > 2 || (at.y - y).abs() > 2
 }
 
 /// The island held by the pointer: where on the screen it was pressed, and whether it is being dragged.

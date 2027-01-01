@@ -795,6 +795,15 @@ fn the_shelf_takes_and_gives_files() {
     super::shelf::tests::files_come_and_go(started);
 }
 
+/// The island on every display of this computer (two at least), at each edge.
+#[test]
+#[ignore = "opens the island on this computer, needs two displays"]
+fn the_island_works_on_every_display() {
+    for edge in ["top", "left", "right", "bottom"] {
+        super::shelf::tests::works_on_every_display(edge, started);
+    }
+}
+
 /// A large file saved from the Shelf into Downloads, by presses, with the island at each edge.
 #[test]
 #[ignore = "opens the island on this computer"]

@@ -6,15 +6,17 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IDC_ARROW, LoadCursorW,
-    PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IDC_ARROW, LoadCursorW, PostMessageW,
+    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, w};
 
 use super::island::Island;
+use super::shelf::os::{Carried, CopyTarget};
 use super::{App, hours, now, with_app};
 use crate::layout::State;
 use crate::settings::Monitor;
@@ -24,11 +26,16 @@ pub struct Copy {
     pub monitor: HMONITOR,
     pub island: Island,
     covered: bool,
+    /// Files dragged onto it bring the island there (Windows may have refused it).
+    pub(super) target: Option<IDropTarget>,
 }
 
 impl Drop for Copy {
     fn drop(&mut self) {
         unsafe {
+            if self.target.is_some() {
+                let _ = RevokeDragDrop(self.island.hwnd);
+            }
             let _ = DestroyWindow(self.island.hwnd);
         }
     }
@@ -58,10 +65,15 @@ impl App {
                     island.monitor = Some(monitor);
                     // Hidden until it is known to show (`sync_copies`).
                     island.hidden = true;
+                    let target: IDropTarget = CopyTarget::new(hwnd).into();
+                    let target = unsafe { RegisterDragDrop(hwnd, &target) }
+                        .is_ok()
+                        .then_some(target);
                     self.copies.push(Copy {
                         monitor,
                         island,
                         covered: false,
+                        target,
                     });
                 }
                 Err(_) => unsafe {
@@ -174,9 +186,9 @@ impl App {
         } else {
             self.replace();
             // Under the pointer now, where the copy was: the island hears it there, as a pointer come onto it.
-            let mut at = POINT::default();
-            unsafe {
-                if GetCursorPos(&mut at).is_ok() {
+            if let Some((x, y)) = Self::cursor() {
+                let mut at = POINT { x, y };
+                unsafe {
                     let _ = ScreenToClient(self.island.hwnd, &mut at);
                     let packed = ((at.y as u32 & 0xFFFF) << 16) | (at.x as u32 & 0xFFFF);
                     let _ = PostMessageW(
@@ -189,6 +201,32 @@ impl App {
             }
         }
         Some(LRESULT(0))
+    }
+
+    /// Files dragged onto a copy: the island comes there, open on the Shelf, and hears of the drag itself from then on
+    /// (the copy is gone from under the pointer). Not while it is open on another display: it comes once closed.
+    pub(super) fn copy_dragged(&mut self, hwnd: HWND, what: Carried, at: (i32, i32)) {
+        let Some(copy) = self
+            .copies
+            .iter()
+            .find(|copy| copy.island.hwnd == hwnd && !copy.island.hidden)
+        else {
+            return;
+        };
+        if self.island.state != State::Closed {
+            return;
+        }
+        let before = (self.island.monitor, self.pointed);
+        self.island.monitor = Some(copy.monitor);
+        self.pointed = true;
+        self.shelf_drag_enter(what, at);
+        if !self.island.shelf.dropping() {
+            (self.island.monitor, self.pointed) = before;
+            return;
+        }
+        self.replace();
+        // Until it does, the drag is looked after as one that left: given up meanwhile, the island closes.
+        self.shelf_drag_leave();
     }
 }
 
@@ -245,6 +283,10 @@ unsafe extern "system" fn copy_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    #[cfg(test)]
+    if super::not_pretended(hwnd, message, lparam) {
+        return LRESULT(0);
+    }
     let handled = with_app(|app| {
         let handled = app.copy_message(hwnd, message);
         app.sync_copies();

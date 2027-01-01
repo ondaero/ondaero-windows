@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 zickrian
 
+use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -200,6 +201,78 @@ impl IDropTarget_Impl for Target_Impl {
         if let (Some(helper), Some(data)) = (&self.helper, data.as_ref()) {
             let _ = unsafe { helper.Drop(data, &point(at), effect_now) };
         }
+        Ok(())
+    }
+}
+
+/// Takes drags over a copy of the island on another display: the island comes there and takes them itself.
+#[implement(IDropTarget)]
+pub struct CopyTarget {
+    hwnd: HWND,
+    /// What the drag over it carries.
+    what: RefCell<Carried>,
+}
+
+// As the island's own: only the thread that registered it calls it.
+unsafe impl Send for CopyTarget {}
+unsafe impl Sync for CopyTarget {}
+
+impl CopyTarget {
+    pub fn new(hwnd: HWND) -> Self {
+        Self {
+            hwnd,
+            what: RefCell::new(Carried::Nothing),
+        }
+    }
+
+    fn come(&self, at: &POINTL) {
+        let what = self.what.borrow().clone();
+        if what != Carried::Nothing {
+            with_app(|app| app.copy_dragged(self.hwnd, what, (at.x, at.y)));
+        }
+    }
+}
+
+impl IDropTarget_Impl for CopyTarget_Impl {
+    fn DragEnter(
+        &self,
+        data: Ref<IDataObject>,
+        _keys: MODIFIERKEYS_FLAGS,
+        at: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        let what = data.as_ref().map(carried).unwrap_or(Carried::Nothing);
+        self.what.replace(what);
+        self.come(at);
+        answer(effect, DROPEFFECT_NONE);
+        Ok(())
+    }
+
+    fn DragOver(
+        &self,
+        _keys: MODIFIERKEYS_FLAGS,
+        at: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        self.come(at);
+        answer(effect, DROPEFFECT_NONE);
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> Result<()> {
+        self.what.replace(Carried::Nothing);
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        _data: Ref<IDataObject>,
+        _keys: MODIFIERKEYS_FLAGS,
+        _at: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        self.what.replace(Carried::Nothing);
+        answer(effect, DROPEFFECT_NONE);
         Ok(())
     }
 }

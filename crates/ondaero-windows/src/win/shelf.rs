@@ -1645,6 +1645,176 @@ pub(super) mod tests {
         std::fs::remove_dir_all(&to).unwrap();
     }
 
+    /// The island on every display, at `edge`: the pointer on a copy brings it there and opens it, its tabs are pressed,
+    /// and it goes back once left; files dragged onto a copy bring it there too, and land on the Shelf once.
+    pub(in crate::win) fn works_on_every_display(edge: &str, started: fn(&str) -> PathBuf) {
+        use crate::win::{PRETEND, WM_MOUSELEAVE};
+        use windows::Win32::Graphics::Gdi::{
+            ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromWindow, ScreenToClient,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+        const NONE: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);
+        let _ = std::fs::remove_file(super::super::paths::roaming().join("shelf.json"));
+        started(edge);
+        PRETEND.with(|cursor| cursor.set(Some((-30_000, -30_000))));
+        with_app(|app| {
+            let next = crate::settings::Settings {
+                island_monitor: crate::settings::Monitor::All,
+                open_on_hover: true,
+                ..app.settings.clone()
+            };
+            app.adopt(next);
+        });
+        run_for(1200);
+        let all = with_app(|app| app.copies.len()).unwrap();
+        assert!(all >= 2, "one display alone: {all}");
+
+        let here = || {
+            with_app(|app| unsafe { MonitorFromWindow(app.island.hwnd, MONITOR_DEFAULTTONEAREST) })
+                .unwrap()
+        };
+        let state = || with_app(|app| app.island.state).unwrap();
+        // The middle of a shown copy's shape, its window and its display.
+        let copy = || {
+            with_app(|app| {
+                let copy = app.copies.iter().find(|copy| !copy.island.hidden).unwrap();
+                let shape = copy.island.shape_box().unwrap();
+                let mut at = copy.island.outer(POINT {
+                    x: i32::midpoint(shape.left, shape.right),
+                    y: i32::midpoint(shape.top, shape.bottom),
+                });
+                unsafe {
+                    let _ = ClientToScreen(copy.island.hwnd, &mut at);
+                }
+                (copy.island.hwnd, copy.monitor, (at.x, at.y))
+            })
+            .unwrap()
+        };
+        let send = |hwnd: HWND, message: u32, at: (i32, i32), held: usize| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            let mut to = POINT { x: at.0, y: at.1 };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut to);
+                let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                PostMessageW(Some(hwnd), message, WPARAM(held), place).unwrap();
+            }
+            run_for(60);
+        };
+        let window = || with_app(|app| app.island.hwnd).unwrap();
+        let bounds = |monitor: HMONITOR| {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+            }
+            info.rcMonitor
+        };
+        let away = || {
+            send(window(), WM_MOUSELEAVE, (-30_000, -30_000), 0);
+            run_for(2000);
+            assert_eq!(state(), State::Closed, "{edge}: left open");
+        };
+
+        let home = here();
+        // By the pointer.
+        let (hwnd, there, at) = copy();
+        assert_ne!(there, home);
+        send(hwnd, WM_MOUSEMOVE, at, 0);
+        run_for(1500);
+        assert_eq!(here(), there, "{edge}: it did not come");
+        assert_eq!(state(), State::Open, "{edge}");
+        with_app(|app| app.island.assert_targets_within(edge));
+        for kind in [Kind::Shelf, Kind::Mixer, Kind::Notifications, Kind::Home] {
+            let tab = find(|action| matches!(action, Action::Tab(one) if *one == kind)).unwrap();
+            let (x, y) = (tab.x + 8, tab.y + 8);
+            let screen = bounds(there);
+            assert!((screen.left..screen.right).contains(&x), "{edge}: {x}");
+            assert!((screen.top..screen.bottom).contains(&y), "{edge}: {y}");
+            send(window(), WM_MOUSEMOVE, (x, y), 0);
+            send(window(), WM_LBUTTONDOWN, (x, y), 1);
+            send(window(), WM_LBUTTONUP, (x, y), 0);
+            run_for(500);
+            assert_eq!(with_app(|app| app.island.page()), Some(kind), "{edge}");
+            assert_eq!(state(), State::Open, "{edge}");
+        }
+        picture(&format!("display2-{edge}"), window());
+        away();
+        // (Where the window in use is now: whoever works here may have changed it.)
+        let home = here();
+        assert!(with_app(|app| !app.pointed).unwrap(), "{edge}: stays there");
+
+        // By files.
+        let files = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap())
+            .join("files")
+            .components()
+            .collect::<PathBuf>();
+        std::fs::create_dir_all(&files).unwrap();
+        let three = ["раз.txt", "два.txt", "три.txt"].map(|name| {
+            std::fs::write(files.join(name), name).unwrap();
+            files.join(name)
+        });
+        let data = many(&three);
+        let (hwnd, there, at) = copy();
+        assert_ne!(there, home);
+        PRETEND.with(|cursor| cursor.set(Some(at)));
+        let point = POINTL { x: at.0, y: at.1 };
+        let target = with_app(|app| {
+            let copy = app.copies.iter().find(|copy| copy.island.hwnd == hwnd);
+            copy.unwrap().target.clone().expect("takes no drops")
+        });
+        let target = target.unwrap();
+        let mut effect = DROPEFFECT_COPY;
+        unsafe { target.DragEnter(&data, NONE, point, &mut effect) }.unwrap();
+        // The copy is gone from under the pointer: Windows turns to the island there.
+        assert_eq!(here(), there, "{edge}: it did not come for files");
+        assert!(
+            with_app(|app| app
+                .copies
+                .iter()
+                .all(|c| c.island.hwnd != hwnd || c.island.hidden))
+            .unwrap()
+        );
+        unsafe { target.DragLeave() }.unwrap();
+        let island = with_app(|app| app.shelf._target.clone().unwrap()).unwrap();
+        unsafe { island.DragEnter(&data, NONE, point, &mut effect) }.unwrap();
+        run_for(700);
+        effect = DROPEFFECT_COPY;
+        unsafe { island.DragOver(NONE, point, &mut effect) }.unwrap();
+        assert_eq!(effect, DROPEFFECT_COPY, "{edge}: refused");
+        assert_eq!(state(), State::Open);
+        unsafe { island.Drop(&data, NONE, point, &mut effect) }.unwrap();
+        assert_eq!(kept().len(), 3, "{edge}");
+        run_for(300);
+        away();
+        assert!(three.iter().all(|path| path.exists()));
+
+        // Onto a copy, and given up before the island hears of it: it closes.
+        let (hwnd, _, at) = copy();
+        PRETEND.with(|cursor| cursor.set(Some((-30_000, -30_000))));
+        let point = POINTL { x: at.0, y: at.1 };
+        let target = with_app(|app| {
+            let copy = app.copies.iter().find(|copy| copy.island.hwnd == hwnd);
+            copy.unwrap().target.clone().unwrap()
+        });
+        unsafe { target.unwrap().DragEnter(&data, NONE, point, &mut effect) }.unwrap();
+        run_for(2500);
+        assert_eq!(
+            state(),
+            State::Closed,
+            "{edge}: left open by a drag given up"
+        );
+        assert_eq!(kept().len(), 3, "{edge}");
+
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+        std::fs::remove_dir_all(&files).unwrap();
+    }
+
     fn offered() -> Vec<String> {
         with_app(|app| {
             let files = &app.planner_now().unwrap().files;
