@@ -1226,10 +1226,25 @@ pub(super) mod tests {
             );
         };
         let show = || {
+            // The pointer, made up, rests on it: this computer's own, moved off it, would close it.
+            let on = with_app(|app| {
+                let all = app.island.shape_box().unwrap();
+                let (x, y) = (
+                    i32::midpoint(all.left, all.right),
+                    i32::midpoint(all.top, all.bottom),
+                );
+                let mut at = app.island.outer(POINT { x, y });
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(app.island.hwnd, &mut at);
+                }
+                (at.x, at.y)
+            });
+            PRETEND.with(|cursor| cursor.set(on));
             with_app(|app| app.open_on(Kind::Notifications));
             run_for(1000);
             with_app(|app| {
-                assert_eq!(app.island.state, State::Open, "{edge}");
+                let by = crate::win::island::CLOSED_BY.with(|by| by.get());
+                assert_eq!(app.island.state, State::Open, "{edge}: {by:?}");
                 assert_eq!(app.island.page(), Kind::Notifications);
                 app.redraw();
             });
@@ -1326,9 +1341,13 @@ pub(super) mod tests {
         press(card(41).unwrap());
         assert!(!there().contains(&41), "{edge}");
         let next = card(39).expect("the next one");
-        send(WM_MOUSEMOVE, next, 0);
-        run_for(300);
-        let cross = find(|a| *a == Action::Notifications(Ask::Dismiss(39))).expect("its cross");
+        // (Again if this computer's own pointer lies over the island: Windows tells of that one too.)
+        let cross = (0..5).find_map(|_| {
+            send(WM_MOUSEMOVE, next, 0);
+            run_for(200);
+            find(|a| *a == Action::Notifications(Ask::Dismiss(39)))
+        });
+        let cross = cross.expect("its cross");
         press((cross.x + 4, cross.y + 4));
         assert!(!there().contains(&39), "{edge}");
         read(&[35]);
