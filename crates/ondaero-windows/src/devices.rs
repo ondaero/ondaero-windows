@@ -534,6 +534,21 @@ pub fn power_told(event: PowerEvent) -> Told {
     }
 }
 
+/// The alert of another device charged as far as the shared settings say (80%, as they come).
+pub fn charged_told(name: &str, level: u8) -> Told {
+    let percent = f64::from(level);
+    Told {
+        key: format!("charged:{name}"),
+        icon: "isle-bolt",
+        ring: Some((percent / 100.0, 12.0)),
+        title: name.to_owned(),
+        subtitle: "You can unplug your charger",
+        value: Some(percent_text(percent)),
+        tone: Tone::Good,
+        millis: STATUS_MS,
+    }
+}
+
 /// A device's alert for `event` (`bluetooth`, `bluetooth_low`).
 pub fn device_told(event: &Event) -> Told {
     let (device, connected, low) = match event {

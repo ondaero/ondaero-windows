@@ -2849,8 +2849,8 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                         },
                         Row {
                             key: Key::AlertBluetoothBattery,
-                            title: "Bluetooth battery",
-                            subtitle: "A device\u{2019}s battery low, at 20, 10 and 5%",
+                            title: "Devices\u{2019} battery",
+                            subtitle: "Low, at 20, 10 and 5%; the phone also once it is charged",
                             control: Control::Switch,
                         },
                     ],

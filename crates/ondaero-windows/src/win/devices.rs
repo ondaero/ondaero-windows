@@ -597,7 +597,7 @@ fn alert_key(text: String) -> &'static str {
 }
 
 /// The alert for what `told` says.
-fn alert(told: Told) -> Alert {
+pub(super) fn alert(told: Told) -> Alert {
     let tone = match told.tone {
         Tone::Good => Some(look::GREEN),
         Tone::Bad => Some(look::RED),

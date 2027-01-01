@@ -375,6 +375,24 @@ fn alerts(e: &Easel) {
             fresh: false,
         })
     };
+    let phone = |battery| {
+        crate::devices::Event::Low(crate::devices::Device {
+            id: "hub-phone".into(),
+            name: "S23 Ultra".into(),
+            icon: crate::devices::device_icon("phone"),
+            battery: Some(battery),
+            ..Default::default()
+        })
+    };
+    let told = super::devices::alert;
+    e.alert(
+        "alert-phone-low",
+        told(crate::devices::device_told(&phone(20))),
+    );
+    e.alert(
+        "alert-phone-charged",
+        told(crate::devices::charged_told("S23 Ultra", 80)),
+    );
     let osd = |lead, title: &str, subtitle: &str, trail| Alert {
         key: "osd",
         lead,

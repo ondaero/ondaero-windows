@@ -769,7 +769,11 @@ impl App {
                     && !message["data"]["code"]
                         .as_str()
                         // Those are told of in this program's own words (`tasks_heard`).
-                        .is_some_and(|code| code == "reminder" || code.starts_with("owner_")))
+                        .is_some_and(|code| {
+                            code == "reminder"
+                                || code.starts_with("owner_")
+                                || code.starts_with("battery_")
+                        }))
                     || message["kind"] == "call" =>
             {
                 let data = &message["data"];
@@ -792,6 +796,19 @@ impl App {
                     }
                 };
                 super::dongles::told(pushed);
+            }
+            // A device low is told of from its own level (`devices_bluetooth`), at each step down: told here as well, it
+            // would come twice. Charged is the hub's alone to say.
+            "event" if message["kind"] == "note" && message["data"]["code"] == "battery_low" => {}
+            "event" if message["kind"] == "note" && message["data"]["code"] == "battery_full" => {
+                let args = &message["data"]["args"];
+                if let (Some(name), Some(level)) = (args["device"].as_str(), args["level"].as_u64())
+                    && self.settings.alert_bluetooth_battery
+                    && !self.quiet()
+                {
+                    let told = crate::devices::charged_told(name, level.min(100) as u8);
+                    self.post(super::devices::alert(told));
+                }
             }
             // A task's reminder, from the hub (its clock, so it comes while this computer was asleep too).
             "event" if message["kind"] == "note" && message["data"]["code"] == "reminder" => {

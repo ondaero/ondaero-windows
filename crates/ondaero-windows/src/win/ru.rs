@@ -2398,7 +2398,7 @@ const LINES: &[(&str, &str)] = &[
     ("Charging \u{b7} Bluetooth", "Заряжается \u{b7} Bluetooth"),
     ("Charging \u{b7} receiver", "Заряжается \u{b7} приёмник"),
     ("Charging \u{b7} network", "Заряжается \u{b7} по сети"),
-    ("Bluetooth battery", "Заряд Bluetooth"),
+    ("Devices\u{2019} battery", "Заряд устройств"),
     ("Bluetooth device", "Bluetooth-устройство"),
     (
         "Bluetooth devices and their battery, while one is connected",
@@ -3415,8 +3415,8 @@ const LINES: &[(&str, &str)] = &[
         "Когда включается или выключается",
     ),
     (
-        "A device\u{2019}s battery low, at 20, 10 and 5%",
-        "Низкий заряд устройства: 20, 10 и 5%",
+        "Low, at 20, 10 and 5%; the phone also once it is charged",
+        "Низкий: 20, 10 и 5%. О телефоне и когда он зарядился",
     ),
     (
         "The month, the day\u{2019}s events and world clocks",
