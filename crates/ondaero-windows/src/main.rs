@@ -91,6 +91,7 @@ mod own_menu;
 mod package;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod panel;
+mod past;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod people_files;
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it
+  back as it was. "Bin" in the menu keeps deleted tasks for 30 days: "Put back" returns one to its list. Both need a
+  server that keeps them.
 - A view you save of All tasks is on all of your devices: kept, renamed or deleted here, it is so on the site too, also
   after a time without a connection. It needs a server that keeps views; with an older one they stay on this computer.
 - "Filter" can narrow by priority, and views made on the site by person, priority or when it was done show here the same.

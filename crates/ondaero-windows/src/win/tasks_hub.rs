@@ -42,6 +42,7 @@ const APPROVALS: &str = "approvals_read";
 pub const TIME_TIMER: usize = 991;
 const WORK: &str = "task_work_read";
 const TIME: &str = "my_time_read";
+const PAST: &str = "task_past_read";
 const NOT_FREED: &str = "task_not_freed";
 const DECIDED: &str = "approval_decided";
 
@@ -266,6 +267,7 @@ impl App {
                 } else {
                     board.hub_task(&message["task"], &clock);
                 }
+                board.stir_past(&id);
                 // Done or deleted, it is worked on no more: the hub says since when.
                 let open = board.task_by_hub(&id).and_then(|id| board.task(id));
                 if timed && open.is_none_or(|task| task.done) {
@@ -291,6 +293,25 @@ impl App {
             WORK => {
                 let number = message["number"].as_u64().unwrap_or_default();
                 board.work.heard(number, &message["work"]);
+            }
+            PAST => {
+                let number = message["number"].as_u64().unwrap_or_default();
+                let status = message["status"].as_u64();
+                let said = message.get("said").filter(|said| !said.is_null());
+                if board.past.heard(number, said)
+                    && let Some(status) = status
+                {
+                    let words = match status {
+                        0 => "The hub could not be reached: nothing was put back.",
+                        403 => "You may only look here: nothing was put back.",
+                        404 => "It is gone for good or no longer open to you.",
+                        409 | 412 => {
+                            "The task changed meanwhile: look at it again and put it back."
+                        }
+                        _ => "Nothing was put back. Try again.",
+                    };
+                    board.note(super::ru::tr(words).into_owned(), None);
+                }
             }
             TIME => {
                 let status = message["status"]
@@ -1027,6 +1048,42 @@ pub(super) fn files(ask: Ask) {
                 }
             }
             Ask::Routine(message) => super::sync::send(&message),
+            Ask::Past(request) => {
+                use crate::past::Of;
+                let call = |method: &str, path: &str, body: Option<&Value>| {
+                    let wait = std::time::Duration::from_secs(20);
+                    let answer = with_hub(&dir, |host, port, pin, token| {
+                        crate::line::request(host, port, pin, method, path, Some(token), body, wait)
+                            .ok()
+                    });
+                    match answer {
+                        Some((200..300, said)) => Ok(said),
+                        other => Err(other.map_or(0, |(status, _)| status)),
+                    }
+                };
+                let mut told = json!({"t": PAST, "number": request.number});
+                for step in &request.steps {
+                    if let Err(status) = call(step.method, &step.path, step.body.as_ref()) {
+                        told["status"] = json!(status);
+                        break;
+                    }
+                }
+                told["said"] = match &request.of {
+                    Of::Bin => call("GET", "/api/v1/bin", None).unwrap_or_default(),
+                    Of::Task(id) => {
+                        let path = format!("/api/v1/tasks/{id}");
+                        let past = call("GET", &format!("{path}/past"), None);
+                        match (call("GET", &path, None), past) {
+                            (Ok(task), Ok(mut past)) => {
+                                past["task"] = task;
+                                past
+                            }
+                            _ => Value::Null,
+                        }
+                    }
+                };
+                super::sync::tell(told);
+            }
             Ask::Time(request) => {
                 let wait = std::time::Duration::from_secs(20);
                 let answer = with_hub(&dir, |host, port, pin, token| {

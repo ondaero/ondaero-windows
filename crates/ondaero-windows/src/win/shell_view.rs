@@ -602,6 +602,10 @@ impl TasksWindow {
             let waiting = self.board.files.waiting();
             lines.push(("Files", "isle-file", Hit::Files, waiting));
         }
+        if self.past_known() {
+            let hit = Hit::Past(super::past_view::Press::Bin);
+            lines.push(("Bin", "isle-trash", hit, 0));
+        }
         if self.board.teams() {
             lines.push(("Spaces", "isle-people", Hit::SpacesMenu, 0));
         } else if self.board.only_local() {

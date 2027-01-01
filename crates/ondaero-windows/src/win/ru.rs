@@ -742,6 +742,54 @@ const LINES: &[(&str, &str)] = &[
     ("5 hours", "5 часов"),
     ("Check time", "Проверьте время"),
     ("Sign in to Ondaero", "Войти в Ondaero"),
+    ("Bin", "Корзина"),
+    ("Put back", "Вернуть"),
+    ("Change history", "История изменений"),
+    ("Put back as it was", "Вернуть как было"),
+    ("The bin is empty", "Корзина пуста"),
+    (
+        "Deleted tasks stay here for {days} days and then are gone for good. Tasks of a deleted list do not come here.",
+        "Удалённые задачи лежат здесь {days} дней, потом исчезают насовсем. Задачи удалённого списка сюда не попадают.",
+    ),
+    (
+        "The task has not been changed in the last {days} days.",
+        "За последние {days} дней задачу не меняли.",
+    ),
+    (
+        "What the task said before each change. Kept for {days} days.",
+        "Что было в задаче до каждого изменения. Хранится {days} дней.",
+    ),
+    ("The task says the same now", "Сейчас в задаче то же самое"),
+    ("through {name}", "через {name}"),
+    ("State", "Состояние"),
+    ("It was done", "Выполнена"),
+    ("It was not done", "Не выполнена"),
+    ("not here any more", "нет в списке"),
+    ("deleted account", "удалённый аккаунт"),
+    (
+        "The hub could not be reached. Close this and try again.",
+        "Нет связи с сервером. Закройте окно и попробуйте ещё раз.",
+    ),
+    (
+        "The hub could not be reached: nothing was put back.",
+        "Нет связи с сервером: ничего не возвращено.",
+    ),
+    (
+        "You may only look here: nothing was put back.",
+        "Здесь можно только смотреть: ничего не возвращено.",
+    ),
+    (
+        "It is gone for good or no longer open to you.",
+        "Она удалена насовсем или вам больше не видна.",
+    ),
+    (
+        "The task changed meanwhile: look at it again and put it back.",
+        "Задачу тем временем изменили: посмотрите ещё раз и верните.",
+    ),
+    (
+        "Nothing was put back. Try again.",
+        "Ничего не возвращено. Попробуйте ещё раз.",
+    ),
     (
         "Sign in to create shared spaces and invite people.",
         "Войдите, чтобы создавать общие пространства и приглашать людей.",

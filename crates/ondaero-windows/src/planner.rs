@@ -556,6 +556,8 @@ pub struct Board {
     pub work: crate::task_work::Shown,
     /// This person's own time on their tasks.
     pub time: crate::my_time::MyTime,
+    /// The window of what a task said before, or of the bin.
+    pub past: crate::past::Past,
     /// The person's own routine, as their phone shares it.
     pub routine: crate::my_routine::Routine,
     pub prefs: Prefs,
@@ -816,6 +818,8 @@ pub struct TeamCapabilities {
     pub task_repeats: bool,
     /// The hub keeps the person's views of All tasks (views.rs).
     pub saved_views: bool,
+    /// The hub tells what a task said before, and keeps deleted tasks for a while (past.rs).
+    pub task_past: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -843,6 +847,7 @@ impl TeamCapabilities {
             task_order: on("task_order"),
             task_repeats: on("task_repeats"),
             saved_views: on("saved_views"),
+            task_past: on("task_past"),
             account: on("account"),
         })
     }
@@ -2259,6 +2264,8 @@ pub enum Ask {
     },
     /// This person's own time on their tasks: read, started, stopped.
     Time(crate::my_time::Request),
+    /// What a task said before, or the bin: read, and put back.
+    Past(crate::past::Request),
     /// What was pressed on a step of the routine, as the hub's message.
     Routine(serde_json::Value),
     /// A task taken from the assistant that has it.
@@ -2342,7 +2349,7 @@ fn text(value: &Value, key: &str) -> String {
         .to_owned()
 }
 
-fn minute_of(text: &str) -> Option<u32> {
+pub fn minute_of(text: &str) -> Option<u32> {
     let (hour, minute) = text.split_once(':')?;
     let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
     (hour < 24 && minute < 60).then_some(hour * 60 + minute)
@@ -2394,6 +2401,7 @@ impl Board {
             approvals: crate::approvals::Approvals::default(),
             work: crate::task_work::Shown::default(),
             time: crate::my_time::MyTime::default(),
+            past: crate::past::Past::default(),
             routine: Default::default(),
             prefs: Prefs::default(),
             page_done: None,
@@ -2869,7 +2877,7 @@ impl Board {
         self.tasks.iter().find(|t| t.hub == hub).map(|t| t.id)
     }
 
-    fn list_by_hub(&self, hub: &str) -> Option<u32> {
+    pub fn list_by_hub(&self, hub: &str) -> Option<u32> {
         self.lists.iter().find(|l| l.hub == hub).map(|l| l.id)
     }
 
@@ -4142,6 +4150,13 @@ impl Board {
     }
 
     /// Asks the hub how this person's own time stands.
+    /// The task `hub` changed or went: the window of what was is read again, if that is about it.
+    pub fn stir_past(&mut self, hub: &str) {
+        if let Some(request) = self.past.stir(hub) {
+            self.asks.push(Ask::Past(request));
+        }
+    }
+
     pub fn query_time(&mut self) {
         if self.on_hub()
             && let Some(request) = self.time.read()

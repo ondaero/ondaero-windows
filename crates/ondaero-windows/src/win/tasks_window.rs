@@ -141,6 +141,8 @@ enum Hit {
     Approval(approvals_view::Press),
     /// The person's own time on a task.
     Time(time_view::Press),
+    /// What a task said before, and the bin.
+    Past(past_view::Press),
     /// How the open task comes again.
     Repeat(repeat_view::Press),
     /// The person's own routine.
@@ -632,6 +634,7 @@ enum Over {
     Files,
     Approvals,
     Time,
+    Past,
     Repeat,
     Routine,
     HubChat,
@@ -657,6 +660,8 @@ mod hosted_chat;
 
 #[path = "approvals_view.rs"]
 mod approvals_view;
+#[path = "past_view.rs"]
+mod past_view;
 #[path = "repeat_view.rs"]
 pub(super) mod repeat_view;
 #[path = "routine_view.rs"]
@@ -748,6 +753,7 @@ pub struct TasksWindow {
     files: files_view::State,
     asked: approvals_view::State,
     timed: time_view::State,
+    past: past_view::State,
     repeats: repeat_view::State,
     routine: routine_view::State,
     give: give_view::State,
@@ -1351,6 +1357,7 @@ impl TasksWindow {
             files: files_view::State::default(),
             asked: approvals_view::State::default(),
             timed: time_view::State::default(),
+            past: past_view::State::default(),
             repeats: repeat_view::State::default(),
             routine: routine_view::State::default(),
             hwnd,
@@ -2541,6 +2548,7 @@ impl TasksWindow {
                     Over::Files => self.draw_files(&p),
                     Over::Approvals => self.draw_approvals(&p),
                     Over::Time => self.draw_my_time(&p),
+                    Over::Past => self.draw_past(&p),
                     Over::Repeat => self.draw_repeat(&p),
                     Over::Routine => self.draw_routine(&p),
                     Over::Viewer => self.draw_viewer(&p),
@@ -5172,6 +5180,9 @@ impl TasksWindow {
         if self.over == Some(Over::Time) {
             return self.time_wheel(step);
         }
+        if self.over == Some(Over::Past) {
+            return self.past_wheel(step);
+        }
         if self.over == Some(Over::Repeat) {
             return self.repeat_wheel(step);
         }
@@ -5779,6 +5790,15 @@ impl TasksWindow {
             Some(Over::Files) => Some(Hit::Person),
             Some(Over::Feed | Over::Approvals) => Some(Hit::Bell),
             Some(Over::Time) => Some(Hit::Time(time_view::Press::Open)),
+            Some(Over::Past) => {
+                let bin = self.board.past.of == Some(crate::past::Of::Bin);
+                self.board.past.close();
+                Some(Hit::Past(if bin {
+                    past_view::Press::Bin
+                } else {
+                    past_view::Press::Task
+                }))
+            }
             Some(Over::Dialog | Over::Viewer) => self.over_from.take(),
             None => self.focus,
         };
@@ -7765,6 +7785,7 @@ impl TasksWindow {
             Hit::FilesPress(press) => self.files_press(press, keyboard),
             Hit::Approval(press) => self.approval_press(press, keyboard),
             Hit::Time(press) => self.time_press(press, keyboard),
+            Hit::Past(press) => self.past_press(press, keyboard),
             Hit::Repeat(press) => self.repeat_press(press, keyboard),
             Hit::Routine(press) => self.routine_press(press, keyboard),
             Hit::Bell => self.show_feed(),
@@ -8603,6 +8624,10 @@ impl TasksWindow {
         if self.over == Some(Over::Time) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
             return self.time_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Past) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.past_wheel(if key == VK_UP.0 { step } else { -step });
         }
         if self.over == Some(Over::Repeat) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
@@ -11636,6 +11661,57 @@ mod layout_tests {
             w.go(was);
             w.board.hub_holder(&json!({"task_id": hub}));
             w.board.online = online;
+            // What the task said before, and the bin.
+            {
+                use crate::past::Of;
+                use past_view::Press as Was;
+                let team = w.board.team;
+                w.board.online = true;
+                w.board.team.get_or_insert_default().task_past = true;
+                let page = w.view;
+                let id = w.board.task_by_hub(&hub).unwrap();
+                w.open_task(id, None);
+                shot(&mut w, "25-past-card");
+                w.panel_scroll = w.most_panel.get();
+                shot(&mut w, "25-past-line");
+                w.activate(Hit::Past(Was::Task), false);
+                shot(&mut w, "25-past-loading");
+                let number = |w: &TasksWindow| match w.board.asks.last() {
+                    Some(planner::Ask::Past(request)) => request.number,
+                    _ => panic!("not asked"),
+                };
+                let long =
+                    "Сначала позвонить на склад и узнать, сколько мешков осталось. ".repeat(6);
+                let was = json!({"title": "Ответить поставщику", "note": long, "due_date": "2027-02-01", "due_time": "10:00",
+                                 "subtasks": [{"id": "s", "title": "Цена за мешок", "done": true}], "assignee_ids": ["left"],
+                                 "tags": [], "done": true});
+                let task = json!({"version": 1, "title": "Ответить поставщику муки", "tags": []});
+                let said = json!({"kept_days": 30, "task": task, "changes": [
+                    {"id": "a", "at": "2027-01-01T10:00:00Z", "by_name": "Анна", "agent": "Claude", "was": was},
+                    {"id": "b", "at": "2026-12-30T10:00:00Z", "by_name": null, "agent": null, "was": {"title": "Ответить поставщику муки"}}]});
+                let n = number(&w);
+                assert!(w.board.past.heard(n, Some(&said)));
+                shot(&mut w, "25-past-changes");
+                assert!(w.past_wheel(-10_000.0));
+                shot(&mut w, "25-past-changes-end");
+                w.activate(Hit::Past(Was::Close), false);
+                assert_eq!(w.focus, Some(Hit::Past(Was::Task)));
+                w.activate(Hit::Past(Was::Bin), false);
+                assert_eq!(w.board.past.of, Some(Of::Bin));
+                let n = number(&w);
+                let bin = json!({"kept_days": 30, "tasks": [
+                    {"id": "x", "title": "Купить дрожжи, соль и новую лопату для печи, а ещё мешки для мусора", "list_id": "none",
+                     "deleted_at": "2027-01-01T10:00:00Z", "by_name": "Анна"}]});
+                assert!(w.board.past.heard(n, Some(&bin)));
+                shot(&mut w, "25-past-bin");
+                w.activate(Hit::Past(Was::Back(crate::people_files::key("x"))), false);
+                assert!(w.board.past.busy);
+                w.close_over(false);
+                w.close_side(false);
+                w.go(page);
+                w.board.team = team;
+                w.board.online = online;
+            }
             // A task that comes again: the usual ones, every part of the rule, its last day, and what "done" says then.
             use repeat_view::Press as Again;
             {
