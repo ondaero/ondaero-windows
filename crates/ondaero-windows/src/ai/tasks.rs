@@ -323,6 +323,9 @@ fn task_line(board: &Board, task: &crate::planner::Task, clock: Clock) -> String
     }
     if let Some(remind) = task.remind {
         line.push_str(&format!("; reminder {}", at_text(remind.at)));
+        if let Some(before) = remind.before {
+            line.push_str(&format!(" ({before} min before it is due)"));
+        }
         if remind.repeat != Repeat::Never {
             line.push_str(&format!(" {}", repeat_text(remind.repeat)));
         }
@@ -1568,11 +1571,16 @@ fn remind_of(
         (Some(at), repeat) => Some(Some(Remind {
             at,
             repeat: repeat.or(had.map(|r| r.repeat)).unwrap_or_default(),
+            before: None,
         })),
         // A repeat alone: the reminder there is repeats so.
         (None, Some(repeat)) => {
             let had = had.ok_or("a repeat needs a reminder: give remind too")?;
-            Some(Some(Remind { repeat, ..had }))
+            Some(Some(Remind {
+                repeat,
+                before: None,
+                ..had
+            }))
         }
         (None, None) => None,
     })
@@ -2428,7 +2436,8 @@ mod tests {
                     10,
                     30
                 ),
-                repeat: Repeat::Weekly
+                repeat: Repeat::Weekly,
+                before: None,
             })
         );
         act_on(

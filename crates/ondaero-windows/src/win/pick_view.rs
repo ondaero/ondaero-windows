@@ -42,7 +42,7 @@ const ROUND: f64 = 12.0;
 
 impl TasksWindow {
     /// Whether the page in sight is one tasks are picked on: in a calendar they stand by hours.
-    fn pickable(&self) -> bool {
+    pub(super) fn pickable(&self) -> bool {
         match self.view {
             View::Calendar => false,
             View::List(id) => self.look(id) != BoardLook::Calendar,

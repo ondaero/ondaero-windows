@@ -1262,7 +1262,8 @@ impl TasksWindow {
         let lit = [hit, menu, delete].into_iter().any(|a| p.lit(a))
             || [menu, delete].into_iter().any(|a| p.focus == Some(a));
         // While several are picked, a row is only picked.
-        if !picking {
+        let renaming = self.edit == Some(Edit::RowTitle(task.id));
+        if !picking && !renaming {
             let m = [places.more, mid - 14.0 * s, 28.0 * s, 28.0 * s];
             p.button_small(m, "isle-more", menu);
         }
@@ -1276,7 +1277,7 @@ impl TasksWindow {
         if !task.assignees.is_empty() {
             right -= 10.0 * s;
         }
-        if self.board.task_writable(task.id) && !picking {
+        if self.board.task_writable(task.id) && !picking && !renaming {
             let b = [right - 28.0 * s, mid - 14.0 * s, 28.0 * s, 28.0 * s];
             if lit {
                 p.remove_button(b, delete);
@@ -1294,10 +1295,24 @@ impl TasksWindow {
         } else {
             [r[0], mid - 21.0 * s, r[2], 22.0 * s]
         };
-        p.text_mid(&own(&task.title), &p.f.task, x, line, ink, room);
+        if renaming {
+            let middle = line[1] + line[3] / 2.0;
+            self.title_field(p, task.id, [x, middle, room]);
+        } else {
+            p.text_mid(&own(&task.title), &p.f.task, x, line, ink, room);
+        }
         if !bits.is_empty() {
             p.bits(&bits, x, mid + 4.0 * s, room, 1, true);
         }
+    }
+
+    /// A title written over where it stands, from `x` and around `middle`.
+    fn title_field(&self, p: &Painter, id: u32, [x, middle, room]: [f64; 3]) {
+        let s = p.s;
+        // Clear of the tick beside it.
+        let r = [x - 6.0 * s, middle - 15.0 * s, room + 6.0 * s, 30.0 * s];
+        p.field(r, &self.text, "Task title", true);
+        p.hit(r, Hit::RowTitle(id));
     }
 
     /// What is said of a task under its title. `said`: when it is due shows elsewhere; `card`: in a board, where the
@@ -1805,7 +1820,10 @@ impl TasksWindow {
         let x = from + 28.0 * s;
         let room = r[2] - (2.0 * COLUMN_SIDE + 28.0) * s;
         let ink = if task.done { ui.muted } else { ui.text };
-        if let Some(title) = &card.title {
+        let renaming = self.edit == Some(Edit::RowTitle(task.id));
+        if renaming {
+            self.title_field(p, task.id, [x, r[1] + 22.0 * s, room]);
+        } else if let Some(title) = &card.title {
             let _ = title.draw(p.c, x, r[1] + 12.0 * s, ink);
         }
         let details = r[1] + card.at.details;
@@ -1824,7 +1842,7 @@ impl TasksWindow {
             Some(title) if card.bits.is_empty() => x + title.width,
             _ => x + last,
         };
-        if !self.picking() {
+        if !self.picking() && !renaming {
             self.card_actions(p, task, r, words);
         }
     }

@@ -372,7 +372,11 @@ impl TasksWindow {
         }
         let remind = task.remind.map_or_else(
             || tr("Off"),
-            |r| planner::at_words(r.at, p.now.day, p.lang, p.twelve),
+            |r| match r.before {
+                // Its moment is in the menu; the due time stands above.
+                Some(before) => super::before_words(before),
+                None => planner::at_words(r.at, p.now.day, p.lang, p.twelve),
+            },
         );
         put(Property {
             icon: "isle-bell",
@@ -382,7 +386,8 @@ impl TasksWindow {
             hit: Hit::RemindButton,
             clear: task.remind.map(|_| Hit::RemindOff),
         });
-        if let Some(r) = task.remind {
+        // One before the due time goes with that, and does not repeat by itself.
+        if let Some(r) = task.remind.filter(|r| r.before.is_none()) {
             put(Property {
                 icon: "isle-reset",
                 name: "Reminds",

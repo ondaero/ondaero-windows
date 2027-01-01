@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_F2, VK_LEFT, VK_RETURN, VK_RIGHT,
     VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
@@ -234,6 +234,8 @@ enum Hit {
     ColumnMenu(usize),
     Check(u32),
     Row(u32),
+    /// Its title while it is written over there.
+    RowTitle(u32),
     RowMenu(u32),
     CardDay(u32),
     CardDue(u32),
@@ -383,6 +385,8 @@ enum Edit {
     /// A column's new name, typed where its name was.
     RenameColumn(usize),
     Title,
+    /// A task's title, typed where it is in its row or card.
+    RowTitle(u32),
     Note,
     NewList,
     NewTeamList(u32),
@@ -473,6 +477,7 @@ const PRIORITIES: [(Option<u8>, &str); 5] = [
 enum RowAction {
     Done,
     Open,
+    Rename,
     MyDay,
     Pin,
     Due(Day),
@@ -494,7 +499,7 @@ impl RowAction {
     /// The group it stands in: a line parts one from the next.
     fn group(self) -> u8 {
         match self {
-            Self::Open | Self::Done | Self::MyDay | Self::Pin => 0,
+            Self::Open | Self::Rename | Self::Done | Self::MyDay | Self::Pin => 0,
             Self::Due(_) | Self::NoDue => 1,
             Self::Evening | Self::Device(_) => 2,
             Self::Shift(_) | Self::Priority | Self::Hot => 3,
@@ -1160,6 +1165,21 @@ fn tr(words: &str) -> String {
 }
 
 /// What a toast says of a task done, or open again.
+/// A reminder before the due time, in words.
+fn before_words(minutes: u32) -> String {
+    match minutes {
+        0 => tr("When it is due"),
+        30 => tr("30 minutes before"),
+        60 => tr("An hour before"),
+        1440 => tr("A day before"),
+        m if m.is_multiple_of(1440) => {
+            tr("{n} days before").replace("{n}", &(m / 1440).to_string())
+        }
+        m if m.is_multiple_of(60) => tr("{n} h before").replace("{n}", &(m / 60).to_string()),
+        m => tr("{n} min before").replace("{n}", &m.to_string()),
+    }
+}
+
 fn finished_words(done: bool, title: &str, next: Option<Day>) -> String {
     let what = if done { "Completed" } else { "Open again" };
     let quoted = |title: &str| format!("{} \u{201C}{title}\u{201D}", tr(what));
@@ -2962,6 +2982,18 @@ impl TasksWindow {
         .collect()
     }
 
+    /// The reminders before its due time that are still to come.
+    fn befores(&self, task: &planner::Task) -> Vec<(u32, At)> {
+        let Some(due) = task.due.filter(|_| self.board.may_remind_before(task)) else {
+            return Vec::new();
+        };
+        planner::BEFORE
+            .iter()
+            .map(|before| (*before, planner::before_due(due, *before)))
+            .filter(|(_, at)| *at > now())
+            .collect()
+    }
+
     fn pop_items(&self, kind: &PopKind, lang: Lang, twelve: bool) -> Vec<(String, String, bool)> {
         let now = now();
         let today = now.day;
@@ -2972,6 +3004,12 @@ impl TasksWindow {
         match kind {
             PopKind::Remind => {
                 let mut items = Vec::new();
+                if let Some(task) = task {
+                    for (before, at) in self.befores(task) {
+                        let on = task.remind.and_then(|r| r.before) == Some(before);
+                        items.push((before_words(before), planner::exact(at, lang, twelve), on));
+                    }
+                }
                 if let Some(at) = planner::this_evening(now) {
                     items.push((tr("This evening"), planner::exact(at, lang, twelve), false));
                 }
@@ -5976,6 +6014,7 @@ impl TasksWindow {
         if matches!(
             edit,
             Edit::Title
+                | Edit::RowTitle(_)
                 | Edit::HeadName(_)
                 | Edit::RenameList(_)
                 | Edit::RenameColumn(_)
@@ -6004,6 +6043,14 @@ impl TasksWindow {
             }
             Edit::Title => {
                 if let (Some(id), false) = (task, text.trim().is_empty())
+                    && let Some(t) = self.board.task_mut(id)
+                {
+                    t.title = text.trim().to_owned();
+                }
+            }
+            Edit::RowTitle(id) => {
+                if self.board.task_writable(id)
+                    && !text.trim().is_empty()
                     && let Some(t) = self.board.task_mut(id)
                 {
                     t.title = text.trim().to_owned();
@@ -6548,6 +6595,11 @@ impl TasksWindow {
                     self.focus = Some(Hit::Title);
                 }
             }
+            Edit::RowTitle(id) => {
+                // Nothing typed: the title it has stays.
+                self.finish_edit(true);
+                self.focus = Some(Hit::Row(id));
+            }
             Edit::Note => self.finish_edit(true),
             Edit::RenameStep(i) => {
                 self.finish_edit(true);
@@ -6823,8 +6875,29 @@ impl TasksWindow {
             && let Some(task) = self.board.task_mut(id)
         {
             let repeat = task.remind.map(|r| r.repeat).unwrap_or_default();
-            task.remind = Some(Remind { at, repeat });
-            let title = task.title.clone();
+            task.remind = Some(Remind {
+                at,
+                repeat,
+                before: None,
+            });
+            self.say_reminder(id, at);
+        }
+    }
+
+    /// So long before the due time, and from then on with it.
+    fn set_remind_before(&mut self, minutes: u32) {
+        if let Side::Task(id) = self.side
+            && let Some(task) = self.board.task_mut(id)
+        {
+            task.remind_before(minutes);
+            if let Some(at) = task.remind.map(|r| r.at) {
+                self.say_reminder(id, at);
+            }
+        }
+    }
+
+    fn say_reminder(&mut self, id: u32, at: At) {
+        if let Some(title) = self.board.task(id).map(|task| task.title.clone()) {
             let when = planner::exact(at, lang(), self.twelve.get());
             self.board.note(
                 format!(
@@ -6927,8 +7000,13 @@ impl TasksWindow {
         self.focus = pop.from;
         match pop.kind {
             PopKind::Remind => {
+                let befores = task.as_ref().map(|t| self.befores(t)).unwrap_or_default();
+                if let Some((before, _)) = befores.get(index) {
+                    self.set_remind_before(*before);
+                    return;
+                }
                 let evening = planner::this_evening(now);
-                let mut i = index;
+                let mut i = index - befores.len();
                 if evening.is_none() {
                     i += 1;
                 }
@@ -6991,6 +7069,8 @@ impl TasksWindow {
                 if let Side::Task(id) = self.side
                     && let Some(r) = self.board.task_mut(id).and_then(|t| t.remind.as_mut())
                 {
+                    // One that repeats is at a moment of its own.
+                    r.before = None;
                     r.repeat = REPEATS[index.min(REPEATS.len() - 1)];
                 }
             }
@@ -7237,6 +7317,9 @@ impl TasksWindow {
             } else {
                 "Mark as done"
             };
+            if self.pickable() {
+                actions.push(("Rename", RowAction::Rename, false));
+            }
             actions.push((words, RowAction::Done, false));
         }
         let words = if task.my_day {
@@ -7306,9 +7389,21 @@ impl TasksWindow {
         actions
     }
 
+    /// Its title, written over where it stands.
+    fn rename_row(&mut self, id: u32) {
+        if self.picking() || !self.pickable() || !self.board.task_writable(id) {
+            return;
+        }
+        if let Some(title) = self.board.task(id).map(|task| task.title.clone()) {
+            self.start_edit(Edit::RowTitle(id), title);
+            self.focus = None;
+        }
+    }
+
     fn row_action(&mut self, id: u32, action: RowAction) {
         match action {
             RowAction::Open => return self.open_task(id, Some(Hit::Row(id))),
+            RowAction::Rename => return self.rename_row(id),
             RowAction::MyDay => return self.change_my_day(id, None),
             RowAction::Shift(right) => return self.shift_card(id, right),
             RowAction::Several => return self.start_picking(id),
@@ -7353,7 +7448,11 @@ impl TasksWindow {
                 let at = planner::this_evening(now())
                     .unwrap_or(planner::tomorrow_morning(now(), 9 * 60));
                 let repeat = task.remind.map(|r| r.repeat).unwrap_or_default();
-                task.remind = Some(Remind { at, repeat });
+                task.remind = Some(Remind {
+                    at,
+                    repeat,
+                    before: None,
+                });
                 let words = planner::exact(at, lang(), self.twelve.get());
                 self.toast = Some(format!("{} {words}", tr("Reminder saved:")));
             }
@@ -7913,6 +8012,8 @@ impl TasksWindow {
                     }
                 }
             }
+            // Pressed while it is typed in: it goes on.
+            Hit::RowTitle(_) => {}
             Hit::Row(id) => {
                 if self.side == Side::Task(id) && !self.expanded {
                     self.close_side(keyboard);
@@ -8563,6 +8664,7 @@ impl TasksWindow {
                 Edit::RenameStep(_)
                 | Edit::Subtask
                 | Edit::Title
+                | Edit::RowTitle(_)
                 | Edit::Quick
                 | Edit::QuickDay(_)
                 | Edit::QuickColumn(_),
@@ -8637,6 +8739,7 @@ impl TasksWindow {
                 self.finish_edit(matches!(edit, Edit::Note));
                 self.focus = Some(match edit {
                     Edit::Title => Hit::Title,
+                    Edit::RowTitle(id) => Hit::Row(id),
                     Edit::Note => Hit::Note,
                     Edit::NewList => Hit::NewList,
                     Edit::RenameList(id) => Hit::Nav(View::List(id)),
@@ -8871,6 +8974,12 @@ impl TasksWindow {
                 }));
                 true
             }
+            k if k == VK_F2.0 => {
+                if let Some(Hit::Row(id) | Hit::Check(id) | Hit::RowMenu(id)) = self.focus {
+                    self.rename_row(id);
+                }
+                true
+            }
             k if (k == VK_LEFT.0 || k == VK_RIGHT.0) && control => {
                 if let Some(Hit::Row(id)) = self.focus
                     && self.board_shown().is_some()
@@ -9071,7 +9180,14 @@ impl TasksWindow {
     pub fn wants_text_cursor(&self) -> bool {
         matches!(
             self.hover,
-            Some(Hit::Quick | Hit::Title | Hit::Note | Hit::SearchField | Hit::DialogField)
+            Some(
+                Hit::Quick
+                    | Hit::Title
+                    | Hit::RowTitle(_)
+                    | Hit::Note
+                    | Hit::SearchField
+                    | Hit::DialogField
+            )
         )
     }
 }
@@ -11147,7 +11263,28 @@ mod layout_tests {
             w.draw(&g, false).unwrap();
             w.panel_scroll = w.most_panel.get().min(220.0 * scale);
             shot(&mut w, "27-hot-task");
+            let day = now().day.add(3);
+            let dated = w.board.task_mut(t2).unwrap();
+            dated.set_due(Some(Due {
+                day,
+                minute: Some(600),
+            }));
+            dated.remind_before(60);
+            w.panel_scroll = 0.0;
+            w.draw(&g, false).unwrap();
+            shot(&mut w, "27-remind-set");
+            w.activate(Hit::RemindButton, false);
+            shot(&mut w, "27-remind-menu");
+            w.close_over(false);
             w.close_side(false);
+            w.rename_row(t2);
+            shot(&mut w, "27-rename-row");
+            w.finish_edit(false);
+            w.go(View::List(w.board.task(t2).unwrap().list));
+            w.rename_row(t2);
+            shot(&mut w, "27-rename-card");
+            w.finish_edit(false);
+            w.go(View::Hot);
             w.start_picking(t2);
             shot(&mut w, "27-hot-pick");
             w.stop_picking();
@@ -13654,6 +13791,40 @@ mod layout_tests {
         w.activate(Hit::Search, false);
         assert_eq!(w.board.list(list).unwrap().columns[0].name, "Later");
         w.over = None;
+        // A task's title where it stands: F2 or its menu, Enter keeps it, Esc and an empty one do not.
+        w.close_side(false);
+        for look in [BoardLook::Columns, BoardLook::Rows] {
+            w.board.layouts.insert(list, look);
+            w.go(View::List(list));
+            w.board.task_mut(task).unwrap().title = "Plain".into();
+            w.focus = Some(Hit::Row(task));
+            w.key(VK_F2.0, false, false);
+            assert_eq!(
+                (w.edit, w.text.as_str()),
+                (Some(Edit::RowTitle(task)), "Plain")
+            );
+            w.draw(&g, false)?;
+            assert!(w.caret_area().is_some());
+            w.typed('!');
+            w.key(VK_ESCAPE.0, false, false);
+            assert_eq!(w.board.task(task).unwrap().title, "Plain");
+            assert_eq!(w.focus, Some(Hit::Row(task)));
+            w.row_action(task, RowAction::Rename);
+            w.typed('!');
+            // Pressed in the field it goes on; the task does not open.
+            w.activate(Hit::RowTitle(task), false);
+            w.commit();
+            assert_eq!(w.board.task(task).unwrap().title, "Plain!");
+            assert!(w.edit.is_none() && w.side != Side::Task(task));
+            w.rename_row(task);
+            w.text.clear();
+            w.commit();
+            assert_eq!(w.board.task(task).unwrap().title, "Plain!");
+        }
+        w.board.layouts.insert(list, BoardLook::Calendar);
+        w.rename_row(task);
+        assert_eq!(w.edit, None);
+        w.board.layouts.insert(list, BoardLook::Columns);
         // Words over the limit: the start stays, and it is said until they get shorter.
         w.open_task(task, None);
         w.start_edit(Edit::Title, "a".repeat(planner::TITLE));

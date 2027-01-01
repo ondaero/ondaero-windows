@@ -74,6 +74,20 @@ impl Repeat {
 pub struct Remind {
     pub at: At,
     pub repeat: Repeat,
+    /// So many minutes before the due time: then `at` goes with that (`Task::remind_before`).
+    pub before: Option<u32>,
+}
+
+/// What is offered to be reminded before the due time, in minutes.
+pub const BEFORE: [u32; 4] = [0, 30, 60, 24 * 60];
+
+/// So many minutes before this is due; a day without an hour counts as due at 9:00, as on the hub.
+pub fn before_due(due: Due, minutes: u32) -> At {
+    let at = i64::from(due.minute.unwrap_or(MORNING)) - i64::from(minutes);
+    At {
+        day: due.day.add(at.div_euclid(24 * 60)),
+        minute: u32::try_from(at.rem_euclid(24 * 60)).unwrap_or(0),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +256,8 @@ pub struct Task {
     pub repeat: Option<Rule>,
     /// The hub knows of it, or it was set here: only then is it told.
     repeat_told: bool,
+    /// The hub knows of reminders before the due time: what is said of them here goes to it.
+    before_told: bool,
 }
 
 impl Task {
@@ -255,6 +271,23 @@ impl Task {
             }
         }
         self.due = due;
+        self.follow_due();
+    }
+
+    /// A reminder before the due time goes where that went, and away with it; one at its own moment stays.
+    pub fn follow_due(&mut self) {
+        if let Some(before) = self.remind.and_then(|remind| remind.before) {
+            self.remind_before(before);
+        }
+    }
+
+    /// A reminder so many minutes before the due time, which there must be.
+    pub fn remind_before(&mut self, before: u32) {
+        self.remind = self.due.map(|due| Remind {
+            at: before_due(due, before),
+            repeat: Repeat::Never,
+            before: Some(before),
+        });
     }
 
     pub fn set_repeat(&mut self, mut rule: Option<Rule>) {
@@ -330,6 +363,7 @@ impl Task {
             created_ms: 0,
             repeat: None,
             repeat_told: false,
+            before_told: false,
         }
     }
 }
@@ -843,6 +877,8 @@ pub struct TeamCapabilities {
     pub task_past: bool,
     /// Tasks may be marked as hot.
     pub hot_tasks: bool,
+    /// A reminder may be so long before the due time.
+    pub remind_before: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -872,6 +908,7 @@ impl TeamCapabilities {
             saved_views: on("saved_views"),
             task_past: on("task_past"),
             hot_tasks: on("hot_tasks"),
+            remind_before: on("remind_before"),
             account: on("account"),
         })
     }
@@ -1151,6 +1188,7 @@ impl Board {
             task.remind = Some(Remind {
                 at: At::new(d(0), 18, 0),
                 repeat: Repeat::Weekly,
+                before: None,
             });
         }
         b.feed.push(Note {
@@ -1443,6 +1481,9 @@ impl Board {
         }
         if task.due == is.task.due {
             task.due = was.task.due;
+            if task.remind == is.task.remind {
+                task.remind = was.task.remind;
+            }
         }
         if task.repeat == is.task.repeat {
             task.repeat.clone_from(&was.task.repeat);
@@ -3766,7 +3807,13 @@ impl Board {
             .map(|at| Remind {
                 at,
                 repeat: repeat_of(&text(value, "remind_repeat")),
+                before: value["remind_before"]
+                    .as_u64()
+                    .and_then(|minutes| u32::try_from(minutes).ok()),
             });
+        if value.get("remind_before").is_some() {
+            task.before_told = true;
+        }
         task.pinned = value["pinned"].as_bool() == Some(true);
         task.tags = value["tags"]
             .as_array()
@@ -4019,6 +4066,12 @@ impl Board {
         self.last_team.is_some_and(|team| team.hot_tasks) && self.may_prioritize(task)
     }
 
+    /// Whether its reminder may go with its due time.
+    pub fn may_remind_before(&self, task: &Task) -> bool {
+        self.last_team.is_some_and(|team| team.remind_before)
+            && !self.local_lists().contains(&task.list)
+    }
+
     /// Whether what is added to this list may be hot.
     pub fn may_heat_in(&self, list: u32) -> bool {
         self.marks_kept
@@ -4062,6 +4115,7 @@ impl Board {
         self.marks_kept = true;
         self.last_team = Some(TeamCapabilities {
             hot_tasks: hot,
+            remind_before: hot,
             ..(self.last_team.or(self.team)).unwrap_or_default()
         });
     }
@@ -5187,6 +5241,10 @@ fn task_wire(task: &Task, list: &str, column: Option<Value>, clock: &Clock) -> V
     if task.repeat_told {
         wire["repeat"] = task.repeat.as_ref().map_or(Value::Null, Rule::value);
     }
+    let before = task.remind.and_then(|remind| remind.before);
+    if task.before_told || before.is_some() {
+        wire["remind_before"] = json!(before);
+    }
     // Only a hub that keeps the order gave it one, or lets one be given.
     if let Some(rank) = &task.rank {
         wire["rank"] = json!(rank);
@@ -5937,6 +5995,7 @@ mod tests {
         task.remind = Some(Remind {
             at: At::new(today(), 19, 0),
             repeat: Repeat::Never,
+            before: None,
         });
         let task = board.task(id).unwrap();
         assert_eq!(task.due.unwrap().day, today().add(2));
@@ -6700,7 +6759,8 @@ mod tests {
             t.remind,
             Some(Remind {
                 at: At::new(today().add(1), 9, 0),
-                repeat: Repeat::Weekly
+                repeat: Repeat::Weekly,
+                before: None,
             })
         );
         assert_eq!(
@@ -7824,6 +7884,79 @@ mod tests {
         assert_eq!(board.task(id).unwrap().repeat, None);
         let out = board.changes(80, &clock(), &mut fresh_ids());
         assert_eq!(out[0]["task"]["repeat"], Value::Null);
+    }
+
+    #[test]
+    fn a_reminder_before_the_due_time_goes_with_it_and_one_at_a_moment_stays() {
+        let mut board = Board::empty();
+        let mut hello = welcome();
+        hello["team_capabilities"] = json!({"team": true, "remind_before": true});
+        hello["tasks"][0]["remind_before"] = Value::Null;
+        board.hub_welcome(&hello, &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        assert!(board.may_remind_before(board.task(id).unwrap()));
+        let day = |n| Day::new(2040, 5, n).unwrap();
+        let due = |n, minute| {
+            Some(Due {
+                day: day(n),
+                minute,
+            })
+        };
+        let at = |board: &Board| board.task(id).unwrap().remind.map(|r| r.at);
+        let task = board.task_mut(id).unwrap();
+        task.set_due(due(10, Some(10)));
+        task.remind_before(30);
+        assert_eq!(at(&board), Some(At::new(day(9), 23, 40)));
+        let out = board.changes(50, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"]["remind_before"], 30);
+        assert_eq!(
+            out[0]["task"]["remind_at_ms"],
+            crate::calendar::wall(day(9), 23, 40, 0, 0)
+        );
+        // A day without an hour counts as due at nine.
+        board.task_mut(id).unwrap().set_due(due(12, None));
+        assert_eq!(at(&board), Some(At::new(day(12), 8, 30)));
+        board.task_mut(id).unwrap().remind_before(1440);
+        assert_eq!(at(&board), Some(At::new(day(11), 9, 0)));
+        // At a moment of its own it stays, and the hub is told it is no more before the due time.
+        let own = At::new(day(1), 12, 0);
+        board.task_mut(id).unwrap().remind = Some(Remind {
+            at: own,
+            repeat: Repeat::Never,
+            before: None,
+        });
+        board.task_mut(id).unwrap().set_due(due(20, None));
+        assert_eq!(at(&board), Some(own));
+        let out = board.changes(60, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"]["remind_before"], Value::Null);
+        // Without a due date there is none; from the hub it comes as it is there.
+        let task = board.task_mut(id).unwrap();
+        task.remind_before(0);
+        task.set_due(None);
+        assert_eq!(at(&board), None);
+        let mut told = hello["tasks"][0].clone();
+        told["updated_ms"] = json!(99);
+        told["due_date"] = json!("2040-05-10");
+        told["remind_at_ms"] = json!(crate::calendar::wall(day(10), 8, 0, 0, 0));
+        told["remind_before"] = json!(60);
+        let mut other = Board::empty();
+        other.hub_welcome(&hello, &clock());
+        other.hub_task(&told, &clock());
+        let task = other.task_mut(other.task_by_hub("t1").unwrap()).unwrap();
+        assert_eq!(task.remind.and_then(|r| r.before), Some(60));
+        task.set_due(due(11, None));
+        assert_eq!(task.remind.map(|r| r.at), Some(At::new(day(11), 8, 0)));
+    }
+
+    #[test]
+    fn a_hub_without_reminders_before_is_told_nothing_of_them() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        assert!(!board.may_remind_before(board.task(id).unwrap()));
+        board.task_mut(id).unwrap().title = "Mine".to_owned();
+        let out = board.changes(50, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"].get("remind_before"), None);
     }
 
     #[test]

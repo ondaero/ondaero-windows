@@ -17,6 +17,7 @@ impl TasksWindow {
             Edit::Column => Hit::AddColumn,
             Edit::RenameColumn(i) => Hit::ColumnHead(i),
             Edit::Title => Hit::Title,
+            Edit::RowTitle(id) => Hit::RowTitle(id),
             Edit::Note if self.note_link => Hit::NoteAddress,
             Edit::Note => Hit::Note,
             Edit::NewList => Hit::NewList,
@@ -161,7 +162,7 @@ impl TasksWindow {
             });
         }
         Some(match hit {
-            Hit::Title => tr("Title"),
+            Hit::Title | Hit::RowTitle(_) => tr("Title"),
             Hit::Note => tr("Note"),
             Hit::Quick | Hit::QuickDay(_) => tr("New task"),
             Hit::SubAdd => tr("Add subtask"),

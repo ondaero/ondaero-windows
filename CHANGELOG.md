@@ -7,6 +7,9 @@
   them. A task's date and place stay as they are. It needs a server that keeps them.
 - A task's priority is set in the open task too, for several at once, and without a connection: it is sent once the
   connection is back.
+- A reminder may be set before the due time: at it, 30 minutes, an hour or a day before. It moves when the due date
+  moves. One at a time of its own stays where it is. It needs a server that keeps them.
+- A task is renamed right in its row or card: "Rename" in its menu, or F2. Enter keeps the name, Esc leaves it as it was.
 - "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it
   back as it was. "Bin" in the menu keeps deleted tasks for 30 days: "Put back" returns one to its list. Both need a
   server that keeps them.
