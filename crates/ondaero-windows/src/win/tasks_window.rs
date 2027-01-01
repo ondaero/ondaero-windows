@@ -24,8 +24,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB,
-    VK_UP,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::Result;
@@ -326,6 +326,8 @@ enum Hit {
     FeedItem(usize),
     FeedClear,
     ToastUndo,
+    /// The bar of several picked tasks.
+    Pick(pick_view::Act),
 }
 
 impl Hit {
@@ -414,6 +416,9 @@ enum PopKind {
     Page,
     Stage,
     Assign,
+    /// A day for all the picked tasks, and where they go.
+    PickDue,
+    PickMove,
 }
 
 /// What a board column's menu offers.
@@ -448,6 +453,8 @@ enum RowAction {
     Device(&'static str),
     Shift(bool),
     Priority,
+    /// Several tasks picked, this one first.
+    Several,
     /// To it on the web.
     Link,
     Delete,
@@ -461,7 +468,7 @@ impl RowAction {
             Self::Due(_) | Self::NoDue => 1,
             Self::Evening | Self::Device(_) => 2,
             Self::Shift(_) | Self::Priority => 3,
-            Self::Link | Self::Delete => 4,
+            Self::Several | Self::Link | Self::Delete => 4,
         }
     }
 }
@@ -621,6 +628,9 @@ mod people_view;
 
 #[path = "page_view.rs"]
 pub(super) mod page_view;
+/// Several tasks at once.
+#[path = "pick_view.rs"]
+mod pick_view;
 /// What is round the page: the island, the rail, the person's menu.
 #[path = "shell_view.rs"]
 mod shell_view;
@@ -837,6 +847,8 @@ pub struct TasksWindow {
     strip_top: Cell<f64>,
     /// The cards added since the board was opened: first in their column, under where they were typed.
     fresh: Vec<u32>,
+    /// The tasks picked to be changed at once; none while that is not going on.
+    picked: Option<std::collections::BTreeSet<u32>>,
     pan_start: f64,
     menu_scroll: f64,
     /// How far the open task is scrolled, and how far it can be.
@@ -1350,6 +1362,7 @@ impl TasksWindow {
             strip: Cell::default(),
             strip_top: Cell::new(0.),
             fresh: Vec::new(),
+            picked: None,
             pan_start: 0.,
             menu_scroll: 0.0,
             panel_scroll: 0.0,
@@ -1581,14 +1594,18 @@ impl TasksWindow {
         let Some(undo) = self.undos.undo(Instant::now()) else {
             return false;
         };
-        if let Some(moved) = undo.moved {
-            let request = super::tasks_hub::new_id();
-            let back = self.board.move_back(&moved.0, &moved.1, request);
-            self.toast = Some(tr(if back {
-                "Put back where it was"
-            } else {
-                "You can no longer change this task"
-            }));
+        if !undo.moved.is_empty() {
+            let several = undo.moved.len() > 1;
+            let mut back = 0;
+            for (was, is) in &undo.moved {
+                let request = super::tasks_hub::new_id();
+                back += usize::from(self.board.move_back(was, is, request));
+            }
+            self.toast = Some(match back {
+                0 => tr("You can no longer change this task"),
+                _ if several => format!("{} {back}", tr("Tasks put back as they were:")),
+                _ => tr("Put back where it was"),
+            });
             self.arm_undo_timer();
             return true;
         }
@@ -2505,7 +2522,8 @@ impl TasksWindow {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         let around = if undo { u + 34.0 * s } else { 36.0 * s };
         let (x, width) = toast_place(left, right, w, tw + around, s);
-        let r = [x, h - 72.0 * s, width, 44.0 * s];
+        let foot = self.pick_room(p, left, (right - left).max(80.0 * s));
+        let r = [x, h - 72.0 * s - foot, width, 44.0 * s];
         p.fill(r, r[3] / 2.0, ui.solid);
         let most = width - around + 2.0 * s;
         p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.on_solid, most);
@@ -2642,6 +2660,19 @@ impl TasksWindow {
                     (tr(words), detail, on)
                 })
                 .collect(),
+            PopKind::PickDue => {
+                let monday = planner::next_weekday(today, 1);
+                let days = [
+                    ("Today", today),
+                    ("Tomorrow", today.add(1)),
+                    ("Next week", monday),
+                ];
+                let days =
+                    days.map(|(words, day)| (tr(words), planner::long_date(day, lang), false));
+                let none = (tr("No due date"), String::new(), false);
+                days.into_iter().chain([none]).collect()
+            }
+            PopKind::PickMove => self.pick_place_words(),
             PopKind::Priority(id) => {
                 let now = self.board.task(*id).map(|t| self.board.marks(t).0);
                 PRIORITIES
@@ -2759,8 +2790,8 @@ impl TasksWindow {
         let items = self.pop_items(&pop.kind, p.lang, p.twelve);
         let title = match pop.kind {
             PopKind::Remind => Some("Remind me"),
-            PopKind::Due => Some("Due"),
-            PopKind::List => Some("Move to"),
+            PopKind::Due | PopKind::PickDue => Some("Due"),
+            PopKind::List | PopKind::PickMove => Some("Move to"),
             PopKind::Repeat => Some("Repeat"),
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter of this page"),
@@ -2868,6 +2899,11 @@ impl TasksWindow {
         iy -= scroll;
         let groups: Vec<u8> = match pop.kind {
             PopKind::Row(id) => self.row_actions(id).iter().map(|a| a.1.group()).collect(),
+            PopKind::PickMove => {
+                let places = self.pick_places().into_iter();
+                let list = |to| u8::from(matches!(to, pick_view::To::List(_)));
+                places.map(list).collect()
+            }
             _ => Vec::new(),
         };
         let deletes = [
@@ -4539,7 +4575,16 @@ impl TasksWindow {
                 }
                 self.head_click = Some((Instant::now(), i, x, y));
             }
-            if let Hit::Row(id) = hit {
+            if let Hit::Row(id) | Hit::Check(id) = hit
+                && super::field::key_down(VK_CONTROL)
+                && self.over.is_none()
+                && self.toggle_pick(id)
+            {
+                return;
+            }
+            if let Hit::Row(id) = hit
+                && !self.picking()
+            {
                 self.row_click = Some((Instant::now(), id, x, y));
             }
             self.focus = Some(hit);
@@ -4833,6 +4878,7 @@ impl TasksWindow {
 
     fn show(&mut self, view: View) {
         self.cancel_drag();
+        self.picked = None;
         // A change of list must not leave the previous space's editor on screen.
         if let Side::Task(id) = self.side
             && (self.view != view
@@ -4979,6 +5025,7 @@ impl TasksWindow {
     }
 
     fn open_task(&mut self, id: u32, from: Option<Hit>) {
+        self.picked = None;
         self.finish_edit(true);
         if self.side != Side::Task(id) {
             self.panel_scroll = 0.0;
@@ -6264,6 +6311,8 @@ impl TasksWindow {
                 }
                 self.scroll = 0.0;
             }
+            PopKind::PickDue => self.pick_due(index),
+            PopKind::PickMove => self.pick_move(index),
             PopKind::Priority(id) => {
                 if let Some((priority, _)) = PRIORITIES.get(index) {
                     self.board.prioritize(id, *priority);
@@ -6442,7 +6491,10 @@ impl TasksWindow {
         actions.push((words, RowAction::MyDay, false));
         let link = self.board.link_of(task).is_some();
         let link = link.then_some(("Copy link", RowAction::Link, false));
+        let several = self.may_pick();
+        let several = several.then_some(("Select several", RowAction::Several, false));
         if !writable {
+            actions.extend(several);
             actions.extend(link);
             return actions;
         }
@@ -6484,6 +6536,7 @@ impl TasksWindow {
         if self.board.may_prioritize(task) {
             actions.push(("Task priority", RowAction::Priority, false));
         }
+        actions.extend(several);
         actions.extend(link);
         actions.push(("Delete", RowAction::Delete, false));
         actions
@@ -6494,6 +6547,7 @@ impl TasksWindow {
             RowAction::Open => return self.open_task(id, Some(Hit::Row(id))),
             RowAction::MyDay => return self.change_my_day(id, None),
             RowAction::Shift(right) => return self.shift_card(id, right),
+            RowAction::Several => return self.start_picking(id),
             RowAction::Delete => return self.delete_tasks(&[id], "Task deleted"),
             RowAction::Priority => {
                 let under = self.rect_of(Hit::RowMenu(id));
@@ -6552,15 +6606,26 @@ impl TasksWindow {
         let Some(list) = self.board.task(id).map(|t| t.list) else {
             return Vec::new();
         };
-        let local = self.board.local_lists();
-        let here = local.contains(&list);
-        let may = |l: &&planner::List| self.board.writable(l.id) && local.contains(&l.id) == here;
+        let here = self.board.local_lists().contains(&list);
+        self.lists_where(|l| l.id == list || self.takes(l, here))
+    }
+
+    /// The lists this person may change, this computer's own or a hub's.
+    fn lists_to(&self, local: bool) -> Vec<&planner::List> {
+        self.lists_where(|l| self.takes(l, local))
+    }
+
+    fn takes(&self, list: &planner::List, local: bool) -> bool {
+        self.board.writable(list.id) && self.board.local_lists().contains(&list.id) == local
+    }
+
+    fn lists_where(&self, fits: impl Fn(&planner::List) -> bool) -> Vec<&planner::List> {
         let of = |l: &planner::List| {
             let space = self.board.spaces.iter().position(|s| s.id == l.space);
             (l.kind == Kind::Board, space)
         };
         let lists = self.board.lists.iter();
-        let mut places: Vec<_> = lists.filter(|l| l.id == list || may(l)).collect();
+        let mut places: Vec<_> = lists.filter(|l| fits(l)).collect();
         places.sort_by_key(|l| of(l));
         places
     }
@@ -7038,6 +7103,10 @@ impl TasksWindow {
             }
 
             Hit::Column(_) | Hit::ColumnHead(_) => {}
+            Hit::Row(id) | Hit::Check(id) if self.picking() => {
+                self.toggle_pick(id);
+            }
+            Hit::Pick(act) => self.pick_act(act),
             Hit::Check(id) => {
                 if !self.board.task_writable(id) {
                     self.toast = Some(tr(
@@ -7100,6 +7169,7 @@ impl TasksWindow {
                 }
             }
             Hit::Look(look) => {
+                self.picked = None;
                 // Before the page it is typed on changes.
                 self.finish_edit(true);
                 if let View::List(list) = self.view {
@@ -7654,6 +7724,8 @@ impl TasksWindow {
                 self.menu_over = false;
             } else if self.side_open() {
                 self.close_side(true);
+            } else if self.picking() {
+                self.stop_picking();
             } else {
                 return false;
             }
@@ -7778,6 +7850,11 @@ impl TasksWindow {
                     self.expanded = true;
                     self.focus = Some(Hit::Note);
                 } else if k == VK_SPACE.0
+                    && control
+                    && let Hit::Row(id) | Hit::Check(id) = focus
+                {
+                    self.toggle_pick(id);
+                } else if k == VK_SPACE.0
                     && let Hit::Row(id) = focus
                 {
                     self.activate(Hit::Check(id), true);
@@ -7833,6 +7910,19 @@ impl TasksWindow {
                         self.pan_to(self.pan.get().max(last).min(start));
                         self.focus = Some(Hit::Row(id));
                     }
+                }
+                true
+            }
+            // Ctrl+A while several are picked: all of them.
+            0x41 if control && self.picking() && self.over.is_none() => {
+                self.pick_act(pick_view::Act::All);
+                true
+            }
+            k if k == VK_DELETE.0 && self.picking() && self.over.is_none() => {
+                // Never the one under the focus alone, which may not be picked.
+                let ids = self.picks();
+                if !ids.is_empty() && ids.iter().all(|id| self.board.task_writable(*id)) {
+                    self.pick_act(pick_view::Act::Delete);
                 }
                 true
             }
@@ -8677,7 +8767,10 @@ mod layout_tests {
         w.close_side(false);
         w.activate(Hit::RowMenu(menu), false);
         let offered: Vec<_> = w.row_actions(menu).iter().map(|a| a.1).collect();
-        assert_eq!(offered, [RowAction::Open, RowAction::MyDay]);
+        assert_eq!(
+            offered,
+            [RowAction::Open, RowAction::MyDay, RowAction::Several]
+        );
         w.close_over(false);
         // An account's hub: a link to the web, for a viewer too; a priority is for those who may change the task.
         w.board.online = true;

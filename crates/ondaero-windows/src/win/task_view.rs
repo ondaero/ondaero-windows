@@ -405,7 +405,7 @@ impl TasksWindow {
     }
 
     /// A square box, ticked or not.
-    fn small_check(&self, p: &Painter, [x, y]: [f64; 2], on: bool) {
+    pub(super) fn small_check(&self, p: &Painter, [x, y]: [f64; 2], on: bool) {
         let s = p.s;
         let r = [x, y, 16.0 * s, 16.0 * s];
         if on {

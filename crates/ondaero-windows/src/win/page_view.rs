@@ -229,6 +229,8 @@ impl TasksWindow {
         top = self.draw_tools(p, x, top, full) + 4.0 * s;
         self.block_top.set(top);
         self.strip.set(BoardStrip::default());
+        // While several tasks are picked, their bar stands under the page.
+        let h = h - self.pick_room(p, x, width);
         match self.view {
             // Nothing has come yet: nothing to say of any day.
             _ if self.waiting() => {
@@ -257,6 +259,7 @@ impl TasksWindow {
                 self.draw_calendar(p, [x, top, wide, h - top], None);
             }
         }
+        self.draw_picks(p, x, width);
     }
 
     /// The line under the page's name.
@@ -1108,7 +1111,12 @@ impl TasksWindow {
         let hit = Hit::Row(task.id);
         let menu = Hit::RowMenu(task.id);
         let delete = Hit::RowDelete(task.id);
-        p.row_box(r, self.side == Side::Task(task.id), hit);
+        let picking = self.picking();
+        p.row_box(
+            r,
+            self.side == Side::Task(task.id) || self.is_picked(task.id),
+            hit,
+        );
         p.hit(r, hit);
         let mid = r[1] + r[3] / 2.0;
         let late = task
@@ -1123,8 +1131,11 @@ impl TasksWindow {
         // Under the pointer (or the focus), its delete; its menu always. Tab reaches both.
         let lit = [hit, menu, delete].into_iter().any(|a| p.lit(a))
             || [menu, delete].into_iter().any(|a| p.focus == Some(a));
-        let m = [places.more, mid - 14.0 * s, 28.0 * s, 28.0 * s];
-        p.button_small(m, "isle-more", menu);
+        // While several are picked, a row is only picked.
+        if !picking {
+            let m = [places.more, mid - 14.0 * s, 28.0 * s, 28.0 * s];
+            p.button_small(m, "isle-more", menu);
+        }
         let mut right = places.more - 8.0 * s;
         for person in task.assignees.iter().take(3).rev() {
             right -= 22.0 * s;
@@ -1135,7 +1146,7 @@ impl TasksWindow {
         if !task.assignees.is_empty() {
             right -= 10.0 * s;
         }
-        if self.board.task_writable(task.id) {
+        if self.board.task_writable(task.id) && !picking {
             let b = [right - 28.0 * s, mid - 14.0 * s, 28.0 * s, 28.0 * s];
             if lit {
                 p.remove_button(b, delete);
@@ -1197,6 +1208,10 @@ impl TasksWindow {
             let words = format!("{done}/{}", task.subtasks.len());
             put(Some("isle-all"), words, ui.muted);
         }
+        if !task.attachments.is_empty() {
+            let words = task.attachments.len().to_string();
+            put(Some("isle-paperclip"), words, ui.muted);
+        }
         if let Some(remind) = task.remind {
             let words = if card {
                 String::new()
@@ -1225,6 +1240,13 @@ impl TasksWindow {
         let s = p.s;
         let d = blocks::TICK * s;
         let hit = Hit::Check(id);
+        if self.picking() {
+            let o = (d - 16.0 * s) / 2.0;
+            self.small_check(p, [x + o, y + o], self.is_picked(id));
+            p.hit([x - 7.0 * s, y - 7.0 * s, d + 14.0 * s, d + 14.0 * s], hit);
+            p.ring_if(hit, [x - o, y - o, d + 2.0 * o, d + 2.0 * o], 7.0 * s);
+            return;
+        }
         let mut state = p.state(hit);
         // One that can't be ticked does not answer the pointer.
         if !self.board.task_writable(id) {
@@ -1625,7 +1647,7 @@ impl TasksWindow {
         let ui = p.ui;
         let hit = Hit::Row(task.id);
         let held = self.held_task() == Some(task.id);
-        let open = self.side == Side::Task(task.id) || held;
+        let open = self.side == Side::Task(task.id) || held || self.is_picked(task.id);
         if last && !high_contrast() {
             // Its block's corners begin beside the last one: what is behind it keeps inside them.
             let around = p.clip.get();
@@ -1666,7 +1688,9 @@ impl TasksWindow {
             Some(title) if card.bits.is_empty() => x + title.width,
             _ => x + last,
         };
-        self.card_actions(p, task, r, words);
+        if !self.picking() {
+            self.card_actions(p, task, r, words);
+        }
     }
 
     /// What is done with a card without opening it, on its lower right corner under the pointer; Tab reaches it.

@@ -66,6 +66,10 @@
 - A hub left while it is out of reach takes its tasks off this computer.
 - A timer changed with no connection no longer undoes a newer one from another device.
 - A full disk or a lost connection no longer deletes to-dos for everyone or loses the order of the menu.
+- Several tasks at once, in a list and on a board, as on the web: "Select several" in a task's menu, or Ctrl and a click.
+  The bar under them marks them done, puts them in My day, sets a day, moves them to a column or a list, or deletes them;
+  one Undo takes it all back.
+- A task in a list or on a board says how many files it has.
 
 ## 0.12.0
 

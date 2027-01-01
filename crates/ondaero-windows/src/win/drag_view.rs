@@ -107,6 +107,7 @@ impl TasksWindow {
     /// What was pressed, once the pointer has gone far enough with it.
     pub(super) fn pick_up(&mut self) -> bool {
         let held = match self.pressed {
+            Some(Hit::Row(_)) if self.picking() => return false,
             Some(Hit::Row(id)) if self.board.task_writable(id) => Held::Task(id),
             Some(Hit::SubCheck(i) | Hit::SubTitle(i)) => {
                 let Side::Task(id) = self.side else {
@@ -620,7 +621,7 @@ impl TasksWindow {
         if let Some(is) = self.board.placed(id).filter(|is| *is != was) {
             let words = self.toast.take().unwrap_or_else(|| tr("Moved"));
             self.undos
-                .push_move(words, was, is, std::time::Instant::now());
+                .push_move(words, vec![(was, is)], std::time::Instant::now());
             self.arm_undo_timer();
         }
     }

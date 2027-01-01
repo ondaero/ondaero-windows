@@ -554,8 +554,8 @@ pub struct Undo {
     /// What the toast says ("Task deleted").
     pub words: String,
     pub tasks: Vec<Task>,
-    /// A move instead: nothing is held back for it, the task is put where it was.
-    pub moved: Option<Box<(Placed, Placed)>>,
+    /// A move or a change instead: nothing is held back for it, each task is put as it was.
+    pub moved: Vec<(Placed, Placed)>,
     pub until: std::time::Instant,
 }
 
@@ -586,17 +586,22 @@ impl Undos {
         self.items.push(Undo {
             words,
             tasks,
-            moved: None,
+            moved: Vec::new(),
             until: now + UNDO_FOR,
         });
     }
 
-    /// A task moved from `was` to `is`, to be put back for as long.
-    pub fn push_move(&mut self, words: String, was: Placed, is: Placed, now: std::time::Instant) {
+    /// Tasks changed, each from the first to the second, to be put back for as long.
+    pub fn push_move(
+        &mut self,
+        words: String,
+        moved: Vec<(Placed, Placed)>,
+        now: std::time::Instant,
+    ) {
         self.items.push(Undo {
             words,
             tasks: Vec::new(),
-            moved: Some(Box::new((was, is))),
+            moved,
             until: now + UNDO_FOR,
         });
     }
