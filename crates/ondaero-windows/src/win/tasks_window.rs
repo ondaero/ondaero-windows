@@ -505,6 +505,8 @@ enum PageAction {
     Filter,
     InAll,
     ClearDone,
+    RenameView(u32),
+    DeleteView(u32),
     List(ListAction),
 }
 
@@ -581,6 +583,8 @@ enum Dialog {
     NewTask(Due),
     /// A board's column that has tasks: they go to the first other column.
     DeleteColumn(u32, usize),
+    /// Another name for a view of one's own.
+    RenameView(u32),
     /// A board with no columns yet: its first column's name asked for.
     NewColumn(u32),
     /// A task for Claude Code or Codex: which, in what folder, and what it is told.
@@ -802,6 +806,8 @@ pub struct TasksWindow {
     leaving: Option<String>,
     /// What the rows of a list are grouped by, where it is not when they are due (`Board::list_key`).
     pub groupings: std::collections::BTreeMap<String, GroupBy>,
+    /// What people of this computer saved of All tasks under a name (`own_views`: this person's).
+    pub saved: Vec<planner::SavedView>,
     /// Which pages were told to show their done tasks or not, and whose choice it is.
     pages_done: HashMap<String, bool>,
     pages_of: Option<String>,
@@ -1341,6 +1347,7 @@ impl TasksWindow {
             place: None,
             leaving: None,
             groupings: Default::default(),
+            saved: Vec::new(),
             pages_done: HashMap::new(),
             pages_of: None,
             behind: Vec::new(),
@@ -1901,8 +1908,15 @@ impl TasksWindow {
                 self.board.prefs.start_view == self.view,
             ));
         }
-        // My day is what was picked by hand: nothing is left out of it.
-        if !matches!(self.view, View::MyDay | View::Calendar | View::Next7) {
+        if let View::Custom(id) = self.view {
+            actions.push(("Rename view\u{2026}", PageAction::RenameView(id), false));
+            actions.push(("Delete view", PageAction::DeleteView(id), false));
+        }
+        // My day is what was picked by hand: nothing is left out of it. A view is what was saved.
+        if !matches!(
+            self.view,
+            View::MyDay | View::Calendar | View::Next7 | View::Custom(_)
+        ) {
             actions.push(("Filter\u{2026}", PageAction::Filter, self.filtered()));
         }
         if self.view == View::All && !self.mine() && self.board.seen.is_some() {
@@ -2155,7 +2169,7 @@ impl TasksWindow {
             Hit::Collapse if self.menu_width() == 0.0 => "Show the lists",
             Hit::Collapse => "Hide the lists",
             Hit::NewList | Hit::NewTeamList(_) | Hit::EmptyList(_) => "New list",
-            Hit::CreateView => "New view: your own choice of tasks",
+            Hit::CreateView => "Save what the filter shows as a view in the menu",
             Hit::ListsHead => "Only you see these lists",
             _ => Self::note_tip(hit)?,
         };
@@ -2270,11 +2284,8 @@ impl TasksWindow {
                 .map(|l| super::ru::list_name(&l.name))
                 .unwrap_or_default(),
             View::Custom(id) => self
-                .board
-                .views
-                .iter()
-                .find(|(v, _)| *v == id)
-                .map(|(_, name)| tr(name))
+                .saved_view(id)
+                .map(|view| super::ru::own(&view.name))
                 .unwrap_or_default(),
         }
     }
@@ -2394,7 +2405,38 @@ impl TasksWindow {
     }
 
     fn scoped(&self) -> bool {
-        matches!(self.view, View::All | View::Next7)
+        matches!(self.view, View::All | View::Next7 | View::Custom(_))
+    }
+
+    fn own_views(&self) -> impl Iterator<Item = &planner::SavedView> {
+        self.saved.iter().filter(|view| view.who == self.board.me.0)
+    }
+
+    fn saved_view(&self, id: u32) -> Option<&planner::SavedView> {
+        self.own_views().find(|view| view.id == id)
+    }
+
+    /// Whether All tasks is narrowed to something worth a name.
+    fn may_save_view(&self) -> bool {
+        self.view == View::All && !self.mine() && (self.filtered() || self.scope.is_some())
+    }
+
+    /// What a page is narrowed to, in words: "Overdue · #home · Bakery".
+    fn choice_words(&self, filter: &Filter, tag: Option<&str>, scope: Option<&str>) -> String {
+        let mut words = Vec::new();
+        if *filter != Filter::Everything {
+            words.push(filter_name(filter));
+        }
+        words.extend(tag.map(tag_label));
+        words.extend(scope.map(|id| {
+            let name = self.board.space_name(id);
+            match id {
+                "" => tr("My lists"),
+                _ if name.is_empty() => tr("This space is no longer open to you"),
+                _ => super::ru::own(&name),
+            }
+        }));
+        words.join(" \u{B7} ")
     }
 
     fn includes(&self, list: &planner::List) -> bool {
@@ -2463,7 +2505,10 @@ impl TasksWindow {
             return false;
         }
         // What is assigned to the person is shown from every list.
-        if self.view == View::All && !self.mine() && !self.board.in_all(t.list) {
+        if matches!(self.view, View::All | View::Custom(_))
+            && !self.mine()
+            && !self.board.in_all(t.list)
+        {
             return false;
         }
         if self.scoped() && self.scope.is_some() {
@@ -3660,10 +3705,16 @@ impl TasksWindow {
                 "Add",
             ),
             Dialog::CreateView => (
-                tr("Create a view"),
-                tr("A view gathers tasks from every list. Pick how it is organized."),
-                "Create",
+                tr("Save as a view"),
+                format!(
+                    "{} {}. {}",
+                    tr("It will show:"),
+                    self.choice_words(&self.filter, self.tag.as_deref(), self.scope.as_deref()),
+                    tr("You will find it in the menu, under Views, on this computer.")
+                ),
+                "Save",
             ),
+            Dialog::RenameView(_) => (tr("Rename view"), String::new(), "Save"),
             Dialog::Give(id) => (
                 tr("Give this task to an agent"),
                 self.board
@@ -3718,7 +3769,7 @@ impl TasksWindow {
             Dialog::LeaveSpace => wrong.map_or(0.0, |_| wrong_h),
             Dialog::ManageSpace => 118.0 * s + wrong_h,
             Dialog::EmptyList => 80.0 * s + wrong_h,
-            Dialog::CreateView => 3.0 * 52.0 * s,
+            Dialog::CreateView | Dialog::RenameView(_) => 40.0 * s + wrong_h,
             Dialog::NewTask(_) => 60.0 * s + wrong_h,
             Dialog::NewColumn(_) => 76.0 * s + wrong_h,
             Dialog::Give(_) => 370.0 * s,
@@ -3736,45 +3787,6 @@ impl TasksWindow {
             }
         };
         match dialog {
-            Dialog::CreateView => {
-                for (i, (name, about)) in [
-                    (
-                        "By due date",
-                        "Today, tomorrow, later and no date, from every list",
-                    ),
-                    (
-                        "By list and board",
-                        "Every list and board, one after another",
-                    ),
-                    ("Completed tasks", "What was done, newest first"),
-                ]
-                .iter()
-                .enumerate()
-                {
-                    let c = [x, y, inner, 46.0 * s];
-                    let on = self.dialog_pick == i;
-                    p.choice(c, on);
-                    p.text(
-                        name,
-                        &p.f.body,
-                        x + 12.0 * s,
-                        y + 5.0 * s,
-                        ui.text,
-                        inner - 24.0 * s,
-                    );
-                    p.text(
-                        about,
-                        &p.f.small,
-                        x + 12.0 * s,
-                        y + 25.0 * s,
-                        ui.muted,
-                        inner - 24.0 * s,
-                    );
-                    p.hit(c, Hit::DialogPick(i));
-                    p.ring_if(Hit::DialogPick(i), c, RADIUS * s);
-                    y += 52.0 * s;
-                }
-            }
             Dialog::NewTask(_) => {
                 let f = [x, y, inner, 36.0 * s];
                 p.field(f, &self.text, "Task title", self.edit == Some(Edit::Dialog));
@@ -3825,6 +3837,13 @@ impl TasksWindow {
                     y += 38. * s;
                 }
                 say(y);
+            }
+            Dialog::CreateView | Dialog::RenameView(_) => {
+                let f = [x, y, inner, 36.0 * s];
+                let on = self.edit == Some(Edit::Dialog);
+                p.field(f, &self.text, "View name", on);
+                p.hit(f, Hit::DialogField);
+                say(y + 40.0 * s);
             }
             Dialog::NewColumn(_) => {
                 let f = [x, y, inner, 36.0 * s];
@@ -4053,7 +4072,9 @@ impl TasksWindow {
         let lists = self.board.search_lists(&self.text);
         let lists = &lists[..lists.len().min(if found.is_empty() { 8 } else { 3 })];
         let rows = (lists.len() + found.len()).clamp(1, 8) as f64;
-        let r = self.modal(p, 560.0 * s, 120.0 * s + rows * 48.0 * s, true);
+        let more = found.len().saturating_sub(8 - lists.len());
+        let foot = if more > 0 { 28.0 * s } else { 0.0 };
+        let r = self.modal(p, 560.0 * s, 120.0 * s + rows * 48.0 * s + foot, true);
         let x = r[0] + 16.0 * s;
         let inner = r[2] - 32.0 * s;
         let f = [x, r[1] + 16.0 * s, inner, 38.0 * s];
@@ -4086,7 +4107,7 @@ impl TasksWindow {
         if found.is_empty() && lists.is_empty() {
             p.text("No results", &p.f.head, x, y + 8.0 * s, ui.text, inner);
             p.text(
-                "Try other words, or look in Completed.",
+                "Try another word or a part of one.",
                 &p.f.small,
                 x,
                 y + 28.0 * s,
@@ -4159,6 +4180,11 @@ impl TasksWindow {
             p.hit(row, hit);
             p.ring_if(hit, row, RADIUS * s);
             y += 48.0 * s;
+        }
+        if more > 0 {
+            let words = tr("Also found: {n}. Add a word to narrow it down.");
+            let words = words.replace("{n}", &more.to_string());
+            p.text(&words, &p.f.small, x, y + 6.0 * s, ui.muted, inner);
         }
     }
 
@@ -4909,7 +4935,7 @@ impl TasksWindow {
             };
             let there = match spot.page.0 {
                 View::List(id) => self.board.list(id).is_some(),
-                View::Custom(id) => self.board.views.iter().any(|(view, _)| *view == id),
+                View::Custom(id) => self.saved_view(id).is_some(),
                 _ => true,
             };
             if there && spot.page != here.page {
@@ -4983,6 +5009,15 @@ impl TasksWindow {
             self.sifts.insert(self.view, sift);
         }
         let sift = self.sifts.remove(&view).unwrap_or_default();
+        let sift = match view {
+            View::Custom(id) => self.saved_view(id).map_or(sift, |view| Sift {
+                filter: view.filter,
+                tag: view.tag.clone(),
+                assignee: None,
+                scope: view.scope.clone(),
+            }),
+            _ => sift,
+        };
         (self.filter, self.tag) = (sift.filter, sift.tag);
         (self.assignee, self.scope) = (sift.assignee, sift.scope);
         self.destination = None;
@@ -5046,6 +5081,9 @@ impl TasksWindow {
             return;
         }
         self.pages_of = whose;
+        if matches!(self.view, View::Custom(id) if self.saved_view(id).is_none()) {
+            self.go(View::MyDay);
+        }
         self.sifts.clear();
         self.behind.clear();
         self.ahead.clear();
@@ -5090,10 +5128,30 @@ impl TasksWindow {
         self.pages = [0; 2];
     }
 
+    /// A name asked for: of a new view, or another one for `old`.
+    fn ask_view(&mut self, old: Option<u32>) {
+        self.finish_edit(true);
+        let name = match old {
+            Some(id) => self
+                .saved_view(id)
+                .map(|view| view.name.clone())
+                .unwrap_or_default(),
+            None => self.choice_words(&self.filter, self.tag.as_deref(), self.scope.as_deref()),
+        };
+        let name = super::ru::bare(&name);
+        self.dialog = Some(old.map_or(Dialog::CreateView, Dialog::RenameView));
+        self.show_dialog();
+        self.start_edit(Edit::Dialog, name);
+        self.focus = Some(Hit::DialogField);
+    }
+
     /// What was just written is seen: a filter that leaves it out goes.
     fn show_added(&mut self, id: u32) {
         let seen = |t: &planner::Task| self.visible_task(t, now().day);
-        if !self.mine() && self.board.task(id).is_some_and(|t| !seen(t)) {
+        if !self.mine()
+            && !matches!(self.view, View::Custom(_))
+            && self.board.task(id).is_some_and(|t| !seen(t))
+        {
             self.clear_filters();
         }
     }
@@ -5826,13 +5884,28 @@ impl TasksWindow {
                     Some(id) => {
                         self.text.clear();
                         self.error = None;
+                        // A view by a tag takes what is added in it.
+                        if matches!(self.view, View::Custom(_))
+                            && let Some(tag) = self.tag.clone()
+                            && let Some(task) = self.board.task_mut(id)
+                            && !task.tags.contains(&tag)
+                        {
+                            task.tags.push(tag);
+                        }
                         self.show_added(id);
                         let name = self
                             .board
                             .list(list)
                             .map(|l| super::ru::list_name(&l.name))
                             .unwrap_or_default();
-                        self.toast = Some(format!("{} {name}", tr("Added to")));
+                        let mut said = format!("{} {name}", tr("Added to"));
+                        let task = self.board.task(id);
+                        if matches!(self.view, View::Custom(_))
+                            && task.is_some_and(|t| !self.visible_task(t, now().day))
+                        {
+                            said = format!("{said}. {}", tr("This view does not show it"));
+                        }
+                        self.toast = Some(said);
                         if matches!(self.view, View::List(_) | View::All) && !self.panel_over() {
                             self.open_task(id, Some(Hit::Row(id)));
                             self.start_edit(Edit::Quick, String::new());
@@ -6167,13 +6240,39 @@ impl TasksWindow {
                     None => tr("This list can't be deleted"),
                 });
             }
-            Dialog::CreateView => {
-                let name = ["By due date", "By list and board", "Completed tasks"]
-                    [self.dialog_pick.min(2)];
-                let id = self.board.add_view(name);
+            Dialog::CreateView | Dialog::RenameView(_) => {
+                let name: String = self.text.trim().chars().take(60).collect();
+                if name.is_empty() {
+                    self.error = Some((Edit::Dialog, "Type a name first"));
+                    return;
+                }
+                let id = if let Dialog::RenameView(id) = dialog {
+                    let who = &self.board.me.0;
+                    let mut all = self.saved.iter_mut();
+                    if let Some(view) = all.find(|view| view.id == id && view.who == *who) {
+                        view.name = name;
+                    }
+                    id
+                } else {
+                    let id = self.saved.iter().map(|view| view.id).max().unwrap_or(0) + 1;
+                    self.saved.push(planner::SavedView {
+                        id,
+                        who: self.board.me.0.clone(),
+                        name,
+                        filter: self.filter,
+                        tag: self.tag.clone(),
+                        scope: self.scope.clone(),
+                    });
+                    self.toast = Some(tr("Saved. It is in the menu, under Views."));
+                    id
+                };
                 self.close_over(false);
+                // All tasks itself is whole again: what it was narrowed to has a page now.
+                if self.view == View::All {
+                    self.clear_filters();
+                }
                 self.go(View::Custom(id));
-                self.toast = Some(tr("View created"));
+                self.focus = Some(Hit::Nav(View::Custom(id)));
             }
             Dialog::DeleteColumn(list, column) => {
                 if let Some(id) = self.deleting_column.take()
@@ -6531,6 +6630,14 @@ impl TasksWindow {
                 Some(PageAction::Start) => self.wants_start = Some(self.view),
                 Some(PageAction::Suggestions) => self.activate(Hit::Suggest, keyboard),
                 Some(PageAction::Period(n)) => self.activate(Hit::CalPeriod(n), keyboard),
+                Some(PageAction::RenameView(id)) => self.ask_view(Some(id)),
+                Some(PageAction::DeleteView(id)) => {
+                    self.saved
+                        .retain(|view| view.id != id || view.who != self.board.me.0);
+                    self.go(View::All);
+                    self.focus = Some(Hit::Nav(View::All));
+                    self.toast = Some(tr("View deleted. Its tasks are where they were."));
+                }
                 Some(PageAction::Filter) => self.open_pop(PopKind::Filter, pop.under, pop.from),
                 Some(PageAction::InAll) => self.open_pop(PopKind::InAll, pop.under, pop.from),
                 Some(PageAction::ClearDone) => self.ask_clear_done(self.view),
@@ -6920,10 +7027,18 @@ impl TasksWindow {
                 }
             }
             Hit::CreateView => {
-                self.dialog = Some(Dialog::CreateView);
-                self.dialog_pick = 0;
-                self.show_dialog();
-                self.focus = Some(Hit::DialogPick(0));
+                if self.view != View::All || self.mine() {
+                    self.go(View::All);
+                    self.assignee = None;
+                }
+                if self.may_save_view() {
+                    self.ask_view(None);
+                } else {
+                    self.focus = Some(Hit::FilterButton);
+                    self.toast = Some(tr(
+                        "Choose what to show with Filter, then press \u{201C}Save as a view\u{201D}",
+                    ));
+                }
             }
             Hit::ListsHead => self.lists_open = !self.lists_open,
             Hit::PinSpace(i) | Hit::MoveSpace(i, _) => {
@@ -9429,6 +9544,93 @@ mod layout_tests {
     // nobody else can. Escape goes a step back.
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
+    fn a_view_keeps_what_the_filter_showed() {
+        let (g, hwnd, root, _queue) = hidden();
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (1180, 760);
+        // Nothing chosen yet: said what to do, no empty view made.
+        w.go(View::MyDay);
+        w.activate(Hit::CreateView, true);
+        assert!(w.view == View::All && w.over.is_none() && w.toast.take().is_some());
+        let own = w
+            .board
+            .lists
+            .iter()
+            .find(|l| l.kind == Kind::Personal && w.board.in_all(l.id))
+            .unwrap()
+            .id;
+        let site = w.board.lists.iter().find(|l| l.hub == "b").unwrap().id;
+        let (a, b) = (
+            w.board.add("Мука", site, 0, None, false).unwrap(),
+            w.board.add("Сахар", own, 0, None, false).unwrap(),
+        );
+        for id in [a, b] {
+            w.board.task_mut(id).unwrap().tags = vec!["склад".into()];
+        }
+        w.activate(Hit::Scope(2), true);
+        w.tag = Some("склад".into());
+        w.draw(&g, false).unwrap();
+        assert!(w.focusable().contains(&Hit::CreateView));
+        w.activate(Hit::CreateView, true);
+        w.draw(&g, false).unwrap();
+        assert!(w.text.contains("#склад"), "{}", w.text);
+        w.text = "  ".into();
+        w.dialog_yes();
+        assert!(w.error.is_some() && w.saved.is_empty());
+        w.text = "Склад пекарни".into();
+        w.dialog_yes();
+        let View::Custom(id) = w.view else { panic!() };
+        let seen = |w: &TasksWindow, id: u32| {
+            w.draw(&g, false).unwrap();
+            let tasks = w.board.tasks_for_filter(w.view, now().day, &w.filter);
+            let mut tasks = tasks.into_iter().filter(|t| w.visible_task(t, now().day));
+            tasks.any(|t| t.id == id)
+        };
+        assert!(seen(&w, a) && !seen(&w, b));
+        assert_eq!(super::super::ru::bare(&w.view_name()), "Склад пекарни");
+        // All tasks is whole again, and the view stays as saved.
+        w.go(View::All);
+        assert!(!w.filtered() && w.scope.is_none() && seen(&w, b));
+        w.go(View::Custom(id));
+        assert!(seen(&w, a) && !seen(&w, b));
+        // What is added there has its tag.
+        w.draw(&g, false).unwrap();
+        assert!(w.focusable().contains(&Hit::Destination(site)));
+        w.activate(Hit::Destination(site), true);
+        w.start_edit(Edit::Quick, "Дрожжи".into());
+        w.commit();
+        assert!(w.error.is_none(), "{:?}", w.error);
+        let new = w.board.tasks.iter().find(|t| t.title == "Дрожжи").unwrap();
+        assert_eq!((new.list, &new.tags), (site, &vec!["склад".to_owned()]));
+        // It lives through a restart in the settings' file, and is not another person's.
+        let file = serde_json::to_string(&w.saved).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<planner::SavedView>>(&file).unwrap(),
+            w.saved
+        );
+        w.saved[0].who = "somebody".into();
+        assert!(w.saved_view(id).is_none());
+        w.saved[0].who = w.board.me.0.clone();
+        // Another name, then gone; the tasks stay.
+        w.ask_view(Some(id));
+        w.text = "Склад".into();
+        w.dialog_yes();
+        assert_eq!(
+            (w.saved.len(), super::super::ru::bare(&w.view_name())),
+            (1, "Склад".to_owned())
+        );
+        let at = w
+            .page_actions()
+            .iter()
+            .position(|one| one.0 == "Delete view");
+        w.activate(Hit::Gear, true);
+        w.activate(Hit::Pop(at.unwrap()), true);
+        assert!(w.saved.is_empty() && w.view == View::All && w.board.task(a).is_some());
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
     fn a_page_that_is_no_more_says_why() {
         use serde_json::json;
         let (g, hwnd, root, _queue) = hidden();
@@ -10313,6 +10515,23 @@ mod layout_tests {
             });
             w.toast = w.lost_words(0);
             shot(&mut w, "49-lost");
+            w.toast = None;
+            w.go(View::All);
+            w.clear_filters();
+            w.activate(Hit::Scope(2), true);
+            w.filter = Filter::Open;
+            shot(&mut w, "50-narrowed");
+            w.activate(Hit::CreateView, true);
+            shot(&mut w, "51-save-view");
+            w.dialog_yes();
+            shot(&mut w, "52-view");
+            w.activate(Hit::Gear, true);
+            shot(&mut w, "53-view-menu");
+            w.close_over(false);
+            w.toast = None;
+            w.saved.clear();
+            w.go(View::All);
+            w.clear_filters();
             w.close_over(false);
         }
         pictures::display(None, false);

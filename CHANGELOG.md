@@ -18,6 +18,10 @@
   is said instead of being cut in silence. A tag, a new list's or column's name typed and not added waits in its field,
   and a new name given to a list or a column is kept by a click elsewhere. Chinese, Japanese and Korean words are made
   at the caret.
+- "Views" in the menu are real now: narrow All tasks with the filter, a tag or a space, press "Save as a view", and it
+  stays in the menu of this computer after a restart. The three old ones all showed the same tasks.
+- Search finds words in any order and takes "е" for "ё"; `#word` looks among the tags only. More than eight results are
+  counted.
 - A list in sight that somebody deleted, or whose space you were removed from, no longer just turns into My day:
   Ondaero says what happened.
 - A list's rows can be grouped by column, by person or by priority, as on the web: "Groups" over the list. Each list

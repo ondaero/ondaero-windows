@@ -72,6 +72,11 @@ pub fn own(words: &str) -> String {
     format!("{OWN}{words}")
 }
 
+/// Words as the person wrote them, without the mark of `own`.
+pub fn bare(text: &str) -> String {
+    text.replace(OWN, "")
+}
+
 /// A list's name: Ondaero's own first lists in the language now, a person's as written.
 pub fn list_name(name: &str) -> String {
     match name {
@@ -1579,8 +1584,8 @@ const LINES: &[(&str, &str)] = &[
         "Держит задачу вверху списка и в «Моём дне»",
     ),
     (
-        "New view: your own choice of tasks",
-        "Новая подборка: свой отбор задач",
+        "Save what the filter shows as a view in the menu",
+        "Сохранить выбранное фильтром как подборку в меню",
     ),
     ("Only you see these lists", "Эти списки видите только вы"),
     (
@@ -1920,10 +1925,44 @@ const LINES: &[(&str, &str)] = &[
     ("Due on", "Срок:"),
     ("Save", "Сохранить"),
     ("Clear", "Очистить"),
-    ("Create a view", "Новая подборка"),
+    ("Save as a view", "Сохранить как подборку"),
+    ("It will show:", "В ней будет:"),
     (
-        "A view gathers tasks from every list. Pick how it is organized.",
-        "Подборка собирает задачи из всех списков. Выберите, как их упорядочить.",
+        "You will find it in the menu, under Views, on this computer.",
+        "Она появится в меню слева, в разделе «Подборки», на этом компьютере.",
+    ),
+    ("View name", "Название подборки"),
+    ("Rename view", "Переименовать подборку"),
+    ("Rename view\u{2026}", "Переименовать подборку\u{2026}"),
+    ("Delete view", "Удалить подборку"),
+    (
+        "View deleted. Its tasks are where they were.",
+        "Подборка удалена. Сами задачи остались на месте.",
+    ),
+    (
+        "Saved. It is in the menu, under Views.",
+        "Сохранено. Подборка теперь в меню слева.",
+    ),
+    (
+        "Choose what to show with Filter, then press \u{201C}Save as a view\u{201D}",
+        "Выберите нужное кнопкой «Фильтр», затем нажмите «Сохранить как подборку»",
+    ),
+    (
+        "This view does not show it",
+        "Под эту подборку задача не подходит",
+    ),
+    (
+        "This space is no longer open to you",
+        "Это пространство вам больше не доступно",
+    ),
+    ("Nothing here now", "Сейчас здесь пусто"),
+    (
+        "Tasks that fit this view show here by themselves.",
+        "Подходящие задачи появятся здесь сами.",
+    ),
+    (
+        "Also found: {n}. Add a word to narrow it down.",
+        "Найдено ещё: {n}. Добавьте слово, чтобы уточнить.",
     ),
     ("Create", "Создать"),
     ("New task", "Новая задача"),
@@ -1953,17 +1992,6 @@ const LINES: &[(&str, &str)] = &[
         "По чему задачи собраны вместе",
     ),
     (
-        "Today, tomorrow, later and no date, from every list",
-        "Сегодня, завтра, позже и без срока — из всех списков",
-    ),
-    ("By list and board", "По спискам и доскам"),
-    (
-        "Every list and board, one after another",
-        "Все списки и доски подряд",
-    ),
-    ("Completed tasks", "Выполненные задачи"),
-    ("What was done, newest first", "Что сделано, сначала новое"),
-    (
         "Search lists, tasks, notes and tags",
         "Поиск по спискам, задачам, заметкам и меткам",
     ),
@@ -1973,8 +2001,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("No results", "Ничего не найдено"),
     (
-        "Try other words, or look in Completed.",
-        "Попробуйте другие слова.",
+        "Try another word or a part of one.",
+        "Попробуйте другое слово или его часть.",
     ),
     ("Completed", "Выполнено"),
     ("Open again", "Снова открыта"),
@@ -2034,7 +2062,6 @@ const LINES: &[(&str, &str)] = &[
         "Сервер не смог удалить список. Он вернулся как был.",
     ),
     ("Completed tasks cleared:", "Выполненных удалено:"),
-    ("View created", "Подборка создана"),
     ("Added to", "Добавлено в"),
     ("Added to My day:", "В «Мой день»:"),
     ("Moved to", "Перенесено в"),

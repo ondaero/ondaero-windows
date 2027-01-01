@@ -417,7 +417,8 @@ pub enum BoardLook {
 }
 
 /// One status, date or tag filter, optionally combined with an assignee.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Filter {
     #[default]
     Everything,
@@ -425,6 +426,20 @@ pub enum Filter {
     NoDate,
     Open,
     Completed,
+}
+
+/// What All tasks was narrowed to, kept under a name on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SavedView {
+    pub id: u32,
+    /// Whose it is: another person signed in here does not see it.
+    pub who: String,
+    pub name: String,
+    pub filter: Filter,
+    pub tag: Option<String>,
+    /// A space's id; empty: the person's own lists.
+    pub scope: Option<String>,
 }
 
 /// What parts a list's rows: when they are due (in an order made by hand, nothing), or something else.
@@ -489,7 +504,6 @@ pub struct Note {
 pub struct Board {
     pub lists: Vec<List>,
     pub tasks: Vec<Task>,
-    pub views: Vec<(u32, String)>,
     pub feed: Vec<Note>,
     /// Invitations that wait for this person's answer.
     pub invites: crate::invites::Invites,
@@ -1723,13 +1737,6 @@ impl Board {
         Some(id)
     }
 
-    pub fn add_view(&mut self, name: &str) -> u32 {
-        let id = self.next;
-        self.next += 1;
-        self.views.push((id, name.to_owned()));
-        id
-    }
-
     /// Whether this person may add, rename and delete `list`'s columns: a board's, and they its owner or editor.
     pub fn columns_editable(&self, list: u32) -> bool {
         self.writable(list)
@@ -2037,21 +2044,26 @@ impl Board {
         ids.len()
     }
 
-    /// Tasks whose title, note, subtasks or tags have `query` in them (any case), open ones first.
+    /// Tasks with every word of `query` in the title, note, subtasks or tags (any case and order, "ё" as "е"),
+    /// open ones first. A `#word` is looked for among the tags only. The web app finds the same.
     pub fn search(&self, query: &str) -> Vec<&Task> {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
+        let plain = |text: &str| text.to_lowercase().replace('ё', "е");
+        let query = plain(query);
+        let words: Vec<&str> = query.split_whitespace().filter(|w| *w != "#").collect();
+        if words.is_empty() {
             return Vec::new();
         }
-        let has = |text: &str| text.to_lowercase().contains(&query);
         let mut found: Vec<&Task> = self
             .tasks
             .iter()
             .filter(|t| {
-                has(&t.title)
-                    || has(&crate::note::words_of(&t.note))
-                    || t.subtasks.iter().any(|s| has(&s.title))
-                    || t.tags.iter().any(|tag| has(tag))
+                let tags: Vec<String> = t.tags.iter().map(|tag| plain(tag)).collect();
+                let mut texts = vec![plain(&t.title), plain(&crate::note::words_of(&t.note))];
+                texts.extend(t.subtasks.iter().map(|s| plain(&s.title)));
+                words.iter().all(|word| match word.strip_prefix('#') {
+                    Some(tag) => tags.iter().any(|x| x.contains(tag)),
+                    None => texts.iter().chain(&tags).any(|x| x.contains(word)),
+                })
             })
             .collect();
         found.sort_by_key(|t| (t.done, t.due.is_none(), t.due, t.id));
@@ -2214,7 +2226,6 @@ impl Board {
         Self {
             lists: Vec::new(),
             tasks: Vec::new(),
-            views: Vec::new(),
             feed: Vec::new(),
             invites: crate::invites::Invites::default(),
             prefs: Prefs::default(),
@@ -5391,6 +5402,22 @@ mod tests {
             (board.task(id).unwrap().list, board.task(id).unwrap().column),
             (WORK, 0)
         );
+    }
+
+    #[test]
+    fn search_takes_words_in_any_order() {
+        let mut board = local_board();
+        let list = board.first_list().unwrap();
+        let id = board
+            .add("Купить зелёный чай", list, 0, None, false)
+            .unwrap();
+        board.task_mut(id).unwrap().tags = vec!["дом".into()];
+        let found = |query: &str| board.search(query).iter().any(|t| t.id == id);
+        assert!(found("ЧАЙ зеленый"));
+        assert!(found("#дом чай"));
+        assert!(!found("#чай"));
+        assert!(!found("чай кофе"));
+        assert!(!found("#"));
     }
 
     #[test]

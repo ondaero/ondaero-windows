@@ -3050,6 +3050,7 @@ impl App {
                 if let Some(window) = &mut self.tasks_window {
                     window.set_panels(panels);
                     window.groupings.clone_from(&self.settings.window_groups);
+                    window.saved.clone_from(&self.settings.window_views);
                 }
             }
             Mode::Welcome => {}
@@ -3356,6 +3357,12 @@ impl App {
             && window.groupings != self.settings.window_groups
         {
             self.settings.window_groups.clone_from(&window.groupings);
+            self.save_soon();
+        }
+        if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
+            && window.saved != self.settings.window_views
+        {
+            self.settings.window_views.clone_from(&window.saved);
             self.save_soon();
         }
     }

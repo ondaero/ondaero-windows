@@ -298,7 +298,18 @@ impl TasksWindow {
             View::All if self.mine() => tr("From every list you can see"),
             View::All if self.left_out() > 0 => tr("From the lists you chose"),
             View::All => tr("From every list you can see"),
-            View::Custom(_) => tr("Views"),
+            View::Custom(id) => match self.saved_view(id) {
+                Some(view) => {
+                    let (tag, scope) = (view.tag.as_deref(), view.scope.as_deref());
+                    let words = self.choice_words(&view.filter, tag, scope);
+                    if super::super::ru::bare(&words) == view.name {
+                        String::new()
+                    } else {
+                        words
+                    }
+                }
+                None => tr("Views"),
+            },
         }
     }
 
@@ -426,7 +437,10 @@ impl TasksWindow {
         let s = p.s;
         let tabs = self.page_tabs();
         let mut tools = self.page_tools();
-        if tabs.is_empty() && tools.is_empty() {
+        // In a space's scope, where a new task goes is chosen under them.
+        let adding = self.scoped() && self.scope.as_ref().is_some_and(|id| !id.is_empty());
+        let bar = !tabs.is_empty() || !tools.is_empty();
+        if !bar && !adding {
             return top;
         }
         let gap = 8.0 * s;
@@ -485,9 +499,10 @@ impl TasksWindow {
             p.pill_button([tx, y, w, TOOL * s], tool.1, &tool.0, tool.2, tool.3);
             tx += w + gap;
         }
-        y += TOOL_LINE * s;
-        // In a space's scope, where a new task goes.
-        if self.scoped() && self.scope.as_ref().is_some_and(|id| !id.is_empty()) {
+        if bar {
+            y += TOOL_LINE * s;
+        }
+        if adding {
             let current = self.capture_list();
             let options: Vec<Tab> = self
                 .destinations()
@@ -558,6 +573,10 @@ impl TasksWindow {
 
     fn page_tools(&self) -> Vec<Tab> {
         let mut tools: Vec<Tab> = Vec::new();
+        // What a view of one's own holds stays as it was saved.
+        if matches!(self.view, View::Custom(_)) {
+            return tools;
+        }
         let filtered = self.filtered();
         let theirs = self.assignee.is_some() && !self.mine();
         let moves = |tools: &mut Vec<Tab>| {
@@ -570,6 +589,10 @@ impl TasksWindow {
             && (theirs || filtered || (self.scoped() && self.scope.is_some()))
         {
             tools.push((tr("Reset filters"), "", Hit::ResetFilters, false));
+        }
+        if self.may_save_view() {
+            // A bare plus would read as a new task.
+            tools.push((tr("Save as a view"), "", Hit::CreateView, false));
         }
         match self.view {
             View::MyDay => return tools,
@@ -1067,6 +1090,10 @@ impl TasksWindow {
                 } else {
                     "Add what you want to do today above."
                 },
+            ),
+            View::Custom(_) => (
+                "Nothing here now",
+                "Tasks that fit this view show here by themselves.",
             ),
             _ if self.filtered()
                 || (self.assignee.is_some() && !self.mine())

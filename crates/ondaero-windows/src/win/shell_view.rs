@@ -572,8 +572,15 @@ impl TasksWindow {
             None,
             (0, false, None),
         );
-        for (id, name) in &self.board.views {
-            self.rail_line(p, column, name, None, Hit::Nav(View::Custom(*id)), 0);
+        for view in self.own_views() {
+            self.rail_line(
+                p,
+                column,
+                &super::super::ru::own(&view.name),
+                None,
+                Hit::Nav(View::Custom(view.id)),
+                0,
+            );
         }
     }
 
