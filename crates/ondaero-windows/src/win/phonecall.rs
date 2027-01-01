@@ -7,8 +7,6 @@
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader};
-use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -17,6 +15,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use super::App;
+use super::adb::Server;
 use super::alert::{Alert, Lead};
 use super::pages::Action;
 use crate::layout::State;
@@ -32,6 +31,9 @@ const MARK: &str = "===ISLE===";
 /// The shell on the phone: its call notifications, each second.
 const SCRIPT: &str = "while true; do echo ===ISLE===; dumpsys notification --noredact | \
 grep -E 'NotificationRecord\\(|android\\.title=|android\\.text='; sleep 1; done";
+
+/// The shell speaks each second: silent this long, its phone is gone.
+const SILENT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhoneCall {
@@ -157,41 +159,32 @@ fn watch(shared: &Mutex<Shared>, window: usize) {
         let _ = PostMessageW(Some(HWND(window as *mut _)), MESSAGE, WPARAM(0), LPARAM(0));
     };
     loop {
-        if let Some(adb) = super::dongles::find_adb()
-            && let Some(serial) = first_phone(&adb)
-            && let Ok(mut child) = Command::new(&adb)
-                .args(["-s", &serial, "shell", SCRIPT])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .creation_flags(0x0800_0000)
-                .spawn()
+        if let Some(server) = Server::here()
+            && let Some(serial) = first_phone(server)
+            && let Some(said) = server.shell(&serial, SCRIPT, SILENT)
         {
-            if let Some(out) = child.stdout.take() {
-                let mut batch: Vec<String> = Vec::new();
-                for line in BufReader::new(out).lines() {
-                    let Ok(line) = line else {
-                        break;
-                    };
-                    if line.trim() != MARK {
-                        batch.push(line);
-                        continue;
-                    }
-                    let calls = parse(&batch);
-                    batch.clear();
-                    let changed = shared.lock().is_ok_and(|mut shared| {
-                        let changed = shared.calls != calls || !shared.first;
-                        shared.calls = calls;
-                        shared.first = true;
-                        changed
-                    });
-                    if changed {
-                        tell();
-                    }
+            let mut batch: Vec<String> = Vec::new();
+            for line in BufReader::new(said).split(b'\n') {
+                let Ok(line) = line else {
+                    break;
+                };
+                let line = String::from_utf8_lossy(&line).into_owned();
+                if line.trim() != MARK {
+                    batch.push(line);
+                    continue;
+                }
+                let calls = parse(&batch);
+                batch.clear();
+                let changed = shared.lock().is_ok_and(|mut shared| {
+                    let changed = shared.calls != calls || !shared.first;
+                    shared.calls = calls;
+                    shared.first = true;
+                    changed
+                });
+                if changed {
+                    tell();
                 }
             }
-            let _ = child.kill();
-            let _ = child.wait();
             // The phone gone: its calls with it.
             if let Ok(mut shared) = shared.lock()
                 && !shared.calls.is_empty()
@@ -205,63 +198,12 @@ fn watch(shared: &Mutex<Shared>, window: usize) {
 }
 
 /// The first phone adb has, ready; a paired phone with wireless debugging on is connected first.
-fn first_phone(adb: &std::path::Path) -> Option<String> {
-    if let Some(found) = ready_phone(adb) {
-        return Some(found);
-    }
-    reconnect(adb);
-    ready_phone(adb)
-}
-
-/// Phones paired before and seen on the network now (their wireless debugging on): connected.
-fn reconnect(adb: &std::path::Path) {
-    let Ok(out) = Command::new(adb)
-        .args(["mdns", "services"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .output()
-    else {
-        return;
-    };
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        if !line.contains("_adb-tls-connect") {
-            continue;
-        }
-        let Some(address) = line.split_whitespace().find(|part| {
-            part.rsplit_once(':')
-                .is_some_and(|(host, port)| host.contains('.') && port.parse::<u16>().is_ok())
-        }) else {
-            continue;
-        };
-        let _ = Command::new(adb)
-            .args(["connect", address])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .status();
-    }
-}
-
-fn ready_phone(adb: &std::path::Path) -> Option<String> {
-    let out = Command::new(adb)
-        .args(["devices"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .skip(1)
-        .find_map(|line| {
-            let mut parts = line.split_whitespace();
-            match (parts.next(), parts.next()) {
-                (Some(serial), Some("device")) => Some(serial.to_owned()),
-                _ => None,
-            }
-        })
+fn first_phone(server: Server) -> Option<String> {
+    let first = || Some(server.phones()?.into_iter().next()?.serial);
+    first().or_else(|| {
+        server.reconnect();
+        first()
+    })
 }
 
 /// "String (Иван)" or "SpannableString (Иван)": what is inside.

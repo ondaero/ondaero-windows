@@ -96,6 +96,8 @@ struct Seen {
     complete: [bool; 2],
     /// A list Windows stopped by itself (its Bluetooth service restarted, say).
     stopped: bool,
+    /// No longer read: news still on its way starts no list here, which nobody would stop.
+    closed: bool,
 }
 
 impl Service {
@@ -151,7 +153,10 @@ impl Service {
             let parts: Vec<_> = self
                 .seen
                 .lock()
-                .map(|mut seen| seen.parts.drain().map(|(_, w)| w).collect())
+                .map(|mut seen| {
+                    seen.closed = true;
+                    seen.parts.drain().map(|(_, w)| w).collect()
+                })
                 .unwrap_or_default();
             for watcher in parts {
                 let _ = watcher.Stop();
@@ -402,6 +407,9 @@ fn changed(shared: &Arc<Mutex<Seen>>, window: isize, change: impl FnOnce(&mut Se
         let Ok(mut seen) = shared.lock() else {
             return;
         };
+        if seen.closed {
+            return;
+        }
         change(&mut seen);
         let wanted: Vec<String> = seen
             .endpoints

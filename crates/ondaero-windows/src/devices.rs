@@ -686,6 +686,35 @@ mod tests {
     }
 
     #[test]
+    fn many_devices_coming_and_going_leave_nothing_behind() {
+        let all: Vec<Device> = (0..60)
+            .map(|n| Device {
+                id: format!("device-{n}"),
+                // Three of each name.
+                name: format!("Mouse {}", n / 3),
+                battery: Some(50),
+                ..Default::default()
+            })
+            .collect();
+        let (mut bluetooth, mut numbers) = (Bluetooth::default(), Numbers::default());
+        bluetooth.update(0, &[], true);
+        let mut now = 0;
+        for _ in 0..200 {
+            let mut here = all.clone();
+            numbers.tell_apart(&mut here);
+            bluetooth.update(now, &here, true);
+            now += BATTERY_GRACE_MS;
+            assert_eq!(bluetooth.update(now, &here, true).len(), all.len());
+            assert_eq!(bluetooth.update(now, &[], true).len(), all.len());
+            now += 1;
+        }
+        assert!(bluetooth.shown.is_empty() && bluetooth.waiting.is_empty());
+        assert!(bluetooth.last.is_empty() && bluetooth.next_due().is_none());
+        // Each keeps its number for when it is back, and no more.
+        assert_eq!(numbers.0.len(), all.len());
+    }
+
+    #[test]
     fn a_level_ages_in_steps_and_is_let_go_after_a_day() {
         assert_eq!(age(0, FRESH_SECS), Some(None));
         assert_eq!(age(59, FRESH_SECS), Some(None));

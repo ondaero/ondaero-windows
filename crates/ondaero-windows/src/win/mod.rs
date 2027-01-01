@@ -2,6 +2,7 @@
 // Copyright (C) 2026 zickrian
 
 mod account;
+mod adb;
 pub mod agents;
 mod alert;
 mod apps;

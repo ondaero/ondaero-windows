@@ -9,9 +9,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -19,11 +17,17 @@ use std::time::{Duration, Instant};
 
 use hidapi::{HidApi, HidDevice};
 
+use super::adb::{Phone as AdbPhone, Server};
 use super::desk::switches::{self, Radio};
 use super::island::now_ms;
 use crate::devices::{Device, FRESH_SECS, Link, Via, age, device_icon, receiver_instance};
 use windows::Devices::Radios::RadioKind;
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_ListW, CR_SUCCESS,
+};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::core::{GUID, PCWSTR};
 
 /// As often as AJAZZ's own driver asks; asked more often its receiver answers "no reading".
 const POLL: Duration = Duration::from_secs(15);
@@ -237,6 +241,8 @@ pub struct Dongles {
     radios: Arc<Mutex<Radios>>,
     /// What is here has been looked at once since it is polled.
     looked: Arc<AtomicBool>,
+    /// The thread that looks, asleep while nobody does.
+    poller: Option<thread::Thread>,
     tell: Arc<dyn Fn() + Send + Sync>,
     /// The hub's addresses (`hub.txt`) and Isle's token: what asks the phone to decline a call.
     hub_file: PathBuf,
@@ -256,7 +262,7 @@ impl Dongles {
         let (thread_on, thread_devices, thread_radios, poll_tell) =
             (on.clone(), devices.clone(), radios.clone(), tell.clone());
         let thread_phone = phone.clone();
-        let _ = thread::Builder::new()
+        let poller = thread::Builder::new()
             .name("isle-dongles".into())
             .spawn(move || {
                 unsafe {
@@ -270,7 +276,9 @@ impl Dongles {
                     &thread_looked,
                     &*poll_tell,
                 )
-            });
+            })
+            .ok()
+            .map(|thread| thread.thread().clone());
         let token = phone_token(dir);
         let own_token = token.clone();
         let (listen_phone, listen_on, listen_tell, listen_token) =
@@ -303,6 +311,7 @@ impl Dongles {
             phone,
             radios,
             looked,
+            poller,
             tell,
             hub_file: dir.join("hub.txt"),
             token: own_token,
@@ -363,6 +372,12 @@ impl Dongles {
     /// Polled only while `on`; off, it shows nothing.
     pub fn set_on(&self, on: bool) {
         let was = self.on.swap(on, Ordering::Relaxed);
+        if on
+            && !was
+            && let Some(poller) = &self.poller
+        {
+            poller.unpark();
+        }
         // Other computers the hub told of before anyone looked: shown now.
         if on && !was && REMOTES.lock().is_ok_and(|remotes| !remotes.is_empty()) {
             (self.tell)();
@@ -447,16 +462,32 @@ fn poll(
     let mut api: Option<HidApi> = None;
     let mut last: HashMap<String, (Level, Instant)> = HashMap::new();
     let mut told = Vec::new();
-    let mut adb: Option<Option<PathBuf>> = None;
+    let mut named = Named::new();
+    let mut listed: Option<Vec<u16>> = None;
     loop {
+        // Nobody looks: no work at all, until set_on() says so.
+        if !on.load(Ordering::Relaxed) {
+            thread::park();
+            continue;
+        }
         let started = Instant::now();
-        if on.load(Ordering::Relaxed) {
-            if api.is_none() {
+        {
+            // To list them hidapi opens every keyboard, mouse and headset here: only when one came or went, and only
+            // for a receiver it can ask.
+            let here = hid_list();
+            if here.as_deref().is_some_and(|list| !has_receiver(list)) {
+                api = None;
+                last.clear();
+            } else if let Some(api) = api.as_mut() {
+                if here.is_none() || here != listed {
+                    listed = api.refresh_devices().ok().and(here);
+                }
+            } else {
                 api = HidApi::new().ok();
+                listed = here;
             }
             let mut now = Vec::new();
-            if let Some(api) = api.as_mut() {
-                let _ = api.refresh_devices();
+            if let Some(api) = api.as_ref() {
                 let mut here = Vec::new();
                 for receiver in &RECEIVERS {
                     for (instance, answer) in read(api, receiver) {
@@ -487,11 +518,8 @@ fn poll(
                 // Unplugged: plugged in again, it starts afresh.
                 last.retain(|id, _| here.contains(id));
             }
-            if adb.is_none() {
-                adb = Some(find_adb());
-            }
-            if let Some(Some(adb)) = &adb {
-                now.extend(phones(adb));
+            if let Some(server) = Server::here() {
+                now.extend(phones(server, &mut named));
             }
             if let Some(phone) = phone_link()
                 && !now.iter().any(|d| d.id.starts_with("adb-"))
@@ -522,11 +550,51 @@ fn poll(
                 tell();
             }
         }
-        thread::sleep(
+        // Turned on again meanwhile, it looks at once.
+        thread::park_timeout(
             POLL.saturating_sub(started.elapsed())
                 .max(Duration::from_secs(1)),
         );
     }
+}
+
+/// The HID devices here, by their paths, as Windows lists them: none of them is opened. None when it cannot say.
+fn hid_list() -> Option<Vec<u16>> {
+    const HID: GUID = GUID::from_u128(0x4d1e55b2_f16f_11cf_88cb_001111000030);
+    let mut length = 0;
+    let size = unsafe {
+        CM_Get_Device_Interface_List_SizeW(
+            &mut length,
+            &HID,
+            PCWSTR::null(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    if size != CR_SUCCESS {
+        return None;
+    }
+    let mut list = vec![0u16; length as usize];
+    // One that comes between the two makes the list too long for it: None, and looked at anew.
+    let read = unsafe {
+        CM_Get_Device_Interface_ListW(
+            &HID,
+            PCWSTR::null(),
+            &mut list,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        )
+    };
+    (read == CR_SUCCESS).then_some(list)
+}
+
+/// Whether a receiver that can be asked is in `list`.
+fn has_receiver(list: &[u16]) -> bool {
+    let list = String::from_utf16_lossy(list).to_lowercase();
+    RECEIVERS.iter().any(|receiver| {
+        list.contains(&format!(
+            "vid_{:04x}&pid_{:04x}",
+            receiver.vendor, receiver.product
+        ))
+    })
 }
 
 /// What each receiver of this model plugged in answers, with what tells it from the others.
@@ -951,121 +1019,41 @@ fn hub_session(
 }
 
 /// A console program's window kept hidden.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// How long adb is waited for.
-const ADB_WAIT: Duration = Duration::from_secs(5);
+/// What a phone says of itself that does not change while it is connected: its own name, and its own serial number.
+type Named = HashMap<String, (String, String)>;
 
-/// scrcpy's adb (or one on PATH): phones with USB or wireless debugging on tell their battery through it.
-pub(crate) fn find_adb() -> Option<PathBuf> {
-    // A test never reaches for the person's phone.
-    if cfg!(test) {
-        return None;
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let adb = dir.join("adb.exe");
-            if adb.is_file() {
-                return Some(adb);
-            }
-        }
-    }
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    let packages = local.join("Microsoft").join("WinGet").join("Packages");
-    for package in std::fs::read_dir(packages).ok()?.flatten() {
-        if !package
-            .file_name()
-            .to_string_lossy()
-            .starts_with("Genymobile.scrcpy")
-        {
-            continue;
-        }
-        for inner in std::fs::read_dir(package.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let adb = inner.path().join("adb.exe");
-            if adb.is_file() {
-                return Some(adb);
-            }
-        }
-    }
-    let scoop = PathBuf::from(std::env::var_os("USERPROFILE")?)
-        .join("scoop")
-        .join("apps")
-        .join("scrcpy")
-        .join("current")
-        .join("adb.exe");
-    scoop.is_file().then_some(scoop)
-}
-
-/// adb's output, or none if it failed or took longer than ADB_WAIT.
-fn adb_run(adb: &Path, args: &[&str]) -> Option<String> {
-    let mut child = Command::new(adb)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .ok()?;
-    let until = Instant::now() + ADB_WAIT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                child.stdout.take()?.read_to_string(&mut out).ok()?;
-                return status.success().then_some(out);
-            }
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-}
-
-/// The phones adb sees, each with its battery.
-fn phones(adb: &Path) -> Vec<Device> {
-    let Some(list) = adb_run(adb, &["devices", "-l"]) else {
+/// The phones adb sees, each with its battery. `named` keeps what was asked of each once.
+fn phones(server: Server, named: &mut Named) -> Vec<Device> {
+    let Some(list) = server.phones() else {
         return Vec::new();
     };
-    let mut found = Vec::new();
-    for line in list.lines().skip(1) {
-        let mut parts = line.split_whitespace();
-        let (Some(serial), Some("device")) = (parts.next(), parts.next()) else {
+    named.retain(|serial, _| list.iter().any(|phone| phone.serial == *serial));
+    let mut found: Vec<Device> = Vec::new();
+    for AdbPhone { serial, model } in list {
+        let Some(battery) = server.run(&serial, "dumpsys battery") else {
             continue;
         };
+        if !named.contains_key(&serial)
+            // The phone's own name ("S23 Ultra пользователя IVAN"), its owner left out.
+            && let Some(name) = server.run(&serial, "settings get global device_name")
+            // Two phones of one name are two; one seen both by cable and by Wi-Fi is one.
+            && let Some(own) = server.run(&serial, "getprop ro.serialno")
+        {
+            let name = short_name(name.trim());
+            let name = if name.is_empty() || name == "null" {
+                model.clone()
+            } else {
+                name
+            };
+            named.insert(serial.clone(), (name, own.trim().to_owned()));
+        }
+        // Not said yet: told of once it is, not under another name first.
+        let Some((name, own)) = named.get(&serial) else {
+            continue;
+        };
+        let phone = adb_phone(name, own, &battery);
         // Wireless debugging shows a phone twice (by address and by its mDNS name): once is enough.
-        let model = parts
-            .find_map(|p| p.strip_prefix("model:"))
-            .map(|m| m.replace('_', " "))
-            .unwrap_or_else(|| "Android".to_owned());
-        // The phone's own name ("S23 Ultra пользователя IVAN"), its owner left out.
-        let model = adb_run(
-            adb,
-            &[
-                "-s",
-                serial,
-                "shell",
-                "settings",
-                "get",
-                "global",
-                "device_name",
-            ],
-        )
-        .map(|name| short_name(name.trim()))
-        .filter(|name| !name.is_empty() && name != "null")
-        .unwrap_or(model);
-        let Some(battery) = adb_run(adb, &["-s", serial, "shell", "dumpsys", "battery"]) else {
-            continue;
-        };
-        // Two phones of one name are two; one seen both by cable and by Wi-Fi is one.
-        let own = adb_run(adb, &["-s", serial, "shell", "getprop", "ro.serialno"]);
-        let phone = adb_phone(&model, own.as_deref().unwrap_or_default().trim(), &battery);
-        if found.iter().any(|d: &Device| d.id == phone.id) {
+        if found.iter().any(|device| device.id == phone.id) {
             continue;
         }
         found.push(phone);
@@ -1277,5 +1265,205 @@ mod hub_tests {
         seen.update(0, &[off], true);
         assert!(seen.update(1, std::slice::from_ref(&on), true).is_empty());
         assert!(seen.update(10_000, &[on], true).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod cost_tests {
+    use super::*;
+    use crate::win::adb::tests::told;
+
+    fn phone_server() -> (Server, Arc<Mutex<Vec<String>>>) {
+        told(|question| {
+            Some(
+                match question {
+                    "host:devices-l" => "R5CT device model:SM_S908B\n10.0.0.5:4000 device\n",
+                    "shell:dumpsys battery" => "  status: 2\r\n  level: 64\r\n",
+                    "shell:settings get global device_name" => "S23 Ultra пользователя X\r\n",
+                    "shell:getprop ro.serialno" => "R5CT\r\n",
+                    _ => "",
+                }
+                .to_owned(),
+            )
+        })
+    }
+
+    #[test]
+    fn a_phone_is_asked_its_name_once_and_its_battery_each_time() {
+        let (server, asked) = phone_server();
+        let mut named = Named::new();
+        for _ in 0..3 {
+            let found = phones(server, &mut named);
+            // By cable and by Wi-Fi: one phone.
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                (found[0].name.as_str(), found[0].battery, found[0].charging),
+                ("S23 Ultra", Some(64), true)
+            );
+            assert_eq!(found[0].id, "adb-r5ct");
+        }
+        let count = |what: &str| {
+            let asked = asked.lock().unwrap();
+            asked.iter().filter(|q| q.contains(what)).count()
+        };
+        assert_eq!(count("device_name"), 2);
+        assert_eq!(count("dumpsys battery"), 6);
+    }
+
+    #[test]
+    fn only_a_receiver_known_here_has_the_devices_opened() {
+        let list = |ids: &[&str]| -> Vec<u16> {
+            ids.iter()
+                .flat_map(|id| {
+                    format!("\\\\?\\HID#{id}#8&1&0&0000#{{x}}\0")
+                        .encode_utf16()
+                        .collect::<Vec<_>>()
+                })
+                .chain([0])
+                .collect()
+        };
+        assert!(!has_receiver(&list(&[])));
+        assert!(!has_receiver(&list(&[
+            "VID_046D&PID_C52B&MI_00",
+            "VID_379A&PID_0001"
+        ])));
+        assert!(has_receiver(&list(&[
+            "VID_046D&PID_C52B",
+            "VID_379A&PID_3907&MI_01&Col05"
+        ])));
+        assert!(has_receiver(&list(&["vid_0c45&pid_fefe&mi_03"])));
+    }
+
+    /// The thread's own processor time, in microseconds.
+    fn spent() -> u64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+        let mut times = [FILETIME::default(); 4];
+        let [made, ended, kernel, user] = &mut times;
+        unsafe { GetThreadTimes(GetCurrentThread(), made, ended, kernel, user) }.unwrap();
+        let of =
+            |t: &FILETIME| (u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)) / 10;
+        of(&times[2]) + of(&times[3])
+    }
+
+    /// Handles and private bytes of the whole process.
+    fn held() -> [u64; 2] {
+        use windows::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+        };
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
+        let mut handles = 0;
+        unsafe {
+            GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                std::ptr::from_mut(&mut memory).cast::<PROCESS_MEMORY_COUNTERS>(),
+                size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            )
+            .unwrap();
+            GetProcessHandleCount(GetCurrentProcess(), &mut handles).unwrap();
+        }
+        [u64::from(handles), memory.PrivateUsage as u64]
+    }
+
+    /// Alone in its process. What one look costs by parts, and that looking again and again keeps nothing. No receiver
+    /// is asked anything: its program in use would get no answer.
+    #[test]
+    #[ignore = "measures this computer"]
+    fn looking_at_the_devices_costs_little_and_keeps_nothing() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let each = |what: &str, times: u32, work: &mut dyn FnMut()| {
+            let (cpu, clock) = (spent(), Instant::now());
+            (0..times).for_each(|_| work());
+            let cpu = (spent() - cpu) / u64::from(times);
+            println!(
+                "{what}: {cpu} us of the processor, {} us in all",
+                clock.elapsed().as_micros() / u128::from(times)
+            );
+            cpu
+        };
+        let mut api = HidApi::new().unwrap();
+        each("every HID device opened (before)", 40, &mut || {
+            let _ = api.refresh_devices();
+        });
+        drop(api);
+        let list = each("the HID list read (now)", 400, &mut || {
+            assert!(hid_list().is_some());
+        });
+        each("the radios", 40, &mut || {
+            read_radios();
+        });
+        let (server, _) = phone_server();
+        let mut named = Named::new();
+        each("two phones asked", 100, &mut || {
+            assert_eq!(phones(server, &mut named).len(), 1);
+        });
+        assert!(list < 2_000, "{list} us");
+
+        let apart: [(&str, &dyn Fn()); 3] = [
+            ("list", &|| {
+                hid_list();
+            }),
+            ("radios", &|| {
+                read_radios();
+            }),
+            // The phone away and back: asked anew.
+            ("phones", &|| {
+                phones(server, &mut Named::new());
+            }),
+        ];
+        for (what, work) in apart {
+            (0..200).for_each(|_| work());
+            let held: Vec<_> = (0..3)
+                .map(|_| {
+                    (0..200).for_each(|_| work());
+                    held()
+                })
+                .collect();
+            println!("{what}, handles and bytes held: {held:?}");
+            let (before, after) = (held[0], held[2]);
+            assert!(after[0] <= before[0] + 8);
+            assert!(after[1] <= before[1] + (1 << 19));
+        }
+    }
+
+    /// Asks a receiver plugged in once, as the program does.
+    #[test]
+    #[ignore = "looks at this computer's own devices"]
+    fn nothing_is_looked_at_until_wanted_and_then_at_once() {
+        let on = Arc::new(AtomicBool::new(false));
+        let (shown, looked) = (
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::<AtomicBool>::default(),
+        );
+        let poller = {
+            let (on, shown, looked) = (on.clone(), shown.clone(), looked.clone());
+            thread::spawn(move || {
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let (radios, phone) = (Mutex::default(), Mutex::new(None));
+                poll(&on, &shown, &radios, &phone, &looked, &|| ());
+            })
+        };
+        thread::sleep(Duration::from_millis(500));
+        assert!(!looked.load(Ordering::Relaxed));
+        let asked = Instant::now();
+        on.store(true, Ordering::Relaxed);
+        poller.thread().unpark();
+        while !looked.load(Ordering::Relaxed) {
+            assert!(asked.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        on.store(false, Ordering::Relaxed);
+        println!(
+            "looked after {} ms; a receiver here: {}; devices: {:?}",
+            asked.elapsed().as_millis(),
+            hid_list().is_some_and(|list| has_receiver(&list)),
+            shown
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|d| (&d.name, d.battery, d.link))
+                .collect::<Vec<_>>()
+        );
     }
 }

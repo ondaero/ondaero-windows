@@ -113,6 +113,9 @@
   The bar under them marks them done, puts them in My day, sets a day, moves them to a column or a list, or deletes them;
   one Undo takes it all back.
 - A task in a list or on a board says how many files it has.
+- Watching for a phone, a mouse or a keyboard takes much less of the processor: adb is no longer started some twenty times
+  a minute, and the devices here are looked through only when one comes or goes. The page Devices fills at once when it is
+  turned on.
 
 ## 0.12.0
 
