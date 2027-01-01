@@ -775,7 +775,7 @@ const LINES: &[(&str, &str)] = &[
     ("Main list", "Основной список"),
     ("Join by code", "Войти по коду из письма"),
     ("Invitation code", "Код из письма"),
-    ("Shared spaces", "Общие пространства"),
+    ("Spaces", "Пространства"),
     ("Workspace unavailable", "Пространство недоступно"),
     (
         "Members have access to every list and board in this workspace.",
@@ -1005,11 +1005,7 @@ const LINES: &[(&str, &str)] = &[
         "If the account exists, the invitation appears in the app.",
         "Если аккаунт существует, приглашение появится в приложении.",
     ),
-    ("Accept board invitation", "Принять приглашение на доску"),
-    ("No pending invitations.", "Нет новых приглашений."),
     ("Incoming invitations", "Входящие приглашения"),
-    ("Board invitation accepted.", "Доступ к доске открыт."),
-    ("Accept invitation", "Принять приглашение"),
     ("Connect to your hub first", "Сначала подключитесь к хабу"),
     (
         "The hub did not create the workspace.",
@@ -1035,7 +1031,42 @@ const LINES: &[(&str, &str)] = &[
         "No pending workspace invitations.",
         "Нет ожидающих приглашений.",
     ),
-    ("Workspace invitation accepted.", "Приглашение принято."),
+    (
+        "{name} invites you to \u{201C}{place}\u{201D}",
+        "{name} приглашает вас в \u{ab}{place}\u{bb}",
+    ),
+    (
+        "{name} invites you to the board \u{201C}{place}\u{201D}",
+        "{name} приглашает вас на доску \u{ab}{place}\u{bb}",
+    ),
+    (
+        "You are invited to \u{201C}{place}\u{201D}",
+        "Вас приглашают в \u{ab}{place}\u{bb}",
+    ),
+    (
+        "You are invited to the board \u{201C}{place}\u{201D}",
+        "Вас приглашают на доску \u{ab}{place}\u{bb}",
+    ),
+    (
+        "Accept or decline it in Tasks",
+        "Принять или отклонить можно в Задачах",
+    ),
+    (
+        "You are in \u{201C}{name}\u{201D} now. It is in the menu on the left.",
+        "Теперь вы в \u{ab}{name}\u{bb}. Оно в меню слева.",
+    ),
+    (
+        "The board \u{201C}{name}\u{201D} is open to you now",
+        "Доска \u{ab}{name}\u{bb} теперь вам открыта",
+    ),
+    ("The invitation is declined", "Приглашение отклонено"),
+    ("You are invited", "Вас приглашают"),
+    ("{name} invites you", "{name} приглашает вас"),
+    ("Space", "Пространство"),
+    (
+        "The hub did not take the answer. Try again.",
+        "Сервер не принял ответ. Попробуйте ещё раз.",
+    ),
     ("New list", "Новый список"),
     ("Type a name first", "Сначала введите название"),
     (
@@ -1433,10 +1464,6 @@ const LINES: &[(&str, &str)] = &[
         "Попробуйте другие слова.",
     ),
     ("Completed", "Выполнено"),
-    (
-        "What happened in this window. A preview: nothing here reaches your phone or Windows.",
-        "Что происходило в этом окне. На телефон и в уведомления Windows это не приходит.",
-    ),
     ("Nothing new", "Ничего нового"),
     ("Theme", "Тема"),
     ("As Windows", "Как в Windows"),

@@ -1848,4 +1848,53 @@ impl TasksWindow {
         with_app(App::tasks_tell);
         run_for(500);
     }
+
+    /// Someone on the test hub invites this account (asked for in a file) to a space and to a board: both are told of
+    /// and wait under the bell; one is accepted, the other declined.
+    pub fn invitations_are_answered(home: &std::path::Path, email: &str) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |came: &dyn Fn(&TasksWindow) -> bool| {
+            (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            })
+        };
+        window(&mut |w| w.expanded = false);
+        std::fs::write(home.join("invite-me"), email).unwrap();
+        assert!(wait(&|w| w.board.invites.items.len() == 2));
+        with_app(|app| app.open_invites());
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        run_for(900);
+        picture("8-invites", hwnd);
+        for (hit, left) in [
+            (Hit::AcceptInvite as fn(usize) -> Hit, 1),
+            (Hit::DeclineInvite, 0),
+        ] {
+            window(&mut |w| {
+                let at = w.board.invites.items.iter().position(|one| !one.board);
+                w.activate(hit(at.unwrap_or(0)), false);
+            });
+            with_app(App::tasks_tell);
+            assert!(wait(&|w| w.board.invites.items.len() == left));
+            run_for(900);
+            picture(&format!("9-left-{left}"), hwnd);
+        }
+        window(&mut |w| {
+            assert!(
+                w.board
+                    .spaces
+                    .iter()
+                    .any(|s| s.name == "Пекарня на Садовой")
+            );
+            assert!(w.board.lists.iter().all(|l| l.name != "Меню на февраль"));
+        });
+    }
 }

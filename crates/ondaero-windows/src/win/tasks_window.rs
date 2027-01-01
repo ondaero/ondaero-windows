@@ -186,6 +186,7 @@ enum Hit {
     ClaimEmailInvite,
     RefreshInvites,
     AcceptInvite(usize),
+    DeclineInvite(usize),
     Search,
     Bell,
     Gear,
@@ -614,7 +615,6 @@ pub struct TasksWindow {
     deleting_column: Option<String>,
     managed_space: serde_json::Value,
     team_request: Option<(String, &'static str, Instant)>,
-    team_invites: Vec<(String, String)>,
     text: String,
     /// The caret and what is selected in `text`, with what Ctrl+Z brings back.
     caret: crate::typing::Caret,
@@ -887,6 +887,19 @@ fn candidates<'a>(board: &'a Board, space: &str) -> Vec<&'a planner::Member> {
         .collect()
 }
 
+/// Who invites this person and where.
+pub(super) fn invite_words(invite: &crate::invites::Invite) -> String {
+    let words = match (invite.inviter.is_empty(), invite.board) {
+        (true, false) => "You are invited to \u{201C}{place}\u{201D}",
+        (true, true) => "You are invited to the board \u{201C}{place}\u{201D}",
+        (false, false) => "{name} invites you to \u{201C}{place}\u{201D}",
+        (false, true) => "{name} invites you to the board \u{201C}{place}\u{201D}",
+    };
+    tr(words)
+        .replace("{name}", &invite.inviter)
+        .replace("{place}", &invite.place)
+}
+
 fn member_role(role: &str) -> &'static str {
     match role {
         "owner" => "Owner",
@@ -1066,7 +1079,6 @@ impl TasksWindow {
             deleting_column: None,
             managed_space: serde_json::Value::Null,
             team_request: None,
-            team_invites: Vec::new(),
             text: String::new(),
             caret: crate::typing::Caret::default(),
             error: None,
@@ -3646,60 +3658,125 @@ impl TasksWindow {
         }
     }
 
+    /// What waits for the person and what happened, under the bell.
+    pub(super) fn show_feed(&mut self) {
+        self.over = Some(Over::Feed);
+        self.focus = Some(if self.board.invites.items.is_empty() {
+            Hit::FeedClear
+        } else {
+            Hit::AcceptInvite(0)
+        });
+        for note in &mut self.board.feed {
+            note.seen = true;
+        }
+    }
+
+    /// How the person's answer to an invitation went.
+    pub(super) fn invite_said(&mut self, said: &crate::invites::Said) {
+        use crate::invites::Said;
+        let words = match said {
+            Said::Joined(one) => tr(if one.board {
+                "The board \u{201C}{name}\u{201D} is open to you now"
+            } else {
+                "You are in \u{201C}{name}\u{201D} now. It is in the menu on the left."
+            })
+            .replace("{name}", &one.place),
+            Said::Declined(_) => tr("The invitation is declined"),
+            Said::Failed => {
+                self.board.query_invites(super::tasks_hub::new_id());
+                tr("The hub did not take the answer. Try again.")
+            }
+        };
+        self.toast = Some(words);
+        // The one answered is gone, and the focus was on it.
+        if self.over == Some(Over::Feed) {
+            self.show_feed();
+        }
+    }
+
     fn draw_feed(&self, p: &Painter) {
         let s = p.s;
         let ui = p.ui;
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         p.hit([0.0, 0.0, w, h], Hit::Scrim);
-        let width = (360.0 * s).min(w - 16.0 * s);
-        let rows = self.board.feed.len().clamp(1, 8) as f64;
+        let width = (380.0 * s).min(w - 16.0 * s);
+        let (line, card) = (52.0 * s, 108.0 * s);
+        // Invitations first: they wait for an answer. As many of both as the window has room for.
+        let room = h - BAR * s - 86.0 * s;
+        let invites = &self.board.invites.items;
+        let asked = invites.len().min((room / card).floor().max(1.0) as usize);
+        let left = room - asked as f64 * card;
+        let notes = self
+            .board
+            .feed
+            .len()
+            .min(8)
+            .min((left / line).max(0.0) as usize);
+        let empty = asked + notes == 0;
+        let body = asked as f64 * card + notes as f64 * line + if empty { 44.0 * s } else { 0.0 };
         // Under its bell in the island.
         let bell = self.rect_of(Hit::Bell);
         let x = (bell[0] + bell[2] / 2.0 - width / 2.0).clamp(8.0 * s, w - width - 8.0 * s);
-        let r = [x, BAR * s, width, 104.0 * s + rows * 52.0 * s];
+        let r = [x, BAR * s, width, 70.0 * s + body];
         p.ink().raised(r, blocks::BLOCK_RADIUS);
         p.hit(r, Hit::Scrim.not_scrim());
         let x = r[0] + 16.0 * s;
         let inner = r[2] - 32.0 * s;
-        let mut y = r[1] + 14.0 * s;
-        p.text("Notifications", &p.f.head, x, y, ui.text, inner * 0.5);
+        let mut y = r[1] + 16.0 * s;
+        p.text("Notifications", &p.f.head, x, y, ui.text, inner * 0.6);
         if !self.board.feed.is_empty() {
             let bw = p.ink().capsule_width(false, &tr("Clear all"));
             let c = [x + inner - bw, y - 6.0 * s, bw, 32.0 * s];
             p.pill_button(c, "", "Clear all", Hit::FeedClear, false);
         }
-        y += 26.0 * s;
-        p.wrapped(
-            "What happened in this window. A preview: nothing here reaches your phone or Windows.",
-            &p.f.small,
-            x,
-            y,
-            inner,
-            ui.muted,
-        );
         y += 40.0 * s;
-        if self.board.feed.is_empty() {
-            p.text("Nothing new", &p.f.body, x, y + 10.0 * s, ui.muted, inner);
+        if empty {
+            p.text("Nothing new", &p.f.body, x, y + 6.0 * s, ui.muted, inner);
             return;
         }
-        for (i, note) in self.board.feed.iter().take(8).enumerate() {
+        for (i, invite) in invites.iter().take(asked).enumerate() {
+            let sheet = [x - 6.0 * s, y, inner + 12.0 * s, card - 8.0 * s];
+            p.fill(sheet, RADIUS * s, ui.surface);
+            let at = x + 6.0 * s;
+            p.icon("isle-invite", at, y + 13.0 * s, 16.0 * s, ui.accent);
+            let (words, wide) = (at + 26.0 * s, inner - 32.0 * s);
+            p.text(
+                &invite.place,
+                &p.f.nav.strong,
+                words,
+                y + 10.0 * s,
+                ui.text,
+                wide,
+            );
+            let from = if invite.inviter.is_empty() {
+                tr("You are invited")
+            } else {
+                tr("{name} invites you").replace("{name}", &invite.inviter)
+            };
+            let what = tr(if invite.board { "Board" } else { "Space" });
+            let more = format!(
+                "{from} \u{b7} {what} \u{b7} {}",
+                tr(member_role(&invite.role))
+            );
+            p.text(&more, &p.f.small, words, y + 33.0 * s, ui.muted, wide);
+            let yes = p.ink().capsule_width(false, &tr("Accept"));
+            let c = [words, y + 57.0 * s, yes, 32.0 * s];
+            p.pill_button(c, "", "Accept", Hit::AcceptInvite(i), true);
+            if self.board.invites.may_decline {
+                let no = p.ink().capsule_width(false, &tr("Decline"));
+                let c = [words + yes + 8.0 * s, y + 57.0 * s, no, 32.0 * s];
+                p.pill_button(c, "", "Decline", Hit::DeclineInvite(i), false);
+            }
+            y += card;
+        }
+        for (i, note) in self.board.feed.iter().take(notes).enumerate() {
             let row = [x - 6.0 * s, y, inner + 12.0 * s, 48.0 * s];
             let hit = Hit::FeedItem(i);
             p.ink().tint(row, RADIUS * s, p.state(hit));
-            if !note.seen {
-                p.circle(x + 3.0 * s, y + 24.0 * s, 4.0 * s, ui.accent);
-            }
-            p.wrapped(
-                &note.text,
-                &p.f.small,
-                x + 14.0 * s,
-                y + 6.0 * s,
-                inner - 14.0 * s,
-                ui.text,
-            );
+            p.wrapped(&note.text, &p.f.small, x, y + 6.0 * s, inner, ui.text);
             p.hit(row, hit);
             p.ring_if(hit, row, RADIUS * s);
-            y += 52.0 * s;
+            y += line;
         }
     }
 
@@ -4593,20 +4670,13 @@ impl TasksWindow {
     }
 
     pub(super) fn team_result(&mut self, message: &serde_json::Value) {
-        match message["t"].as_str() {
-            Some("offline") => {
-                self.team_request = None;
-                self.team_invites.clear();
-                self.inviting = None;
-                self.recipient = None;
-                if matches!(self.edit, Some(Edit::InviteEmail(_))) {
-                    self.finish_edit(false);
-                }
+        if message["t"] == "offline" {
+            self.team_request = None;
+            self.inviting = None;
+            self.recipient = None;
+            if matches!(self.edit, Some(Edit::InviteEmail(_))) {
+                self.finish_edit(false);
             }
-            Some("team_invites_changed") => {
-                self.request_team("invites_list", serde_json::json!({}));
-            }
-            _ => {}
         }
         if let Some((id, op, _)) = &self.team_request
             && message["request_id"].as_str() == Some(id)
@@ -4653,35 +4723,6 @@ impl TasksWindow {
                     }
                     "space_delete" => Some("Workspace deleted"),
                     "space_rename" => Some("Workspace renamed"),
-                    "invites_list" => {
-                        self.team_invites = message["result"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|invite| {
-                                Some((
-                                    invite["id"].as_str()?.to_owned(),
-                                    format!(
-                                        "{} · {} · {}",
-                                        super::ru::tr(if invite["list_id"].is_string() {
-                                            "Accept board invitation"
-                                        } else {
-                                            "Accept invitation"
-                                        }),
-                                        super::ru::tr(member_role(
-                                            invite["role"].as_str().unwrap_or("")
-                                        )),
-                                        invite["space_name"].as_str()?
-                                    ),
-                                ))
-                            })
-                            .collect();
-                        if self.team_invites.is_empty() {
-                            Some("No pending invitations.")
-                        } else {
-                            None
-                        }
-                    }
                     "invite_create"
                         if message["result"]["id"]
                             .as_str()
@@ -4707,20 +4748,6 @@ impl TasksWindow {
                         Some("Email invitation accepted.")
                     }
                     "invite_email_claim" => Some("The hub did not confirm the email invitation."),
-                    "invite_accept" => {
-                        self.team_invites.clear();
-                        self.request_team("invites_list", serde_json::json!({}));
-                        Some(
-                            if message["result"]["space_id"]
-                                .as_str()
-                                .is_some_and(|s| s.starts_with("board:"))
-                            {
-                                "Board invitation accepted."
-                            } else {
-                                "Workspace invitation accepted."
-                            },
-                        )
-                    }
                     _ => None,
                 }
             };
@@ -5776,11 +5803,14 @@ impl TasksWindow {
                 }
             }
             Hit::RefreshInvites => {
-                self.request_team("invites_list", serde_json::json!({}));
+                self.board.query_invites(super::tasks_hub::new_id());
+                self.show_feed();
             }
-            Hit::AcceptInvite(index) => {
-                if let Some((id, _)) = self.team_invites.get(index) {
-                    self.request_team("invite_accept", serde_json::json!({"invite_id":id}));
+            Hit::AcceptInvite(at) | Hit::DeclineInvite(at) => {
+                let yes = matches!(hit, Hit::AcceptInvite(_));
+                let id = super::tasks_hub::new_id();
+                if let Some(say) = self.board.invites.answer(at, yes, id) {
+                    self.board.outbox.push(say);
                 }
             }
             Hit::NewWorkspace => {
@@ -5842,10 +5872,7 @@ impl TasksWindow {
             }
             Hit::Files => self.open_files(),
             Hit::FilesPress(press) => self.files_press(press, keyboard),
-            Hit::Bell => {
-                self.over = Some(Over::Feed);
-                self.focus = Some(Hit::FeedClear);
-            }
+            Hit::Bell => self.show_feed(),
             Hit::AppSettings => self.wants_settings = true,
             // What can be set of the page in sight; the app's own settings are at the menu's foot.
             Hit::Gear => self.open_pop(PopKind::Page, self.rect_of(hit), Some(hit)),
@@ -6402,11 +6429,6 @@ impl TasksWindow {
             }
             Hit::ToastUndo => {
                 self.undo();
-            }
-        }
-        if matches!(hit, Hit::Bell) {
-            for note in &mut self.board.feed {
-                note.seen = true;
             }
         }
     }
@@ -7933,6 +7955,26 @@ mod layout_tests {
             }];
             w.over = Some(Over::Feed);
             shot(&mut w, "24-feed");
+            let invite = |id: &str, place: &str, inviter: &str, board| crate::invites::Invite {
+                id: id.into(),
+                place: place.into(),
+                board,
+                role: "editor".into(),
+                inviter: inviter.into(),
+            };
+            w.board.invites.items = vec![
+                invite(
+                    "a",
+                    "Ondaero Community",
+                    "Александра Константинопольская",
+                    false,
+                ),
+                invite("b", "Меню на февраль", "Ольга", true),
+            ];
+            w.board.invites.may_decline = true;
+            w.show_feed();
+            shot(&mut w, "24-invites");
+            w.board.invites.items.clear();
             w.close_over(false);
             w.activate(Hit::Search, false);
             w.text = "по".into();

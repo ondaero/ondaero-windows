@@ -415,6 +415,8 @@ pub struct Board {
     pub tasks: Vec<Task>,
     pub views: Vec<(u32, String)>,
     pub feed: Vec<Note>,
+    /// Invitations that wait for this person's answer.
+    pub invites: crate::invites::Invites,
     pub prefs: Prefs,
     next: u32,
     /// This person, as the hub knows them: their id and name.
@@ -582,6 +584,8 @@ pub struct TeamCapabilities {
     /// The hub keeps boards' columns (a list's `columns`, a task's `column_id`).
     pub board_columns: bool,
     pub board_invites: bool,
+    /// An invitation may be declined (`invite_decline`).
+    pub invite_decline: bool,
     /// The hub keeps the order made by hand (order.rs).
     pub task_order: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
@@ -604,6 +608,7 @@ impl TeamCapabilities {
             space_manage: on("space_manage"),
             board_columns: on("board_columns"),
             board_invites: on("board_invites"),
+            invite_decline: on("invite_decline"),
             task_order: on("task_order"),
             account: on("account"),
         })
@@ -1712,7 +1717,7 @@ impl Board {
     }
 
     pub fn unseen(&self) -> usize {
-        self.feed.iter().filter(|n| !n.seen).count()
+        self.feed.iter().filter(|n| !n.seen).count() + self.invites.items.len()
     }
 }
 
@@ -1838,6 +1843,7 @@ impl Board {
             tasks: Vec::new(),
             views: Vec::new(),
             feed: Vec::new(),
+            invites: crate::invites::Invites::default(),
             prefs: Prefs::default(),
             next: 1,
             me: (String::new(), String::new()),
@@ -3153,6 +3159,15 @@ impl Board {
     }
 
     /// Negotiate support by asking for the caller's private task plans.
+    /// Asks the hub who invites this person, where it knows of such.
+    pub fn query_invites(&mut self, id: String) {
+        if self.teams() {
+            self.invites.may_decline = self.team.is_some_and(|team| team.invite_decline);
+            let ask = self.invites.ask(id);
+            self.outbox.push(ask);
+        }
+    }
+
     pub fn query_private_plans(&mut self, id: String) {
         self.private_plan_ready = false;
         self.private_plan_pending.clear();
@@ -3275,6 +3290,7 @@ impl Board {
             delete.request = None;
         }
         self.team = None;
+        self.invites.gone();
         self.private_plan_ready = false;
         self.private_plan_query = None;
         self.private_plan_pending.clear();

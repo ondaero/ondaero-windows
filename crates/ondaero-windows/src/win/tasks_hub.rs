@@ -92,10 +92,8 @@ impl App {
         };
         let text = |key: &str| message[key].as_str().unwrap_or_default().to_owned();
         let op = text("op");
-        if matches!(
-            message["t"].as_str(),
-            Some("team_result" | "team_invites_changed" | "offline")
-        ) && let Some(window) = &mut self.tasks_window
+        if matches!(message["t"].as_str(), Some("team_result" | "offline"))
+            && let Some(window) = &mut self.tasks_window
         {
             window.team_result(message);
         }
@@ -144,6 +142,7 @@ impl App {
         let mut refused = None;
         let mut offered = None;
         let mut came = None;
+        let mut answered = None;
         match text("t").as_str() {
             "welcome" => {
                 board.hub_welcome(message, &clock);
@@ -151,16 +150,21 @@ impl App {
                 if board.private_planning() {
                     board.query_private_plans(new_id());
                 }
+                board.query_invites(new_id());
             }
             "offline" => board.hub_gone(),
             // Left (or taken off) the hub: only this computer's own tasks stay.
             "removed" => board.hub_left(clock.today),
-            "team_result" => board.private_plan_reply(message, clock.today),
+            "team_result" => {
+                board.private_plan_reply(message, clock.today);
+                answered = board.invites.heard(message);
+            }
             "team_navigation_changed" => board.menu_changed(message),
             "team_layout_changed" => board.layout_changed(&text("list_id"), &message["layout"]),
             "team_plan_changed" => board.private_plan_changed(message, clock.today),
             "team_order_changed" => board.order_changed(message),
-            "team_invites_changed" | "assistant_chat_result" => {}
+            "team_invites_changed" => board.query_invites(new_id()),
+            "assistant_chat_result" => {}
             "list" if op == "put" => board.hub_list(&message["list"]),
             "list" if op == "delete" => board.hub_list_gone(&text("id")),
             "list_result" => {
@@ -233,6 +237,12 @@ impl App {
         for offer in &offers {
             self.offer_came(offer);
         }
+        for invite in self.planner_mut().invites.news() {
+            self.invite_came(&invite);
+        }
+        if let (Some(said), Some(window)) = (answered, &mut self.tasks_window) {
+            window.invite_said(&said);
+        }
         if let Some(window) = &mut self.tasks_window {
             window.hub_chat_message(message);
             window.lists_heard(refused.as_deref());
@@ -249,6 +259,29 @@ impl App {
             }
         }
         self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// Someone invites this person: said on the island; the answer is given under the bell in Tasks.
+    fn invite_came(&mut self, invite: &crate::invites::Invite) {
+        self.post(super::alert::Alert {
+            key: "invite",
+            id: invite.id.clone(),
+            lead: super::alert::Lead::Icon("isle-invite"),
+            title: super::tasks_window::invite_words(invite),
+            subtitle: super::ru::tr("Accept or decline it in Tasks").into_owned(),
+            action: Some(("Show", super::pages::Action::Invites)),
+            millis: 15_000,
+            ..Default::default()
+        });
+    }
+
+    /// Tasks with what waits under its bell.
+    pub(super) fn open_invites(&mut self) {
+        self.open_tasks();
+        if let Some(window) = &mut self.tasks_window {
+            window.show_feed();
+        }
         self.draw_tasks();
     }
 

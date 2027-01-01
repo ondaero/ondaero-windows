@@ -12,6 +12,9 @@
   separately.
 - One page of Tasks comes in softly after another, unless Windows' animations are off.
 - Search finds the words of a note, not its signs.
+- An invitation to a shared space or a board is told of on the island and waits under the bell in Tasks, to be accepted
+  or declined; who sent it is said as well.
+- Files, the hub's chat and spaces stand at the foot of the menu on the left; the lists go by above them.
 - Fixed: closing Ondaero left an error in Windows' log (nothing was lost).
 
 ## 0.10.0

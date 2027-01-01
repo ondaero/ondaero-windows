@@ -51,6 +51,8 @@ mod header;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod home;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod invites;
+#[cfg(windows)]
 mod layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod line;

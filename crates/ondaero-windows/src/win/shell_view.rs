@@ -169,6 +169,26 @@ impl TasksWindow {
             p.hit(r, Hit::Scrim.not_scrim());
             clip = [r[0], r[1] + 6.0 * s, r[2], r[3] - 12.0 * s];
         }
+        // What is not a list stands at the menu's foot; a low window has no room for that, and it goes by with the rest.
+        let lines = self.rail_foot();
+        let foot = (lines.len() as f64 * (blocks::ROW + GAP) + 13.0) * s;
+        let stands = !lines.is_empty() && clip[3] > foot + 260.0 * s;
+        if stands {
+            clip[3] -= foot;
+            let y = clip[1] + clip[3];
+            p.fill(
+                [
+                    ITEM.0 * s + blocks::RAIL_PAD * s,
+                    y,
+                    (ITEM.1 - 2.0 * blocks::RAIL_PAD) * s,
+                    s,
+                ],
+                0.0,
+                ui.line,
+            );
+            let mut column = Column { y: y + 7.0 * s, s };
+            self.draw_foot(p, &mut column, &lines);
+        }
         p.clip(clip);
         let from = top + 16.0 * s;
         let mut column = Column {
@@ -181,6 +201,10 @@ impl TasksWindow {
         self.rail_lists(p, &mut column);
         self.rail_views(p, &mut column);
         self.rail_rest(p, &mut column);
+        if !stands {
+            column.y += 10.0 * s;
+            self.draw_foot(p, &mut column, &lines);
+        }
         p.unclip();
         let used = column.y + self.menu_scroll + 20.0 * s;
         let most = (used - clip[1] - clip[3]).max(0.0);
@@ -217,12 +241,21 @@ impl TasksWindow {
     }
 
     /// A line of words of its own, with the count it has.
-    fn rail_line(&self, p: &Painter, column: &mut Column, words: &str, hit: Hit, count: usize) {
+    fn rail_line(
+        &self,
+        p: &Painter,
+        column: &mut Column,
+        words: &str,
+        icon: Option<&'static str>,
+        hit: Hit,
+        count: usize,
+    ) {
         let r = column.item();
         let words = tr(words);
         let item = blocks::RailItem {
             words: &words,
             count,
+            icon,
             fresh: true,
             ..Default::default()
         };
@@ -493,9 +526,6 @@ impl TasksWindow {
             column.y += 8.0 * p.s;
             self.rail_field(p, column, Edit::ClaimEmailInvite, "Invitation code");
         }
-        for (index, (_, invite)) in self.team_invites.iter().enumerate() {
-            self.rail_line(p, column, invite, Hit::AcceptInvite(index), 0);
-        }
     }
 
     fn rail_lists(&self, p: &Painter, column: &mut Column) {
@@ -530,41 +560,66 @@ impl TasksWindow {
             (0, false, None),
         );
         for (id, name) in &self.board.views {
-            self.rail_line(p, column, name, Hit::Nav(View::Custom(*id)), 0);
+            self.rail_line(p, column, name, None, Hit::Nav(View::Custom(*id)), 0);
         }
     }
 
-    /// Shared spaces' own menu, the hub's chat and people's files, under the lists.
-    fn rail_rest(&self, p: &Painter, column: &mut Column) {
-        column.y += 10.0 * p.s;
+    /// What is at the menu's foot: the hub's chat, people's files and shared spaces' own menu.
+    fn rail_foot(&self) -> Vec<(&'static str, &'static str, Hit, usize)> {
+        let mut lines = Vec::new();
         if self.board.hub_chat() {
-            self.rail_line(p, column, "Hub chat", Hit::HubChat, 0);
+            lines.push(("Hub chat", "isle-chat", Hit::HubChat, 0));
         }
         if self.board.files.ready {
             let waiting = self.board.files.waiting();
-            self.rail_line(p, column, "Files", Hit::Files, waiting);
+            lines.push(("Files", "isle-file", Hit::Files, waiting));
         }
         if self.board.teams() {
+            lines.push(("Spaces", "isle-people", Hit::SpacesMenu, 0));
+        } else if self.board.only_local() {
+            lines.push(("Sign in to Ondaero", "isle-user", Hit::ConnectHub, 0));
+        }
+        lines
+    }
+
+    fn draw_foot(
+        &self,
+        p: &Painter,
+        column: &mut Column,
+        lines: &[(&str, &'static str, Hit, usize)],
+    ) {
+        for &(words, icon, hit, count) in lines {
+            if hit != Hit::SpacesMenu {
+                self.rail_line(p, column, words, Some(icon), hit, count);
+                continue;
+            }
             let r = column.item();
-            let words = tr("Shared spaces");
-            let more = p.state(Hit::SpacesMenu);
+            let words = tr(words);
+            let more = p.state(hit);
             let item = blocks::RailItem {
                 words: &words,
+                icon: Some(icon),
                 more: Some(more),
                 ..Default::default()
             };
             p.ink().rail_item(r, item, more);
-            p.hit(r, Hit::SpacesMenu);
-        } else if self.board.only_local() {
-            self.rail_line(p, column, "Sign in to Ondaero", Hit::ConnectHub, 0);
-            self.rail_note(
-                p,
-                column,
-                "Sign in to create shared spaces and invite people.",
-            );
-        } else if self.board.online {
-            self.rail_note(p, column, "This hub does not support shared spaces.");
+            p.hit(r, hit);
         }
+    }
+
+    /// What there is to know of shared spaces where there are none, under the lists.
+    fn rail_rest(&self, p: &Painter, column: &mut Column) {
+        let words = if self.board.teams() {
+            return;
+        } else if self.board.only_local() {
+            "Sign in to create shared spaces and invite people."
+        } else if self.board.online {
+            "This hub does not support shared spaces."
+        } else {
+            return;
+        };
+        column.y += 10.0 * p.s;
+        self.rail_note(p, column, words);
     }
 
     /// The person's own menu.

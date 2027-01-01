@@ -1199,6 +1199,9 @@ mod tests {
             Err(crate::cloud::Problem::AccountExists)
         );
         super::super::tasks_window::TasksWindow::a_photo_goes_in_a_note(&home);
+        if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
+            super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
+        }
         with_app(super::super::App::finish);
         super::super::APP.with(|slot| slot.borrow_mut().take());
     }
