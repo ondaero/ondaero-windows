@@ -27,6 +27,7 @@
   went away, and Phone Link's. Two phones are two, each with its own charge.
 - The phone's low battery is told of once, not twice, in the program's own language, and Settings → Alerts → Devices'
   battery turns all of it off.
+- The island's Tasks page shows how many tasks AI agents have, in amber when one waits for you; pressed, it lists them.
 - Devices: a phone here over Bluetooth and through Ondaero has one card and one low-battery notice; devices of one name keep their numbers
   when one is unplugged; the page says when it still looks, and when Bluetooth cannot be used; opened from the keyboard, its
   switches are reached with Tab and the arrows, and its list is scrolled.

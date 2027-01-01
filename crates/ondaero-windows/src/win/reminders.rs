@@ -162,6 +162,7 @@ impl App {
             // The press already put the caret where it landed (`win::field`).
             Ask::Field(_) => {}
             Ask::New => {
+                self.island.reminders.show_agents(false);
                 self.focus_field((Kind::Reminders, NEW));
                 self.island.reminders.reveal_new();
                 self.redraw();
@@ -193,6 +194,12 @@ impl App {
                 }
             }
             Ask::All => self.open_task_window(None),
+            Ask::Agents => {
+                let shown = self.island.reminders.agents_shown();
+                self.island.reminders.show_agents(!shown);
+                self.redraw();
+            }
+            Ask::Work(hub) => self.open_task_window(Some(&hub)),
         }
     }
 

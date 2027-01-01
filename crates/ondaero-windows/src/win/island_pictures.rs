@@ -258,7 +258,36 @@ fn pages(e: &Easel) {
         i.timer.view = None;
     });
     e.page("page-reminders", Kind::Reminders, |_| {});
+    let work = |i: &mut Island| {
+        use crate::planner::{AgentWork, Holder};
+        let one = |title: &str, name: &str, waits, until_ms| AgentWork {
+            task: title.into(),
+            title: title.into(),
+            holder: Holder {
+                name: name.into(),
+                until_ms,
+            },
+            waits,
+        };
+        i.reminders.set_work(vec![
+            one("Выбрать тариф для сервера", "Claude", true, None),
+            one(
+                "Проверить страницу устройств в светлой и тёмной теме на разных экранах",
+                "Codex",
+                false,
+                Some(i64::MAX),
+            ),
+            one("Обновить описание", "Помощник", false, None),
+        ]);
+    };
+    e.page("page-reminders-work", Kind::Reminders, work);
+    e.page("page-reminders-agents", Kind::Reminders, |i| {
+        work(i);
+        i.reminders.show_agents(true);
+    });
     e.page("page-reminders-empty", Kind::Reminders, |i| {
+        i.reminders.set_work(Vec::new());
+        i.reminders.show_agents(false);
         i.reminders
             .set_list(&ondaero_core::todo::TodoList::default());
     });

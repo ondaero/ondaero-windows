@@ -2034,6 +2034,13 @@ impl TasksWindow {
         wait(&["me"], None);
         std::fs::write(home.join("claude"), "go").unwrap();
         wait(&["me", "Claude"], Some("Claude"));
+        // The island has heard of it too.
+        let island = || {
+            let work = with_app(|app| app.island.reminders.work().to_vec()).unwrap();
+            let mut work = work.into_iter().filter(|one| one.title == TITLE);
+            work.next().map(|one| one.holder.name)
+        };
+        assert_eq!(island().as_deref(), Some("Claude"));
         run_for(900);
         picture("9-claude", hwnd);
         std::fs::write(home.join("codex"), "go").unwrap();
@@ -2047,6 +2054,7 @@ impl TasksWindow {
         picture("9-codex", hwnd);
         std::fs::write(home.join("free"), "go").unwrap();
         wait(&["me", "Claude", "Codex", "me"], None);
+        assert_eq!(island(), None);
         run_for(900);
         picture("9-free", hwnd);
     }

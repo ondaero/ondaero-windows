@@ -477,8 +477,19 @@ impl App {
         }
     }
 
+    /// The tasks agents have, told to the island.
+    fn agents_told(&mut self) {
+        let work = self.planner_mut().agents_at_work(now_ms());
+        if self.island.reminders.set_work(work)
+            && self.island.shows_data(super::pages::Kind::Reminders)
+        {
+            self.redraw();
+        }
+    }
+
     /// What the planner has for the hub, sent; what it asks of files, done on threads.
     pub(super) fn tasks_tell(&mut self) {
+        self.agents_told();
         let clock = Clock {
             at_of: &at_of,
             ms_of: &ms_of,

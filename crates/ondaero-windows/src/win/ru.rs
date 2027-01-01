@@ -1971,6 +1971,7 @@ const LINES: &[(&str, &str)] = &[
         "В буфере обмена нет текста. Сначала скопируйте его.",
     ),
     ("{name} is on it", "В работе у {name}"),
+    ("{name} waits for you", "{name} ждёт вас"),
     ("through {name}\u{2019}s account", "через аккаунт {name}"),
     ("Assigned: {name}", "Поручено: {name}"),
     ("P0 · critical", "P0 · критично"),

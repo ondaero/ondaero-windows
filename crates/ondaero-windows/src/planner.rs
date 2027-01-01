@@ -132,6 +132,17 @@ pub struct Holder {
     pub until_ms: Option<i64>,
 }
 
+/// An open task an agent has, as the island lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentWork {
+    /// The task's id on the hub.
+    pub task: String,
+    pub title: String,
+    pub holder: Holder,
+    /// It cannot go on without a person.
+    pub waits: bool,
+}
+
 impl CommentAgent {
     /// Its mark, by the name it signed in with; one we do not know gets the plain one.
     pub fn icon(&self) -> &'static str {
@@ -3112,6 +3123,24 @@ impl Board {
             .filter(|held| held.until_ms.is_none_or(|until| until > now_ms))
     }
 
+    /// The tasks agents have now: those that wait for a person first, then those worked on, then those only given.
+    pub fn agents_at_work(&self, now_ms: i64) -> Vec<AgentWork> {
+        let mut work: Vec<AgentWork> = self
+            .tasks
+            .iter()
+            .filter_map(|task| {
+                Some(AgentWork {
+                    task: task.hub.clone(),
+                    title: task.title.clone(),
+                    holder: self.holder(task, now_ms)?.clone(),
+                    waits: self.marks(task).1,
+                })
+            })
+            .collect();
+        work.sort_by_key(|one| (!one.waits, one.holder.until_ms.is_none()));
+        work
+    }
+
     /// When the next of them ends by itself: the hub says nothing then.
     pub fn next_release(&self, now_ms: i64) -> Option<i64> {
         self.holders
@@ -5416,6 +5445,31 @@ mod tests {
         task.done = false;
         b.hub_holder(&json!({"task_id": "t1", "agent": null, "until_ms": null}));
         assert_eq!(b.holder(&task, 9000), None);
+    }
+
+    #[test]
+    fn agents_that_wait_for_a_person_are_listed_first() {
+        let mut b = Board::empty();
+        for (id, name) in [(1, "given"), (2, "worked"), (3, "waits"), (4, "over")] {
+            let mut task = Task::new(id, name, 1);
+            task.hub = name.into();
+            b.tasks.push(task);
+        }
+        b.tasks.push(Task::new(5, "nobody's", 1));
+        let held = |id: &str, until: Value, blocked: bool| json!({"task_id": id, "agent": {"name": "Claude"}, "until_ms": until, "blocked": blocked});
+        b.hub_holders(
+            &json!({"task_work": [held("given", Value::Null, false), held("worked", json!(900), false),
+                held("waits", json!(900), true), held("over", json!(100), true)]}),
+            0,
+        );
+        b.holder_offset_ms = 0;
+        let names = |b: &Board| -> Vec<String> {
+            let work = b.agents_at_work(500);
+            work.into_iter().map(|one| one.title).collect()
+        };
+        assert_eq!(names(&b), ["waits", "worked", "given"]);
+        b.tasks[2].done = true;
+        assert_eq!(names(&b), ["worked", "given"]);
     }
 
     #[test]
