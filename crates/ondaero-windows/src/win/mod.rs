@@ -1681,6 +1681,13 @@ impl App {
                 }
                 (None, Then::Nothing)
             }
+            WM_TIMER if wparam.0 == tasks_hub::MARKS_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(self.island.hwnd), tasks_hub::MARKS_TIMER);
+                }
+                self.tasks_tell();
+                done
+            }
             WM_TIMER if wparam.0 == tasks_hub::TIME_TIMER => {
                 self.time_minute();
                 done

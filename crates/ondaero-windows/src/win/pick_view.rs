@@ -664,3 +664,195 @@ mod tests {
         run_for(600);
     }
 }
+
+#[cfg(test)]
+impl TasksWindow {
+    pub fn marks_wait_for_the_hub() {
+        live::marks_wait_for_the_hub();
+    }
+}
+
+/// The priority and being hot with a real hub: changed elsewhere, here with the hub away, and kept over a restart.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use crate::planner::View;
+    use crate::win::shelf::tests::{picture, run_for};
+    use crate::win::tasks_hub::ask_hub;
+    use crate::win::{APP, App, with_app};
+    use serde_json::{Value, json};
+
+    const ALL: [&str; 3] = ["Живая А", "Живая Б", "Живая В"];
+
+    fn window(use_it: &mut dyn FnMut(&mut TasksWindow)) {
+        with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        with_app(App::tasks_tell);
+        with_app(App::draw_tasks);
+    }
+
+    fn wait(what: &str, tenths: u32, came: &dyn Fn(&TasksWindow) -> bool) {
+        let came = (0..tenths).any(|_| {
+            run_for(100);
+            let mut there = false;
+            window(&mut |w| there = came(w));
+            there
+        });
+        assert!(came, "{what}");
+    }
+
+    /// The hub of the stand away or back: whoever runs this watches the file.
+    fn hub(on: bool) {
+        let file = std::env::var_os("ONDAERO_TEST_SWITCH").unwrap();
+        std::fs::write(file, if on { "on" } else { "off" }).unwrap();
+    }
+
+    fn named(w: &TasksWindow, title: &str) -> Option<planner::Task> {
+        let mut all = w.board.tasks.iter().filter(|t| t.title == title);
+        let one = all.next().cloned();
+        assert!(all.next().is_none(), "{title} twice");
+        one
+    }
+
+    /// The made-up ones of the page on show, in its order, each with what it is marked with.
+    fn shown(w: &TasksWindow) -> Vec<(String, Option<u8>, bool)> {
+        let day = crate::win::tasks_hub::with_clock(|clock| clock.today);
+        let all = w.board.tasks_in(w.view, day).into_iter();
+        all.filter(|t| ALL.contains(&t.title.as_str()))
+            .map(|t| (t.title.clone(), w.board.marks(t).0, w.board.is_hot(t)))
+            .collect()
+    }
+
+    fn there(hub: &str) -> Value {
+        ask_hub("GET", &format!("/api/v1/tasks/{hub}"), None, &json!({}))
+    }
+
+    pub(super) fn marks_wait_for_the_hub() {
+        window(&mut |w| {
+            if w.over.is_some() {
+                w.close_over(false);
+            }
+            let list = w.board.first_list().unwrap();
+            for title in ALL {
+                w.board.add(title, list, 0, None, false).unwrap();
+            }
+            w.go(View::Hot);
+        });
+        wait("not told", 100, &|w| {
+            let here = |title: &&str| named(w, title).is_some_and(|t| w.board.at_hub(t.id));
+            ALL.iter().all(here)
+        });
+        run_for(500);
+        window(&mut |w| {
+            for title in ALL {
+                let id = named(w, title).unwrap().id;
+                w.board.heat(id, true);
+            }
+            assert!(w.board.marks_wait());
+        });
+        wait("not hot", 100, &|w| !w.board.marks_wait());
+        let hubs = with_app(|app| {
+            let w = app.tasks_window.as_ref().unwrap();
+            ALL.map(|title| named(w, title).unwrap().hub)
+        });
+        let hubs = hubs.unwrap();
+        let before: Vec<Value> = hubs.iter().map(|hub| there(hub)).collect();
+        assert!(
+            before.iter().all(|t| t["work"]["hot"] == true),
+            "{before:?}"
+        );
+
+        // Changed elsewhere, while the page is open: in its new place by itself.
+        for (hub, priority) in hubs.iter().zip(["P2", "P1", "P0"]) {
+            let path = format!("/api/v1/tasks/{hub}/work");
+            ask_hub("PATCH", &path, None, &json!({"priority": priority}));
+        }
+        let (a, b, v) = (ALL[0].to_owned(), ALL[1].to_owned(), ALL[2].to_owned());
+        let first = [
+            (v.clone(), Some(0), true),
+            (b.clone(), Some(1), true),
+            (a.clone(), Some(2), true),
+        ];
+        wait("not in order", 100, &|w| shown(w) == first);
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+        let hwnd = hwnd.unwrap().unwrap();
+        picture("20-marks-live", hwnd);
+
+        // The hub away: two at once, by the bar of the picked ones.
+        hub(false);
+        wait("still there", 200, &|w| !w.board.online);
+        window(&mut |w| {
+            for title in [ALL[0], ALL[1]] {
+                let id = named(w, title).unwrap().id;
+                w.start_picking(id);
+            }
+            assert_eq!(w.picks().len(), 2);
+            let none = PRIORITIES.iter().position(|(p, _)| *p == Some(3)).unwrap();
+            w.pick_priority(none);
+        });
+        window(&mut |w| {
+            let id = named(w, ALL[2]).unwrap().id;
+            w.board.heat(id, false);
+            assert!(w.board.marks_wait());
+            let two = shown(w);
+            assert_eq!(two.len(), 2, "{two:?}");
+            assert!(two.iter().all(|one| one.1 == Some(3) && one.2), "{two:?}");
+        });
+        run_for(300);
+        picture("21-marks-away", hwnd);
+        // Closed like that.
+    }
+
+    /// The same program started again, the hub still away; then back.
+    #[test]
+    #[ignore = "needs a hub of its own: run by the stand after an_account_is_made_in_the_window"]
+    fn marks_go_after_a_start() {
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        with_app(|app| app.open_task_window(None));
+        run_for(4000);
+        with_app(|app| assert!(!app.tasks_window.as_ref().unwrap().board.online));
+        hub(true);
+        wait("not back", 300, &|w| w.board.online);
+        window(&mut |w| w.go(View::Hot));
+        let is = |w: &TasksWindow| {
+            let two = shown(w);
+            two.len() == 2 && two.iter().all(|one| one.1 == Some(3) && one.2)
+        };
+        wait("not as it was left", 50, &is);
+        wait("not sent", 100, &|w| !w.board.marks_wait());
+        let hubs = with_app(|app| {
+            let w = app.tasks_window.as_ref().unwrap();
+            ALL.map(|title| named(w, title).unwrap().hub)
+        });
+        let told: Vec<_> = hubs.unwrap().iter().map(|hub| there(hub)).collect();
+        let work = |t: &Value| (t["work"]["priority"].clone(), t["work"]["hot"] == true);
+        assert_eq!(work(&told[0]), (json!("P3"), true));
+        assert_eq!(work(&told[1]), (json!("P3"), true));
+        assert_eq!(work(&told[2]), (json!("P0"), false));
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+        picture("22-marks-back", hwnd.unwrap().unwrap());
+
+        // One the hub will not have: said, and the task is as it was.
+        window(&mut |w| {
+            let id = named(w, ALL[0]).unwrap().id;
+            w.board.prioritize(id, Some(9));
+            assert!(w.board.marks_wait());
+        });
+        wait("not refused", 100, &|w| !w.board.marks_wait());
+        window(&mut |w| {
+            let task = named(w, ALL[0]).unwrap();
+            assert_eq!(w.board.marks(&task).0, Some(3));
+            assert!(
+                w.board.feed[0].text.contains("не принял"),
+                "{:?}",
+                w.board.feed[0]
+            );
+        });
+        with_app(App::finish);
+        APP.with(|slot| slot.borrow_mut().take());
+    }
+}

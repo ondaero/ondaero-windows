@@ -40,6 +40,8 @@ const OFFERS: &str = "owner_offers_read";
 const APPROVALS: &str = "approvals_read";
 /// The island's timer for the next minute of a task's time.
 pub const TIME_TIMER: usize = 991;
+/// Marks the hub could not take just now are sent once more.
+pub const MARKS_TIMER: usize = 994;
 const WORK: &str = "task_work_read";
 const TIME: &str = "my_time_read";
 const PAST: &str = "task_past_read";
@@ -400,7 +402,12 @@ impl App {
             MARKS_TOLD => {
                 let status = message["status"].as_u64().unwrap_or_default();
                 let status = u16::try_from(status).unwrap_or_default();
-                if board.marks_told(&text("task"), &message["change"], status) {
+                if board.marks_told(
+                    &text("task"),
+                    &message["change"],
+                    status,
+                    super::sync::hub_now_ms(),
+                ) {
                     let words = match status {
                         403 => "Only those who may change this task mark it.",
                         _ => "The hub did not take the mark: the task is as it was.",
@@ -853,9 +860,20 @@ impl App {
         for ask in asks {
             files(ask);
         }
+        self.marks_later(now);
         self.time_shown();
         self.local_save();
         self.drafts_save();
+    }
+
+    fn marks_later(&mut self, now: i64) {
+        use windows::Win32::UI::WindowsAndMessaging::SetTimer;
+        if let Some(at) = self.planner_mut().marks_again() {
+            let wait = u32::try_from(at - now).unwrap_or(1).max(1);
+            unsafe {
+                SetTimer(Some(self.island.hwnd), MARKS_TIMER, wait, None);
+            }
+        }
     }
 
     /// This person's own time as the island shows it, and the wait for its next minute.

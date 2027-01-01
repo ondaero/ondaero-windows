@@ -774,7 +774,16 @@ pub struct Placed {
 struct Wanted {
     change: Map<String, Value>,
     sent: Option<Value>,
+    /// When it was first sent (0: not yet), by the hub's clock.
+    since: i64,
+    /// The hub could not take it just now: how many times, and when it is sent once more.
+    failed: u32,
+    again: i64,
 }
+
+/// The first wait before marks the hub could not take just now are sent again; twice as long each time, to a limit.
+const MARKS_AGAIN_MS: i64 = 3_000;
+const MARKS_AGAIN_TIMES: u32 = 5;
 
 /// "P0" to "P3" as a number.
 fn priority_of(value: &Value) -> Option<u8> {
@@ -2315,16 +2324,22 @@ impl Board {
 
     /// Whether the hub is there and has not taken what was last changed in this task (`now_ms` by its clock).
     pub fn unheard(&self, id: u32, now_ms: i64) -> bool {
-        self.online
-            && self
-                .sent_tasks
-                .get(&id)
-                .is_some_and(|sent| sent.at + ANSWER_MS <= now_ms)
+        let sent = self.sent_tasks.get(&id).map(|sent| sent.at);
+        let marked = (self.task(id))
+            .and_then(|task| self.wanted.get(&task.hub))
+            .map(|wanted| wanted.since)
+            .filter(|since| *since > 0);
+        let mut both = sent.into_iter().chain(marked);
+        self.online && both.any(|at| at + ANSWER_MS <= now_ms)
     }
 
     /// When the next change sent should have been answered.
     pub fn next_unheard(&self, now_ms: i64) -> Option<i64> {
-        let due = self.sent_tasks.values().map(|sent| sent.at + ANSWER_MS);
+        let marked = self.wanted.values().map(|wanted| wanted.since);
+        let sent = self.sent_tasks.values().map(|sent| sent.at);
+        let due = sent
+            .chain(marked.filter(|since| *since > 0))
+            .map(|at| at + ANSWER_MS);
         due.filter(|at| self.online && *at > now_ms).min()
     }
 
@@ -2344,12 +2359,25 @@ impl Board {
     /// A change the hub did not take, sent once more with the next ones.
     pub fn send_again(&mut self, id: u32) {
         self.sent_tasks.remove(&id);
+        let hub = self.task(id).map(|task| task.hub.clone());
+        if let Some(wanted) = hub.and_then(|hub| self.wanted.get_mut(&hub)) {
+            (wanted.since, wanted.again) = (0, 0);
+        }
+    }
+
+    /// When marks the hub could not take just now are sent once more.
+    pub fn marks_again(&self) -> Option<i64> {
+        let waiting = self.wanted.values().filter(|one| one.sent.is_none());
+        let again = waiting.map(|one| one.again).filter(|at| *at > 0);
+        again.min().filter(|_| self.online)
     }
 
     /// A task as the hub has it, without the change it did not take.
     pub fn as_at_hub(&mut self, id: u32, clock: &Clock) {
         if let Some(told) = self.told_tasks.get(&id).cloned() {
             self.sent_tasks.remove(&id);
+            let hub = self.task(id).map(|task| task.hub.clone());
+            self.wanted.remove(&hub.unwrap_or_default());
             self.hub_task(&told, clock);
         }
     }
@@ -3239,7 +3267,13 @@ impl Board {
         // The hub keeps a comment once however often it is told, and answers only to a newer one.
         let now = message["server_ms"].as_i64().unwrap_or_default();
         self.wanted = (unsent.marks.into_iter())
-            .map(|(task, change)| (task, Wanted { change, sent: None }))
+            .map(|(task, change)| {
+                let wanted = Wanted {
+                    change,
+                    ..Wanted::default()
+                };
+                (task, wanted)
+            })
             .collect();
         self.sent_comments = unsent.comments;
         self.sent_comments.retain(|comment| {
@@ -4199,7 +4233,7 @@ impl Board {
     }
 
     /// What of them the hub has to hear of: of tasks it has, and one change of a task at a time.
-    fn tell_marks(&mut self) {
+    fn tell_marks(&mut self, now_ms: i64) {
         let here: HashSet<&String> = self.tasks.iter().map(|t| &t.hub).collect();
         self.wanted.retain(|task, _| here.contains(task));
         let told: HashSet<&String> = (self.tasks.iter())
@@ -4207,9 +4241,13 @@ impl Board {
             .map(|t| &t.hub)
             .collect();
         for (task, wanted) in &mut self.wanted {
-            if wanted.sent.is_none() && told.contains(task) {
+            if wanted.sent.is_none() && wanted.again <= now_ms && told.contains(task) {
                 let change = Value::Object(wanted.change.clone());
                 wanted.sent = Some(change.clone());
+                wanted.again = 0;
+                if wanted.since == 0 {
+                    wanted.since = now_ms;
+                }
                 self.asks.push(Ask::Marks {
                     task: task.clone(),
                     change,
@@ -4219,15 +4257,21 @@ impl Board {
     }
 
     /// The hub's answer to marks sent (0: it was not reached). Whether it refused them: then they are as they were.
-    pub fn marks_told(&mut self, task: &str, change: &Value, status: u16) -> bool {
+    pub fn marks_told(&mut self, task: &str, change: &Value, status: u16, now_ms: i64) -> bool {
         let refused = (400..500).contains(&status) && !matches!(status, 401 | 408 | 429);
         let taken = (200..300).contains(&status);
         if !refused && !taken {
-            // Kept, and sent again once the hub is back.
+            // Kept, and sent again in a while, or once the hub is back.
+            if let Some(wanted) = self.wanted.get_mut(task) {
+                wanted.sent = None;
+                wanted.again = now_ms + (MARKS_AGAIN_MS << wanted.failed.min(MARKS_AGAIN_TIMES));
+                wanted.failed += 1;
+            }
             return false;
         }
         if let Some(wanted) = self.wanted.get_mut(task) {
             wanted.sent = None;
+            (wanted.since, wanted.failed, wanted.again) = (0, 0, 0);
             // Changed again meanwhile: that is still to go.
             wanted
                 .change
@@ -4717,7 +4761,7 @@ impl Board {
         if !self.online {
             return out;
         }
-        self.tell_marks();
+        self.tell_marks(now_ms);
         if self.team.is_some_and(|team| team.list_layouts) {
             for (id, look) in std::mem::take(&mut self.pending_layouts) {
                 if let Some(list) = self.list(id).filter(|l| !l.hub.is_empty()) {
@@ -7132,7 +7176,7 @@ mod tests {
         // One change of a task at a time; the hub not reached, it is kept for the next connection.
         board.prioritize(a, Some(1));
         assert!(sent(&mut board).is_empty());
-        assert!(!board.marks_told("a", &both, 0));
+        assert!(!board.marks_told("a", &both, 0, 5));
         assert!(sent(&mut board).is_empty());
         // The program started anew meanwhile.
         let kept = serde_json::to_string(&board.unsent(&clock()).unwrap()).unwrap();
@@ -7142,7 +7186,7 @@ mod tests {
         assert_eq!(marks(&again), (Some(1), true));
         let now = json!({"hot": true, "priority": "P1"});
         assert_eq!(sent(&mut again), std::slice::from_ref(&now));
-        assert!(!again.marks_told("a", &now, 200));
+        assert!(!again.marks_told("a", &now, 200, 5));
         assert_eq!(
             (marks(&again), again.unsent(&clock())),
             ((Some(1), true), None)
@@ -7151,7 +7195,7 @@ mod tests {
         let a = again.task_by_hub("a").unwrap();
         again.prioritize(a, None);
         assert_eq!(sent(&mut again), [json!({"priority": null})]);
-        assert!(again.marks_told("a", &json!({"priority": null}), 403));
+        assert!(again.marks_told("a", &json!({"priority": null}), 403, 5));
         assert_eq!(marks(&again), (Some(1), true));
         // Undo takes both back.
         connect(&mut board);
@@ -7168,6 +7212,56 @@ mod tests {
         // An older hub knows no hot ones.
         board.keeps_hot(false);
         assert!(!board.may_heat(board.task(board.task_by_hub("a").unwrap()).unwrap()));
+    }
+
+    /// The hub is there and cannot take a mark just now: it goes again by itself, the task says so meanwhile, and
+    /// can be put back as the hub has it.
+    #[test]
+    fn a_mark_the_hub_could_not_take_goes_again() {
+        let mut welcome = welcome();
+        welcome["task_work"] = json!([{"task_id": "t1", "priority": "P3"}]);
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome, &clock());
+        board.hub_holders(&welcome, 0);
+        let id = board.task_by_hub("t1").unwrap();
+        let sent = |board: &mut Board, now: i64| {
+            board.changes(now, &clock(), &mut fresh_ids());
+            let asks = std::mem::take(&mut board.asks).into_iter();
+            asks.filter(|ask| matches!(ask, Ask::Marks { .. })).count()
+        };
+        let change = json!({"priority": "P0"});
+        let is = |board: &Board| board.marks(board.task(id).unwrap()).0;
+        assert_eq!(sent(&mut board, 100), 0);
+        board.prioritize(id, Some(0));
+        assert_eq!(sent(&mut board, 100), 1);
+        let mut now = 100;
+        for wait in [1, 2, 4, 8] {
+            assert!(!board.marks_told("t1", &change, 503, now));
+            let again = now + wait * MARKS_AGAIN_MS;
+            assert_eq!(board.marks_again(), Some(again));
+            assert_eq!(sent(&mut board, again - 1), 0);
+            assert_eq!(sent(&mut board, again), 1);
+            assert_eq!((board.marks_again(), is(&board)), (None, Some(0)));
+            assert_eq!(board.unheard(id, again), again >= 100 + ANSWER_MS);
+            now = again;
+        }
+        // Once more by hand, at once.
+        assert!(!board.marks_told("t1", &change, 0, now));
+        board.send_again(id);
+        assert!(!board.unheard(id, now));
+        assert_eq!(sent(&mut board, now), 1);
+        assert!(!board.marks_told("t1", &change, 500, now));
+        assert!(board.unheard(id, now + ANSWER_MS));
+        board.as_at_hub(id, &clock());
+        assert_eq!(is(&board), Some(3));
+        assert!(!board.unheard(id, now + ANSWER_MS) && board.marks_again().is_none());
+        assert_eq!(sent(&mut board, now + 1_000_000), 0);
+        // Taken at last: nothing waits.
+        board.prioritize(id, Some(0));
+        assert_eq!(sent(&mut board, now), 1);
+        assert!(!board.marks_told("t1", &change, 200, now));
+        assert!(!board.marks_wait() && !board.unheard(id, i64::MAX / 2));
+        assert_eq!(is(&board), Some(0));
     }
 
     #[test]

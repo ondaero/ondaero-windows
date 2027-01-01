@@ -50,6 +50,8 @@
   away, and counts as unread until you are back at the top. The page opens from the newest again.
 - The island's tabs can be pressed one right after another: a quick press is no longer lost while the names move, and the
   pages slide on from where they are instead of jumping.
+- A priority or a hot mark the server could not take just then is sent again by itself; if that takes long, the task says
+  that the server has not confirmed it, as it does for its other changes.
 
 ## 0.13.0
 

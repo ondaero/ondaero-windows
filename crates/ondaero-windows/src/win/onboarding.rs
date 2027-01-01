@@ -1231,6 +1231,9 @@ mod tests {
                 super::super::tasks_window::TasksWindow::a_routine_is_shared(file.as_ref());
             }
         }
+        if std::env::var_os("ONDAERO_TEST_SWITCH").is_some() {
+            super::super::tasks_window::TasksWindow::marks_wait_for_the_hub();
+        }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
             super::super::tasks_window::TasksWindow::a_space_changes_hands(&home);
