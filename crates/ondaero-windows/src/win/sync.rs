@@ -791,6 +791,7 @@ impl App {
                         // Those are told of in this program's own words (`tasks_heard`).
                         .is_some_and(|code| {
                             code == "reminder"
+                                || code.starts_with("rule")
                                 || code.starts_with("owner_")
                                 || code.starts_with("battery_")
                         }))
@@ -839,6 +840,16 @@ impl App {
                     .unwrap_or_default();
                 let task = data["args"]["task_id"].as_str().unwrap_or_default();
                 self.task_reminder(title, task);
+            }
+            // What an automation of this person's had to say, or why one of them was stopped.
+            "event"
+                if message["kind"] == "note"
+                    && matches!(
+                        message["data"]["code"].as_str(),
+                        Some("rule" | "rule_paused")
+                    ) =>
+            {
+                self.rule_said(&message["data"]);
             }
             "offline" => {
                 super::dongles::set_protocol_2(false);

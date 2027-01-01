@@ -605,6 +605,8 @@ pub struct Board {
     pub time: crate::my_time::MyTime,
     /// The window of what a task said before, or of the bin.
     pub past: crate::past::Past,
+    /// The window of automations.
+    pub automations: crate::automations::Automations,
     /// The person's own routine, as their phone shares it.
     pub routine: crate::my_routine::Routine,
     pub prefs: Prefs,
@@ -921,6 +923,8 @@ pub struct TeamCapabilities {
     /// A reminder may be so long before the due time.
     pub remind_before: bool,
     pub sort_priority: bool,
+    /// The hub works by a person's rules (automations.rs).
+    pub automations: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -952,6 +956,7 @@ impl TeamCapabilities {
             hot_tasks: on("hot_tasks"),
             remind_before: on("remind_before"),
             sort_priority: on("sort_priority"),
+            automations: on("automations"),
             account: on("account"),
         })
     }
@@ -2407,6 +2412,8 @@ pub enum Ask {
     Time(crate::my_time::Request),
     /// What a task said before, or the bin: read, and put back.
     Past(crate::past::Request),
+    /// The person's automations: read, and changed.
+    Rules(crate::automations::Request),
     /// What was pressed on a step of the routine, as the hub's message.
     Routine(serde_json::Value),
     /// A task taken from the assistant that has it.
@@ -2542,6 +2549,7 @@ impl Board {
             work: crate::task_work::Shown::default(),
             time: crate::my_time::MyTime::default(),
             past: crate::past::Past::default(),
+            automations: crate::automations::Automations::default(),
             routine: Default::default(),
             prefs: Prefs::default(),
             page_done: None,
@@ -4470,6 +4478,13 @@ impl Board {
 
     /// Asks the hub how this person's own time stands.
     /// The task `hub` changed or went: the window of what was is read again, if that is about it.
+    /// The rules were changed on some device, or one was stopped.
+    pub fn stir_rules(&mut self) {
+        if let Some(request) = self.automations.stir() {
+            self.asks.push(Ask::Rules(request));
+        }
+    }
+
     pub fn stir_past(&mut self, hub: &str) {
         if let Some(request) = self.past.stir(hub) {
             self.asks.push(Ask::Past(request));

@@ -58,6 +58,8 @@ pub struct MixerPage {
     pub apps: Vec<AppVolume>,
     /// Each slider as last drawn: whose, its ends, where it takes the pointer.
     ends: RefCell<Vec<(Who, f64, f64, Rect)>>,
+    /// The one the keys change, once they are used.
+    chosen: RefCell<Option<Who>>,
     scrolled: Cell<f64>,
     most: Cell<f64>,
     view: Cell<f64>,
@@ -112,6 +114,49 @@ impl MixerPage {
             }),
         };
         volume.map_or(0.0, |v| if v.muted { 0.0 } else { v.level })
+    }
+
+    /// The next one down (or up) is chosen, its row brought on show. From the last it goes no further.
+    pub fn choose_next(&self, down: bool) {
+        let all: Vec<Who> = std::iter::once(Who::Output)
+            .chain(self.apps.iter().map(|app| Who::App(app.key.clone())))
+            .collect();
+        let chosen = self.chosen.borrow().clone();
+        let at = all.iter().position(|who| Some(who) == chosen.as_ref());
+        let next = match at {
+            None => 0,
+            Some(at) if down => (at + 1).min(all.len() - 1),
+            Some(at) => at.saturating_sub(1),
+        };
+        // The apps' rows are as high as each other: as many points as the last drawing had for them.
+        if let Some(row) = next.checked_sub(1) {
+            let count = self.apps.len() as f64;
+            let step = (self.most.get() + self.view.get()) / count.max(1.0);
+            let (top, bottom) = (row as f64 * step, (row + 1) as f64 * step);
+            let scrolled = self.scrolled.get();
+            if self.most.get() > 0.0 {
+                let least = bottom - self.view.get();
+                self.scrolled
+                    .set(scrolled.min(top).max(least).clamp(0.0, self.most.get()));
+            }
+        }
+        *self.chosen.borrow_mut() = Some(all[next].clone());
+    }
+
+    /// Whose volume the keys change: the one chosen while it is still there, else the output's.
+    pub fn chosen_or_first(&self) -> Who {
+        let there = |who: &Who| match who {
+            Who::Output => true,
+            Who::App(key) => self.apps.iter().any(|app| &app.key == key),
+        };
+        let mut chosen = self.chosen.borrow_mut();
+        let who = chosen.clone().filter(there).unwrap_or(Who::Output);
+        *chosen = Some(who.clone());
+        who
+    }
+
+    pub fn unchoose(&self) {
+        *self.chosen.borrow_mut() = None;
     }
 
     /// Whether `who` is muted now.
@@ -208,6 +253,10 @@ impl MixerPage {
         live: bool,
     ) {
         let middle = rect.y + rect.h / 2.0;
+        if self.chosen.borrow().as_ref() == Some(&who) {
+            let edge = [rect.x - cx.px(6.0), rect.y, rect.w + cx.px(12.0), rect.h];
+            let _ = paint::outline_pill(cx.context, edge, rect.h / 2.0, cx.text(), cx.px(1.5));
+        }
         let ink = if volume.muted { cx.muted() } else { cx.text() };
         // The icon: the app's own, or a speaker for the output and an app without one.
         let size = cx.px(ICON);

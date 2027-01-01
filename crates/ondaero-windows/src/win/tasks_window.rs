@@ -143,6 +143,7 @@ enum Hit {
     Time(time_view::Press),
     /// What a task said before, and the bin.
     Past(past_view::Press),
+    Auto(auto_view::Press),
     /// How the open task comes again.
     Repeat(repeat_view::Press),
     /// The person's own routine.
@@ -525,6 +526,7 @@ enum ListAction {
     BringBack,
     LeaveOut,
     ShowInAll,
+    Automations,
     Delete,
 }
 
@@ -558,6 +560,7 @@ impl ListAction {
             Self::BringBack => "Bring back to the menu",
             Self::LeaveOut => "Leave out of All tasks",
             Self::ShowInAll => "Show in All tasks",
+            Self::Automations => "Automations\u{2026}",
             Self::Delete => "Delete list\u{2026}",
         }
     }
@@ -646,6 +649,7 @@ enum Over {
     Approvals,
     Time,
     Past,
+    Auto,
     Repeat,
     Routine,
     HubChat,
@@ -671,6 +675,8 @@ mod hosted_chat;
 
 #[path = "approvals_view.rs"]
 mod approvals_view;
+#[path = "auto_view.rs"]
+mod auto_view;
 #[path = "past_view.rs"]
 mod past_view;
 #[path = "repeat_view.rs"]
@@ -765,6 +771,7 @@ pub struct TasksWindow {
     asked: approvals_view::State,
     timed: time_view::State,
     past: past_view::State,
+    auto: auto_view::State,
     repeats: repeat_view::State,
     routine: routine_view::State,
     give: give_view::State,
@@ -1384,6 +1391,7 @@ impl TasksWindow {
             asked: approvals_view::State::default(),
             timed: time_view::State::default(),
             past: past_view::State::default(),
+            auto: auto_view::State::default(),
             repeats: repeat_view::State::default(),
             routine: routine_view::State::default(),
             hwnd,
@@ -2040,6 +2048,7 @@ impl TasksWindow {
                 }
             }
         }
+        actions.extend(self.auto_action(list));
         if self.board.list_deletable(list) {
             actions.push(ListAction::Delete);
         }
@@ -2604,6 +2613,7 @@ impl TasksWindow {
                     Over::Approvals => self.draw_approvals(&p),
                     Over::Time => self.draw_my_time(&p),
                     Over::Past => self.draw_past(&p),
+                    Over::Auto => self.draw_auto(&p),
                     Over::Repeat => self.draw_repeat(&p),
                     Over::Routine => self.draw_routine(&p),
                     Over::Viewer => self.draw_viewer(&p),
@@ -5274,6 +5284,9 @@ impl TasksWindow {
         if self.over == Some(Over::Past) {
             return self.past_wheel(step);
         }
+        if self.over == Some(Over::Auto) {
+            return self.auto_wheel(step);
+        }
         if self.over == Some(Over::Repeat) {
             return self.repeat_wheel(step);
         }
@@ -5886,6 +5899,7 @@ impl TasksWindow {
             Some(Over::Files) => Some(Hit::Person),
             Some(Over::Feed | Over::Approvals) => Some(Hit::Bell),
             Some(Over::Time) => Some(Hit::Time(time_view::Press::Open)),
+            Some(Over::Auto) => Some(self.auto_closed()),
             Some(Over::Past) => {
                 let bin = self.board.past.of == Some(crate::past::Of::Bin);
                 self.board.past.close();
@@ -6980,6 +6994,7 @@ impl TasksWindow {
                     self.board.place_list(id, to);
                 }
             }
+            ListAction::Automations => self.auto_of_list(id),
             ListAction::Hide
             | ListAction::BringBack
             | ListAction::LeaveOut
@@ -7984,6 +7999,7 @@ impl TasksWindow {
             Hit::Approval(press) => self.approval_press(press, keyboard),
             Hit::Time(press) => self.time_press(press, keyboard),
             Hit::Past(press) => self.past_press(press, keyboard),
+            Hit::Auto(press) => self.auto_press(press, keyboard),
             Hit::Repeat(press) => self.repeat_press(press, keyboard),
             Hit::Routine(press) => self.routine_press(press, keyboard),
             Hit::Bell => self.show_feed(),
@@ -8843,6 +8859,10 @@ impl TasksWindow {
         if self.over == Some(Over::Past) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
             return self.past_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Auto) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.auto_wheel(if key == VK_UP.0 { step } else { -step });
         }
         if self.over == Some(Over::Repeat) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
@@ -12077,6 +12097,70 @@ mod layout_tests {
                 w.activate(Hit::Past(Was::Back(crate::people_files::key("x"))), false);
                 assert!(w.board.past.busy);
                 w.close_over(false);
+                // Its automations, those of the board around it, and what one asks for.
+                {
+                    use auto_view::Press as Auto;
+                    w.board.team.get_or_insert_default().automations = true;
+                    w.board.team.get_or_insert_default().account = true;
+                    let id = w.board.task_by_hub(&hub).unwrap();
+                    w.open_task(id, None);
+                    w.panel_scroll = w.most_panel.get();
+                    shot(&mut w, "25-auto-line");
+                    w.activate(Hit::Auto(Auto::Task), false);
+                    shot(&mut w, "25-auto-loading");
+                    let n = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.number,
+                        _ => panic!("not asked"),
+                    };
+                    assert!(w.board.automations.heard(n, Some(&json!({"rules": []}))));
+                    shot(&mut w, "25-auto-empty");
+                    w.activate(
+                        Hit::Auto(Auto::Ready(crate::automations::Ready::Late)),
+                        false,
+                    );
+                    let request = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.clone(),
+                        _ => panic!("not made"),
+                    };
+                    assert_eq!(request.steps[0].method, "PUT");
+                    let list = w.board.task(id).unwrap().list;
+                    let list = w.board.list(list).unwrap().hub.clone();
+                    let rule = |id: &str,
+                                name: &str,
+                                kind: &str,
+                                place: &str,
+                                more: serde_json::Value| {
+                        let mut one = json!({"id": id, "version": 1, "name": name, "on": true, "paused": null,
+                            "scope": {"kind": kind, "id": place}, "when": {"kind": "task.overdue"}, "if": [],
+                            "do": [{"kind": "notify", "to": ["me"], "text": ""}], "except": [], "asks": [],
+                            "allowed": false, "gone": false, "last": null});
+                        for (key, value) in more.as_object().unwrap() {
+                            one[key] = value.clone();
+                        }
+                        one
+                    };
+                    let said = json!({"limits": {"rules": 50}, "rules": [
+                        rule("own", "Сообщать мне, когда задача просрочена", "task", &hub,
+                            json!({"last": {"state": "done", "reason": null, "at": "2027-01-01T10:00:00Z"}})),
+                        rule("asks", "Проверка готового", "list", &list, json!({"on": false, "asks": [0, 1],
+                            "when": {"kind": "task.status", "others": true},
+                            "if": [{"field": "status", "is": ["review", "testing"]}, {"field": "hot", "is": [true]}],
+                            "do": [{"kind": "notify", "to": ["me", "assignees", "left"], "text": ""},
+                                   {"kind": "priority", "value": "P0"}]})),
+                        rule("stopped", "Когда задачу переместили", "all", "", json!({"on": false, "paused": "too_often",
+                            "last": {"state": "failed", "reason": "no_column", "at": "2027-01-01T10:00:00Z"}})),
+                    ]});
+                    assert!(w.board.automations.heard(request.number, Some(&said)));
+                    shot(&mut w, "25-auto-some");
+                    let at = crate::people_files::key("asks");
+                    w.activate(Hit::Auto(Auto::Turn(at)), false);
+                    shot(&mut w, "25-auto-asks");
+                    w.activate(Hit::Auto(Auto::Yes(at)), false);
+                    assert!(matches!(w.board.asks.last(), Some(planner::Ask::Rules(one))
+                        if one.steps[0].body.as_ref().is_some_and(|body| body["allow"] == true)));
+                    w.activate(Hit::Auto(Auto::Close), false);
+                    assert_eq!(w.focus, Some(Hit::Auto(Auto::Task)));
+                }
                 w.close_side(false);
                 w.go(page);
                 w.board.team = team;

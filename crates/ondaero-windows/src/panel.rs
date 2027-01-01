@@ -2278,7 +2278,7 @@ const AUTO_HIDE_DELAY_NAMES: [&str; 7] = [
 ];
 
 /// The pages that can have a shortcut, by their names in Settings (`win/shortcuts.rs`' order), and their titles.
-const SHORTCUT_PAGES: [(&str, &str); 9] = [
+const SHORTCUT_PAGES: [(&str, &str); 10] = [
     ("music", "Music"),
     ("notifications", "Notifications"),
     ("focus", "Timer"),
@@ -2288,6 +2288,7 @@ const SHORTCUT_PAGES: [(&str, &str); 9] = [
     ("apps", "Apps"),
     ("devices", "Devices"),
     ("usage", "Usage"),
+    ("mixer", "Mixer"),
 ];
 
 /// How large the window's contents can be, in hundredths of Windows' own size.

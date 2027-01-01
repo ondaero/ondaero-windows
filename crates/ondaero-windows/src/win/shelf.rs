@@ -47,6 +47,7 @@ const PICTURE: usize = 4;
 const CLIPS: usize = 5;
 const SHELVED: usize = 6;
 const PHONE: usize = 7;
+const COPIED: usize = 8;
 /// Its timers' ids on the island's window: 14 wakes the page when something on it changes by itself (a "Copied" fades,
 /// the hint forgets a file added, a landing gives up waiting for the file's colour).
 pub const TIMERS: [usize; 3] = [14, 15, 24];
@@ -86,6 +87,8 @@ pub struct Service {
     pruning: Arc<AtomicBool>,
     pruned: Arc<Mutex<Vec<String>>>,
     saved: Arc<Mutex<Vec<(String, Saved)>>>,
+    /// Files clicked, and whether each is on the clipboard.
+    copied: Arc<Mutex<Vec<(String, bool)>>>,
     /// Files being saved into Downloads: a second ↓ on one is let be.
     saving: HashSet<String>,
     picture: Picture,
@@ -140,6 +143,7 @@ impl Service {
             pruning: Arc::default(),
             pruned: Arc::default(),
             saved: Arc::default(),
+            copied: Arc::default(),
             saving: HashSet::new(),
             picture: Arc::default(),
             history: History::start(hwnd, dir, MESSAGE, CLIPS),
@@ -222,8 +226,11 @@ pub fn drag_out() {
     .flatten() else {
         return;
     };
-    os::drag_out(hwnd, &path);
+    let there = os::drag_out(hwnd, &path);
     with_app(|app| {
+        if !there {
+            app.shelf_say(OUT_OF_REACH);
+        }
         app.shelf.dragging_out = false;
         // Closes after the usual wait unless the pointer is back on it (GNOME's drag-end).
         app.tracking = false;
@@ -478,6 +485,22 @@ impl App {
                     self.shelf_tell(saved_alert(result));
                 }
             }
+            COPIED => {
+                let copied = self
+                    .shelf
+                    .copied
+                    .lock()
+                    .map(|mut copied| std::mem::take(&mut *copied))
+                    .unwrap_or_default();
+                for (uri, done) in copied {
+                    if done {
+                        self.island.shelf.flash_copied(&uri);
+                        self.shelf_redraw();
+                    } else {
+                        self.shelf_say(OUT_OF_REACH);
+                    }
+                }
+            }
             PICTURE => {
                 let picture = self.shelf.picture.lock().ok().and_then(|mut p| p.take());
                 if let Some((picture, own)) = picture {
@@ -727,7 +750,7 @@ impl App {
                 let _gone = OnPanic(|| pruning.store(false, Ordering::Release));
                 let gone: Vec<String> = files
                     .into_iter()
-                    .filter(|(_, path)| !Path::new(path).exists())
+                    .filter(|(_, path)| is_gone(Path::new(path)))
                     .map(|(uri, _)| uri)
                     .collect();
                 if !gone.is_empty()
@@ -768,15 +791,28 @@ impl App {
             os::open(&path);
             return;
         }
+        // Said once it is on the clipboard: a file out of reach is not.
+        let (copied, window) = (self.shelf.copied.clone(), self.island.hwnd.0 as usize);
         os::copy(
             self.island.hwnd,
             &path,
             MESSAGE,
             PICTURE,
             self.shelf.picture.clone(),
+            move |done| {
+                if let Ok(mut copied) = copied.lock() {
+                    copied.push((uri, done));
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(window as *mut _)),
+                        MESSAGE,
+                        WPARAM(COPIED),
+                        LPARAM(0),
+                    );
+                }
+            },
         );
-        self.island.shelf.flash_copied(&uri);
-        self.shelf_redraw();
     }
 
     /// ↓ on a file the Shelf keeps itself: into Downloads, then an alert says so, with Show (controller.js's
@@ -1092,6 +1128,13 @@ impl App {
     }
 }
 
+const OUT_OF_REACH: &str = "This file cannot be reached now";
+
+/// Whether the file is gone for good: not merely out of reach, its drive unplugged or its share offline.
+fn is_gone(path: &Path) -> bool {
+    !path.exists() && path.ancestors().last().is_some_and(Path::exists)
+}
+
 /// The time now in epoch milliseconds, as the shelf dates its files.
 fn rules_now_ms() -> i64 {
     super::island::now_ms()
@@ -1249,6 +1292,17 @@ pub(super) mod tests {
             items.iter().map(|item| item.name.clone()).collect()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_file_out_of_reach_stays_on_the_shelf() {
+        let dir = std::env::temp_dir();
+        assert!(is_gone(&dir.join("ondaero no such file.txt")));
+        assert!(!is_gone(&dir));
+        // No drive of that letter here, as with a stick unplugged.
+        let free = (b'D'..=b'Z').map(|letter| format!("{}:\\", letter as char));
+        let free = free.rev().find(|drive| !Path::new(drive).exists());
+        assert!(!is_gone(&Path::new(&free.unwrap()).join("файл.txt")));
     }
 
     /// The whole app against a test hub (as `tasks_hub`'s test), its data in `ONDAERO_TEST_HOME`: nothing of the

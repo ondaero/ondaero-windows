@@ -20,6 +20,7 @@ mod aura;
 mod battery;
 // Its gestures and forms beyond what the assistant's view and the alerts that ask use yet are kept with it, as
 // bot.js has them.
+mod automations;
 #[allow(dead_code)]
 mod bot;
 #[cfg_attr(not(windows), allow(dead_code))]

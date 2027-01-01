@@ -43,6 +43,7 @@ pub const TIME_TIMER: usize = 991;
 const WORK: &str = "task_work_read";
 const TIME: &str = "my_time_read";
 const PAST: &str = "task_past_read";
+const RULES: &str = "rules_read";
 const NOT_FREED: &str = "task_not_freed";
 const DECIDED: &str = "approval_decided";
 
@@ -243,6 +244,7 @@ impl App {
                 board.query_approvals();
             }
             "approvals_changed" => board.query_approvals(),
+            "rules_changed" => board.stir_rules(),
             "routine" => board.routine.hear(&message["state"]),
             "team_views_changed" => board.hear_views(message),
             "team_navigation_changed" => board.menu_changed(message),
@@ -327,6 +329,22 @@ impl App {
                             "The task changed meanwhile: look at it again and put it back."
                         }
                         _ => "Nothing was put back. Try again.",
+                    };
+                    board.note(super::ru::tr(words).into_owned(), None);
+                }
+            }
+            RULES => {
+                let number = message["number"].as_u64().unwrap_or_default();
+                let said = message.get("said").filter(|said| !said.is_null());
+                if board.automations.heard(number, said)
+                    && let Some(status) = message["status"].as_u64()
+                {
+                    let words = match status {
+                        0 => "The hub could not be reached: nothing was changed.",
+                        409 | 412 => {
+                            "It was changed on another device meanwhile: look at it again."
+                        }
+                        _ => "Nothing was changed. Try again.",
                     };
                     board.note(super::ru::tr(words).into_owned(), None);
                 }
@@ -926,6 +944,41 @@ pub(super) fn task_alert(
     }
 }
 
+/// What an automation says: its words first, its own name under them. A press opens the task they are about.
+pub(super) fn rule_alert(data: &Value) -> Option<super::alert::Alert> {
+    let text = |key: &str| -> String {
+        let text = data[key].as_str().unwrap_or_default().trim();
+        text.chars().take(crate::reminders::MAX_TEXT).collect()
+    };
+    let (name, words) = (text("title"), text("text"));
+    let (title, subtitle) = if words.is_empty() {
+        (name, words)
+    } else {
+        (words, name)
+    };
+    if title.is_empty() {
+        return None;
+    }
+    let args = &data["args"];
+    let task = args["task_id"].as_str().filter(|id| !id.is_empty());
+    let one = args["run"].as_str().or(args["rule_id"].as_str());
+    Some(super::alert::Alert {
+        key: "task-rule",
+        id: one.unwrap_or_default().to_owned(),
+        lead: super::alert::Lead::Icon("isle-bell"),
+        motion: Some(crate::motion::IconMotion::Ring),
+        title,
+        title_lines: 2,
+        subtitle,
+        action: task.map(|id| {
+            let open = super::pages::Action::DeviceTask(id.to_owned(), 0);
+            ("Open", open)
+        }),
+        millis: 8_000,
+        ..Default::default()
+    })
+}
+
 /// How something asked of a file between people went, from its thread. Returns the file and the person of an offer made from the Shelf, which the island tells of.
 fn people_file(board: &mut Board, message: &Value) -> Option<(String, String)> {
     let mut offered = None;
@@ -1153,6 +1206,28 @@ pub(super) fn files(ask: Ask) {
                 };
                 super::sync::tell(told);
             }
+            Ask::Rules(request) => {
+                let call = |method: &str, path: &str, body: Option<&Value>| {
+                    let wait = std::time::Duration::from_secs(20);
+                    let answer = with_hub(&dir, |host, port, pin, token| {
+                        crate::line::request(host, port, pin, method, path, Some(token), body, wait)
+                            .ok()
+                    });
+                    match answer {
+                        Some((200..300, said)) => Ok(said),
+                        other => Err(other.map_or(0, |(status, _)| status)),
+                    }
+                };
+                let mut told = json!({"t": RULES, "number": request.number});
+                for step in &request.steps {
+                    if let Err(status) = call(step.method, &step.path, step.body.as_ref()) {
+                        told["status"] = json!(status);
+                        break;
+                    }
+                }
+                told["said"] = call("GET", "/api/v1/rules", None).unwrap_or_default();
+                super::sync::tell(told);
+            }
             Ask::Time(request) => {
                 let wait = std::time::Duration::from_secs(20);
                 let answer = with_hub(&dir, |host, port, pin, token| {
@@ -1360,6 +1435,26 @@ pub(super) fn files(ask: Ask) {
 mod tests {
     use super::*;
     use crate::people_files::{Answer, Book, Status};
+
+    #[test]
+    fn an_automation_says_its_words_and_opens_its_task() {
+        use crate::win::pages::Action;
+        let said = |data: serde_json::Value| super::rule_alert(&data);
+        let data = json!({"title": "Late", "text": "Flour is late", "args": {"task_id": "t1", "run": "r1", "rule_id": "a"}});
+        let alert = said(data).unwrap();
+        assert_eq!(
+            (alert.title.as_str(), alert.subtitle.as_str()),
+            ("Flour is late", "Late")
+        );
+        assert_eq!(alert.id, "r1");
+        assert!(matches!(alert.action, Some((_, Action::DeviceTask(id, 0))) if id == "t1"));
+        // At an hour, or stopped: there is no task to open.
+        let alert =
+            said(json!({"title": "Morning", "text": "", "args": {"rule_id": "a"}})).unwrap();
+        assert_eq!((alert.title.as_str(), alert.id.as_str()), ("Morning", "a"));
+        assert!(alert.action.is_none());
+        assert!(said(json!({"text": " "})).is_none());
+    }
 
     #[test]
     fn a_file_not_sent_says_why_and_leaves_its_row() {

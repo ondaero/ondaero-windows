@@ -206,13 +206,14 @@ pub(super) fn shell_data(path: &str) -> Option<IDataObject> {
 }
 
 /// Drags the file at `path` out of the island, until it is dropped or the drag is given up (Windows runs the drag,
-/// with its own picture of the file). Whether anything took it.
+/// with its own picture of the file). Whether it could be: not with the file out of reach.
 pub fn drag_out(hwnd: HWND, path: &str) -> bool {
     let Some(data) = shell_data(path) else {
         return false;
     };
-    let effect = unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY) };
-    effect.is_ok_and(|effect| effect != DROPEFFECT_NONE)
+    // A copy alone is offered: the file itself never goes.
+    let _ = unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY) };
+    true
 }
 
 /// Runs `work` on a thread of its own with COM (Windows' shell asks for it).
@@ -269,7 +270,14 @@ pub struct ClipboardImage {
 /// copies it (files.js's `_copy`).
 pub type Picture = Arc<Mutex<Option<(ClipboardImage, bool)>>>;
 
-pub fn copy(hwnd: HWND, path: &str, message: u32, kind: usize, picture: Picture) {
+pub fn copy(
+    hwnd: HWND,
+    path: &str,
+    message: u32,
+    kind: usize,
+    picture: Picture,
+    done: impl FnOnce(bool) + Send + 'static,
+) {
     let path = path.to_owned();
     let window = hwnd.0 as usize;
     on_thread("isle-shelf-copy", move || {
@@ -287,19 +295,24 @@ pub fn copy(hwnd: HWND, path: &str, message: u32, kind: usize, picture: Picture)
                     LPARAM(0),
                 );
             }
+            done(true);
             return;
         }
         unsafe {
             if OleInitialize(None).is_err() {
+                done(false);
                 return;
             }
+            let mut there = false;
             if let Some(data) = shell_data(&path)
                 && OleSetClipboard(&data).is_ok()
             {
                 // Rendered now, so the copy outlives this thread.
                 let _ = OleFlushClipboard();
+                there = true;
             }
             OleUninitialize();
+            done(there);
         }
     });
 }

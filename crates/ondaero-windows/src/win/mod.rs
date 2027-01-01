@@ -1191,6 +1191,15 @@ impl App {
                 self.grab_end(true);
                 done
             }
+            // Closed meanwhile (Esc, a shortcut): what was held is let go of.
+            WM_MOUSEMOVE if self.slide.is_some() && self.island.state != State::Open => {
+                self.slide = None;
+                self.island.music.scrub = None;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                done
+            }
             WM_MOUSEMOVE if self.slide.is_some() => {
                 self.slide_to(point(lparam).0, false);
                 done
@@ -1203,8 +1212,17 @@ impl App {
             WM_CAPTURECHANGED if self.slide.is_some() => {
                 // Taken away mid-drag (the screen locked): the song stays where it was.
                 self.slide = None;
+                self.pressed = None;
                 self.island.music.scrub = None;
                 self.redraw();
+                // No leave is told of for a pointer that went while it was held: the island closes as it would then.
+                if !self.pointer_on_island() {
+                    self.tracking = false;
+                    self.over = false;
+                    unsafe {
+                        SetTimer(Some(self.island.hwnd), LEAVE_TIMER, LEAVE_MS, None);
+                    }
+                }
                 done
             }
             // Picking the assistant's words: the end of what is picked follows the pointer.
@@ -1453,6 +1471,8 @@ impl App {
                 }
                 done
             }
+            // A slider held: the wheel turns no tab and no other slider under it.
+            WM_MOUSEWHEEL if self.slide.is_some() => done,
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 // The wheel's point is on the screen.
@@ -1888,6 +1908,8 @@ impl App {
                 if !self.pointer_on_island()
                     && self.island.state == State::Open
                     && !self.typing.held()
+                    && !self.keys_open
+                    && self.slide.is_none()
                     && !self.island.held()
                     && !self.shelf_holds_open()
                 {
@@ -2258,6 +2280,8 @@ impl App {
             }
             Action::Notifications(ask) => self.notifications_ask(ask),
             Action::Reminders(ask) => self.reminders_ask(ask),
+            Action::TaskDone(hub, id, done) => self.reminder_done(&hub, id, done),
+            Action::TaskLater(hub, id) => self.reminder_later(hub, id),
             Action::DeviceTask(hub, id) => {
                 if hub.is_empty() {
                     self.open_tasks();

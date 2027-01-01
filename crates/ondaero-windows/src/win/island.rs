@@ -334,6 +334,13 @@ struct Switch {
     started: Instant,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What last closed the island, for a test to say.
+    pub static CLOSED_BY: std::cell::Cell<Option<&'static std::panic::Location<'static>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub struct Island {
     pub hwnd: HWND,
     _target: DesktopWindowTarget,
@@ -1231,7 +1238,13 @@ impl Island {
     }
 
     /// Moves to `state` (or to its new size, the settings or what it shows having changed), on the springs.
+    #[track_caller]
     pub fn go(&mut self, graphics: &Graphics, state: State, settings: &Settings) {
+        #[cfg(test)]
+        if state == State::Closed && self.state != State::Closed {
+            let caller = std::panic::Location::caller();
+            CLOSED_BY.with(|by| by.set(Some(caller)));
+        }
         if self.left_out != settings.hidden_pages {
             self.left_out = settings.hidden_pages.clone();
             // The page on show left out: the first still there.

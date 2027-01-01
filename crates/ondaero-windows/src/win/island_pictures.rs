@@ -633,6 +633,24 @@ fn alerts(e: &Easel) {
             ..Alert::default()
         },
     );
+    e.alert(
+        "alert-task",
+        Alert {
+            lead: Lead::Icon("isle-bell"),
+            title: "Отправить договор поставщику и дождаться ответа по срокам".into(),
+            title_lines: 2,
+            subtitle: "Reminder".into(),
+            decision: Some(Box::new(Decision {
+                buttons: vec![
+                    button("Open", true, None),
+                    button("Done", false, None),
+                    button("In 10 minutes", false, None),
+                ],
+                ..Decision::default()
+            })),
+            ..Alert::default()
+        },
+    );
     let ask = |bot, code: Option<&str>, glow, answered: Option<bool>| Alert {
         id: "ask".into(),
         title: "Claude".into(),

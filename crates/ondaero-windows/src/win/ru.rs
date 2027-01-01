@@ -745,6 +745,186 @@ const LINES: &[(&str, &str)] = &[
     ("Bin", "Корзина"),
     ("Put back", "Вернуть"),
     ("Change history", "История изменений"),
+    ("Automations", "Автоматизации"),
+    ("Automations\u{2026}", "Автоматизации\u{2026}"),
+    (
+        "Write or change on the site",
+        "Создать или изменить на сайте",
+    ),
+    ("Turn off here", "Выключить здесь"),
+    ("Turn on here", "Включить здесь"),
+    ("Allow and turn on", "Разрешить и включить"),
+    ("Leave it off", "Оставить выключенной"),
+    ("Tasks for today: {count}", "Задач на сегодня: {count}"),
+    (
+        "Tell me when a task is late",
+        "Сообщать мне, когда задача просрочена",
+    ),
+    (
+        "Tell me when somebody finishes a task",
+        "Сообщать мне, когда кто-то выполнил задачу",
+    ),
+    (
+        "Tell me every workday at 9:00 how many tasks are for today",
+        "По будням в 9:00 сообщать мне, сколько задач на сегодня",
+    ),
+    ("All my tasks", "Все мои задачи"),
+    ("its place is gone", "её места больше нет"),
+    (
+        "Ondaero does this for you when something happens. They are only yours: others do not see them.",
+        "Ondaero делает это за вас, когда что-то случается. Они только ваши: другие их не видят.",
+    ),
+    ("These work here too", "Здесь тоже работают"),
+    ("On boards and tasks", "На досках и в задачах"),
+    (
+        "There are none here yet. Start with a ready one:",
+        "Здесь пока нет автоматизаций. Начните с готовой:",
+    ),
+    (
+        "None for this place alone. A ready one:",
+        "Отдельных для этого места нет. Готовая:",
+    ),
+    (
+        "Its place is gone: it does nothing",
+        "Её места больше нет: она ничего не делает",
+    ),
+    ("Set for: {name}", "Задана для: {name}"),
+    (
+        "Turned off in: {name}",
+        "Здесь не работает. Выключена в: {name}",
+    ),
+    ("Stopped: {why}", "Остановлена: {why}"),
+    ("Off: your yes is needed", "Выключена: нужно ваше согласие"),
+    ("Last worked {when}", "Последний раз сработала {when}"),
+    (
+        "Did not work out {when}: {why}",
+        "Не получилось {when}: {why}",
+    ),
+    (
+        "Last had nothing to do, {when}: {why}",
+        "Последний раз ничего не сделала, {when}: {why}",
+    ),
+    ("Waiting its turn", "Ждёт очереди"),
+    ("Has not worked yet", "Ещё не срабатывала"),
+    (
+        "Others will see this. In \u{201C}{name}\u{201D} it will, each time and without asking you:",
+        "Это увидят другие. Каждый раз, не спрашивая вас, в «{name}» она будет:",
+    ),
+    (
+        "It acts in your name and with your rights. You can turn it off at any time.",
+        "Она действует от вашего имени и с вашими правами. Выключить можно в любой момент.",
+    ),
+    (
+        "The hub could not be reached: nothing was changed.",
+        "Сервер недоступен: ничего не изменено.",
+    ),
+    (
+        "It was changed on another device meanwhile: look at it again.",
+        "Её тем временем изменили на другом устройстве: посмотрите ещё раз.",
+    ),
+    (
+        "Nothing was changed. Try again.",
+        "Ничего не изменено. Попробуйте ещё раз.",
+    ),
+    ("a column that is gone", "колонка, которой больше нет"),
+    ("somebody who left", "тот, кто вышел"),
+    ("when a task is late", "когда задача просрочена"),
+    ("before a task is due", "перед сроком задачи"),
+    ("when a task is completed", "когда задача выполнена"),
+    ("when a task moves", "когда задачу переместили"),
+    (
+        "when a task is given to somebody",
+        "когда задачу кому-то поручили",
+    ),
+    ("when a new task appears", "когда появилась новая задача"),
+    ("when somebody comments", "когда кто-то написал комментарий"),
+    ("when the priority changes", "когда сменился приоритет"),
+    (
+        "when the hot mark changes",
+        "когда задача стала горящей или перестала",
+    ),
+    (
+        "when an AI assistant finishes",
+        "когда ИИ-ассистент закончил",
+    ),
+    ("at {at}, {days}", "в {at}, {days}"),
+    (
+        "when something newer than this program happens",
+        "когда случилось то, чего эта версия программы не знает",
+    ),
+    ("on weekdays", "по будням"),
+    ("every day", "каждый день"),
+    ("when it is due", "в сам срок"),
+    ("only if {all}", "только если {all}"),
+    (" or ", " или "),
+    ("it is hot", "горящая"),
+    ("it is not hot", "не горящая"),
+    ("priority", "приоритет"),
+    ("status", "статус"),
+    ("assigned to", "на ком"),
+    ("nobody", "ни на ком"),
+    ("whoever it is on", "на ком задача"),
+    ("yourself", "мне"),
+    ("whoever made it", "кто её создал"),
+    ("notify {people}", "отправить уведомление: {people}"),
+    (
+        "set priority \u{201C}{value}\u{201D}",
+        "поставить приоритет «{value}»",
+    ),
+    ("mark as hot", "отметить горящей"),
+    ("take off the hot mark", "снять отметку «Горящая»"),
+    ("move to \u{201C}{value}\u{201D}", "переместить в «{value}»"),
+    (
+        "make the task \u{201C}{title}\u{201D}",
+        "создать задачу «{title}»",
+    ),
+    (
+        "do something newer than this program",
+        "сделать то, чего эта версия программы не знает",
+    ),
+    ("the conditions did not fit", "условия не подошли"),
+    (
+        "the task or its date changed meanwhile",
+        "задача или её срок тем временем изменились",
+    ),
+    (
+        "the task or its place is gone",
+        "задачи или её места больше нет",
+    ),
+    ("it was turned off", "она была выключена"),
+    (
+        "automations set each other off in a circle",
+        "автоматизации запускали друг друга по кругу",
+    ),
+    (
+        "you may not change this any more",
+        "вам больше нельзя это менять",
+    ),
+    ("there is no such column there", "там нет такой колонки"),
+    (
+        "the task did not take this change",
+        "задача не приняла это изменение",
+    ),
+    (
+        "the server could not do it then",
+        "сервер тогда не смог это сделать",
+    ),
+    (
+        "others see this place now, so your yes is needed again",
+        "это место теперь видят другие, нужно снова ваше согласие",
+    ),
+    (
+        "it worked too often in one hour",
+        "слишком часто срабатывала за один час",
+    ),
+    (
+        "too many automations worked that day",
+        "за день сработало слишком много автоматизаций",
+    ),
+    (
+        "it failed several times in a row",
+        "несколько раз подряд не получилось",
+    ),
     ("Put back as it was", "Вернуть как было"),
     ("The bin is empty", "Корзина пуста"),
     (
@@ -2738,6 +2918,10 @@ const LINES: &[(&str, &str)] = &[
     (
         "A person gets files up to 25 MB",
         "Человеку можно отправить файл до 25 МБ",
+    ),
+    (
+        "This file cannot be reached now",
+        "Этот файл сейчас недоступен",
     ),
     ("The file is no longer there", "Этого файла больше нет"),
     (

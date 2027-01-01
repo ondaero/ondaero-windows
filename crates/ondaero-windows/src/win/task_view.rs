@@ -169,6 +169,7 @@ impl TasksWindow {
             gap,
             sheet(p, [x, y, inner], |p, at| self.draw_work(p, task, at)),
         );
+        y = after(y, gap, self.draw_auto_line(p, task, [x, y, inner]));
         y = after(y, gap, self.draw_past_line(p, task, [x, y, inner]));
         y = after(
             y,

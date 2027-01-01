@@ -378,3 +378,218 @@ fn every_page_fits_the_tall_tab() {
     with_app(super::App::finish);
     super::APP.with(|slot| slot.borrow_mut().take());
 }
+
+/// A slider held: the island neither closes, nor turns its tab, nor shows an alert over it, wherever the pointer goes;
+/// let go, or taken away, it closes as it should. And the mixer by the keys. This computer's own volume is only read and
+/// put back where it is: the slider held is pressed at the level it has.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn a_held_slider_keeps_the_island() {
+    use super::pages::Action;
+    use super::pages::mixer::{Ask, Who};
+    use super::shelf::tests::run_for;
+    use super::{PRETEND, with_app};
+    use crate::layout::State;
+    use crate::win::pages::Kind;
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    };
+
+    for edge in ["top", "left", "right", "bottom"] {
+        started(edge);
+        let was = super::audio::volume();
+        let send = |message: u32, at: (i32, i32), wparam: usize| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| {
+                let mut to = POINT { x: at.0, y: at.1 };
+                unsafe {
+                    if message != WM_MOUSEWHEEL {
+                        let _ =
+                            windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                    }
+                    let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                    PostMessageW(Some(app.island.hwnd), message, WPARAM(wparam), place).unwrap();
+                }
+            });
+            run_for(60);
+        };
+        let state = || with_app(|app| app.island.state).unwrap();
+        let open = || {
+            for _ in 0..20 {
+                with_app(|app| {
+                    if app.island.state != State::Open || app.island.page() != Kind::Mixer {
+                        app.open_on(Kind::Mixer);
+                    }
+                });
+                run_for(700);
+                let at = super::shelf::tests::find(|action| {
+                    matches!(action, Action::Mixer(Ask::Level(Who::Output, _)))
+                });
+                if let Some(at) = at {
+                    return (at.x, at.y);
+                }
+            }
+            panic!("{edge}: no slider, {:?}", state());
+        };
+        let Some(was) = was else {
+            eprintln!("no sound output here");
+            with_app(super::App::finish);
+            super::APP.with(|slot| slot.borrow_mut().take());
+            return;
+        };
+        let mut lost = 0;
+        let mut rounds = vec![true, false];
+        while let Some(taken) = rounds.pop() {
+            let at = open();
+            // Where the slider stands now, so that nothing gets louder.
+            let now = if was.muted { 0.0 } else { was.level };
+            let x = with_app(|app| {
+                let inner = |x: i32| app.island.screen_to_inner(POINT { x, y: at.1 }).x;
+                let off = |x: i32| {
+                    let level = app.island.mixer.level_at(&Who::Output, f64::from(inner(x)));
+                    ((level - now).abs() * 1e6) as i64
+                };
+                (at.0 - 600..at.0 + 600).min_by_key(|x| (off(*x), (x - at.0).abs()))
+            });
+            let at = (x.flatten().unwrap(), at.1);
+            // Straight away from the island, whichever edge it is at.
+            let display = with_app(|app| app.island.display).unwrap();
+            let far = if edge == "bottom" {
+                display.top + 5
+            } else {
+                display.bottom - 5
+            };
+            let far = (at.0, far);
+            send(WM_MOUSEMOVE, at, 0);
+            send(WM_LBUTTONDOWN, at, 1);
+            assert!(
+                with_app(|app| app.slide.is_some()).unwrap(),
+                "{edge}: not held"
+            );
+            send(WM_MOUSEMOVE, far, 1);
+            run_for(900);
+            // No button of this computer's is down: Windows may take the capture back, and it closes then. So it
+            // does on Esc, pressed by whoever works here meanwhile. Again.
+            let by = super::island::CLOSED_BY.with(|by| by.get());
+            let escaped =
+                state() != State::Open && by.is_some_and(|by| by.file().ends_with("shortcuts.rs"));
+            if escaped || with_app(|app| app.slide.is_none()).unwrap() {
+                eprintln!("{edge}: taken away, by Esc: {escaped}");
+                send(WM_LBUTTONUP, far, 0);
+                lost += 1;
+                assert!(lost < 6, "{edge}: never held");
+                rounds.push(taken);
+                super::audio::set_level(was.level);
+                super::audio::set_muted(was.muted);
+                run_for(1500);
+                assert_ne!(state(), State::Open, "{edge}: left open");
+                continue;
+            }
+            assert_eq!(state(), State::Open, "{edge}: closed while held, {by:?}");
+            // The wheel and an alert meanwhile.
+            send(WM_MOUSEWHEEL, at, 120 << 16);
+            with_app(|app| {
+                app.post(super::alert::Alert {
+                    key: "test",
+                    title: "Проба".into(),
+                    millis: 1_000,
+                    ..Default::default()
+                });
+            });
+            run_for(300);
+            assert_eq!(state(), State::Open, "{edge}: an alert took its place");
+            assert_eq!(with_app(|app| app.island.page()), Some(Kind::Mixer));
+            PRETEND.with(|cursor| cursor.set(Some(far)));
+            if taken {
+                send(WM_CAPTURECHANGED, far, 0);
+            } else {
+                send(WM_LBUTTONUP, far, 0);
+            }
+            assert!(with_app(|app| app.slide.is_none()).unwrap());
+            run_for(1500);
+            assert_ne!(state(), State::Open, "{edge}: left open, taken {taken}");
+            run_for(1500);
+            // Back where this computer had it.
+            super::audio::set_level(was.level);
+            super::audio::set_muted(was.muted);
+        }
+        // By the keys: whose volume, and louder or softer by 5%.
+        open();
+        with_app(|app| app.keys_open = true);
+        let key = |key: u16| with_app(|app| app.island_key(key, false)).unwrap();
+        assert!(key(0x28), "{edge}: Down");
+        assert_eq!(
+            with_app(|app| app.island.mixer.chosen_or_first()),
+            Some(Who::Output)
+        );
+        // (Muted, it would be heard again.)
+        if !was.muted && was.level > 0.05 {
+            assert!(key(0x25));
+            let changed = super::audio::volume().unwrap().level;
+            let less = was.level - changed;
+            assert!((less - 0.05).abs() < 0.011, "{} {changed}", was.level);
+            assert!(key(0x27));
+        }
+        super::audio::set_level(was.level);
+        super::audio::set_muted(was.muted);
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+}
+
+/// A task's reminder on the island: Done ticks the task, Undo takes it back, and put off it is told again.
+#[test]
+#[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+fn a_reminder_is_answered_on_the_island() {
+    started("top");
+    let app = |run: &mut dyn FnMut(&mut super::App)| {
+        with_app(|app| run(app)).unwrap();
+        run_for(700);
+    };
+    let words = || {
+        with_app(|app| {
+            let shown = app.island.alerts.shown.as_ref()?;
+            let buttons = shown.decision.as_ref().map(|one| {
+                let labels = one.buttons.iter().map(|one| one.label.clone());
+                labels.collect::<Vec<_>>().join(" ")
+            });
+            Some((shown.key, shown.title.clone(), buttons.unwrap_or_default()))
+        })
+        .flatten()
+    };
+    let mut id = 0;
+    app(&mut |app| {
+        let board = app.planner_mut();
+        let list = board.lists[0].id;
+        id = board.add("Позвонить в банк", list, 0, None, false).unwrap();
+        app.device_notice(id);
+    });
+    let done = || with_app(|app| app.planner_mut().task(id).unwrap().done).unwrap();
+    let (key, title, buttons) = words().unwrap();
+    assert_eq!((key, title.as_str()), ("task-reminder", "Позвонить в банк"));
+    assert_eq!(buttons, "Open Done In 10 minutes");
+
+    app(&mut |app| app.decide(1));
+    assert!(done());
+    assert_eq!(words().unwrap().0, "task-done");
+    app(&mut |app| app.decide(0));
+    assert!(!done());
+
+    app(&mut |app| app.device_notice(id));
+    app(&mut |app| app.decide(2));
+    assert!(words().is_none(), "{:?}", words());
+    app(&mut |app| app.later_now());
+    assert_eq!(words().unwrap().2, "Open Done In 10 minutes");
+    // Ticked off elsewhere before it came back: said no more.
+    app(&mut |app| app.decide(2));
+    app(&mut |app| app.planner_mut().task_mut(id).unwrap().done = true);
+    app(&mut |app| app.later_now());
+    assert!(words().is_none(), "{:?}", words());
+
+    with_app(super::App::finish);
+    super::APP.with(|slot| slot.borrow_mut().take());
+    run_for(600);
+}

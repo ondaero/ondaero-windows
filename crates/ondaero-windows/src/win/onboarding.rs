@@ -1226,6 +1226,7 @@ mod tests {
             super::super::tasks_window::TasksWindow::a_task_comes_again();
             super::super::tasks_window::TasksWindow::views_are_shared();
             super::super::tasks_window::TasksWindow::what_was_comes_back();
+            super::super::tasks_window::TasksWindow::automations_work();
             if let Some(file) = std::env::var_os("ONDAERO_TEST_PHONE") {
                 super::super::tasks_window::TasksWindow::a_routine_is_shared(file.as_ref());
             }

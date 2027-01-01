@@ -25,6 +25,18 @@
   server that keeps them.
 - A view you save of All tasks is on all of your devices: kept, renamed or deleted here, it is so on the site too, also
   after a time without a connection. It needs a server that keeps views; with an older one they stay on this computer.
+- "Automations" in an open task, a board's menu and the menu on the left: what is set to happen by itself there, turned
+  on and off, also for that place alone; what others would see asks for your yes first. A few ready ones are made with
+  one press; the rest is written on the site. What an automation has to say comes to the island, and a press opens its
+  task. It needs a server that keeps them.
+- The Shelf keeps a file whose drive is unplugged or whose network folder is away for now, and says it cannot be reached;
+  "Copied" shows once it is really copied.
+- A slider of the island held while its display is locked, or let go of elsewhere, leaves the island open no more. The
+  wheel turns no tab under a held slider, and the island opened by a shortcut stays until Esc or a press elsewhere.
+- The Mixer has a shortcut of its own (Settings → Shortcuts), and the keys: Up and Down choose, Left and Right change by 5%,
+  Space silences.
+- A task's reminder on the island can be answered there: "Done" ticks the task (and "Undo" takes it back), "In 10 minutes"
+  tells of it again.
 - "Filter" can narrow by priority, and views made on the site by person, priority or when it was done show here the same.
 
 ## 0.13.0
