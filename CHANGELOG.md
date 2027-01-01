@@ -33,7 +33,7 @@
   "Copied" shows once it is really copied.
 - A large file saved from the Shelf into Downloads shows how far it is, and can be stopped; nothing of it stays there then.
   A tick on it says it is saved. Ondaero closed meanwhile leaves no part of it there either.
-- At the left and right edge the Shelf's hint is whole.
+- At the left and right edge the Shelf's hints are whole.
 - A slider of the island held while its display is locked, or let go of elsewhere, leaves the island open no more. The
   wheel turns no tab under a held slider, and the island opened by a shortcut stays until Esc or a press elsewhere.
 - The Mixer has a shortcut of its own (Settings → Shortcuts), and the keys: Up and Down choose, Left and Right change by 5%,

@@ -805,6 +805,11 @@ impl Island {
         let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
         let dpi = f64::from(dpi_x) / 96.0;
         let rect: RECT = info.rcMonitor;
+        // This computer's display as if set to another scale (`ONDAERO_TEST_SCALE`, 1.5 for 150%).
+        #[cfg(test)]
+        let dpi = std::env::var("ONDAERO_TEST_SCALE")
+            .ok()
+            .map_or(dpi, |scale| scale.parse().unwrap());
         // A picture's display: 1920 × 1080 at its scale.
         #[cfg(test)]
         let (dpi, rect) = super::graphics::pictures::scale().map_or((dpi, rect), |scale| {

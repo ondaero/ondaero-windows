@@ -1018,6 +1018,22 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // A test's pointer is somewhere: this computer's own, lying over the island, says nothing.
+    #[cfg(test)]
+    if message == WM_MOUSEMOVE
+        && let Some((x, y)) = PRETEND.get()
+    {
+        let mut at = POINT {
+            x: i32::from(lparam.0 as i16),
+            y: i32::from((lparam.0 >> 16) as i16),
+        };
+        unsafe {
+            let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at);
+        }
+        if (at.x - x).abs() > 2 || (at.y - y).abs() > 2 {
+            return LRESULT(0);
+        }
+    }
     let handled = with_app(|app| {
         let handled = app.handle(message, wparam, lparam);
         app.settle();

@@ -898,6 +898,7 @@ impl ShelfPage {
             Some((count, how)) if cx.upright && count.starts_with(|c: char| c.is_ascii_digit()) => {
                 how.to_owned()
             }
+            Some(("Added", _)) if cx.upright => "Added \u{b7} click to copy".to_owned(),
             _ => words,
         };
         // The names say what letting go does.

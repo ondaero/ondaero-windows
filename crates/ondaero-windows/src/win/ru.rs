@@ -385,6 +385,10 @@ const PATTERNS: &[(&str, &str)] = &[
         "щелчок \u{2014} копия, \u{2193} \u{2014} в «Загрузки»",
     ),
     (
+        "Added \u{b7} click to copy",
+        "Добавлено \u{b7} щелчок \u{2014} копия",
+    ),
+    (
         "click to copy, or drag into any app",
         "щелчок \u{2014} копия, или перетащите",
     ),
@@ -2916,7 +2920,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     (
         "Full \u{b7} remove a file to add another",
-        "Полка заполнена \u{b7} уберите файл, чтобы добавить другой",
+        "Мест нет \u{b7} уберите лишний файл",
     ),
     (
         "Added \u{b7} click to copy, or drag it into any app",
