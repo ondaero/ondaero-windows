@@ -497,6 +497,8 @@ pub struct Board {
     menu_changes: Vec<Part>,
     /// Both as sent and not answered yet, by the request: sent again if the line drops first.
     sent_layouts: HashMap<String, (u32, BoardLook)>,
+    /// Orders asked of the hub and not answered yet, by their requests.
+    sent_order: HashMap<String, OrderAsked>,
     sent_menus: HashMap<String, Vec<Part>>,
     /// What the person hides from themselves (visibility.rs); none where the hub does not keep it.
     pub seen: Option<Visibility>,
@@ -552,7 +554,27 @@ pub struct Undo {
     /// What the toast says ("Task deleted").
     pub words: String,
     pub tasks: Vec<Task>,
+    /// A move instead: nothing is held back for it, the task is put where it was.
+    pub moved: Option<Box<(Placed, Placed)>>,
     pub until: std::time::Instant,
+}
+
+/// A task as it was at a moment, with its place in the person's own order of My day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    task: Task,
+    /// Its column by the hub's id: others may move the columns meanwhile.
+    column: String,
+    day_rank: Option<String>,
+}
+
+/// An own order asked of the hub, for when it says no.
+#[derive(Debug, Clone)]
+enum OrderAsked {
+    /// A view put in the order made by hand, or taken out of it.
+    Sort(String, bool),
+    /// A task's place in My day: what was asked, and the one it had.
+    Day(String, String, Option<String>),
 }
 
 impl Undos {
@@ -564,6 +586,17 @@ impl Undos {
         self.items.push(Undo {
             words,
             tasks,
+            moved: None,
+            until: now + UNDO_FOR,
+        });
+    }
+
+    /// A task moved from `was` to `is`, to be put back for as long.
+    pub fn push_move(&mut self, words: String, was: Placed, is: Placed, now: std::time::Instant) {
+        self.items.push(Undo {
+            words,
+            tasks: Vec::new(),
+            moved: Some(Box::new((was, is))),
             until: now + UNDO_FOR,
         });
     }
@@ -595,6 +628,10 @@ impl Undos {
             .drain(..)
             .flat_map(|u| u.tasks.into_iter().map(|t| t.id))
             .collect()
+    }
+
+    pub fn count(&self) -> usize {
+        self.items.len()
     }
 
     /// When the next delete's time passes.
@@ -1050,6 +1087,8 @@ impl Board {
             return;
         }
         if let Some(view) = self.order_view(view) {
+            self.sent_order
+                .insert(request.clone(), OrderAsked::Sort(view.clone(), on));
             self.outbox
                 .push(json!({"t": "team", "op": "sort_set", "request_id": request,
                 "view": view, "sort": if on { "manual" } else { "auto" }}));
@@ -1112,11 +1151,118 @@ impl Board {
             return false;
         };
         if view == View::MyDay {
-            self.outbox.push(json!({"t": "team", "op": "day_rank_set",
-                "request_id": request, "task_id": hub, "rank": rank}));
-            self.day_ranks.insert(hub, rank);
+            self.ask_day_rank(hub, Some(rank), request);
         } else if let Some(task) = self.task_mut(id) {
             task.rank = Some(rank);
+        }
+        true
+    }
+
+    fn ask_day_rank(&mut self, hub: String, rank: Option<String>, request: String) {
+        self.outbox.push(json!({"t": "team", "op": "day_rank_set",
+            "request_id": request, "task_id": hub, "rank": rank}));
+        let was = match &rank {
+            Some(rank) => self.day_ranks.insert(hub.clone(), rank.clone()),
+            None => self.day_ranks.remove(&hub),
+        };
+        let asked = OrderAsked::Day(hub, rank.unwrap_or_default(), was);
+        self.sent_order.insert(request, asked);
+    }
+
+    /// The hub's answer to an order asked of it: refused, the order is as it was, unless it was changed again since.
+    fn order_reply(&mut self, request: &str, ok: bool) {
+        let asked = self.sent_order.remove(request);
+        if ok {
+            return;
+        }
+        // One asked after it goes back to what was before both.
+        if let Some(OrderAsked::Day(hub, rank, was)) = &asked {
+            for later in self.sent_order.values_mut() {
+                if let OrderAsked::Day(other, _, before) = later
+                    && other == hub
+                    && before.as_deref().unwrap_or_default() == rank
+                {
+                    before.clone_from(was);
+                }
+            }
+        }
+        match asked {
+            Some(OrderAsked::Sort(view, on)) if self.by_hand.contains(&view) == on => {
+                if on {
+                    self.by_hand.remove(&view);
+                } else {
+                    self.by_hand.insert(view);
+                }
+            }
+            Some(OrderAsked::Day(hub, rank, was))
+                if self.day_ranks.get(&hub).map_or("", String::as_str) == rank =>
+            {
+                match was {
+                    Some(was) => self.day_ranks.insert(hub, was),
+                    None => self.day_ranks.remove(&hub),
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// Where a task is now, to put it back there (`move_back`).
+    pub fn placed(&self, id: u32) -> Option<Placed> {
+        let task = self.task(id)?.clone();
+        Some(Placed {
+            column: self
+                .list(task.list)
+                .and_then(|l| l.columns.get(task.column))
+                .map(|c| c.hub.clone())
+                .unwrap_or_default(),
+            day_rank: self.day_ranks.get(&task.hub).cloned(),
+            task,
+        })
+    }
+
+    /// A task moved from `was` to `is` put where it was; whether it could be. Only what the move changed goes back,
+    /// and not what was changed again since.
+    pub fn move_back(&mut self, was: &Placed, is: &Placed, request: String) -> bool {
+        let (id, listed) = (was.task.id, was.task.list != is.task.list);
+        if !self.task_writable(id) || !self.writable(was.task.list) {
+            return false;
+        }
+        // Another list takes off the people who may not edit there.
+        let column = self
+            .list(was.task.list)
+            .and_then(|l| l.columns.iter().position(|c| c.hub == was.column))
+            .unwrap_or(was.task.column);
+        let Some(task) = self.task_mut(id) else {
+            return false;
+        };
+        if listed && task.list == is.task.list {
+            task.list = was.task.list;
+            task.column = column;
+            task.assignees.clone_from(&was.task.assignees);
+            task.rank.clone_from(&was.task.rank);
+        } else if !listed && task.list == was.task.list {
+            if was.task.column != is.task.column && task.column == is.task.column {
+                task.column = column;
+            }
+            if task.rank == is.task.rank {
+                task.rank.clone_from(&was.task.rank);
+            }
+        }
+        if task.done == is.task.done {
+            task.done = was.task.done;
+        }
+        if task.due == is.task.due {
+            task.due = was.task.due;
+        }
+        if task.my_day == is.task.my_day {
+            task.my_day = was.task.my_day;
+        }
+        if task.subtasks == is.task.subtasks {
+            task.subtasks.clone_from(&was.task.subtasks);
+        }
+        let hub = task.hub.clone();
+        if was.day_rank != is.day_rank && self.day_ranks.get(&hub) == is.day_rank.as_ref() {
+            self.ask_day_rank(hub, was.day_rank.clone(), request);
         }
         true
     }
@@ -1411,6 +1557,21 @@ impl Board {
             self.lists[i] = list;
         }
         from != to
+    }
+
+    /// Where `place_list` puts a list for it to go one up or down among those shown; none at the end.
+    pub fn list_beside(&self, id: u32, up: bool) -> Option<usize> {
+        if !self.list_movable(id) {
+            return None;
+        }
+        let space = &self.list(id)?.space;
+        let all: Vec<&List> = self.lists.iter().filter(|l| l.space == *space).collect();
+        let shown: Vec<usize> = (0..all.len())
+            .filter(|at| all[*at].id == id || !self.list_hidden(all[*at]))
+            .collect();
+        let at = shown.iter().position(|at| all[*at].id == id)?;
+        let beside = if up { at.checked_sub(1)? } else { at + 1 };
+        shown.get(beside).copied()
     }
 
     fn add_list_in(&mut self, name: &str, space: String, kind: Kind) -> Option<u32> {
@@ -1971,6 +2132,7 @@ impl Board {
             menu: None,
             menu_changes: Vec::new(),
             sent_layouts: HashMap::new(),
+            sent_order: HashMap::new(),
             sent_menus: HashMap::new(),
             seen: None,
             seen_turns: Vec::new(),
@@ -2480,6 +2642,7 @@ impl Board {
             text(&message["me"], "person_id"),
             text(&message["me"], "name"),
         );
+        self.sent_order.clear();
         self.by_hand.clear();
         for (view, sort) in message["order"]["sorts"].as_object().into_iter().flatten() {
             if sort == "manual" {
@@ -3559,6 +3722,7 @@ impl Board {
         let ok = message["ok"] == true;
         self.sent_layouts.remove(&id);
         self.sent_menus.remove(&id);
+        self.order_reply(&id, ok);
         // One the hub did not take is as it was, unless it was turned again since.
         if let Some(mut turn) = self.sent_seen.remove(&id)
             && !ok
@@ -5867,6 +6031,28 @@ mod tests {
         assert!(board.put_between(a, View::MyDay, (Some(b), None), 104, "d".into()));
         assert_eq!(board.outbox.pop().unwrap()["op"], "day_rank_set");
         assert!(board.changes(105, &clock(), &mut fresh_ids()).is_empty());
+        // The hub says no: the order is as it was; an answer to what was changed again since changes nothing.
+        let no = |id: &str, op: &str| json!({"t": "team_result", "op": op, "request_id": id, "ok": false});
+        let day = clock().today;
+        assert!(board.put_between(a, View::MyDay, (Some(c), None), 105, "e".into()));
+        let newer = board.day_ranks["o1"].clone();
+        board.private_plan_reply(&no("d", "day_rank_set"), day);
+        assert_eq!(board.day_ranks["o1"], newer);
+        board.private_plan_reply(&no("e", "day_rank_set"), day);
+        assert!(!board.day_ranks.contains_key("o1"));
+        board.set_by_hand(view, false, "f".into());
+        board.private_plan_reply(&no("f", "sort_set"), day);
+        assert!(board.by_hand(view));
+        board.outbox.clear();
+        // A move undone: what it changed goes back, what another changed since stays.
+        let was = board.placed(a).unwrap();
+        assert!(board.put_between(a, view, (None, Some(c)), 106, "g".into()));
+        board.task_mut(a).unwrap().due = Some(Due { day, minute: None });
+        let is = board.placed(a).unwrap();
+        board.task_mut(a).unwrap().due = None;
+        assert!(board.move_back(&was, &is, "h".into()));
+        assert_eq!(board.placed(a).unwrap(), was);
+        assert!(board.outbox.is_empty());
         // An older hub: no order, no change.
         board.last_team = None;
         assert!(

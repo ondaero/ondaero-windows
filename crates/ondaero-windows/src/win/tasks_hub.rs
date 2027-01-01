@@ -174,6 +174,13 @@ impl App {
                         None,
                     );
                 }
+                if matches!(op.as_str(), "sort_set" | "day_rank_set") && message["ok"] != true {
+                    board.note(
+                        super::ru::tr("The hub did not keep the order: it is as it was.")
+                            .into_owned(),
+                        None,
+                    );
+                }
                 answered = board.invites.heard(message);
             }
             OFFERS => {

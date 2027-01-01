@@ -25,6 +25,10 @@
   to what opened it.
 - The cross of the hub chat closes the chat; it closed the task under it instead.
 - "Add to" on All tasks no longer offers hidden lists.
+- A task or a step dragged, or moved with the keyboard, can be put back: Undo, or Ctrl+Z, for a few seconds, as on the
+  web.
+- Ctrl+Left and Ctrl+Right take a card to the next column. A list's menu moves it up and down; it could only be dragged.
+- An order the hub did not keep is shown as it was, and said.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
 - A note changed here and on another device at once keeps both changes.
 - Words being typed are kept when Search, Suggestions, the calendar or another look of the board is opened, and a title

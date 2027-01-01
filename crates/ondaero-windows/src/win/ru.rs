@@ -1981,6 +1981,15 @@ const LINES: &[(&str, &str)] = &[
     ("Added to My day:", "В «Мой день»:"),
     ("Moved to", "Перенесено в"),
     ("Moved", "Перемещено"),
+    ("Put back where it was", "Возвращено на место"),
+    (
+        "The hub did not keep the order: it is as it was.",
+        "Сервер не сохранил порядок: он остался прежним.",
+    ),
+    (
+        "You can no longer change this task",
+        "Менять эту задачу вам больше нельзя",
+    ),
     ("Reminder saved:", "Напоминание:"),
     ("Reminder saved for", "Напоминание для"),
     (

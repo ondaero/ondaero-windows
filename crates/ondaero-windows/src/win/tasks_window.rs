@@ -1539,6 +1539,17 @@ impl TasksWindow {
         let Some(undo) = self.undos.undo(Instant::now()) else {
             return false;
         };
+        if let Some(moved) = undo.moved {
+            let request = super::tasks_hub::new_id();
+            let back = self.board.move_back(&moved.0, &moved.1, request);
+            self.toast = Some(tr(if back {
+                "Put back where it was"
+            } else {
+                "You can no longer change this task"
+            }));
+            self.arm_undo_timer();
+            return true;
+        }
         let back = self.board.restore(undo.tasks);
         self.toast = Some(if back == 0 {
             tr("It was deleted meanwhile")
@@ -1603,10 +1614,11 @@ impl TasksWindow {
 
     /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub); whether anything changed.
     pub(super) fn undo_expired(&mut self) -> bool {
+        let before = self.undos.count();
         let ids = self.undos.expire(Instant::now());
         self.board.release(&ids);
         self.arm_undo_timer();
-        !ids.is_empty()
+        self.undos.count() != before
     }
 
     fn spaces_actions(&self) -> Vec<(&'static str, Hit)> {
@@ -1751,6 +1763,13 @@ impl TasksWindow {
                     if at + 1 < pinned.len() {
                         actions.push(ListAction::Down);
                     }
+                }
+            }
+        }
+        if !actions.contains(&ListAction::Unpin) {
+            for (up, action) in [(true, ListAction::Up), (false, ListAction::Down)] {
+                if self.board.list_beside(list, up).is_some() {
+                    actions.push(action);
                 }
             }
         }
@@ -4340,6 +4359,15 @@ impl TasksWindow {
         }
     }
 
+    /// The board goes sideways until a column is in sight.
+    fn show_column(&mut self, column: usize) {
+        let pitch = self.strip.get().pitch;
+        let (left, right) = self.middle();
+        let start = column as f64 * pitch;
+        let last = start + pitch - page_view::GAP * self.scale() - (right - left);
+        self.pan_to(self.pan.get().max(last).min(start));
+    }
+
     /// The button let go: what was pressed and let go on, done.
     pub fn release(&mut self, x: i32, y: i32) {
         let (x, y) = (f64::from(x), f64::from(y));
@@ -4358,11 +4386,7 @@ impl TasksWindow {
                 && self.board.move_column(drag.list, drag.from, to)
             {
                 self.focus = Some(Hit::ColumnMenu(to));
-                let pitch = self.strip.get().pitch;
-                let (left, right) = self.middle();
-                let start = to as f64 * pitch;
-                let last = start + pitch - page_view::GAP * self.scale() - (right - left);
-                self.pan_to(self.pan.get().max(last).min(start));
+                self.show_column(to);
             }
             return;
         }
@@ -5880,7 +5904,12 @@ impl TasksWindow {
             ListAction::ClearDone => self.ask_clear_done(View::List(id)),
             ListAction::Pin | ListAction::Unpin => self.board.pin_list(id),
             ListAction::Up | ListAction::Down => {
-                self.board.move_pinned_list(id, action == ListAction::Up);
+                let up = action == ListAction::Up;
+                if self.board.pinned_lists().iter().any(|l| l.id == id) {
+                    self.board.move_pinned_list(id, up);
+                } else if let Some(to) = self.board.list_beside(id, up) {
+                    self.board.place_list(id, to);
+                }
             }
             ListAction::Hide
             | ListAction::BringBack
@@ -7466,6 +7495,15 @@ impl TasksWindow {
             if self.over.is_none() && self.step_place(key == VK_DOWN.0) {
                 return true;
             }
+        }
+        if control
+            && (key == VK_LEFT.0 || key == VK_RIGHT.0)
+            && self.edit.is_none()
+            && self.over.is_none()
+            && self.step_column(key == VK_RIGHT.0)
+        {
+            self.ringed = true;
+            return true;
         }
         if control && key == VK_F.0 && self.over.is_none() {
             self.activate(Hit::Search, true);

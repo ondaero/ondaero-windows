@@ -491,6 +491,17 @@ impl TasksWindow {
         let Some(Mark { landing, .. }) = mark else {
             return;
         };
+        // While it was held, the person may have become one who only looks.
+        let task = match (&held, self.side) {
+            (Held::Task(id), _) => Some(*id),
+            (Held::Step(..), Side::Task(id)) => Some(id),
+            _ => None,
+        };
+        if task.is_some_and(|id| !self.board.task_writable(id)) {
+            self.toast = Some(tr("You can no longer change this task"));
+            return;
+        }
+        let was = task.and_then(|id| Some((id, self.board.placed(id)?)));
         let moved = |name: &str| Some(format!("{} \u{2192} {}", tr("Moved"), tr(name)));
         let request = crate::win::tasks_hub::new_id();
         let now_ms = crate::win::tasks_hub::now_ms();
@@ -523,20 +534,7 @@ impl TasksWindow {
                     self.board.put_between(id, self.view, gap, now_ms, request);
                 }
                 if from != Some(column) {
-                    let finished = self.board.put_in_column(id, column);
-                    let Some(task) = self.board.task(id) else {
-                        return;
-                    };
-                    let (list, title) = (task.list, task.title.clone());
-                    let name = self
-                        .board
-                        .list(list)
-                        .and_then(|l| l.columns.get(column))
-                        .map(|c| c.name.clone());
-                    self.toast = match finished {
-                        Some(done) => Some(super::finished_words(done, &title)),
-                        None => moved(&name.unwrap_or_default()),
-                    };
+                    self.enter_column(id, column);
                 }
             }
             (Held::Task(id), Landing::Order(gap)) => {
@@ -565,10 +563,85 @@ impl TasksWindow {
             (Held::Pinned(id), Landing::Pinned(to)) => self.board.place_pinned_list(id, to),
             _ => {}
         }
+        if let Some((id, was)) = was {
+            self.offer_back(id, was);
+        }
+    }
+
+    /// The keyboard's way to the next column, left or right.
+    pub(super) fn step_column(&mut self, right: bool) -> bool {
+        let (Some(Hit::Row(id)), Some(list)) = (self.focus, self.board_shown()) else {
+            return false;
+        };
+        let count = self.board.list(list).map_or(0, |l| l.columns.len());
+        let Some(was) = self
+            .board
+            .placed(id)
+            .filter(|_| self.board.task_writable(id))
+        else {
+            return false;
+        };
+        let Some(from) = self.board.task(id).map(|t| t.column) else {
+            return false;
+        };
+        let to = if right {
+            from + 1
+        } else {
+            from.wrapping_sub(1)
+        };
+        if to < count {
+            self.enter_column(id, to);
+            self.offer_back(id, was);
+            self.show_column(to);
+        }
+        true
+    }
+
+    fn enter_column(&mut self, id: u32, column: usize) {
+        let finished = self.board.put_in_column(id, column);
+        let Some(task) = self.board.task(id) else {
+            return;
+        };
+        let (list, title) = (task.list, task.title.clone());
+        let name = self
+            .board
+            .list(list)
+            .and_then(|l| l.columns.get(column))
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
+        self.toast = Some(match finished {
+            Some(done) => super::finished_words(done, &title),
+            None => format!("{} \u{2192} {}", tr("Moved"), tr(&name)),
+        });
+    }
+
+    /// Moved from `was`, if it was: said with an Undo.
+    pub(super) fn offer_back(&mut self, id: u32, was: planner::Placed) {
+        if let Some(is) = self.board.placed(id).filter(|is| *is != was) {
+            let words = self.toast.take().unwrap_or_else(|| tr("Moved"));
+            self.undos
+                .push_move(words, was, is, std::time::Instant::now());
+            self.arm_undo_timer();
+        }
     }
 
     /// The keyboard's way: the focused task or step one place up or down.
     pub(super) fn step_place(&mut self, down: bool) -> bool {
+        let id = match (self.focus, self.side) {
+            (Some(Hit::Row(id)), _)
+            | (Some(Hit::SubCheck(_) | Hit::SubTitle(_)), Side::Task(id)) => id,
+            _ => return false,
+        };
+        let was = self.board.placed(id);
+        let took = self.step_by(down);
+        if let Some(was) = was {
+            self.toast = None;
+            self.offer_back(id, was);
+        }
+        took
+    }
+
+    fn step_by(&mut self, down: bool) -> bool {
         match self.focus {
             Some(Hit::Row(id)) if self.board.by_hand(self.view) && self.board.task_writable(id) => {
                 let mut rows: Vec<([f64; 4], u32)> = Vec::new();
@@ -1063,6 +1136,29 @@ mod tests {
         // A card among its column's, then to another column at a place in it.
         drag("d01-card-order", &row("t3", 0.5), &row("t1", 0.2));
         window(&mut |w| assert_eq!(titles(w, 0), ["t3", "t1", "t2"]));
+        // Undone, it is where it was.
+        window(&mut |w| {
+            assert!(w.key(0x5A, false, true));
+            assert_eq!(titles(w, 0), ["t1", "t2", "t3"]);
+            // The keyboard's way to the next column and back, the focus going with the card.
+            let id = task(w, "t3");
+            w.focus = Some(Hit::Row(id));
+            assert!(w.key(VK_RIGHT.0, false, true));
+            assert_eq!(titles(w, 1).len(), 2);
+            assert!(w.key(VK_RIGHT.0, false, true));
+            assert!(w.board.task(id).unwrap().done && w.undos.count() == 2);
+            assert!(w.key(VK_RIGHT.0, false, true) && w.undos.count() == 2);
+            assert_eq!(w.focus, Some(Hit::Row(id)));
+        });
+        shot("d01-keys");
+        window(&mut |w| {
+            assert!(w.key(0x5A, false, true) && w.key(0x5A, false, true));
+            assert!(!w.board.task(task(w, "t3")).unwrap().done);
+            assert_eq!(titles(w, 0), ["t1", "t2", "t3"]);
+            assert!(w.undos.count() == 0 && !w.key(0x5A, false, true));
+        });
+        with_app(App::draw_tasks);
+        drag("d01-card-again", &row("t3", 0.5), &row("t1", 0.2));
         drag("d02-card-column", &row("t1", 0.3), &row("t4", 0.9));
         window(&mut |w| {
             assert_eq!(
@@ -1105,7 +1201,18 @@ mod tests {
         drag("d04-card-to-list", &row("t2", 0.3), &|w| {
             middle(w.rect_of(Hit::Nav(View::List(list(w, "m")))), 0.5)
         });
-        window(&mut |w| assert_eq!(w.board.task(task(w, "t2")).unwrap().list, list(w, "m")));
+        window(&mut |w| {
+            let id = task(w, "t2");
+            assert_eq!(w.board.task(id).unwrap().list, list(w, "m"));
+            w.activate(Hit::ToastUndo, false);
+            let back = w.board.task(id).unwrap();
+            assert_eq!((back.list, back.column), (list(w, "b"), 0));
+            assert_eq!(titles(w, 0), ["t3", "t2"]);
+        });
+        shot("d04-put-back");
+        drag("d04-card-to-list", &row("t2", 0.3), &|w| {
+            middle(w.rect_of(Hit::Nav(View::List(list(w, "m")))), 0.5)
+        });
         drag("d05-card-to-my-day", &row("t3", 0.3), &|w| {
             middle(w.rect_of(Hit::Nav(View::MyDay)), 0.5)
         });
@@ -1128,6 +1235,13 @@ mod tests {
                 .map(|l| l.hub.as_str())
                 .collect();
             assert_eq!(order, ["m", "b", "r"]);
+            // The same from its menu, one place at a time.
+            let it = list(w, "m");
+            assert!(!w.list_actions(it).contains(&ListAction::Up));
+            w.list_action(it, ListAction::Down, false);
+            assert_eq!(w.board.list_beside(it, true), Some(0));
+            w.list_action(it, ListAction::Up, false);
+            assert_eq!(w.board.list_beside(it, true), None);
         });
         drag(
             "d07-space",
