@@ -95,7 +95,7 @@ impl BoardStrip {
 }
 
 /// How long one page takes to become another.
-const FADE_MS: i64 = 170;
+const FADE_MS: i64 = 200;
 
 /// What the window shows, as far as a change of it comes in softly.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -4387,7 +4387,7 @@ impl TasksWindow {
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
         p.hit([0.0, 0.0, w, h], Hit::Scrim);
         let width = (380.0 * s).min(w - 16.0 * s);
-        let (line, card) = (52.0 * s, 108.0 * s);
+        let (line, card) = (52.0 * s, 126.0 * s);
         // Invitations first: they wait for an answer. As many of both as the window has room for.
         let room = h - BAR * s - 86.0 * s;
         let invites = &self.board.invites.items;
@@ -4443,26 +4443,25 @@ impl TasksWindow {
                 tr("{name} invites you").replace("{name}", &invite.inviter)
             };
             let what = tr(if invite.board { "Board" } else { "Space" });
+            // Who asks on a line, what they give on the next: a long name hides neither.
             let more = if invite.owner {
-                from
+                what
             } else {
-                format!(
-                    "{from} \u{b7} {what} \u{b7} {}",
-                    tr(member_role(&invite.role))
-                )
+                format!("{what} \u{b7} {}", tr(member_role(&invite.role)))
             };
             let accept = if invite.owner {
                 "Become the owner"
             } else {
                 "Accept"
             };
-            p.text(&more, &p.f.small, words, y + 33.0 * s, ui.muted, wide);
+            p.text(&from, &p.f.small, words, y + 33.0 * s, ui.muted, wide);
+            p.text(&more, &p.f.small, words, y + 51.0 * s, ui.muted, wide);
             let yes = p.ink().capsule_width(false, &tr(accept));
-            let c = [words, y + 57.0 * s, yes, 32.0 * s];
+            let c = [words, y + 75.0 * s, yes, 32.0 * s];
             p.pill_button(c, "", accept, Hit::AcceptInvite(i), true);
             if invite.owner || self.board.invites.may_decline {
                 let no = p.ink().capsule_width(false, &tr("Decline"));
-                let c = [words + yes + 8.0 * s, y + 57.0 * s, no, 32.0 * s];
+                let c = [words + yes + 8.0 * s, y + 75.0 * s, no, 32.0 * s];
                 p.pill_button(c, "", "Decline", Hit::DeclineInvite(i), false);
             }
             y += card;
