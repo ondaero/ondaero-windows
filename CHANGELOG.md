@@ -4,7 +4,6 @@
 
 - Started from its shortcut, Ondaero opens Tasks, not Settings; also when it runs already.
 - Settings → General can put a shortcut on the desktop and take it away.
-
 - Settings → General → Zoom makes the words and buttons of Tasks and Settings larger or smaller, from 80 to 150%; so do
   Ctrl + and Ctrl −, and Ctrl 0 puts it back.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
@@ -13,6 +12,16 @@
   only looked at no longer undoes a rename made elsewhere.
 - Picking a file no longer stops the island, its reminders and its alerts while Windows' dialog is open.
 - Pasting with nothing to paste leaves the chosen words.
+- The calendar shows the events of your calendars among the hours, and things at the same hour stand side by side
+  instead of covering each other. A week across two months names both.
+- Buttons whose name is not enough say what they do once the pointer rests on them: Own order, Suggestions, My day, Pin,
+  PC and Phone.
+- Clearer names in Settings: Island pages, Account and devices, Start page, Keyboard shortcut.
+- Another time zone in Windows no longer moves the reminders of tasks for everyone.
+- Each account has its own to-do list on the island: with another one signed in, nothing of the first goes to it.
+- A hub left while it is out of reach takes its tasks off this computer.
+- A timer changed with no connection no longer undoes a newer one from another device.
+- A full disk or a lost connection no longer deletes to-dos for everyone or loses the order of the menu.
 
 ## 0.12.0
 

@@ -3340,6 +3340,7 @@ pub(super) mod tests {
             ("light", false, false, 1.25, 1180.0, 800.0),
             ("contrast", false, true, 1.0, 1180.0, 800.0),
             ("narrow", true, false, 1.0, 640.0, 1000.0),
+            ("zoomed", true, false, 1.5, 910.0, 485.0),
         ] {
             nav::set_dark(Some(dark));
             pictures::display(Some(scale), contrast);

@@ -7978,6 +7978,8 @@ mod layout_tests {
             ("dark", Russian, true, false, 2.0, 960.0, 700.0),
             ("narrow", Russian, false, false, 1.0, 620.0, 640.0),
             ("narrow-en", English, true, false, 1.5, 820.0, 640.0),
+            // A small display with the window made half as large again.
+            ("zoomed", Russian, true, false, 1.5, 910.0, 485.0),
         ] {
             super::super::ru::choose(language);
             pictures::display(Some(scale), contrast);
