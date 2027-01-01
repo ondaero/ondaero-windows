@@ -1461,6 +1461,16 @@ impl App {
                     self.open_closed();
                     return done;
                 }
+                // The tabs move aside as a name opens: let go where a tab was pressed, it is that one, not its
+                // neighbour come there since.
+                if let Some((rect, Action::Tab(kind))) = pressed
+                    && rect.contains(f64::from(x), f64::from(y))
+                    && self.island.state == State::Open
+                    && self.island.over_header(f64::from(x), f64::from(y))
+                {
+                    self.act(Action::Tab(kind));
+                    return done;
+                }
                 if let (Some((rect, was)), Some((_, action))) =
                     (pressed, self.island.target_at(x, y))
                     && rect.contains(f64::from(x), f64::from(y))

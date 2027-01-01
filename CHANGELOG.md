@@ -48,6 +48,8 @@
   level meant for the speakers: the slider is let go of. An app is no longer shown under the name of one closed before it.
 - The island's notifications stay where they are while you read further down: one that comes meanwhile no longer pushes them
   away, and counts as unread until you are back at the top. The page opens from the newest again.
+- The island's tabs can be pressed one right after another: a quick press is no longer lost while the names move, and the
+  pages slide on from where they are instead of jumping.
 
 ## 0.13.0
 

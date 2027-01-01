@@ -104,6 +104,10 @@ impl App {
         if !held(VK_CONTROL) || held(VK_MENU) {
             return false;
         }
+        // A slider held: its page stays, as it does under the wheel.
+        if self.slide.is_some() {
+            return true;
+        }
         let pages = self.island.available();
         let at = pages
             .iter()

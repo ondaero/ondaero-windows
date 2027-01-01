@@ -1031,3 +1031,85 @@ fn the_notifications_page_keeps_its_place() {
         super::notifications::tests::the_page(edge, started);
     }
 }
+
+/// From tab to tab and back as fast as a hand does it, at every edge: each press lands on the tab it was made on,
+/// though they move meanwhile; the island stays open, and the Shelf's files and the volume are left as they were.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_tabs_can_be_pressed_one_after_another() {
+    use super::pages::Action;
+    use super::shelf::tests::{find, kept as files, put, run_for};
+    use super::{PRETEND, with_app};
+    use crate::layout::State;
+    use crate::win::pages::Kind;
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    };
+
+    for edge in ["top", "left", "right", "bottom"] {
+        let home = started(edge);
+        let send = |message: u32, at: (i32, i32)| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| unsafe {
+                let mut to = POINT { x: at.0, y: at.1 };
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                PostMessageW(Some(app.island.hwnd), message, WPARAM(0), place).unwrap();
+            });
+        };
+        let kept = home.join("держится.txt");
+        std::fs::write(&kept, "1").unwrap();
+        put(&kept);
+        with_app(|app| {
+            app.island.animations = true;
+            app.open_on(Kind::Home);
+        });
+        run_for(1200);
+        let volume = super::audio::volume();
+        let had = files();
+        assert!(had.contains(&"держится.txt".to_owned()));
+        let tabs = [
+            Kind::Shelf,
+            Kind::Mixer,
+            Kind::Notifications,
+            Kind::Shelf,
+            Kind::Notifications,
+            Kind::Mixer,
+            Kind::Shelf,
+            Kind::Home,
+        ];
+        // Between a press and the next, and how long each is held: as a quick hand and a slow one.
+        for (wait, held) in [(60, 70), (20, 120), (150, 30), (400, 60)] {
+            for kind in tabs {
+                let at = find(|action| matches!(action, Action::Tab(one) if *one == kind));
+                let Some(at) = at else {
+                    let why = with_app(|app| {
+                        (app.island.state, app.island.page(), app.island.available())
+                    });
+                    panic!("{edge}: no tab for {kind:?}: {why:?}");
+                };
+                let at = (at.x, at.y);
+                send(WM_MOUSEMOVE, at);
+                send(WM_LBUTTONDOWN, at);
+                run_for(held);
+                send(WM_LBUTTONUP, at);
+                run_for(wait);
+                let now = with_app(|app| (app.island.state, app.island.page())).unwrap();
+                assert_eq!(now, (State::Open, kind), "{edge}, {wait} after {held}");
+            }
+        }
+        run_for(600);
+        assert_eq!(
+            with_app(|app| app.island.state),
+            Some(State::Open),
+            "{edge}"
+        );
+        assert_eq!(files(), had, "{edge}");
+        assert_eq!(super::audio::volume(), volume, "{edge}");
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+}

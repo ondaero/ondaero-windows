@@ -1530,7 +1530,19 @@ pub(super) mod tests {
         .unwrap()
     }
 
-    fn kept() -> Vec<String> {
+    /// `path` put on the Shelf, as a drop does.
+    pub(in crate::win) fn put(path: &Path) {
+        with_app(|app| {
+            app.shelf.shelf.add(ShelfItem {
+                uri: uri_from_path(&path.to_string_lossy()),
+                name: file_name(&path.to_string_lossy()).to_owned(),
+                added_at_ms: rules_now_ms(),
+            });
+            app.shelf.save();
+        });
+    }
+
+    pub(in crate::win) fn kept() -> Vec<String> {
         with_app(|app| {
             let items = app.shelf.shelf.items();
             items.iter().map(|item| item.name.clone()).collect()
