@@ -1791,6 +1791,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     // Pages and tabs.
     ("Home", "Главная"),
+    ("Home server", "Домашний сервер"),
     ("Lyrics", "Текст песни"),
     ("Assistant", "Ассистент"),
     ("AI Assistant", "ИИ-ассистент"),
@@ -2952,7 +2953,7 @@ const LINES: &[(&str, &str)] = &[
     // The language switch ("System" is the Alerts group's word too).
     (
         "System follows Windows\u{2019} display language",
-        "\u{201C}Система\u{201D} \u{2014} язык интерфейса Windows",
+        "«Система» \u{2014} язык интерфейса Windows",
     ),
     // The tray's menu.
     ("Settings\u{2026}", "Настройки\u{2026}"),

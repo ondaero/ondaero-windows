@@ -355,7 +355,7 @@ pub fn screen(state: &HubNote) -> Option<Screen> {
                     "For a code when you sign in on a new device",
                     "name@example.com",
                 ),
-                field(Entry::HubName, "Hub name", "", "Home"),
+                field(Entry::HubName, "Hub name", "", "Home server"),
             ]);
             advanced(parts, certificate.into_iter().collect());
             screen.primary = Some((Act::SetUp, "Set up".into()));
