@@ -57,6 +57,7 @@
   through that list only.
 - The filter of a list can show what is in My day, and "No date" leaves out what is done, both as on the site.
 - A priority is called Urgent, High, Normal or Low, as on the site, without a code before it, and has a flag on the card.
+- On the island, three or more notifications of one app lie in one row with the newest shown; "+5 more" opens the rest.
 
 ## 0.13.0
 

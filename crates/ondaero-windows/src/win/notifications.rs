@@ -368,6 +368,10 @@ impl App {
                 self.adopt(next);
             }
             Ask::Dismiss(id) => self.notifications_remove(id),
+            Ask::More(id) => {
+                self.island.notifications.turn(id);
+                self.island.changed(&self.graphics, &self.settings);
+            }
             Ask::Clear => {
                 self.notifications.tell(Work::Clear);
                 self.island.notifications.list.get_mut().clear();
@@ -1354,6 +1358,53 @@ pub(super) mod tests {
         let button = find(|a| *a == Action::Notifications(Ask::Button(35, 0))).expect("its button");
         press((button.x + 4, button.y + 4));
         assert!(there().is_empty(), "{edge}");
+
+        // Many of one app lie in one row, the newest shown; pressed, all of them, and back.
+        with_app(|app| {
+            let of = |id: u32| {
+                let app = if id == 7 { "Чат" } else { "Почта" };
+                Item {
+                    app: app.into(),
+                    app_name: app.into(),
+                    title: format!("{app} {id}"),
+                    body: "Коротко".into(),
+                    buttons: Vec::new(),
+                    ..item(id)
+                }
+            };
+            *app.notifications.read.lock().unwrap() = Some(Read {
+                items: (1..=8).map(of).collect(),
+                logos: HashMap::new(),
+            });
+            app.notifications_read();
+        });
+        run_for(300);
+        assert!(card(8).is_some() && card(7).is_some(), "{edge}");
+        assert!(card(6).is_none(), "{edge}: not in its row");
+        shot("grouped");
+        show();
+        let more = |a: &Ask| matches!(a, Ask::More(8));
+        for shown in [true, false] {
+            let at = any(more).expect("the others");
+            press((at.0 + 6, at.1 + 6));
+            // (The island takes its new height first.)
+            run_for(900);
+            assert_eq!(card(6).is_some(), shown, "{edge}");
+            assert_eq!(any(more), Some(at), "{edge}: the button went away");
+            if shown {
+                shot("group-open");
+                show();
+                assert!(card(6).is_none(), "{edge}: come to again, back in its row");
+                press(any(more).map(|at| (at.0 + 6, at.1 + 6)).unwrap());
+                assert!(card(6).is_some());
+            }
+        }
+        assert_eq!(there().len(), 8, "{edge}");
+        // Put away, the next of its app stands there.
+        // (Not by a press on it: that opens its app, and the island closes.)
+        with_app(|app| app.notifications_ask(Ask::Dismiss(8)));
+        run_for(300);
+        assert!(!there().contains(&8) && card(6).is_some(), "{edge}");
 
         // Do Not Disturb, by the bell: said so; again, off.
         read(&[1, 2]);

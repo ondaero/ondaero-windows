@@ -199,6 +199,49 @@ impl List {
     }
 }
 
+/// One app's from this many on lie in one row, the newest shown.
+const GROUP: usize = 3;
+
+/// A row of the page: which notification, and for the newest of an app that has many, how many more it has and
+/// whether they are shown under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub at: usize,
+    pub more: Option<(usize, bool)>,
+}
+
+/// The rows of `items` (newest first), the apps in `open` with all of theirs. What is urgent, or of an app Windows
+/// does not name, always has its own.
+pub fn rows(items: &[Item], open: &HashSet<String>) -> Vec<Row> {
+    let alone = |item: &Item| item.urgent || item.app.is_empty();
+    let of = |app: &str| -> Vec<usize> {
+        let all = items.iter().enumerate();
+        all.filter(|(_, item)| !alone(item) && item.app == app)
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let mut done = HashSet::new();
+    let mut rows = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        if alone(item) {
+            rows.push(Row { at, more: None });
+        } else if !done.contains(item.app.as_str()) {
+            let all = of(&item.app);
+            if all.len() < GROUP {
+                rows.push(Row { at, more: None });
+                continue;
+            }
+            done.insert(item.app.as_str());
+            let shown = open.contains(&item.app);
+            let more = Some((all.len() - 1, shown));
+            rows.push(Row { at, more });
+            let rest = all.into_iter().skip(1).filter(|_| shown);
+            rows.extend(rest.map(|at| Row { at, more: None }));
+        }
+    }
+    rows
+}
+
 /// How much of the Notifications list shows when there is more below it, `bottoms` its cards' bottoms (each card its
 /// own height, one line or three) from the top of where it scrolls, scrolled as it is, and `view` that room.
 pub fn whole_rows(bottoms: impl IntoIterator<Item = f64>, view: f64, after: f64) -> Option<f64> {
@@ -276,6 +319,39 @@ mod tests {
         .take(50);
         fitted_page(many, 37.0, 6.0, 14.0, 150.0, 327.0);
         assert_eq!(measured, 5);
+    }
+
+    #[test]
+    fn many_of_one_app_lie_in_one_row() {
+        let item = |app: &str, urgent: bool| Item {
+            app: app.to_owned(),
+            urgent,
+            ..Item::default()
+        };
+        let items = [
+            item("mail", false),
+            item("chat", false),
+            item("mail", true),
+            item("mail", false),
+            item("", false),
+            item("chat", false),
+            item("mail", false),
+            item("", false),
+            item("", false),
+        ];
+        let seen = |open: &[&str]| -> Vec<(usize, Option<(usize, bool)>)> {
+            let open = open.iter().map(|app| (*app).to_owned()).collect();
+            rows(&items, &open).iter().map(|r| (r.at, r.more)).collect()
+        };
+        // Two of the chat's stay where they are; an urgent one and the nameless stand alone.
+        let alone = |at: usize| (at, None);
+        let rest = [1, 2, 4, 5, 7, 8].map(alone);
+        let mut closed = vec![(0, Some((2, false)))];
+        closed.extend(rest);
+        assert_eq!(seen(&[]), closed);
+        let mut open = vec![(0, Some((2, true))), alone(3), alone(6)];
+        open.extend(rest);
+        assert_eq!(seen(&["mail"]), open);
     }
 
     #[test]
