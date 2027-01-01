@@ -38,7 +38,10 @@ pub const PEOPLE_FILE: &str = "people_file";
 /// The offers of spaces read from the hub, told to the app's own thread.
 const OFFERS: &str = "owner_offers_read";
 const APPROVALS: &str = "approvals_read";
+/// The island's timer for the next minute of a task's time.
+pub const TIME_TIMER: usize = 991;
 const WORK: &str = "task_work_read";
+const TIME: &str = "my_time_read";
 const NOT_FREED: &str = "task_not_freed";
 const DECIDED: &str = "approval_decided";
 
@@ -184,6 +187,7 @@ impl App {
                 }
                 board.query_invites(new_id());
                 board.query_approvals();
+                board.query_time();
             }
             "offline" => board.hub_gone(),
             // Left (or taken off) the hub: only this computer's own tasks stay.
@@ -239,8 +243,21 @@ impl App {
                     refused = Some(error);
                 }
             }
-            "task" if op == "delete" => board.hub_task_gone(&text("id")),
-            "task" => board.hub_task(&message["task"], &clock),
+            "task" => {
+                let id = message["task"]["id"].as_str().map(str::to_owned);
+                let id = id.unwrap_or_else(|| text("id"));
+                let timed = board.time.on_task(&id).is_some();
+                if op == "delete" {
+                    board.hub_task_gone(&id);
+                } else {
+                    board.hub_task(&message["task"], &clock);
+                }
+                // Done or deleted, it is worked on no more: the hub says since when.
+                let open = board.task_by_hub(&id).and_then(|id| board.task(id));
+                if timed && open.is_none_or(|task| task.done) {
+                    board.query_time();
+                }
+            }
             "space" if op == "put" => board.hub_space(&message["space"]),
             "member" if op == "delete" => {
                 board.hub_member_gone(&text("space_id"), &text("person_id"))
@@ -260,6 +277,26 @@ impl App {
             WORK => {
                 let number = message["number"].as_u64().unwrap_or_default();
                 board.work.heard(number, &message["work"]);
+            }
+            TIME => {
+                let status = message["status"]
+                    .as_u64()
+                    .map(|status| u16::try_from(status).unwrap_or(0));
+                let answer = status.map_or(Ok(&message["time"]), Err);
+                let number = message["number"].as_u64().unwrap_or_default();
+                board.time.heard(number, answer, now_ms());
+                if message["pressed"] == true
+                    && let Some(status) = status
+                {
+                    let words = match status {
+                        0 => "The hub could not be reached: your time is as it was.",
+                        404 => "It was stopped already, or the task is no longer open to you.",
+                        _ => "Your time did not change. Try again.",
+                    };
+                    board.note(super::ru::tr(words).into_owned(), None);
+                    // What was shown here may be old: another device stopped it.
+                    board.query_time();
+                }
             }
             NOT_FREED => {
                 let words = match message["status"].as_u64() {
@@ -642,6 +679,11 @@ impl App {
         // By the hub's clock: it keeps the newer of two changes, and says when it took one.
         let now = super::sync::hub_now_ms();
         let board = self.planner_mut();
+        let timed = board.time.current.as_ref().map(|one| one.task.clone());
+        let timed = timed.and_then(|task| board.task_by_hub(&task));
+        if timed.and_then(|id| board.task(id)).is_some_and(|t| t.done) {
+            board.time.ended(now_ms());
+        }
         let mut messages = board.changes(now, &clock, &mut new_id);
         messages.append(&mut board.outbox);
         let asks = std::mem::take(&mut board.asks);
@@ -655,8 +697,61 @@ impl App {
         for ask in asks {
             files(ask);
         }
+        self.time_shown();
         self.local_save();
         self.drafts_save();
+    }
+
+    /// This person's own time as the island shows it, and the wait for its next minute.
+    fn time_shown(&mut self) {
+        use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        let board = self.planner_mut();
+        let (time, online) = (board.time.clone(), board.online);
+        let hwnd = self.island.hwnd;
+        unsafe {
+            match time.next_minute(now_ms()) {
+                Some(ms) => {
+                    SetTimer(Some(hwnd), TIME_TIMER, ms as u32 + 50, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(hwnd), TIME_TIMER);
+                }
+            }
+        }
+        if self.island.timer.set_work(&time, online, now_ms()) {
+            self.island.changed(&self.graphics, &self.settings);
+        }
+    }
+
+    /// Another minute of a task's time: asked of the hub, as another device may have stopped it.
+    pub(super) fn time_minute(&mut self) {
+        self.planner_mut().query_time();
+        self.tasks_tell();
+        self.draw_tasks();
+    }
+
+    /// A press on the island about the task worked on.
+    pub(super) fn time_ask(&mut self, what: crate::my_time::Do) {
+        use crate::my_time::Do;
+        let time = &self.planner_mut().time;
+        // The task itself, and the question of a forgotten timer, are in Tasks.
+        if what == Do::Show || (time.running() && time.forgotten(now_ms()).is_some()) {
+            self.open_tasks();
+            if let Some(window) = &mut self.tasks_window {
+                window.time_do(what);
+            }
+        } else if !time.busy && time.current.is_some() {
+            let action = match what {
+                Do::Stop => "stop",
+                _ if time.running() => "pause",
+                _ => "resume",
+            };
+            let board = self.planner_mut();
+            let request = board.time.act(action, None, None);
+            board.asks.push(Ask::Time(request));
+        }
+        self.tasks_tell();
+        self.draw_tasks();
     }
 
     /// A task changed here and on another device while they were apart: what of the other's is not in sight.
@@ -869,6 +964,22 @@ pub(super) fn files(ask: Ask) {
                     let work = &task["work"];
                     super::sync::tell(json!({"t": WORK, "number": number, "work": work}));
                 }
+            }
+            Ask::Time(request) => {
+                let wait = std::time::Duration::from_secs(20);
+                let answer = with_hub(&dir, |host, port, pin, token| {
+                    let (method, path) = (request.method, &request.path);
+                    let (token, body) = (Some(token), request.body.as_ref());
+                    crate::line::request(host, port, pin, method, path, token, body, wait).ok()
+                });
+                let mut told = json!({"t": TIME, "number": request.number,
+                                      "pressed": request.method != "GET"});
+                match answer {
+                    Some((200..300, time)) => told["time"] = time,
+                    Some((status, _)) => told["status"] = json!(status),
+                    None => told["status"] = json!(0),
+                }
+                super::sync::tell(told);
             }
             Ask::Free { task } => {
                 let status = change_work(&dir, &task, &json!({"agent_id": null}));

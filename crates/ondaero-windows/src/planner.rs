@@ -511,6 +511,8 @@ pub struct Board {
     pub approvals: crate::approvals::Approvals,
     /// The assistant's work on the open task.
     pub work: crate::task_work::Shown,
+    /// This person's own time on their tasks.
+    pub time: crate::my_time::MyTime,
     pub prefs: Prefs,
     /// Whether the page in sight shows its done tasks, where that was chosen for it; else `prefs` say.
     pub page_done: Option<bool>,
@@ -2196,6 +2198,8 @@ pub enum Ask {
         number: u64,
         task: String,
     },
+    /// This person's own time on their tasks: read, started, stopped.
+    Time(crate::my_time::Request),
     /// A task taken from the assistant that has it.
     Free {
         task: String,
@@ -2328,6 +2332,7 @@ impl Board {
             invites: crate::invites::Invites::default(),
             approvals: crate::approvals::Approvals::default(),
             work: crate::task_work::Shown::default(),
+            time: crate::my_time::MyTime::default(),
             prefs: Prefs::default(),
             page_done: None,
             day_of_ms: |ms| Some(Day::from_number(ms.div_euclid(86_400_000))),
@@ -4063,6 +4068,15 @@ impl Board {
         }
     }
 
+    /// Asks the hub how this person's own time stands.
+    pub fn query_time(&mut self) {
+        if self.on_hub()
+            && let Some(request) = self.time.read()
+        {
+            self.asks.push(Ask::Time(request));
+        }
+    }
+
     /// Asks the hub for an assistant's work on a task, if it keeps such.
     pub fn query_work(&mut self, id: u32) {
         let hub = self.task(id).map(|task| task.hub.clone());
@@ -4224,6 +4238,7 @@ impl Board {
         self.team = None;
         self.invites.gone();
         self.approvals.gone();
+        self.time.busy = false;
         self.private_plan_ready = false;
         self.private_plan_query = None;
         self.private_plan_pending.clear();

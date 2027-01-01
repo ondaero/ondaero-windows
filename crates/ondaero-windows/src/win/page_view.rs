@@ -237,6 +237,7 @@ impl TasksWindow {
             let words = self.cut_off_words();
             top += p.wrapped(&words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
         }
+        top += self.draw_time_bar(p, x, top, full);
         top = self.draw_tools(p, x, top, full) + 4.0 * s;
         self.block_top.set(top);
         self.strip.set(BoardStrip::default());
@@ -364,6 +365,10 @@ impl TasksWindow {
                     Hit::Suggest,
                     on,
                 );
+                if let Some(words) = self.time_today() {
+                    let hit = Hit::Time(super::time_view::Press::Open);
+                    right = capsule(right, &words, "isle-timer-symbolic", hit, false);
+                }
             }
             View::List(id) => {
                 let Some(list) = self.board.list(id).filter(|l| l.kind == Kind::Board) else {

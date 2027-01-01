@@ -139,6 +139,8 @@ enum Hit {
     FilesPress(files_view::Press),
     /// What an assistant asks to do: seen, and answered.
     Approval(approvals_view::Press),
+    /// The person's own time on a task.
+    Time(time_view::Press),
     HubChatField,
     HubChatSend,
     HubChatCopy,
@@ -602,6 +604,8 @@ enum Dialog {
     DeleteFile(u32, usize),
     /// One's own comment on a task, for everyone who sees it.
     DeleteComment(u32),
+    /// How long a forgotten timer's work really was: it stops (`true`) or pauses.
+    WorkedTime(bool),
     CreateView,
     /// A new task on a day (and at a time) from the calendar: its title asked for.
     NewTask(Due),
@@ -620,6 +624,7 @@ enum Over {
     Team(u32),
     Files,
     Approvals,
+    Time,
     HubChat,
     Pop,
     Picker,
@@ -643,6 +648,8 @@ mod hosted_chat;
 
 #[path = "approvals_view.rs"]
 mod approvals_view;
+#[path = "time_view.rs"]
+pub(super) mod time_view;
 #[path = "work_view.rs"]
 mod work_view;
 
@@ -727,6 +734,7 @@ pub struct TasksWindow {
     hub_chat_limit: Cell<f64>,
     files: files_view::State,
     asked: approvals_view::State,
+    timed: time_view::State,
     give: give_view::State,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
@@ -1313,6 +1321,7 @@ impl TasksWindow {
             hub_chat_limit: Cell::new(0.0),
             files: files_view::State::default(),
             asked: approvals_view::State::default(),
+            timed: time_view::State::default(),
             hwnd,
             wants_settings: false,
             wants_pick: None,
@@ -2499,6 +2508,7 @@ impl TasksWindow {
                     Over::Feed => self.draw_feed(&p),
                     Over::Files => self.draw_files(&p),
                     Over::Approvals => self.draw_approvals(&p),
+                    Over::Time => self.draw_my_time(&p),
                     Over::Viewer => self.draw_viewer(&p),
                 }
             }
@@ -3886,6 +3896,11 @@ impl TasksWindow {
                 "Save",
             ),
             Dialog::RenameView(_) => (tr("Rename view"), String::new(), "Save"),
+            Dialog::WorkedTime(_) => (
+                self.worked_words(),
+                tr("How long did you really work? Hours:minutes, such as 1:30"),
+                "Save",
+            ),
             Dialog::Give(id) => (
                 tr("Give this task to an agent"),
                 self.board
@@ -3940,7 +3955,9 @@ impl TasksWindow {
             Dialog::LeaveSpace => wrong.map_or(0.0, |_| wrong_h),
             Dialog::ManageSpace => 118.0 * s + wrong_h,
             Dialog::EmptyList => 80.0 * s + wrong_h,
-            Dialog::CreateView | Dialog::RenameView(_) => 40.0 * s + wrong_h,
+            Dialog::CreateView | Dialog::RenameView(_) | Dialog::WorkedTime(_) => {
+                40.0 * s + wrong_h
+            }
             Dialog::NewTask(_) => 60.0 * s + wrong_h,
             Dialog::NewColumn(_) => 76.0 * s + wrong_h,
             Dialog::Give(_) => 370.0 * s,
@@ -4017,6 +4034,13 @@ impl TasksWindow {
                 let f = [x, y, inner, 36.0 * s];
                 let on = self.edit == Some(Edit::Dialog);
                 p.field(f, &self.text, "View name", on);
+                p.hit(f, Hit::DialogField);
+                say(y + 40.0 * s);
+            }
+            Dialog::WorkedTime(_) => {
+                let f = [x, y, 120.0 * s, 36.0 * s];
+                let on = self.edit == Some(Edit::Dialog);
+                p.field(f, &self.text, "1:30", on);
                 p.hit(f, Hit::DialogField);
                 say(y + 40.0 * s);
             }
@@ -5017,6 +5041,9 @@ impl TasksWindow {
         if self.over == Some(Over::Approvals) {
             return self.approvals_wheel(step);
         }
+        if self.over == Some(Over::Time) {
+            return self.time_wheel(step);
+        }
         if self.over == Some(Over::Dialog) && matches!(self.dialog, Some(Dialog::Give(_))) {
             return self.give_wheel(step);
         }
@@ -5607,6 +5634,7 @@ impl TasksWindow {
             Some(Over::Files) if self.rect_of(Hit::Files)[2] > 0.0 => Some(Hit::Files),
             Some(Over::Files) => Some(Hit::Person),
             Some(Over::Feed | Over::Approvals) => Some(Hit::Bell),
+            Some(Over::Time) => Some(Hit::Time(time_view::Press::Open)),
             Some(Over::Dialog | Over::Viewer) => self.over_from.take(),
             None => self.focus,
         };
@@ -6564,6 +6592,7 @@ impl TasksWindow {
                 }
             }
             Dialog::Give(id) => self.give_yes(id),
+            Dialog::WorkedTime(stop) => self.worked_yes(stop),
             Dialog::NewTask(due) => match self.board.add(
                 &self.text,
                 self.board.first_list().unwrap_or(0),
@@ -7579,6 +7608,7 @@ impl TasksWindow {
             Hit::Files => self.open_files(),
             Hit::FilesPress(press) => self.files_press(press, keyboard),
             Hit::Approval(press) => self.approval_press(press, keyboard),
+            Hit::Time(press) => self.time_press(press, keyboard),
             Hit::Bell => self.show_feed(),
             Hit::AppSettings => self.wants_settings = true,
             // What can be set of the page in sight; the app's own settings are at the menu's foot.
@@ -8408,6 +8438,10 @@ impl TasksWindow {
         if self.over == Some(Over::Approvals) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
             return self.approvals_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Time) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.time_wheel(if key == VK_UP.0 { step } else { -step });
         }
         // Files copied in Explorer go onto the open task.
         if self.over.is_none()
@@ -11272,7 +11306,75 @@ mod layout_tests {
                 asks.iter()
                     .any(|ask| matches!(ask, planner::Ask::Web(url) if url.ends_with("/12")))
             );
+            // This person's own time: started here, going on, over the page, and what the week was made of.
+            let clock = super::super::tasks_hub::now_ms();
+            let time = |state: &str, since: i64| {
+                json!({
+                "now_ms": clock, "today_ms": 5_100_000, "days": [{"ms": 5_100_000}, {"ms": 9_000_000}],
+                "current": if state.is_empty() { json!(null) } else {
+                    json!({"task_id": hub, "title": "Ответить поставщику муки и согласовать цену на весь следующий квартал",
+                           "state": state, "since_ms": since, "task_ms": 4_500_000})
+                },
+                "tasks": [{"task_id": hub, "ms": 4_500_000}],
+                "pieces": [
+                    {"id": "a", "task_id": hub, "title": "Ответить поставщику муки", "from_ms": since, "to_ms": null},
+                    {"id": "b", "task_id": hub, "title": "Ответить поставщику муки", "from_ms": clock - 9_000_000, "to_ms": clock - 6_600_000},
+                    {"id": "c", "task_id": "gone", "title": null, "from_ms": clock - 90_000_000, "to_ms": clock - 81_000_000}]})
+            };
+            let hear = |w: &mut TasksWindow, state: &str, since: i64| {
+                let number = w.board.time.read().unwrap().number;
+                assert!(w.board.time.heard(number, Ok(&time(state, since)), clock));
+            };
+            let last = |w: &TasksWindow| match w.board.asks.last() {
+                Some(planner::Ask::Time(request)) => request.body.clone(),
+                _ => None,
+            };
+            use time_view::Press as Timed;
+            hear(&mut w, "", clock);
+            w.scroll_by(-700.0, false, false);
+            w.panel_scroll = w.most_panel.get();
+            shot(&mut w, "25-time-start");
+            w.activate(Hit::Time(Timed::Start), false);
+            assert_eq!(last(&w), Some(json!({"action": "start", "task_id": hub})));
+            w.board.time.busy = false;
+            hear(&mut w, "running", clock - 60_000);
+            w.panel_scroll = w.most_panel.get();
+            shot(&mut w, "25-time-running");
+            w.activate(Hit::Time(Timed::Now(crate::my_time::Do::Toggle)), false);
+            assert_eq!(last(&w), Some(json!({"action": "pause"})));
+            w.board.time.busy = false;
+            hear(&mut w, "paused", clock);
+            w.panel_scroll = w.most_panel.get();
+            shot(&mut w, "25-time-paused");
+            // Forgotten since the morning: asked before it stops, and a wrong answer says what is right.
+            hear(&mut w, "running", clock - 5 * 3_600_000);
+            w.activate(Hit::Time(Timed::Now(crate::my_time::Do::Stop)), false);
+            assert_eq!(w.dialog, Some(Dialog::WorkedTime(true)));
+            shot(&mut w, "25-time-forgotten");
+            w.text = "7:00".into();
+            w.activate(Hit::DialogYes, false);
+            shot(&mut w, "25-time-wrong");
+            w.text = "1:30".into();
+            w.activate(Hit::DialogYes, false);
+            assert_eq!(last(&w), Some(json!({"action": "stop", "minutes": 90})));
+            w.board.time.busy = false;
+            let was = w.view;
             w.close_side(false);
+            w.go(View::MyDay);
+            shot(&mut w, "25-time-day");
+            w.activate(Hit::Time(Timed::Open), false);
+            w.board.time.busy = false;
+            hear(&mut w, "running", clock - 60_000);
+            shot(&mut w, "25-time-pieces");
+            let piece = crate::people_files::key("b");
+            w.activate(Hit::Time(Timed::Remove(piece)), false);
+            shot(&mut w, "25-time-remove");
+            w.activate(Hit::Time(Timed::Sure(piece)), false);
+            assert!(matches!(w.board.asks.last(),
+                Some(planner::Ask::Time(one)) if one.method == "DELETE" && one.path.ends_with("/work/b")));
+            w.close_over(false);
+            w.board.time = crate::my_time::MyTime::default();
+            w.go(was);
             w.board.hub_holder(&json!({"task_id": hub}));
             w.board.online = online;
             // A space offered to this person, then one of theirs handed over.

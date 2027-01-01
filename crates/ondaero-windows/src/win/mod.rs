@@ -1631,6 +1631,10 @@ impl App {
                 }
                 (None, Then::Nothing)
             }
+            WM_TIMER if wparam.0 == tasks_hub::TIME_TIMER => {
+                self.time_minute();
+                done
+            }
             WM_TIMER if notifications::TIMERS.contains(&wparam.0) => {
                 self.notifications_timer(wparam.0);
                 done
@@ -2162,6 +2166,7 @@ impl App {
                 self.alert_done();
                 self.open_invites();
             }
+            Action::MyTime(what) => self.time_ask(what),
             Action::Approvals => {
                 self.alert_done();
                 self.open_approvals();

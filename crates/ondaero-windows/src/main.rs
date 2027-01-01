@@ -71,6 +71,8 @@ mod media;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod motion;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod my_time;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod note;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod note_edit;
@@ -114,7 +116,6 @@ mod spring;
 mod swipe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sync;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod task_work;
 #[cfg(test)]
 mod testing;

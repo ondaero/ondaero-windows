@@ -1362,6 +1362,64 @@ const LINES: &[(&str, &str)] = &[
     ("New space", "Новое пространство"),
     ("New tasks", "Новые задачи"),
     (
+        "Nothing yet. Open a task and press \u{201C}Start working\u{201D}.",
+        "Пока пусто. Откройте задачу и нажмите \u{ab}Начать работу\u{bb}.",
+    ),
+    ("My time", "Моё время"),
+    ("Start working", "Начать работу"),
+    ("Stop working", "Закончить"),
+    ("{hours} h {minutes} min", "{hours} ч {minutes} мин"),
+    ("{minutes} min", "{minutes} мин"),
+    (
+        "a task you no longer see",
+        "задача, которую вы больше не видите",
+    ),
+    (
+        "This task is no longer open to you",
+        "Эта задача вам больше не открыта",
+    ),
+    (
+        "Write hours:minutes, such as 1:30, and no more than the timer ran",
+        "Напишите часы:минуты, например 1:30, и не больше, чем шёл таймер",
+    ),
+    (
+        "The timer has run for {time} without a pause",
+        "Таймер шёл {time} без паузы",
+    ),
+    (
+        "How long did you really work? Hours:minutes, such as 1:30",
+        "Сколько вы работали на самом деле? Часы:минуты, например 1:30",
+    ),
+    ("Delete this time", "Удалить это время"),
+    (
+        "You are working on it now: {time}",
+        "Вы сейчас над ней работаете: {time}",
+    ),
+    ("Paused: {time}", "На паузе: {time}"),
+    ("{time} in the last 7 days", "{time} за последние 7 дней"),
+    (
+        "The time of \u{201C}{title}\u{201D} stops then.",
+        "Время задачи \u{ab}{title}\u{bb} при этом остановится.",
+    ),
+    ("Only you see this time.", "Это время видите только вы."),
+    ("Working on:", "Сейчас в работе:"),
+    ("Paused:", "На паузе:"),
+    ("Worked today: {time}", "Сегодня в работе: {time}"),
+    ("Delete {time}?", "Удалить {time}?"),
+    ("going on", "идёт сейчас"),
+    (
+        "The hub could not be reached: your time is as it was.",
+        "Сервер не ответил: ваше время не изменилось.",
+    ),
+    (
+        "It was stopped already, or the task is no longer open to you.",
+        "Таймер уже остановлен, или эта задача вам больше не открыта.",
+    ),
+    (
+        "Your time did not change. Try again.",
+        "Ваше время не изменилось. Попробуйте ещё раз.",
+    ),
+    (
         "Nothing is waiting for you.",
         "Ничего не ждёт вашего решения.",
     ),
@@ -4926,6 +4984,18 @@ mod tests {
             .filter(|l| l.starts_with('"') && l.contains(' '))
             .filter(|l| !l.starts_with("\"{}") && !l.contains("=>"))
             .filter_map(said);
+        let time = include_str!("time_view.rs").lines();
+        let time = time.filter(|l| !l.contains("=> \"") && !l.contains("isle-"));
+        let time = time
+            .map(str::trim)
+            .filter(|l| l.contains("tr(\"") || l.contains("with_time(\"") || l.starts_with('"'));
+        let time = time
+            .filter_map(|l| {
+                let l = l.replace("\\u{201C}", "\u{201C}");
+                said(&l.replace("\\u{201D}", "\u{201D}"))
+            })
+            .filter(|words| words != "1:30" && !words.starts_with("{}"));
+        let time: Vec<String> = time.collect();
         let work = include_str!("work_view.rs").lines();
         let work =
             work.filter(|l| l.contains("tr(\"") || l.contains("=> \"") || l.contains("part(\""));
@@ -4936,7 +5006,7 @@ mod tests {
                     .replace("\"failed\" =>", ""),
             )
         });
-        let all: Vec<String> = fields.chain(drawn).chain(work).collect();
+        let all: Vec<String> = fields.chain(drawn).chain(work).chain(time).collect();
         assert!(all.len() > 60);
         for words in all {
             assert!(translated(&words), "\"{words}\" has no Russian");

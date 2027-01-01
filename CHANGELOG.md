@@ -12,6 +12,9 @@
 - A new name being typed in Settings is no longer replaced when the connection comes back or the name changes elsewhere.
 - What an assistant asks your approval for is shown here too: the island says so, and "Requests from assistants" under the
   bell lists what was and what will be, with "Approve" and "Reject". Nothing is done before a yes.
+- Your own time on a task, as on the site: "Start working" in the task, then "Pause" and "Stop working" over every page and
+  on the island's Timer page. My day says how long you worked today and opens what it is made of, where a piece can be
+  deleted. A timer left on for over four hours asks how long you really worked. Only you see this time.
 - The open task says what an assistant does on it: who has it, what is in the way, its last check and its links, and
   "Take it back" frees the task.
 - Narrator and other screen readers read Tasks and Settings: every button, field, tick and task has a name, notices are

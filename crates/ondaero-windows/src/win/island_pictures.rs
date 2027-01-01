@@ -257,6 +257,18 @@ fn pages(e: &Easel) {
         i.timer.more = true;
         i.timer.view = None;
     });
+    let timed = |i: &mut Island, state: &str| {
+        let mut time = crate::my_time::MyTime::default();
+        let number = time.read().unwrap().number;
+        let said = json!({"now_ms": 0, "current": {"task_id": "a", "state": state, "since_ms": 0, "task_ms": 4_500_000,
+            "title": "Ответить поставщику муки и согласовать цену на весь следующий квартал"}});
+        time.heard(number, Ok(&said), 0);
+        i.timer.set_work(&time, true, 0);
+    };
+    e.page("page-timer-work", Kind::Timer, |i| timed(i, "running"));
+    e.page("page-timer-work-paused", Kind::Timer, |i| {
+        timed(i, "paused")
+    });
     e.page("page-reminders", Kind::Reminders, |_| {});
     let work = |i: &mut Island| {
         use crate::planner::{AgentWork, Holder};
