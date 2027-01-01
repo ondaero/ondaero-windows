@@ -796,6 +796,10 @@ pub struct TasksWindow {
     tag: Option<String>,
     /// How the other pages were left: each has a filter of its own, while the program runs.
     sifts: HashMap<View, Sift>,
+    /// The list in sight as it was last known: itself, its space, and both their names.
+    place: Option<Place>,
+    /// The space this person leaves or deletes here: they are not told that it is gone.
+    leaving: Option<String>,
     /// What the rows of a list are grouped by, where it is not when they are due (`Board::list_key`).
     pub groupings: std::collections::BTreeMap<String, GroupBy>,
     /// Which pages were told to show their done tasks or not, and whose choice it is.
@@ -1334,6 +1338,8 @@ impl TasksWindow {
             filter: Filter::Everything,
             tag: None,
             sifts: HashMap::new(),
+            place: None,
+            leaving: None,
             groupings: Default::default(),
             pages_done: HashMap::new(),
             pages_of: None,
@@ -1952,13 +1958,57 @@ impl TasksWindow {
         self.delete_tasks(&ids, &format!("{} {n}", tr("Completed tasks cleared:")));
     }
 
-    /// The hub said about lists: a view on a list that is gone goes to My day; a refused delete said.
+    fn note_place(&mut self) {
+        let View::List(id) = self.view else {
+            self.place = None;
+            return;
+        };
+        if let Some(l) = self.board.list(id).filter(|l| !l.hub.is_empty()) {
+            self.place = Some(Place {
+                id,
+                name: super::ru::list_name(&l.name),
+                space: l.space.clone(),
+                space_name: self.board.space_name(&l.space),
+            });
+        }
+    }
+
+    /// Why the page that was in sight is no more, unless it is this person's own doing.
+    fn lost_words(&self, id: u32) -> Option<String> {
+        let was = self.place.as_ref().filter(|was| was.id == id)?;
+        // Signed out of the hub, nothing of it is here.
+        if self.leaving.as_ref() == Some(&was.space) || self.board.spaces.is_empty() {
+            return None;
+        }
+        let here = self.board.spaces.iter().any(|s| s.id == was.space);
+        let (words, name) = if was.space.starts_with("board:") {
+            (
+                "\u{201C}{name}\u{201D} was deleted or you were removed from it.",
+                &was.name,
+            )
+        } else if here {
+            ("The list \u{201C}{name}\u{201D} was deleted.", &was.name)
+        } else {
+            (
+                "The space \u{201C}{name}\u{201D} was deleted or you were removed from it.",
+                &was.space_name,
+            )
+        };
+        Some(tr(words).replace("{name}", name))
+    }
+
+    /// The hub said about lists: a view on a list that is gone goes to My day, and that is said; a refused delete too.
     pub(super) fn lists_heard(&mut self, refused: Option<&str>) {
         if let View::List(id) = self.view
             && self.board.list(id).is_none()
         {
+            let words = self.lost_words(id);
             self.go(View::MyDay);
+            if words.is_some() {
+                self.toast = words;
+            }
         }
+        self.note_place();
         if let Some(Hit::Nav(View::List(id))) = self.focus
             && self.board.list(id).is_none()
         {
@@ -4937,6 +4987,7 @@ impl TasksWindow {
         (self.assignee, self.scope) = (sift.assignee, sift.scope);
         self.destination = None;
         self.view = view;
+        self.note_place();
         self.show_page_done();
         self.pan.set(0.);
         self.scroll = 0.0;
@@ -6066,6 +6117,9 @@ impl TasksWindow {
                     return;
                 }
                 if self.request_team(if deleting{"space_delete"}else{"space_rename"},serde_json::json!({"space_id":space,"name":name,"revision":self.managed_space["revision"]})){
+                    if deleting {
+                        self.leaving = self.managed_space["space_id"].as_str().map(str::to_owned);
+                    }
                     self.close_over(false);
                 }else{self.error=Some((Edit::Dialog,"Try again later"));}
             }
@@ -6083,6 +6137,7 @@ impl TasksWindow {
                         serde_json::json!({"space_id": id, "person_id": me}),
                     )
                 {
+                    self.leaving = Some(id);
                     self.close_over(false);
                 } else {
                     self.error = Some((Edit::Dialog, "Try again later"));
@@ -8265,6 +8320,14 @@ fn grouping_name(by: GroupBy, hand: bool) -> String {
     })
 }
 
+/// A list and where it is, by their names.
+struct Place {
+    id: u32,
+    name: String,
+    space: String,
+    space_name: String,
+}
+
 /// What one page was narrowed to.
 #[derive(Default)]
 struct Sift {
@@ -9366,6 +9429,63 @@ mod layout_tests {
     // nobody else can. Escape goes a step back.
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
+    fn a_page_that_is_no_more_says_why() {
+        use serde_json::json;
+        let (g, hwnd, root, _queue) = hidden();
+        let open = || {
+            let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+            w.size = (1180, 760);
+            let list = w.board.lists.iter().find(|l| l.hub == "b").unwrap().id;
+            w.go(View::List(list));
+            let task = w.board.tasks.iter().find(|t| t.list == list).unwrap().id;
+            w.open_task(task, None);
+            w.draw(&g, false).unwrap();
+            w
+        };
+        // Only a viewer from now on, with a menu and a field open: nothing more is taken.
+        let mut w = open();
+        let Side::Task(task) = w.side else { panic!() };
+        w.activate(Hit::Title, true);
+        w.board.hub_member(
+            &json!({"space_id": "s", "person_id": "anna", "name": "Анна", "role": "viewer"}),
+        );
+        w.lists_heard(None);
+        w.draw(&g, false).unwrap();
+        assert!(w.toast.is_none() && w.side == Side::Task(task));
+        let before = w.board.task(task).cloned();
+        for c in "нет".chars() {
+            w.typed(c);
+        }
+        w.finish_edit(true);
+        assert_eq!(w.board.task(task).cloned(), before);
+        let shown = w.focusable();
+        assert!(!shown.contains(&Hit::Quick) && !shown.contains(&Hit::Delete));
+        // Taken out of the space while a task of it is open.
+        w.board.hub_member_gone("s", "anna");
+        w.lists_heard(None);
+        w.draw(&g, false).unwrap();
+        assert_eq!((w.view, w.side), (View::MyDay, Side::Nothing));
+        let said = w.toast.take().unwrap();
+        assert!(said.contains("Пекарня"), "{said}");
+        w.lists_heard(None);
+        assert!(w.toast.is_none(), "said once");
+        // Somebody deleted the list alone.
+        let mut w = open();
+        w.board.hub_list_gone("b");
+        w.lists_heard(None);
+        let said = w.toast.take().unwrap();
+        assert!(said.contains("Сайт"), "{said}");
+        // This person's own leaving is not explained to them.
+        let mut w = open();
+        w.leaving = Some("s".into());
+        w.board.hub_member_gone("s", "anna");
+        w.lists_heard(None);
+        assert!(w.view == View::MyDay && w.toast.is_none());
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
     fn the_people_of_a_space_are_managed_by_its_owner() {
         use serde_json::json;
         let (g, hwnd, root, _queue) = hidden();
@@ -10184,6 +10304,15 @@ mod layout_tests {
             let under = w.rect_of(Hit::HiddenMenu);
             w.open_pop(PopKind::Hidden, under, None);
             shot(&mut w, "27-hidden");
+            w.close_over(false);
+            w.place = Some(Place {
+                id: 0,
+                name: "Сайт".into(),
+                space: "gone".into(),
+                space_name: "Пекарня на Садовой улице".into(),
+            });
+            w.toast = w.lost_words(0);
+            shot(&mut w, "49-lost");
             w.close_over(false);
         }
         pictures::display(None, false);

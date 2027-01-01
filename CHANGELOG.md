@@ -18,6 +18,8 @@
   is said instead of being cut in silence. A tag, a new list's or column's name typed and not added waits in its field,
   and a new name given to a list or a column is kept by a click elsewhere. Chinese, Japanese and Korean words are made
   at the caret.
+- A list in sight that somebody deleted, or whose space you were removed from, no longer just turns into My day:
+  Ondaero says what happened.
 - A list's rows can be grouped by column, by person or by priority, as on the web: "Groups" over the list. Each list
   keeps its choice on this computer. A row dragged to another column's group goes to that column.
 - "Move to" offers only the lists you may change and says which space each is in; before, a task could seem moved where it

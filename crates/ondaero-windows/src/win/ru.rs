@@ -1932,6 +1932,18 @@ const LINES: &[(&str, &str)] = &[
     ("By due date", "По сроку"),
     ("Groups", "Группы"),
     ("No groups", "Без групп"),
+    (
+        "The list \u{201C}{name}\u{201D} was deleted.",
+        "Список «{name}» удалили.",
+    ),
+    (
+        "\u{201C}{name}\u{201D} was deleted or you were removed from it.",
+        "Доску «{name}» удалили или вас из неё убрали.",
+    ),
+    (
+        "The space \u{201C}{name}\u{201D} was deleted or you were removed from it.",
+        "Пространство «{name}» удалили или вас из него убрали.",
+    ),
     ("By column", "По колонкам"),
     ("By person", "По людям"),
     ("By priority", "По приоритету"),
