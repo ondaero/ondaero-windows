@@ -2024,6 +2024,97 @@ impl TasksWindow {
         window(&mut |w| assert_eq!(task(w), before));
     }
 
+    /// Out of the space joined above with the page of its list open, back in by a new invitation, then off a board shared
+    /// alone. The other side (files tell it) sees that the work stays, with nobody gone on it.
+    pub fn a_space_and_a_board_are_left(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const SPACE: &str = "Пекарня на Садовой";
+        const BOARD: &str = "Меню на февраль";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        let wait = |what: &str, came: &dyn Fn(&TasksWindow) -> bool| {
+            let there = (0..250).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            });
+            assert!(there, "{what}");
+        };
+        let named = |w: &TasksWindow, name: &str| {
+            let spaces = w.board.shared_spaces();
+            let all: Vec<_> = (0..spaces.len())
+                .filter(|i| spaces[*i].name == name)
+                .collect();
+            assert!(all.len() < 2, "{name} twice");
+            all.first().copied()
+        };
+        let hwnd = with_app(|app| app.tasks_window.as_ref().unwrap().hwnd).unwrap();
+        let leave = |name: &str, shot: &str| {
+            window(&mut |w| {
+                let i = named(w, name).unwrap();
+                let id = w.board.shared_spaces()[i].id.clone();
+                let list = w.board.lists.iter().find(|l| l.space == id).unwrap().id;
+                w.go(View::List(list));
+                w.activate(Hit::LeaveSpace(i), false);
+                assert_eq!(w.focus, Some(Hit::DialogNo), "Enter does not leave");
+            });
+            with_app(App::draw_tasks);
+            run_for(700);
+            picture(shot, hwnd);
+            window(&mut |w| w.activate(Hit::DialogYes, false));
+            with_app(App::tasks_tell);
+            wait("still in", &|w| {
+                named(w, name).is_none() && w.toast.is_some()
+            });
+            run_for(300);
+            window(&mut |w| {
+                assert!(w.dialog.is_none() && w.team_request.is_none());
+                assert!(!matches!(w.view, View::List(l) if w.board.list(l).is_none()));
+            });
+            with_app(App::draw_tasks);
+            run_for(700);
+            picture(&format!("{shot}-done"), hwnd);
+        };
+        std::fs::write(home.join("assign"), "").unwrap();
+        wait("no task came", &|w| {
+            let mine = |t: &planner::Task| {
+                t.title == "Заказать муку" && t.assignees == [w.board.me.0.clone()]
+            };
+            w.board.tasks.iter().any(mine)
+        });
+        leave(SPACE, "14-leave");
+        window(&mut |w| assert!(w.board.tasks.iter().all(|t| t.title != "Заказать муку")));
+        std::fs::write(home.join("left"), "").unwrap();
+        wait("no new invitations", &|w| w.board.invites.items.len() == 2);
+        for left in [1, 0] {
+            window(&mut |w| w.activate(Hit::AcceptInvite(0), false));
+            with_app(App::tasks_tell);
+            wait("not accepted", &|w| w.board.invites.items.len() == left);
+        }
+        wait("not back in", &|w| {
+            named(w, SPACE).is_some() && w.board.lists.iter().any(|l| l.name == BOARD)
+        });
+        let mut board = String::new();
+        window(&mut |w| {
+            let list = w.board.lists.iter().find(|l| l.name == BOARD).unwrap();
+            board = w.board.space_name(&list.space);
+            assert!(list.space.starts_with("board:"));
+        });
+        leave(&board, "15-leave-board");
+        window(&mut |w| {
+            assert!(named(w, SPACE).is_some());
+            assert!(w.board.lists.iter().all(|l| l.name != BOARD));
+        });
+        std::fs::write(home.join("left-board"), "").unwrap();
+        assert!((0..100).any(|_| {
+            run_for(100);
+            home.join("all-well").exists()
+        }));
+    }
+
     /// This person, Claude and Codex write under one task, all with this account (the two from outside, once the files
     /// ask them to): three writers are seen, whoever has the task then.
     pub fn three_write_in_one_task(home: &std::path::Path) {

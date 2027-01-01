@@ -9,6 +9,9 @@
 - A list or a shared space can be hidden from the menu, or only left out of All tasks, as on the web: the choice is the
   person's own and goes to all of their devices. "Hidden", at the foot of the menu, brings things back; "Not shown" on
   All tasks says what it is made of. Reminders and tasks assigned to you come as before.
+- A shared space's menu, and that of a board shared alone, can take you out of it: "Leave" says first what goes and what
+  stays. The only owner hands the space over first.
+- "Add to" on All tasks no longer offers hidden lists.
 - A board's column keeps its name and "Add task" in sight while its tasks scroll.
 - A note changed here and on another device at once keeps both changes.
 - Words being typed are kept when Search, Suggestions, the calendar or another look of the board is opened, and a title

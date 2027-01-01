@@ -1978,6 +1978,21 @@ impl Board {
     }
 
     /// This person's role in a space ("" if not in it).
+    /// Whether the person may go out of `space` (or off a board shared alone) themselves. A space keeps an owner: the
+    /// only one hands it over first.
+    pub fn may_leave(&self, space: &str) -> bool {
+        let others_own =
+            |m: &Member| m.space == space && m.role == "owner" && m.person != self.me.0;
+        self.teams()
+            && space != LOCAL_SPACE
+            && self.own_space().as_deref() != Some(space)
+            && match self.role(space) {
+                "" => false,
+                "owner" => self.members.iter().any(others_own),
+                _ => true,
+            }
+    }
+
     pub fn role(&self, space: &str) -> &str {
         self.spaces
             .iter()
@@ -5625,6 +5640,30 @@ mod tests {
             assert_eq!(board.restore(undo), 0);
             assert!(board.changes(10, &clock(), &mut fresh_ids()).is_empty());
         }
+    }
+
+    #[test]
+    fn a_member_may_leave_a_space_but_not_its_only_owner() {
+        let mut board = Board::empty();
+        board.hub_welcome(&team_welcome(), &clock());
+        let own = board.own_space().unwrap();
+        assert!(
+            !board.may_leave(&own) && !board.may_leave(LOCAL_SPACE) && !board.may_leave("none")
+        );
+        board.hub_space(&json!({"id": "s9", "name": "Bakery", "role": "viewer"}));
+        board.hub_space(&json!({"id": "board:l9", "name": "Menu", "role": "editor"}));
+        assert!(board.may_leave("s9") && board.may_leave("board:l9"));
+        let me = board.me.0.clone();
+        board.hub_space(&json!({"id": "s9", "name": "Bakery", "role": "owner"}));
+        board
+            .hub_member(&json!({"space_id": "s9", "person_id": me, "name": "Me", "role": "owner"}));
+        assert!(!board.may_leave("s9"));
+        board.hub_member(
+            &json!({"space_id": "s9", "person_id": "x", "name": "Eve", "role": "owner"}),
+        );
+        assert!(board.may_leave("s9"));
+        board.hub_gone();
+        assert!(!board.may_leave("board:l9"), "nobody to ask offline");
     }
 
     #[test]

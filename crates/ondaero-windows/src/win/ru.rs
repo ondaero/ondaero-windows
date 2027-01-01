@@ -1255,6 +1255,31 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("The invitation is declined", "Приглашение отклонено"),
     // A space handed over, in the site's words.
+    ("Leave workspace", "Выйти из пространства"),
+    ("Leave board", "Выйти из доски"),
+    ("Leave", "Выйти"),
+    (
+        "You will no longer be a member of \u{201C}{place}\u{201D}.",
+        "Вы больше не будете участником пространства «{place}».",
+    ),
+    (
+        "You will no longer see \u{201C}{place}\u{201D}.",
+        "Вы больше не будете видеть «{place}».",
+    ),
+    (
+        "Its lists disappear from all your devices. Everyone else keeps everything, but tasks are no longer assigned to you. Only a new invitation brings you back.",
+        "Его списки пропадут у вас на всех устройствах. У остальных участников всё сохранится, но задачи останутся без вас как исполнителя. Вернуться можно только по новому приглашению.",
+    ),
+    (
+        "It disappears from all your devices. Everyone else keeps everything, but tasks are no longer assigned to you. Only a new invitation brings you back.",
+        "Доска пропадёт у вас на всех устройствах. У остальных участников всё сохранится, но задачи останутся без вас как исполнителя. Вернуться можно только по новому приглашению.",
+    ),
+    ("You left the workspace", "Вы вышли из пространства"),
+    ("You left the board", "Вы вышли из доски"),
+    (
+        "Couldn\u{2019}t leave. Try again.",
+        "Не удалось выйти. Попробуйте ещё раз.",
+    ),
     ("Hand over ownership", "Передать права владельца"),
     (
         "Who becomes the owner of \u{201C}{place}\u{201D}? If they agree, you become an editor: you can no \
@@ -3214,7 +3239,6 @@ const LINES: &[(&str, &str)] = &[
         "Компьютер перестанет синхронизироваться; вернуться можно с новым кодом",
     ),
     ("Leave\u{2026}", "Покинуть\u{2026}"),
-    ("Leave", "Покинуть"),
     ("Leave this hub?", "Покинуть этот сервер?"),
     (
         "This computer stops syncing with your other devices",

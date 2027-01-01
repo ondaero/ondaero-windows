@@ -164,6 +164,8 @@ enum Hit {
     ManageSpace(usize),
     /// A space handed over to another of its people.
     HandOver(usize),
+    /// Out of a shared space, or off a board shared alone.
+    LeaveSpace(usize),
     EmptyList(usize),
     PreviewSpace,
     /// A workspace's menu: deleting it, asked first.
@@ -491,6 +493,7 @@ impl Picker {
 enum Dialog {
     ManageSpace,
     DeleteSpace,
+    LeaveSpace,
     /// A new owner for a space, or the offer that waits for an answer.
     HandOver,
     EmptyList,
@@ -888,6 +891,25 @@ fn lang() -> Lang {
 }
 
 /// How tall a dialog is: its title, its words under it, what it asks for, and its buttons.
+/// What leaving a space or a board shared alone is called, and what it does.
+fn leave_words(space: &str) -> (&'static str, &'static str, &'static str) {
+    if space.starts_with("board:") {
+        (
+            "Leave board",
+            "You will no longer see \u{201C}{place}\u{201D}.",
+            "It disappears from all your devices. Everyone else keeps everything, but tasks are no longer assigned to you. \
+             Only a new invitation brings you back.",
+        )
+    } else {
+        (
+            "Leave workspace",
+            "You will no longer be a member of \u{201C}{place}\u{201D}.",
+            "Its lists disappear from all your devices. Everyone else keeps everything, but tasks are no longer assigned \
+             to you. Only a new invitation brings you back.",
+        )
+    }
+}
+
 fn dialog_height(title: f64, words: f64, content: f64, s: f64) -> f64 {
     let gap = if content > 0.0 { 12.0 + 14.0 } else { 22.0 };
     20.0 * s + title + 8.0 * s + words + gap * s + content + FOOT * s
@@ -1593,6 +1615,9 @@ impl TasksWindow {
             }
             actions.push(("Delete workspace", Hit::DeleteSpace(i)));
         }
+        if self.board.may_leave(id) {
+            actions.push((leave_words(id).0, Hit::LeaveSpace(i)));
+        }
         actions
     }
 
@@ -2225,7 +2250,7 @@ impl TasksWindow {
         self.board
             .lists
             .iter()
-            .filter(|l| self.includes(l) && self.board.writable(l.id))
+            .filter(|l| self.includes(l) && self.board.writable(l.id) && !self.board.list_hidden(l))
             .collect()
     }
 
@@ -3343,6 +3368,12 @@ impl TasksWindow {
                 let (words, yes, _) = self.hand_over_words(p.lang);
                 (tr("Hand over ownership"), words, yes)
             }
+            Dialog::LeaveSpace => {
+                let id = self.managed_space["space_id"].as_str().unwrap_or_default();
+                let (title, who, what) = leave_words(id);
+                let who = tr(who).replace("{place}", &self.board.space_name(id));
+                (tr(title), format!("{who}\n{}", tr(what)), "Leave")
+            }
             Dialog::DeleteSpace => {
                 let v = &self.managed_space;
                 (
@@ -3490,6 +3521,7 @@ impl TasksWindow {
                 if people > 0.0 { people + wrong_h } else { 0.0 }
             }
             Dialog::DeleteSpace => 42.0 * s + wrong_h,
+            Dialog::LeaveSpace => wrong.map_or(0.0, |_| wrong_h),
             Dialog::ManageSpace => 118.0 * s + wrong_h,
             Dialog::EmptyList => 80.0 * s + wrong_h,
             Dialog::CreateView => 3.0 * 52.0 * s,
@@ -3576,6 +3608,7 @@ impl TasksWindow {
                 self.draw_tick(p, [x, y, inner], "I understand, delete it for everyone");
                 say(y + 42. * s);
             }
+            Dialog::LeaveSpace => say(y),
             Dialog::HandOver => {
                 self.draw_hand_over(p, [x, y, inner], hand_room);
                 say(y + self.hand_over_height(hand_room) * s);
@@ -3634,6 +3667,7 @@ impl TasksWindow {
                 p.pill_button(b, "", yes, Hit::DialogYes, false);
             }
             Dialog::DeleteSpace
+            | Dialog::LeaveSpace
             | Dialog::DeleteList(_)
             | Dialog::DeleteColumn(..)
             | Dialog::ClearDone(_) => p.grave_button(b, yes, Hit::DialogYes),
@@ -5115,6 +5149,7 @@ impl TasksWindow {
             self.team_request = None;
             let note = if message["ok"] != true {
                 match (op, message["error"].as_str()) {
+                    ("member_remove", _) => Some("Couldn\u{2019}t leave. Try again."),
                     ("space_delete", _) => {
                         Some("Deletion failed. Check the workspace and try again.")
                     }
@@ -5154,6 +5189,16 @@ impl TasksWindow {
                         None
                     }
                     "space_delete" => Some("Workspace deleted"),
+                    "member_remove" => Some(
+                        if message["result"]["space_id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("board:"))
+                        {
+                            "You left the board"
+                        } else {
+                            "You left the workspace"
+                        },
+                    ),
                     "space_rename" => Some("Workspace renamed"),
                     "owner_offer" => Some("Offered. You stay the owner until they agree."),
                     "owner_cancel" => Some("The offer is taken back. You stay the owner."),
@@ -5550,6 +5595,24 @@ impl TasksWindow {
                 }else{self.error=Some((Edit::Dialog,"Try again later"));}
             }
             Dialog::HandOver => self.hand_over(),
+            Dialog::LeaveSpace => {
+                let id = self.managed_space["space_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let me = self.board.me.0.clone();
+                // Changed since it was asked: the last owner now, or out already.
+                if self.board.may_leave(&id)
+                    && self.request_team(
+                        "member_remove",
+                        serde_json::json!({"space_id": id, "person_id": me}),
+                    )
+                {
+                    self.close_over(false);
+                } else {
+                    self.error = Some((Edit::Dialog, "Try again later"));
+                }
+            }
             Dialog::ClearDone(view) => {
                 self.close_over(false);
                 self.clear_done(view);
@@ -6255,6 +6318,17 @@ impl TasksWindow {
             Hit::HandOver(i) => {
                 if let Some(id) = self.board.shared_spaces().get(i).map(|s| s.id.clone()) {
                     self.open_hand_over(&id);
+                }
+            }
+            Hit::LeaveSpace(i) => {
+                if let Some(id) = self.board.shared_spaces().get(i).map(|s| s.id.clone())
+                    && self.board.may_leave(&id)
+                {
+                    self.finish_edit(true);
+                    self.managed_space = serde_json::json!({"space_id": id});
+                    self.dialog = Some(Dialog::LeaveSpace);
+                    self.over = Some(Over::Dialog);
+                    self.focus = Some(Hit::DialogNo);
                 }
             }
             Hit::DialogSure => {
@@ -8413,6 +8487,17 @@ mod layout_tests {
             w.activate(Hit::WorkspaceMenu(0), false);
             shot(&mut w, "36-space-menu");
             w.close_over(false);
+            let role = std::mem::replace(&mut w.board.spaces[1].role, "editor".into());
+            if let Some(id) = w.board.shared_spaces().first().map(|s| s.id.clone())
+                && w.board.may_leave(&id)
+            {
+                w.activate(Hit::LeaveSpace(0), false);
+                shot(&mut w, "36-leave");
+                w.error = Some((Edit::Dialog, "Try again later"));
+                shot(&mut w, "36-leave-wrong");
+                w.close_over(false);
+            }
+            w.board.spaces[1].role = role;
             w.activate(Hit::NewList, false);
             shot(&mut w, "37-new-list");
             w.finish_edit(false);
@@ -8591,6 +8676,22 @@ mod layout_tests {
             w.text = "по".into();
             w.hover = Some(Hit::Found(task(&w, "p4")));
             shot(&mut w, "25-search");
+            w.close_over(false);
+            // A list left out of All tasks and another hidden, and what each menu says of them.
+            use crate::visibility::{Kind as What, Switch, Visibility};
+            w.board.seen = Some(Visibility::default());
+            w.board.turn_seen(What::List, "b", Switch::InAll, false);
+            w.board.turn_seen(What::List, "r", Switch::Hidden, true);
+            w.go(View::All);
+            shot(&mut w, "27-left-out");
+            w.activate(Hit::InAllMenu, false);
+            shot(&mut w, "27-what-to-show");
+            w.close_over(false);
+            w.menu_over = w.narrow();
+            shot(&mut w, "27-menu");
+            let under = w.rect_of(Hit::HiddenMenu);
+            w.open_pop(PopKind::Hidden, under, None);
+            shot(&mut w, "27-hidden");
             w.close_over(false);
         }
         pictures::display(None, false);

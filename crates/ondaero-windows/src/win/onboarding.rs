@@ -1213,6 +1213,7 @@ mod tests {
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
             super::super::tasks_window::TasksWindow::a_space_changes_hands(&home);
+            super::super::tasks_window::TasksWindow::a_space_and_a_board_are_left(&home);
         }
         with_app(super::super::App::finish);
         super::super::APP.with(|slot| slot.borrow_mut().take());
