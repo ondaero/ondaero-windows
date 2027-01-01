@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 zickrian
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, POINTL, WPARAM};
@@ -401,6 +402,34 @@ pub type Saved = std::result::Result<PathBuf, String>;
 
 /// Why a file that left the Shelf can't be saved (GONE).
 const GONE: &str = "It is no longer on the Shelf";
+/// Given up by the person: nothing to tell them.
+pub const STOPPED: &str = "Stopped";
+/// Read and written this much at a time: how soon a save that is stopped ends.
+const PIECE: usize = 1 << 20;
+
+/// How far a save is, as its thread leaves it for the page, and whether it is to stop.
+#[derive(Debug, Default)]
+pub struct Saving {
+    size: AtomicU64,
+    done: AtomicU64,
+    stop: AtomicBool,
+}
+
+impl Saving {
+    /// From 0 to 1.
+    pub fn share(&self) -> f64 {
+        let size = self.size.load(Ordering::Relaxed);
+        if size == 0 {
+            return 0.0;
+        }
+        (self.done.load(Ordering::Relaxed) as f64 / size as f64).min(1.0)
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Names tried before giving up: "Photo.jpg", "Photo (2).jpg"… (MAX_NAMES).
 const MAX_NAMES: usize = 999;
 const TOO_MANY: &str = "Too many files of that name in Downloads";
@@ -416,27 +445,36 @@ fn downloads() -> Option<PathBuf> {
 }
 
 /// Copies the file at `path` into Downloads under its own name, numbered rather than over a file, on a thread of
-/// its own (a large video never holds the island up); `done` hears how it went.
-pub fn save_to_downloads(path: &str, done: impl FnOnce(Saved) + Send + 'static) {
+/// its own (a large video never holds the island up); how far it is, and `done` hears how it went.
+pub fn save_to_downloads(path: &str, done: impl FnOnce(Saved) + Send + 'static) -> Arc<Saving> {
     let path = path.to_owned();
-    on_thread("isle-shelf-save", move || done(save(Path::new(&path))));
+    let saving = Arc::new(Saving::default());
+    let told = saving.clone();
+    on_thread("isle-shelf-save", move || {
+        done(save(Path::new(&path), &told));
+    });
+    saving
 }
 
-fn save(source: &Path) -> Saved {
+/// Where a test has files saved, this computer's own Downloads left alone.
+#[cfg(test)]
+pub static TEST_DOWNLOADS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn save(source: &Path, saving: &Saving) -> Saved {
+    #[cfg(test)]
+    if let Some(dir) = TEST_DOWNLOADS.lock().unwrap().clone() {
+        return save_in(source, &dir, saving);
+    }
     let dir = downloads().ok_or_else(|| "Downloads can\u{2019}t be written to".to_owned())?;
-    save_in(source, &dir)
+    save_in(source, &dir, saving)
 }
 
 /// Copies `source` into `dir`. Under a name of its own until it is whole: a large file cut short (Ondaero closed
 /// meanwhile) never looks like the file itself.
-fn save_in(source: &Path, dir: &Path) -> Saved {
-    let mut input = std::fs::File::open(source).map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            GONE.to_owned()
-        } else {
-            "It can\u{2019}t be read".to_owned()
-        }
-    })?;
+fn save_in(source: &Path, dir: &Path, saving: &Saving) -> Saved {
+    let mut input = std::fs::File::open(source).map_err(|err| read_reason(&err))?;
+    let size = input.metadata().map_or(0, |about| about.len());
+    saving.size.store(size, Ordering::Relaxed);
     std::fs::create_dir_all(dir).map_err(|err| write_reason(&err))?;
     let name = source
         .file_name()
@@ -456,18 +494,14 @@ fn save_in(source: &Path, dir: &Path) -> Saved {
         }
     });
     let (part, mut output) = part.unwrap_or_else(|| Err(TOO_MANY.into()))?;
-    let copied = io::copy(&mut input, &mut output);
+    let copied = pour(&mut input, &mut output, saving);
     drop(output);
     let failed = |why: String| {
         let _ = std::fs::remove_file(&part);
         Err(why)
     };
-    if let Err(err) = copied {
-        return failed(if err.kind() == io::ErrorKind::NotFound {
-            GONE.to_owned()
-        } else {
-            write_reason(&err)
-        });
+    if let Err(why) = copied {
+        return failed(why);
     }
     keep_zone(source, &part);
     for n in 1..=MAX_NAMES {
@@ -487,6 +521,39 @@ fn save_in(source: &Path, dir: &Path) -> Saved {
         }
     }
     failed(TOO_MANY.into())
+}
+
+/// All of `input` into `output`, unless it is stopped; or why not.
+fn pour(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    saving: &Saving,
+) -> std::result::Result<(), String> {
+    let mut piece = vec![0; PIECE];
+    loop {
+        if saving.stop.load(Ordering::Relaxed) {
+            return Err(STOPPED.to_owned());
+        }
+        let got = match input.read(&mut piece) {
+            Ok(0) => return Ok(()),
+            Ok(got) => got,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(read_reason(&err)),
+        };
+        output
+            .write_all(&piece[..got])
+            .map_err(|err| write_reason(&err))?;
+        saving.done.fetch_add(got as u64, Ordering::Relaxed);
+    }
+}
+
+/// Why the Shelf's file can't be had.
+fn read_reason(err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::NotFound {
+        GONE.to_owned()
+    } else {
+        "It can\u{2019}t be read".to_owned()
+    }
 }
 
 /// The mark of a file come from elsewhere (its `Zone.Identifier` stream, as a phone's files have), kept on its copy:
@@ -532,7 +599,9 @@ mod tests {
         // Cut short once before.
         std::fs::write(to.join("Отчёт.txt.part"), "нов").unwrap();
 
-        let saved = save_in(&source, &to).unwrap();
+        let saving = Saving::default();
+        let saved = save_in(&source, &to, &saving).unwrap();
+        assert_eq!(saving.share(), 1.0);
         assert_eq!(saved, to.join("Отчёт (2).txt"));
         let read = |path: &Path| std::fs::read_to_string(path).unwrap();
         assert_eq!(read(&saved), "новый");
@@ -541,7 +610,14 @@ mod tests {
         assert_eq!(read(&source), "новый");
         // No part of its own left, and the one there before is not its to delete.
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3);
-        assert_eq!(save_in(&dir.join("нет.txt"), &to), Err(GONE.to_owned()));
+        assert_eq!(
+            save_in(&dir.join("нет.txt"), &to, &Saving::default()),
+            Err(GONE.to_owned())
+        );
+        // Stopped: nothing of it stays.
+        let saving = Saving::default();
+        saving.stop();
+        assert_eq!(save_in(&source, &to, &saving), Err(STOPPED.to_owned()));
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }

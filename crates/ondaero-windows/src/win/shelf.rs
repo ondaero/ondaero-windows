@@ -262,6 +262,7 @@ impl App {
                 }
             }
             Ask::Save(uri) => self.shelf_save(uri),
+            Ask::StopSaving(uri) => self.island.shelf.stop_saving(&uri),
             Ask::Send(uri) => {
                 let name = self
                     .shelf
@@ -482,8 +483,16 @@ impl App {
                     .unwrap_or_default();
                 for (uri, result) in saved {
                     self.shelf.saving.remove(&uri);
+                    self.island.shelf.set_saving(&uri, None);
+                    if result.is_ok() {
+                        self.island.shelf.flash_copied(&uri);
+                    }
+                    if result.as_ref().is_err_and(|why| why == os::STOPPED) {
+                        continue;
+                    }
                     self.shelf_tell(saved_alert(result));
                 }
+                self.shelf_redraw();
             }
             COPIED => {
                 let copied = self
@@ -826,9 +835,10 @@ impl App {
             return;
         }
         let (saved, window) = (self.shelf.saved.clone(), self.island.hwnd.0 as usize);
-        os::save_to_downloads(&path, move |result| {
+        let of = uri.clone();
+        let saving = os::save_to_downloads(&path, move |result| {
             if let Ok(mut saved) = saved.lock() {
-                saved.push((uri, result));
+                saved.push((of, result));
             }
             unsafe {
                 let _ = PostMessageW(
@@ -839,6 +849,8 @@ impl App {
                 );
             }
         });
+        self.island.shelf.set_saving(&uri, Some(saving));
+        self.shelf_wake();
     }
 
     /// The alert with `key` is no longer needed: off the island, or out of those waiting.
@@ -1490,6 +1502,73 @@ pub(super) mod tests {
         }
 
         // Started again: as it was. One deleted meanwhile is gone from it, the others stay.
+        // A file the Shelf keeps itself, into Downloads (a folder of this test's): how far it is, and stopped.
+        {
+            let to = files.join("downloads");
+            *os::TEST_DOWNLOADS.lock().unwrap() = Some(to.clone());
+            let own = with_app(|app| app.shelf.own_dir.clone()).unwrap();
+            std::fs::create_dir_all(&own).unwrap();
+            let mine = own.join("Видео.bin");
+            std::fs::write(&mine, "x").unwrap();
+            let sparse = std::process::Command::new("fsutil")
+                .args(["sparse", "setflag"])
+                .arg(&mine)
+                .output()
+                .unwrap();
+            assert!(sparse.status.success());
+            let set = |size: u64| {
+                let file = std::fs::OpenOptions::new().write(true).open(&mine).unwrap();
+                file.set_len(size).unwrap();
+            };
+            set(4 << 30);
+            put(&mine);
+            with_app(App::shelf_sync);
+            let uri = uri_from_path(&mine.to_string_lossy());
+            with_app(|app| app.open_on(Kind::Shelf));
+            run_for(700);
+            with_app(|app| app.shelf_ask(Ask::Save(uri.clone())));
+            let stop = || find(|action| *action == Action::Shelf(Ask::StopSaving(uri.clone())));
+            for _ in 0..20 {
+                if stop().is_some() {
+                    break;
+                }
+                run_for(50);
+            }
+            assert!(stop().is_some(), "no way to stop it");
+            picture("shelf-saving", with_app(|app| app.island.hwnd).unwrap());
+            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
+            with_app(|app| app.shelf_ask(Ask::StopSaving(uri.clone())));
+            run_for(1000);
+            assert!(stop().is_none());
+            assert_eq!(
+                std::fs::read_dir(&to).unwrap().count(),
+                0,
+                "a part was left"
+            );
+            assert!(mine.exists());
+            assert!(with_app(|app| app.shelf.waiting.is_empty()).unwrap());
+            // To its end.
+            set(20 << 20);
+            with_app(|app| app.shelf_ask(Ask::Save(uri.clone())));
+            for _ in 0..40 {
+                if to.join("Видео.bin").exists() {
+                    break;
+                }
+                run_for(50);
+            }
+            run_for(200);
+            assert_eq!(
+                std::fs::metadata(to.join("Видео.bin")).unwrap().len(),
+                20 << 20
+            );
+            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
+            assert!(with_app(|app| app.shelf.saving.is_empty()).unwrap());
+            picture("shelf-saved", with_app(|app| app.island.hwnd).unwrap());
+            with_app(|app| app.shelf_ask(Ask::Remove(uri)));
+            assert!(!mine.exists());
+            *os::TEST_DOWNLOADS.lock().unwrap() = None;
+        }
+
         let before = kept();
         let again = || {
             with_app(App::finish);

@@ -9,6 +9,7 @@ pub use self::phone::{PhoneAsk, PhoneRow, Sharing};
 
 use std::cell::{RefCell, RefMut};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ondaero_core::shelf::ShelfItem;
@@ -30,6 +31,7 @@ use super::{Action, CAPSULE, Cx, Rect};
 use crate::drop_light::DropLight;
 use crate::shelf::{self as rules, HintState, Refusal};
 use crate::win::paint::{self, Format, Text};
+use crate::win::shelf::os::Saving;
 use crate::win::shelf::previews::{Look, Made, Pixels};
 use crate::win::text::Style;
 
@@ -61,6 +63,9 @@ const COPIED_FADE: Duration = Duration::from_millis(200);
 /// cross-fade (TAB_FADE_MS), a landing flashes the outline (LANDED_MS), the hint says a file was added (ADDED_MS).
 const ARRIVE: Duration = Duration::from_millis(560);
 const SAVE_FADE: Duration = Duration::from_millis(120);
+/// A save is shown once it takes this long, and then as often.
+const SAVING_AFTER: Duration = Duration::from_millis(250);
+const SAVING_EVERY: Duration = Duration::from_millis(100);
 const TAB_FADE: Duration = Duration::from_millis(150);
 const LANDED: Duration = Duration::from_millis(650);
 const ADDED: Duration = Duration::from_millis(2200);
@@ -101,6 +106,8 @@ pub enum Ask {
     Remove(String),
     /// ↓ on the Shelf's own copy: into Downloads.
     Save(String),
+    /// ■ while that goes on: given up.
+    StopSaving(String),
     /// A file saved into Downloads, shown in Explorer (the alert's Show), by its path.
     Show(String),
     /// Something on the Clipboard tab.
@@ -256,6 +263,8 @@ pub struct ShelfPage {
     landed_at: Option<Instant>,
     added_until: Option<Instant>,
     copied: Vec<(String, Instant)>,
+    /// Files on their way into Downloads, and since when.
+    saving: Vec<(String, Arc<Saving>, Instant)>,
     fresh: Vec<(String, Instant)>,
     hover: RefCell<Hover>,
     /// Each file's name laid out in its two lines, and the type it is set in.
@@ -289,6 +298,7 @@ impl Default for ShelfPage {
             landed_at: None,
             added_until: None,
             copied: Vec::new(),
+            saving: Vec::new(),
             fresh: Vec::new(),
             hover: RefCell::default(),
             names: RefCell::default(),
@@ -603,6 +613,20 @@ impl ShelfPage {
         self.copied.push((uri.to_owned(), Instant::now()));
     }
 
+    /// `uri` is being saved into Downloads, or no longer.
+    pub fn set_saving(&mut self, uri: &str, saving: Option<Arc<Saving>>) {
+        self.saving.retain(|(other, _, _)| other != uri);
+        if let Some(saving) = saving {
+            self.saving.push((uri.to_owned(), saving, Instant::now()));
+        }
+    }
+
+    pub fn stop_saving(&self, uri: &str) {
+        for (_, saving, _) in self.saving.iter().filter(|(other, _, _)| other == uri) {
+            saving.stop();
+        }
+    }
+
     /// The island's device was lost: every bitmap made on it goes back to its pixels, the cards' too.
     /// `Island::forget_device` calls it.
     pub fn forget_device(&self) {
@@ -678,6 +702,11 @@ impl ShelfPage {
             .chain(clips)
             .chain(phone)
             .chain(error.filter(|at| *at > now))
+            .chain(
+                self.saving
+                    .iter()
+                    .map(|(_, _, since)| (*since + SAVING_AFTER).max(now + SAVING_EVERY)),
+            )
             .min()
             .map(|at| at - now)
     }
@@ -1124,6 +1153,38 @@ impl ShelfPage {
                 );
             }
         }
+        // On its way into Downloads: how far, if it takes a while.
+        let saving = self
+            .saving
+            .iter()
+            .find(|(uri, _, since)| {
+                *uri == item.uri && cx.now.saturating_duration_since(*since) >= SAVING_AFTER
+            })
+            .map(|(_, saving, _)| saving.share());
+        if let Some(share) = saving {
+            cx.pill(
+                preview,
+                cx.px(PREVIEW_RADIUS),
+                cx.rgba([0.0, 0.0, 0.0], 0.7),
+            );
+            let (mx, my) = preview.middle();
+            let words = format!("{}%", (share * 100.0).floor());
+            if let Some(text) = cx.fitted(&words, Style::Small, preview.w) {
+                let _ = text.draw(
+                    cx.context,
+                    mx - text.width / 2.0,
+                    my - text.height / 2.0,
+                    cx.white(1.0),
+                );
+            }
+            let track = Rect::new(
+                preview.x + cx.px(8.0),
+                preview.y + preview.h - cx.px(12.0),
+                preview.w - cx.px(16.0),
+                cx.px(4.0),
+            );
+            cx.bar(track, share, cx.accent());
+        }
         // × always there, its centre a few pixels inside the preview's corner; ↓ mirrored, under the pointer.
         let corner = (TILE_WIDTH - PREVIEW) / 2.0 + PREVIEW - REMOVE + 6.0;
         let remove = Rect::new(
@@ -1157,10 +1218,13 @@ impl ShelfPage {
                     0.0
                 }
             };
-            if opacity > 0.0 {
+            if saving.is_some() {
+                cx.corner_button(save, "isle-stop-symbolic", REMOVE_ICON, 1.0);
+                cx.target(save, Action::Shelf(Ask::StopSaving(item.uri.clone())));
+            } else if opacity > 0.0 {
                 cx.corner_button(save, "isle-save-symbolic", REMOVE_ICON, opacity);
             }
-            if hover {
+            if hover && saving.is_none() {
                 cx.target(save, Action::Shelf(Ask::Save(item.uri.clone())));
             }
         }

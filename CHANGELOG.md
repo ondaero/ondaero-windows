@@ -31,6 +31,8 @@
   task. It needs a server that keeps them.
 - The Shelf keeps a file whose drive is unplugged or whose network folder is away for now, and says it cannot be reached;
   "Copied" shows once it is really copied.
+- A large file saved from the Shelf into Downloads shows how far it is, and can be stopped; nothing of it stays there then.
+  A tick on it says it is saved.
 - A slider of the island held while its display is locked, or let go of elsewhere, leaves the island open no more. The
   wheel turns no tab under a held slider, and the island opened by a shortcut stays until Esc or a press elsewhere.
 - The Mixer has a shortcut of its own (Settings → Shortcuts), and the keys: Up and Down choose, Left and Right change by 5%,
