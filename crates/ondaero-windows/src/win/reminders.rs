@@ -536,7 +536,8 @@ impl App {
     }
 
     pub(super) fn task_reminder(&mut self, title: &str, task_id: &str) {
-        self.task_notice(title, task_id, None);
+        let target = (!task_id.is_empty()).then(|| (task_id.to_owned(), 0));
+        self.task_notice(title, task_id, target);
     }
 
     fn task_notice(&mut self, title: &str, task_id: &str, target: Option<(String, u32)>) {

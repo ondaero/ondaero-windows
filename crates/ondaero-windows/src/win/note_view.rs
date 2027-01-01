@@ -1214,7 +1214,9 @@ impl TasksWindow {
             }
             Hit::NoteLink(i) => {
                 let link = self.noted.links.borrow().get(i).cloned();
-                if let Some(link) = link {
+                if let Some(link) = link
+                    && !super::super::ask_for_task(&link)
+                {
                     super::super::notifications::open_link(&link);
                 }
             }

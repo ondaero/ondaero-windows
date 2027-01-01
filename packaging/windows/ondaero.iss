@@ -136,6 +136,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; Turned off in Task Manager's Startup apps by an earlier install: on again, as just asked.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"; ValueType: none; ValueName: "Ondaero"; Tasks: startup; Flags: deletevalue dontcreatekey
 
+; A link to a task (ondaero://task/<id>) opens it here (win/mod.rs, task_asked).
+Root: HKCU; Subkey: "Software\Classes\ondaero"; ValueType: string; ValueName: ""; ValueData: "URL:Ondaero"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\ondaero"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\ondaero\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\ondaero.exe"" ""%1"""
+
 [Run]
 ; Installed by hand: offered, on. Installed quietly (Ondaero's own Update, winget): started again only if an Ondaero was
 ; running, as it was closed for the install.

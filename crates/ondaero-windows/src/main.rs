@@ -120,6 +120,7 @@ mod spring;
 mod swipe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sync;
+mod task_link;
 mod task_work;
 #[cfg(test)]
 mod testing;

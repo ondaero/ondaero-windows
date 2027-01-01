@@ -98,6 +98,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SSHORTTIME};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::{GetLocalTime, OSVERSIONINFOW};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE};
@@ -121,15 +122,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, LoadIconW, LoadImageW, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MINMAXINFO, MSG,
     MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PBT_APMRESUMEAUTOMATIC,
     PBT_APMRESUMESUSPEND, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_SHOWNOACTIVATE,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
-    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST,
-    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
-    WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SMTO_ABORTIFHUNG, SW_HIDE,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageTimeoutW,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY,
+    WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED, WM_TIMECHANGE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -194,6 +196,10 @@ const TAB_TIMER: usize = 97;
 const TAB_REST_MS: u32 = 100;
 /// Isle started again while it runs (the Start menu, a shortcut): the one running opens Settings.
 const AGAIN_MESSAGE: u32 = WM_APP + 70;
+/// A task's link pressed in this program (`ask_for_task`): opened here if the task is here, in the browser if not.
+const LINK_MESSAGE: u32 = WM_APP + 74;
+/// What a second start hands over in WM_COPYDATA: a task's id.
+const HANDED_TASK: usize = 0x4f4e_5441;
 /// Windows' energy saver turned on or off (its blur behind glass goes with it).
 const EFFECTS_MESSAGE: u32 = WM_APP + 71;
 /// The compositor's rendering device was replaced: everything drawn again.
@@ -403,7 +409,12 @@ pub fn run() {
                 GetWindowThreadProcessId(first, Some(&raw mut process));
                 // This start was the user's: the first may come to the front.
                 let _ = AllowSetForegroundWindow(process);
-                let _ = PostMessageW(Some(first), AGAIN_MESSAGE, WPARAM(0), LPARAM(0));
+                match task_asked() {
+                    Some(task) => hand_task(first, &task),
+                    None => {
+                        let _ = PostMessageW(Some(first), AGAIN_MESSAGE, WPARAM(0), LPARAM(0));
+                    }
+                }
             }
             return;
         }
@@ -436,7 +447,9 @@ pub fn run() {
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with_app(|app| app.tick_clock());
         with_app(App::welcome_first_run);
-        if tasks_asked() {
+        if let Some(task) = task_asked() {
+            with_app(|app| app.open_linked(&task));
+        } else if tasks_asked() {
             with_app(App::started_by_hand);
         }
         run_loop();
@@ -1819,6 +1832,24 @@ impl App {
                 }
                 done
             }
+            WM_COPYDATA => {
+                if let Some(task) = handed_task(lparam) {
+                    self.open_linked(&task);
+                }
+                (Some(LRESULT(1)), Then::Nothing)
+            }
+            LINK_MESSAGE => {
+                let link = PRESSED_LINK.lock().ok().and_then(|mut link| link.take());
+                if let Some(link) = link {
+                    let here = crate::task_link::task_of(&link)
+                        .filter(|task| self.planner_mut().task_by_hub(task).is_some());
+                    match here {
+                        Some(task) => self.open_task_window(Some(&task)),
+                        None => remote::browse(&link),
+                    }
+                }
+                done
+            }
             AGAIN_MESSAGE => {
                 self.started_by_hand();
                 done
@@ -2201,6 +2232,15 @@ impl App {
                     self.assistant_open();
                     return;
                 }
+                // About a task: that task, as its button does.
+                let task = self.island.alerts.shown.as_ref().and_then(|a| {
+                    let action = a.action.as_ref().map(|(_, action)| action);
+                    action.filter(|what| matches!(what, Action::DeviceTask(..)))
+                });
+                if let Some(task) = task.cloned() {
+                    self.act(task);
+                    return;
+                }
                 let page = self.island.alerts.shown.as_ref().and_then(|a| a.page);
                 match page {
                     Some(kind) => self.open_on(kind),
@@ -2227,6 +2267,9 @@ impl App {
                     self.draw_tasks();
                 } else {
                     self.open_task_window(Some(&hub));
+                }
+                if self.island.state == State::Alert {
+                    self.alert_done();
                 }
             }
             Action::Shelf(ask) => self.shelf_ask(ask),
@@ -3888,6 +3931,62 @@ fn settings_path() -> PathBuf {
 /// What the shortcuts start Ondaero with: signing in to Windows starts it without, and opens no window.
 const TASKS_ARGUMENT: &str = "--tasks";
 
+/// The link last pressed in this program, for `LINK_MESSAGE`.
+static PRESSED_LINK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A link pressed somewhere in this program: whether it is to a task, and the island was asked to open it.
+pub(crate) fn ask_for_task(link: &str) -> bool {
+    if crate::task_link::task_of(link).is_none() {
+        return false;
+    }
+    let Some(island) = (unsafe { FindWindowW(w!("OndaeroIsland"), PCWSTR::null()) }).ok() else {
+        return false;
+    };
+    if let Ok(mut pressed) = PRESSED_LINK.lock() {
+        *pressed = Some(link.to_owned());
+    }
+    unsafe { PostMessageW(Some(island), LINK_MESSAGE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// The task this start was asked for (`ondaero.exe ondaero://task/<id>`, as Windows opens such a link).
+fn task_asked() -> Option<String> {
+    std::env::args()
+        .skip(1)
+        .find_map(|arg| crate::task_link::task_of(&arg))
+}
+
+/// Gives a task to open to the Ondaero that runs already.
+fn hand_task(first: HWND, task: &str) {
+    let data = COPYDATASTRUCT {
+        dwData: HANDED_TASK,
+        cbData: task.len() as u32,
+        lpData: task.as_ptr().cast_mut().cast(),
+    };
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            first,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&raw const data as isize),
+            SMTO_ABORTIFHUNG,
+            5000,
+            None,
+        );
+    }
+}
+
+/// What was handed over; any program may send such a message, so only a task's id is taken from it.
+fn handed_task(lparam: LPARAM) -> Option<String> {
+    let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }?;
+    if data.dwData != HANDED_TASK || data.lpData.is_null() || data.cbData > 64 {
+        return None;
+    }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize) };
+    let id = std::str::from_utf8(bytes).ok()?;
+    crate::task_link::task_of(&format!("ondaero://task/{id}"))
+}
+
 /// Whether this start asked for the Tasks window (`ondaero.exe --tasks`).
 fn tasks_asked() -> bool {
     std::env::args().skip(1).any(|arg| arg == TASKS_ARGUMENT)
@@ -3959,6 +4058,16 @@ impl App {
         } else {
             Mode::Tasks
         });
+    }
+
+    /// A task asked for from outside the program: Welcome comes first while it is still to be answered.
+    fn open_linked(&mut self, task: &str) {
+        if self.welcome_shown() {
+            self.planner_mut().wanted_task = Some(task.to_owned());
+            self.open_main(Mode::Welcome);
+        } else {
+            self.open_task_window(Some(task));
+        }
     }
 
     fn open_tasks(&mut self) {

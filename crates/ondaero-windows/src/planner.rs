@@ -680,6 +680,8 @@ pub struct Board {
     sent_layouts: HashMap<String, (u32, BoardLook)>,
     /// Orders asked of the hub and not answered yet, by their requests.
     sent_order: HashMap<String, OrderAsked>,
+    /// A task asked for by a link before the hub said what there is: shown once it has.
+    pub wanted_task: Option<String>,
     sent_menus: HashMap<String, Vec<Part>>,
     /// The person's views as the hub just said them.
     pub views_heard: Option<Vec<Value>>,
@@ -2589,6 +2591,7 @@ impl Board {
             seen_turns: Vec::new(),
             sent_seen: HashMap::new(),
             sorts: HashMap::new(),
+            wanted_task: None,
             day_ranks: HashMap::new(),
             private_plans: HashMap::new(),
             private_plan_query: None,
@@ -4322,6 +4325,20 @@ impl Board {
     }
 
     /// A comment made or changed.
+    /// The title and the local id of the task a comment that just came is to be told of: someone else's, new here, on
+    /// a task of this person's or one they wrote on.
+    pub fn comment_news(&self, value: &Value) -> Option<(String, u32)> {
+        let task = self.task(self.task_by_hub(&text(value, "task_id"))?)?;
+        let comment = comment_of(value)?;
+        let me = &self.me.0;
+        let here = self.comments.get(&task.id).map_or(&[][..], Vec::as_slice);
+        let mine = task.assignees.contains(me) || here.iter().any(|c| c.by == *me);
+        let new = comment.by != *me && here.iter().all(|c| c.id != comment.id);
+        // Changed later, it is no news, whether it is known here or not.
+        let first = comment.updated_ms <= comment.created_ms;
+        (mine && new && first && !task.done).then(|| (task.title.clone(), task.id))
+    }
+
     pub fn hub_comment(&mut self, value: &Value) {
         self.comment_answered(&text(value, "id"));
         let (Some(task), Some(comment)) =
@@ -7243,6 +7260,35 @@ mod tests {
         let mut board = local_board();
         let own = board.add_list("Own").unwrap();
         assert_eq!(board.groupings(own), [GroupBy::Due]);
+    }
+
+    #[test]
+    fn a_comment_is_told_of_once_and_only_on_what_is_mine() {
+        let mut board = Board::empty();
+        let mut hello = welcome();
+        let me = hello["me"]["person_id"].as_str().unwrap().to_owned();
+        hello["tasks"][0]["assignee_ids"] = json!([me]);
+        board.hub_welcome(&hello, &clock());
+        let task = hello["tasks"][0]["id"].clone();
+        let said = |id: &str, by: &str, changed: i64| {
+            json!({"id": id, "task_id": task, "text": "Hi", "by": by, "by_name": "Bob",
+                   "created_ms": 10, "updated_ms": changed})
+        };
+        let first = said("c1", "bob", 10);
+        let title = hello["tasks"][0]["title"].as_str().unwrap();
+        assert_eq!(board.comment_news(&first).unwrap().0, title);
+        board.hub_comment(&first);
+        assert!(board.comment_news(&first).is_none());
+        assert!(board.comment_news(&said("c2", "bob", 11)).is_none());
+        assert!(board.comment_news(&said("c3", &me, 10)).is_none());
+        // Nobody's: told only once this person wrote there.
+        let id = board.task_by_hub(task.as_str().unwrap()).unwrap();
+        board.task_mut(id).unwrap().assignees.clear();
+        assert!(board.comment_news(&said("c4", "bob", 10)).is_none());
+        board.hub_comment(&said("c3", &me, 10));
+        assert!(board.comment_news(&said("c4", "bob", 10)).is_some());
+        board.task_mut(id).unwrap().done = true;
+        assert!(board.comment_news(&said("c5", "bob", 10)).is_none());
     }
 
     #[test]

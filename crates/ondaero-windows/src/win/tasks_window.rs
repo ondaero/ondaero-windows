@@ -2208,10 +2208,31 @@ impl TasksWindow {
         }
     }
 
-    /// The hub's task `hub` shown: its list, the task open on the right.
+    /// The hub's task `hub` shown: the list it is in now, the task open on the right. Not known yet, it is once the hub
+    /// has said what there is; known to be nowhere, that is said.
     pub fn show_hub_task(&mut self, hub: &str) {
+        self.board.wanted_task = None;
         if let Some(id) = self.board.task_by_hub(hub) {
             self.show_task_id(id);
+            return;
+        }
+        self.toast = Some(tr(if self.board.online {
+            "This task was deleted or is not open to your account"
+        } else {
+            self.board.wanted_task = Some(hub.to_owned());
+            "The task opens once Ondaero is signed in and connected"
+        }));
+    }
+
+    /// Whether the hub's task `hub` is the one open beside the page.
+    pub fn reads(&self, hub: &str) -> bool {
+        matches!(self.side, Side::Task(id) if self.board.task_by_hub(hub) == Some(id))
+    }
+
+    /// The hub said what there is: the task a link asked for before that is shown.
+    pub fn show_wanted(&mut self) {
+        if let Some(hub) = self.board.wanted_task.take() {
+            self.show_hub_task(&hub);
         }
     }
 
@@ -10140,6 +10161,96 @@ mod layout_tests {
         }
         pictures::display(None, false);
         crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    // The whole app: a link handed over by a second start before the hub is there and after, a task given and a
+    // comment, each a press away from its task; gone or another's, it is said.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_link_and_an_alert_open_their_task() {
+        use crate::win::pages::Action;
+        use crate::win::{App, Mode, hand_task, with_app};
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let island = with_app(|app| app.island.hwnd).unwrap();
+        let open = |app: &App| {
+            let window = app.tasks_window.as_ref().unwrap();
+            let Side::Task(id) = window.side else {
+                return None;
+            };
+            window.board.task(id).map(|t| t.hub.clone())
+        };
+        let hello = json!({"t": "welcome", "me": {"person_id": "p1", "name": "Den"},
+            "spaces": [{"id": "s1", "name": "Office", "role": "owner"}],
+            "members": [{"space_id": "s1", "person_id": "p1", "name": "Den", "role": "owner"}],
+            "lists": [{"id": "l1", "space_id": "s1", "name": "Tasks", "default": true}],
+            "tasks": [{"id": "t1", "title": "Report", "done": false, "list_id": "l1", "assignee_ids": ["p1"], "updated_ms": 5},
+                      {"id": "t2", "title": "Milk", "done": false, "list_id": "l1", "updated_ms": 5}]});
+        // Nothing but the tasks window is open, and the hub is not there yet.
+        hand_task(island, "t1");
+        with_app(|app| {
+            assert!(app.shell.as_ref().is_some_and(|s| s.mode == Mode::Tasks));
+            assert_eq!(app.planner_mut().wanted_task.as_deref(), Some("t1"));
+            assert!(open(app).is_none());
+            app.tasks_heard(&hello);
+            assert_eq!(open(app).as_deref(), Some("t1"));
+            assert!(app.planner_mut().wanted_task.is_none());
+        });
+        // What is no id, and a task that is not there.
+        hand_task(island, "../x");
+        with_app(|app| assert_eq!(open(app).as_deref(), Some("t1")));
+        hand_task(island, "gone");
+        with_app(|app| {
+            let window = app.tasks_window.as_mut().unwrap();
+            assert!(window.toast.as_deref().unwrap().contains("удалена"));
+            assert!(window.board.wanted_task.is_none());
+            window.toast = None;
+            window.close_side(false);
+            // A task given and a comment: told on the island (the window may be in front: its task is not open).
+            let given = json!({"t": "event", "kind": "note", "from": "hub", "data": {"code": "assigned",
+                "args": {"task_id": "t2", "title": "Milk", "by": "Anna"}}});
+            let said = json!({"t": "comment", "op": "put", "comment": {"id": "c1", "task_id": "t1", "text": "Готово?",
+                "by": "p2", "by_name": "Anna", "created_ms": 9, "updated_ms": 9}});
+            for (message, key, task) in [
+                (&given, "task-assigned", "t2"),
+                (&said, "task-comment", "t1"),
+            ] {
+                app.tasks_heard(message);
+                // A full-screen program or Windows' quiet hours on this computer hold it back: put there by hand.
+                let held = app.quiet() || app.island.hidden;
+                if held {
+                    let words = ("Milk".to_owned(), "Anna".to_owned());
+                    app.island.alerts.shown =
+                        Some(crate::win::tasks_hub::task_alert(key, task.into(), words));
+                }
+                let alert = app.island.alerts.shown.as_ref().unwrap();
+                assert_eq!((alert.key, alert.id.as_str()), (key, task));
+                app.act(Action::OpenAlert);
+                app.island.alerts.shown = None;
+                assert_eq!(open(app).as_deref(), Some(task), "{key}");
+                app.tasks_window.as_mut().unwrap().close_side(false);
+            }
+            assert_eq!(app.planner_mut().feed.len(), 2);
+            // The same comment again is no news.
+            app.tasks_heard(&said);
+            assert_eq!(app.planner_mut().feed.len(), 2);
+            app.finish();
+        });
+        // What Windows still has to say to its windows.
+        crate::win::shelf::tests::run_for(600);
     }
 
     // The whole app, by Windows' own messages: Back and Forward by the keys and the mouse, also from Settings; the

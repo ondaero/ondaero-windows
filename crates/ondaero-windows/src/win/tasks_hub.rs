@@ -173,6 +173,7 @@ impl App {
         {
             window.pictures_again();
         }
+        let mut told: Option<(&'static str, String, String, String)> = None;
         let board = self.planner_mut();
         let mut refused = None;
         let mut offered = None;
@@ -280,7 +281,24 @@ impl App {
             }
             "member" => board.hub_member(&message["member"]),
             "comment" if op == "delete" => board.hub_comment_gone(&text("task_id"), &text("id")),
-            "comment" => board.hub_comment(&message["comment"]),
+            "comment" => {
+                let comment = &message["comment"];
+                if let Some((title, id)) = board.comment_news(comment) {
+                    let by = comment["by_name"].as_str().unwrap_or_default();
+                    let words = comment["text"].as_str().unwrap_or_default();
+                    let words: String = words.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let words: String = words.chars().take(crate::reminders::MAX_TEXT).collect();
+                    board.note(format!("{by}: {words} (\u{201C}{title}\u{201D})"), Some(id));
+                    let task = comment["task_id"].as_str().unwrap_or_default();
+                    told = Some((
+                        "task-comment",
+                        task.to_owned(),
+                        title,
+                        format!("{by}: {words}"),
+                    ));
+                }
+                board.hub_comment(comment);
+            }
             "task_work" => {
                 board.hub_holder(message);
                 let task = text("task_id");
@@ -400,6 +418,12 @@ impl App {
                     ),
                     task,
                 );
+                told = Some((
+                    "task-assigned",
+                    args["task_id"].as_str().unwrap_or_default().to_owned(),
+                    title.to_owned(),
+                    super::ru::tr("New task from {name}").replace("{name}", by),
+                ));
             }
             // How an offer of a space went, in this program's words; one made to this person is told of with the
             // invitations (`invite_came`).
@@ -425,6 +449,9 @@ impl App {
         }
         if let Some((id, words)) = came {
             self.text_came(id, words);
+        }
+        if let Some((key, task, title, words)) = told {
+            self.task_news(key, task, title, words);
         }
         let offers = self.planner_mut().files.news();
         for offer in &offers {
@@ -458,10 +485,25 @@ impl App {
             self.first_device_tasks();
             if let Some(window) = &mut self.tasks_window {
                 window.menu_came();
+                window.show_wanted();
             }
         }
         self.tasks_tell();
         self.draw_tasks();
+    }
+
+    /// What someone else did with a task of this person's, said on the island. One task's news replaces its last.
+    fn task_news(&mut self, key: &'static str, task: String, title: String, subtitle: String) {
+        use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let before = self
+            .shell
+            .as_ref()
+            .is_some_and(|shell| shell.hwnd == unsafe { GetForegroundWindow() });
+        let read = before && self.tasks_window.as_ref().is_some_and(|w| w.reads(&task));
+        if read || task.is_empty() || !self.settings.alert_tasks || self.quiet() {
+            return;
+        }
+        self.post(task_alert(key, task, (title, subtitle)));
     }
 
     /// The views as the hub has them now, joined with this computer's; `taken`: what it took of one.
@@ -858,6 +900,29 @@ impl App {
             .into_owned(),
         };
         board.note(words.replace("{name}", &title), Some(id));
+    }
+}
+
+/// What someone did with a task: its button and a press on it open the task.
+pub(super) fn task_alert(
+    key: &'static str,
+    task: String,
+    (title, subtitle): (String, String),
+) -> super::alert::Alert {
+    super::alert::Alert {
+        key,
+        id: task.clone(),
+        lead: super::alert::Lead::Icon(if key == "task-comment" {
+            "isle-chat"
+        } else {
+            "isle-user"
+        }),
+        title,
+        title_lines: 2,
+        subtitle,
+        action: Some(("Open", super::pages::Action::DeviceTask(task, 0))),
+        millis: 8_000,
+        ..Default::default()
     }
 }
 

@@ -2396,6 +2396,19 @@ const LINES: &[(&str, &str)] = &[
     ("By priority", "По приоритету"),
     ("Sorted by priority", "Порядок по приоритету"),
     (
+        "This task was deleted or is not open to your account",
+        "Эта задача удалена или не открыта для вашего аккаунта",
+    ),
+    (
+        "The task opens once Ondaero is signed in and connected",
+        "Задача откроется, как только программа войдёт в аккаунт и подключится",
+    ),
+    ("New task from {name}", "Новая задача от {name}"),
+    (
+        "Someone gives you a task or comments on yours",
+        "Вам поручили задачу или написали в вашей",
+    ),
+    (
         "How the tasks follow one another",
         "В каком порядке идут задачи",
     ),
