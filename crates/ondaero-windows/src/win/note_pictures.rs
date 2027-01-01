@@ -240,6 +240,13 @@ fn read(bytes: &[u8]) -> Result<Pixels> {
     }
 }
 
+#[cfg(test)]
+pub fn ready(id: &str) -> bool {
+    let all = CAME.lock().unwrap();
+    all.as_ref()
+        .is_some_and(|all| matches!(all.get(id), Some(Some(_))))
+}
+
 /// A picture made for a test: a sky and a field, `size` pixels.
 #[cfg(test)]
 pub fn paint(id: &str, size: (u32, u32)) {

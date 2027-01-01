@@ -731,7 +731,7 @@ impl TasksWindow {
         .filter(|id| self.takes_files(*id))
     }
 
-    fn takes_files(&self, id: u32) -> bool {
+    pub(super) fn takes_files(&self, id: u32) -> bool {
         self.board.online
             && self.board.task_writable(id)
             && self

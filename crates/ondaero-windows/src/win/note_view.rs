@@ -1513,6 +1513,8 @@ impl TasksWindow {
 
     /// A file put on the task `task` for its note: shown in its words, where the caret is or at their end.
     pub fn file_came(&mut self, task: &str, file: planner::Attachment) {
+        // It is there to be seen: no more "Sending".
+        self.toast = None;
         if self.edit == Some(Edit::Note)
             && let Some(id) = self.board.task_by_hub(task)
             && self.side == Side::Task(id)
@@ -1777,5 +1779,73 @@ impl TasksWindow {
             },
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+impl TasksWindow {
+    /// With an account on a test hub (`onboarding`'s test): a photo put in a task's note goes to the hub, comes into
+    /// the words, and is fetched back to be seen there.
+    pub fn a_photo_goes_in_a_note(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        // Waits for the hub: whether `came` within ten seconds.
+        let wait = |came: &dyn Fn(&TasksWindow) -> bool| {
+            (0..100).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            })
+        };
+        with_app(App::open_tasks);
+        assert!(wait(&|w| w.board.online && !w.board.lists.is_empty()));
+        let mut id = 0;
+        window(&mut |w| {
+            let list = w.capture_list().unwrap();
+            id = w.board.add("Витрина", list, 0, None, false).unwrap();
+            w.board.task_mut(id).unwrap().note = "# Вот фото\nи что под ним".into();
+        });
+        with_app(App::tasks_tell);
+        // The hub has it once it has said the task back.
+        assert!(wait(&|w| w.takes_files(id)));
+        run_for(1500);
+        let photo = home.join("Витрина (1).jpg");
+        std::fs::write(&photo, include_bytes!("testdata/turned.jpg")).unwrap();
+        window(&mut |w| {
+            w.open_task(id, None);
+            w.expanded = true;
+            w.activate(Hit::Note, false);
+            w.pad.as_mut().unwrap().end(false, false);
+            assert!(w.attach(id, vec![photo.to_string_lossy().into_owned()], true));
+        });
+        with_app(App::tasks_tell);
+        assert!(wait(&|w| w
+            .pad
+            .as_ref()
+            .is_some_and(|pad| pad.write().contains("ondaero://file/"))));
+        assert!(wait(&|w| {
+            let file = &w.board.task(id).unwrap().attachments[0];
+            assert_eq!(file.mime, "image/jpeg");
+            note_pictures::ready(&file.id)
+        }));
+        with_app(App::draw_tasks);
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        picture("7-photo", hwnd);
+        window(&mut |w| {
+            w.finish_edit(true);
+            let note = &w.board.task(id).unwrap().note;
+            assert!(
+                note.contains("![Витрина (1).jpg](ondaero://file/"),
+                "{note}"
+            );
+        });
+        with_app(App::tasks_tell);
+        run_for(500);
     }
 }

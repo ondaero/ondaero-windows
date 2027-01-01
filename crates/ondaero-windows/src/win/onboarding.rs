@@ -1198,6 +1198,7 @@ mod tests {
             crate::cloud::ask_code(&crate::cloud::endpoint(), &email, true),
             Err(crate::cloud::Problem::AccountExists)
         );
+        super::super::tasks_window::TasksWindow::a_photo_goes_in_a_note(&home);
         with_app(super::super::App::finish);
         super::super::APP.with(|slot| slot.borrow_mut().take());
     }
