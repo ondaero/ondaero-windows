@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The calendar shows a month too, in a list as well, and opens with as many days as it had the last time. A new task goes on the day that is chosen.
 - Started from its shortcut, Ondaero opens Tasks, not Settings; also when it runs already.
 - Settings → General can put a shortcut on the desktop and take it away.
 - Settings → General → Zoom makes the words and buttons of Tasks and Settings larger or smaller, from 80 to 150%; so do

@@ -3051,6 +3051,7 @@ impl App {
                     window.set_panels(panels);
                     window.groupings.clone_from(&self.settings.window_groups);
                     window.saved.clone_from(&self.settings.window_views);
+                    window.set_period(self.settings.window_days);
                 }
             }
             Mode::Welcome => {}
@@ -3363,6 +3364,12 @@ impl App {
             && window.saved != self.settings.window_views
         {
             self.settings.window_views.clone_from(&window.saved);
+            self.save_soon();
+        }
+        if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
+            && window.period() != self.settings.window_days
+        {
+            self.settings.window_days = window.period();
             self.save_soon();
         }
     }

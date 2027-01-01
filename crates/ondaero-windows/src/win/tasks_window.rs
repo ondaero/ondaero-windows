@@ -272,6 +272,7 @@ enum Hit {
     /// The view in the order made by hand, or by date.
     OwnOrder,
     GroupButton,
+    PeriodButton,
     /// The all-day tasks of a day that did not fit in the calendar.
     CalMore(i64),
     /// An address in the open note.
@@ -415,6 +416,8 @@ enum PopKind {
     Filter,
     /// What the rows are grouped by.
     Groups,
+    /// How many days a list's calendar shows.
+    Period,
     /// What can be set of the page in sight (the gear).
     Page,
     Stage,
@@ -537,6 +540,11 @@ struct Pop {
     /// What Esc gives the focus back to.
     from: Option<Hit>,
 }
+
+/// The calendar's page of a month: six weeks.
+const MONTH: u8 = 42;
+/// How many days the calendar can show, and their names.
+const PERIODS: [(u8, &str); 4] = [(1, "Day"), (3, "3 days"), (7, "Week"), (MONTH, "Month")];
 
 /// Choosing a date and time: for the due date (a time optional) or the reminder.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1885,7 +1893,7 @@ impl TasksWindow {
     fn page_actions(&self) -> Vec<(&'static str, PageAction, bool)> {
         let mut actions = Vec::new();
         if self.view == View::Calendar {
-            for (n, name) in [(1, "Day"), (3, "3 days"), (7, "Week")] {
+            for (n, name) in PERIODS {
                 actions.push((name, PageAction::Period(n), self.period == n));
             }
         }
@@ -2146,6 +2154,7 @@ impl TasksWindow {
             Hit::InAllMenu => "What to show",
             Hit::OwnOrder => "Own order",
             Hit::GroupButton => "Groups",
+            Hit::PeriodButton => "Days shown",
             Hit::Suggest => "Suggestions",
             Hit::AddColumn => "Add column",
             Hit::MakeBoard => "Set up columns",
@@ -2884,6 +2893,10 @@ impl TasksWindow {
                 };
                 self.grouping_options().into_iter().map(of).collect()
             }
+            PopKind::Period => PERIODS
+                .iter()
+                .map(|(n, name)| (tr(name), String::new(), self.period == *n))
+                .collect(),
             PopKind::Filter => self
                 .filter_options()
                 .into_iter()
@@ -2918,6 +2931,7 @@ impl TasksWindow {
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter of this page"),
             PopKind::Groups => Some("Groups"),
+            PopKind::Period => Some("Days shown"),
             PopKind::Page => Some("This page"),
             PopKind::Hidden => Some("Press to bring back"),
             PopKind::InAll => Some("Show in All tasks"),
@@ -2968,7 +2982,10 @@ impl TasksWindow {
         let mut x = (pop.under[0] + pop.under[2] - width).max(8.0 * s);
         // Under the pointer, or a value at the left: from its left on.
         if (pop.under[2] == 0.0
-            || matches!(pop.kind, PopKind::Filter | PopKind::Groups | PopKind::List))
+            || matches!(
+                pop.kind,
+                PopKind::Filter | PopKind::Groups | PopKind::Period | PopKind::List
+            ))
             && pop.under[0] + width < w - 8.0 * s
         {
             x = pop.under[0];
@@ -5172,10 +5189,30 @@ impl TasksWindow {
     }
 
     fn period_start(&self, day: Day) -> Day {
-        if self.period == 7 {
-            planner::week_of(day, self.board.prefs.week_start)
-        } else {
-            day
+        match self.period {
+            7 => planner::week_of(day, self.board.prefs.week_start),
+            MONTH => planner::month_grid(day, self.board.prefs.week_start)[0],
+            _ => day,
+        }
+    }
+
+    /// The first day of the month the calendar shows: its page begins at most six days before it.
+    pub(super) fn cal_month(&self) -> Day {
+        Day {
+            day: 1,
+            ..self.cal_start.add(10)
+        }
+    }
+
+    pub fn period(&self) -> u8 {
+        self.period
+    }
+
+    /// As many days as the calendar showed the last time.
+    pub fn set_period(&mut self, days: u8) {
+        if PERIODS.iter().any(|(n, _)| *n == days) {
+            self.period = days;
+            self.cal_start = self.period_start(now().day);
         }
     }
 
@@ -5226,6 +5263,7 @@ impl TasksWindow {
                 | PopKind::Repeat
                 | PopKind::Filter
                 | PopKind::Groups
+                | PopKind::Period
                 | PopKind::Priority(_)
         );
         let items = one.then(|| self.pop_items(kind, lang(), true))?;
@@ -6554,6 +6592,11 @@ impl TasksWindow {
                     self.scroll = 0.0;
                 }
             }
+            PopKind::Period => {
+                if let Some((n, _)) = PERIODS.get(index) {
+                    self.activate(Hit::CalPeriod(*n), true);
+                }
+            }
             PopKind::PickDue => self.pick_due(index),
             PopKind::PickMove => self.pick_move(index),
             PopKind::Priority(id) => {
@@ -6970,7 +7013,11 @@ impl TasksWindow {
                 }
             }
             Hit::AgendaTask(id) => self.open_task(id, Some(hit)),
-            Hit::CalDay(number) => self.cal_day = Some(Day::from_number(number)),
+            Hit::CalDay(number) => {
+                self.close_side(keyboard);
+                self.cal_day = Some(Day::from_number(number));
+                self.focus = Some(hit);
+            }
             Hit::SpacesMenu => {
                 if self.board.teams() {
                     self.open_pop(PopKind::Spaces, self.rect_of(hit), Some(hit));
@@ -7518,10 +7565,23 @@ impl TasksWindow {
                 let under = self.rect_of(hit);
                 self.open_pop(PopKind::Groups, under, Some(hit));
             }
-            Hit::CalToday => self.cal_start = self.period_start(today),
+            Hit::PeriodButton => {
+                let under = self.rect_of(hit);
+                self.open_pop(PopKind::Period, under, Some(hit));
+            }
+            Hit::CalToday => {
+                self.cal_day = None;
+                self.cal_start = self.period_start(today);
+            }
             Hit::CalStep(forward) => {
-                let step = i64::from(self.period);
-                self.cal_start = self.cal_start.add(if forward { step } else { -step });
+                self.cal_start = if self.period == MONTH {
+                    self.cal_day = None;
+                    let first = self.cal_month();
+                    self.period_start(first.add(if forward { 31 } else { -1 }))
+                } else {
+                    let step = i64::from(self.period);
+                    self.cal_start.add(if forward { step } else { -step })
+                };
             }
             Hit::CalMore(number) => {
                 let day = crate::calendar::Day::from_number(number);
@@ -7539,9 +7599,11 @@ impl TasksWindow {
                 }
             }
             Hit::CalPeriod(n) => {
+                // Around the day that was looked at.
+                let day = self.agenda_day(today);
                 self.period = n;
-                self.cal_start =
-                    self.period_start(if n == 7 { self.cal_start.add(3) } else { today });
+                self.cal_start = self.period_start(day);
+                self.scroll = 0.0;
             }
             Hit::CalAdd if self.waiting() => {
                 self.toast = Some(tr("Your tasks show here once this computer reaches it."));
@@ -7549,7 +7611,7 @@ impl TasksWindow {
             Hit::CalAdd => {
                 self.finish_edit(true);
                 self.dialog = Some(Dialog::NewTask(Due {
-                    day: today,
+                    day: self.agenda_day(today),
                     minute: None,
                 }));
                 self.show_dialog();
@@ -8148,6 +8210,27 @@ impl TasksWindow {
             }
         }
         self.ringed = true;
+        // The month's days, likewise.
+        if self.over.is_none()
+            && self.period == MONTH
+            && let Some(Hit::CalDay(number)) = self.focus
+            && let Some((_, step)) = [
+                (VK_LEFT.0, -1),
+                (VK_RIGHT.0, 1),
+                (VK_UP.0, -7),
+                (VK_DOWN.0, 7),
+            ]
+            .iter()
+            .find(|(k, _)| *k == key)
+        {
+            let day = Day::from_number(number + step);
+            if !self.month_has(day) {
+                self.cal_start = self.period_start(day);
+            }
+            self.cal_day = Some(day);
+            self.focus = Some(Hit::CalDay(day.number()));
+            return true;
+        }
         // In the date picker the arrows go over the days, as in any calendar.
         if self.over == Some(Over::Picker)
             && let Some(pick) = &mut self.picker
@@ -9432,6 +9515,71 @@ mod layout_tests {
         crate::win::APP.with(|slot| slot.borrow_mut().take());
     }
 
+    // A month's page: its days by the mouse and the arrows, a step to the next month, a new task on the day chosen.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn the_calendar_shows_a_month() {
+        let (g, hwnd, root, _queue) = hidden();
+        let today = now().day;
+        let mut w = TasksWindow::new(hwnd, &g, bakery(today), &root).unwrap();
+        w.size = (1280, 800);
+        w.go(View::Calendar);
+        w.draw(&g, false).unwrap();
+        w.activate(Hit::CalPeriod(MONTH), false);
+        w.draw(&g, false).unwrap();
+        assert!(w.month_has(today) && w.agenda_day(today) == today);
+        assert_eq!(w.agenda_days().len(), 42);
+        // From one day to the next one over the month's end: the page turns with it.
+        let last = w.cal_month().add(31);
+        let last = Day { day: 1, ..last }.add(-1);
+        w.activate(Hit::CalDay(last.number()), false);
+        w.key(VK_RIGHT.0, false, false);
+        w.draw(&g, false).unwrap();
+        let first = last.add(1);
+        assert_eq!((w.cal_month(), w.agenda_day(today)), (first, first));
+        w.activate(Hit::CalStep(true), false);
+        let next = first.add(31);
+        assert_eq!(
+            (next.month, next.year),
+            (w.cal_month().month, w.cal_month().year)
+        );
+        assert_eq!(w.agenda_day(today), w.cal_month());
+        // What is added goes on the day chosen.
+        w.activate(Hit::CalAdd, false);
+        "Торт".chars().for_each(|c| w.typed(c));
+        w.activate(Hit::DialogYes, false);
+        let made = w.board.tasks.iter().find(|t| t.title == "Торт").unwrap();
+        assert_eq!(
+            made.due,
+            Some(Due {
+                day: w.cal_month(),
+                minute: None
+            })
+        );
+        w.close_side(false);
+        // The week around the day that was looked at, and back to today.
+        let day = w.cal_month();
+        w.activate(Hit::CalPeriod(7), false);
+        assert!(w.cal_start <= day && day < w.cal_start.add(7));
+        w.activate(Hit::CalPeriod(MONTH), false);
+        w.activate(Hit::CalToday, false);
+        assert!(w.month_has(today) && w.agenda_day(today) == today);
+        // Every month starts on its page's first week.
+        for n in 0..24 {
+            w.activate(Hit::CalStep(true), false);
+            let first = w.cal_month();
+            assert!(w.cal_start <= first && first < w.cal_start.add(7), "{n}");
+        }
+        for _ in 0..24 {
+            w.activate(Hit::CalStep(false), false);
+        }
+        assert!(w.month_has(today));
+        // Another computer's number of days is not taken.
+        w.set_period(5);
+        assert_eq!(w.period(), MONTH);
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
     // A window over the page keeps what is typed in it through Tab and a stray click, and gives the focus back.
     #[test]
     #[ignore = "requires an interactive Windows desktop"]
@@ -10322,6 +10470,23 @@ mod layout_tests {
             w.hover = Some(Hit::Row(task(&w, "p1")));
             shot(&mut w, "13-calendar");
             w.hover = None;
+            for n in 0..6 {
+                let own = w.board.task(task(&w, "p1")).unwrap().list;
+                let day = today.add(n / 4);
+                w.board.add(
+                    &format!("Заказ {n}"),
+                    own,
+                    0,
+                    Some(Due { day, minute: None }),
+                    false,
+                );
+            }
+            w.activate(Hit::CalPeriod(MONTH), false);
+            shot(&mut w, "54-month");
+            w.open_task(task(&w, "p1"), None);
+            shot(&mut w, "55-month-task");
+            w.close_side(false);
+            w.activate(Hit::CalPeriod(7), false);
             w.go(View::List(board));
             w.list_action(board, ListAction::Delete, false);
             w.focus = None;

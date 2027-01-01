@@ -349,6 +349,17 @@ impl TasksWindow {
             }
             Zone::Day(day) => {
                 // Next 7 days has the overdue in today's block; a list has them apart, and lets go of them there.
+                // The month's page: put back where it was, nothing is said.
+                let pages = match self.view {
+                    View::Calendar => true,
+                    View::List(list) => self.look(list) == planner::BoardLook::Calendar,
+                    _ => false,
+                };
+                if pages {
+                    return (task.due.map(|d| d.day) != Some(day))
+                        .then(|| area(Landing::Due(on(day)), r))
+                        .flatten();
+                }
                 let kept = self.view == View::Next7 || task.done;
                 let same = task
                     .due
@@ -1420,7 +1431,7 @@ mod tests {
                 w.board.task(task(w, "p1")).unwrap().due.unwrap().day,
                 today.add(1)
             );
-            w.period = 7;
+            w.set_period(7);
             w.go(View::Calendar);
             w.cal_start = today;
         });
@@ -1431,6 +1442,22 @@ mod tests {
         window(&mut |w| {
             let due = w.board.task(task(w, "p1")).unwrap().due.unwrap();
             assert_eq!((due.day, due.minute), (today.add(3), Some(11 * 60 + 30)));
+            w.set_period(MONTH);
+            w.cal_start = w.period_start(today.add(3));
+        });
+        // Over the month's days the hour stays.
+        with_app(App::draw_tasks);
+        // A day of that month, whichever day it is now.
+        let to = Day {
+            day: if today.add(3).day == 15 { 16 } else { 15 },
+            ..today.add(3)
+        };
+        drag("d19-month", &row("p1", 0.5), &|w| {
+            middle(w.rect_of(Hit::CalDay(to.number())), 0.9)
+        });
+        window(&mut |w| {
+            let due = w.board.task(task(w, "p1")).unwrap().due.unwrap();
+            assert_eq!((due.day, due.minute), (to, Some(11 * 60 + 30)));
             // Esc gives a drag up.
             let (a, b) = middle(w.rect_of(Hit::Nav(View::List(list(w, "q")))), 0.5);
             w.press(a as i32, b as i32);

@@ -262,6 +262,8 @@ pub struct Settings {
     pub window_groups: std::collections::BTreeMap<String, crate::planner::GroupBy>,
     /// The person's own choices of tasks, by name, in the menu of Tasks.
     pub window_views: Vec<crate::planner::SavedView>,
+    /// How many days the calendar of Tasks shows (42: a month's page).
+    pub window_days: u8,
     pub tasks: TasksSettings,
     /// Seconds on the island's clocks (GNOME's `clock-seconds`): as the taskbar's clock (Windows' "Show seconds in
     /// system tray clock"), always, or never.
@@ -446,6 +448,7 @@ impl Default for Settings {
             window_panels: Panels::default(),
             window_groups: Default::default(),
             window_views: Vec::new(),
+            window_days: 7,
             tasks: TasksSettings::default(),
             clock_seconds: crate::clock::Seconds::System,
             show_am_pm: true,
