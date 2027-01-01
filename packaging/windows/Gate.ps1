@@ -34,14 +34,14 @@ $exe = cargo test --locked -p ondaero-windows --no-run --message-format json 2>$
     Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
     Select-Object -Last 1 -ExpandProperty executable
 if (!$exe) { throw 'No test program' }
-$names = & $exe --list --ignored | Where-Object { $_ -match '^win::(tasks_window::.*|settings_window::tests::every_page_is_drawn_to_a_file): test$' } |
+$names = & $exe --list --ignored | Where-Object { $_ -match '^win::(tasks_window::.*|settings_window::tests::every_page_is_drawn_to_a_file|nav::catalogue::.*): test$' } |
     ForEach-Object { $_ -replace ': test$' }
 $all = & $exe --list | ForEach-Object { if ($_ -match '([a-z0-9_]+): test$') { $Matches[1] } }
 $gone = [regex]::Matches((Get-Content docs/release-check.md -Raw), '`([a-z0-9]+(?:_[a-z0-9]+){2,})`') |
     ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -cnotin $all }
 if ($gone) { throw "docs/release-check.md names tests that are not there: $($gone -join ', ')" }
 # Fewer than there were means some were lost, not that all is well.
-if ($names.Count -lt 24) { throw "Only $($names.Count) window tests found" }
+if ($names.Count -lt 25) { throw "Only $($names.Count) window tests found" }
 $run = "$out/run"
 Remove-Item -Recurse -Force $run -ErrorAction Ignore
 $null = New-Item -ItemType Directory "$run/bin", "$run/home", "$run/pictures"
@@ -64,12 +64,14 @@ fn main() {
 '@ | Set-Content "$run/bin/codex.rs"
 rustc "$run/bin/codex.rs" -o "$run/bin/codex.exe"
 if ($LASTEXITCODE) { throw 'The stand-in for codex was not built' }
-$before = $env:PATH, $env:ONDAERO_TEST_HOME, $env:ONDAERO_PICTURES
+$before = $env:PATH, $env:ONDAERO_TEST_HOME, $env:ONDAERO_PICTURES, $env:ONDAERO_LOOKS
 $bad = @()
 try {
     $env:PATH = "$run/bin;$env:PATH"
     $env:ONDAERO_TEST_HOME = "$run/home"
     $env:ONDAERO_PICTURES = "$run/pictures"
+    # A shared part that looks different from the picture kept of it stops the gate (Looks.ps1, docs/design.md).
+    $env:ONDAERO_LOOKS = (New-Item -ItemType Directory -Force 'target/looks/kept').FullName
     foreach ($name in $names) {
         $said = "$run/$(($name -split '::')[-1]).txt"
         $test = Start-Process $exe -ArgumentList '--ignored', '--exact', $name, '--test-threads=1' -PassThru -NoNewWindow `
@@ -82,7 +84,7 @@ try {
         if (!$passed) { $bad += $name }
     }
 } finally {
-    $env:PATH, $env:ONDAERO_TEST_HOME, $env:ONDAERO_PICTURES = $before
+    $env:PATH, $env:ONDAERO_TEST_HOME, $env:ONDAERO_PICTURES, $env:ONDAERO_LOOKS = $before
 }
 if ($bad) { throw "Window tests failed: $($bad -join ', '). What they said is in $run" }
 if ((Get-Changes) -or (git rev-parse HEAD) -ne $commit) { throw 'The files changed while they were checked' }

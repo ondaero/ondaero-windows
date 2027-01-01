@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a contrast theme a switch that cannot be changed now is grey and no longer looks ready; a delete button, a tick, a
+  switch and a field show the pointer, and a button shows that it is pressed.
 - Settings → Account and devices: "A copy of your data" and "Connected assistants" open their place on the site; a device
   that is away says when it was last online.
 - A device or a key is listed under the name its person gave it: "PC" stays "PC" in Russian too.

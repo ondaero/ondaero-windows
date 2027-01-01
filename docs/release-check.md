@@ -23,6 +23,7 @@ A release also waits for every line of "By a person", with a name and a date in 
 | Keyboard alone | `the_keyboard_goes_on_where_a_done_task_was`, `a_dialog_keeps_what_is_typed_and_gives_the_focus_back`, `a_menu_offers_what_may_be_done_and_is_found_by_letters` |
 | A screen reader: every thing pressed has a name | `a_screen_reader_reads_the_window_and_presses`, `what_is_pressed_is_named_by_the_words_on_it` |
 | Sizes, scales, dark, light, high contrast, Russian and English | `every_page_of_tasks_is_drawn_to_a_file`, `every_page_is_drawn_to_a_file` |
+| The shared parts look as they did, each state unlike the others | `every_shared_part_is_drawn_to_a_file`, `what_is_said_of_each_part_is_true` |
 | A day of use leaves no memory or handles behind | `a_day_of_switching_pages_leaves_nothing_behind` |
 
 ## With a hub

@@ -20,6 +20,8 @@ use super::paint::{self, Format, Text};
 use super::settings_window::{Palette, dark_mode, high_contrast, ring};
 
 pub mod blocks;
+#[cfg(test)]
+mod catalogue;
 
 /// The window's colour as chosen (`set_color`), one of `settings::WINDOW_COLORS` by its place there.
 static COLOR: AtomicU8 = AtomicU8::new(0);
@@ -351,6 +353,17 @@ pub(super) fn lit(
     ui.text
 }
 
+/// How thick the edge of what is under the pointer is in high contrast, where no tint can be: more while pressed.
+fn contrast_rim(state: State) -> f64 {
+    if state.pressed { 3.5 } else { 2.0 }
+}
+
+/// The edge of a field, a tick or a switch under the pointer: `usual`, but the accent in high contrast, whose greys
+/// are all the text's colour.
+fn hovered(usual: D2D1_COLOR_F, ui: &Palette) -> D2D1_COLOR_F {
+    if high_contrast() { ui.accent } else { usual }
+}
+
 /// What a button is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Push {
@@ -383,6 +396,7 @@ pub(super) fn push_box(
     };
     let contrast = high_contrast();
     let lit = state.hover || state.pressed;
+    let rim = contrast_rim(state) * s;
     let (filled, words) = match kind {
         Push::Primary => (ui.solid, ui.on_solid),
         Push::Danger => (ui.danger, ui.background),
@@ -392,7 +406,7 @@ pub(super) fn push_box(
                 fill(D2D1_COLOR_F { a, ..ui.text });
             }
             if contrast && lit {
-                edge(ui.accent, 2.0 * s);
+                edge(ui.accent, rim);
             } else if kind == Push::Plain {
                 edge(ui.line, s);
             }
@@ -402,7 +416,15 @@ pub(super) fn push_box(
     fill(filled);
     if contrast {
         if lit {
-            edge(ui.text, 2.0 * s);
+            // Where the button is the words' own colour, an edge of it would not be seen.
+            edge(
+                if kind == Push::Danger {
+                    ui.accent
+                } else {
+                    ui.text
+                },
+                rim,
+            );
         }
     } else if lit {
         // Towards the words' colour a little: they stay clear.
@@ -427,7 +449,7 @@ pub(super) fn field_box(
     } else if typing {
         (ui.accent, 2.0 * s)
     } else if hover {
-        (ui.muted, s)
+        (hovered(ui.muted, ui), s)
     } else {
         (ui.line, s)
     };
@@ -452,7 +474,11 @@ pub(super) fn switch(
         let _ = paint::pill(c, x, top, w, h, h / 2.0, ui.solid);
         ui.on_solid
     } else {
-        let edge = if state.hover { ui.text } else { ui.muted };
+        let edge = if state.hover {
+            hovered(ui.text, ui)
+        } else {
+            ui.muted
+        };
         let _ = paint::outline_pill(c, [x, top, w, h], h / 2.0, edge, 1.5 * s);
         edge
     };

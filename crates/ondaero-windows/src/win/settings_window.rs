@@ -173,6 +173,7 @@ impl Palette {
             // The theme's own colour for what can't be used.
             return Palette {
                 text: self.secondary,
+                muted: self.secondary,
                 accent: self.secondary,
                 on_accent: self.background,
                 danger: self.secondary,

@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 use super::super::paint::{self, Text};
 use super::super::settings_window::{Palette, high_contrast, ring};
-use super::{Ink, Push, State, push_box};
+use super::{Ink, Push, State, contrast_rim, hovered, push_box};
 
 /// The island's height, and where what is under it starts.
 pub const ISLAND: f64 = 56.0;
@@ -382,7 +382,13 @@ impl Ink<'_> {
             return;
         }
         if high_contrast() {
-            let _ = paint::outline_pill(self.c, r, radius, self.ui.accent, 2.0 * self.s);
+            let _ = paint::outline_pill(
+                self.c,
+                r,
+                radius,
+                self.ui.accent,
+                contrast_rim(state) * self.s,
+            );
             return;
         }
         let a = if state.pressed { 0.12 } else { 0.06 };
@@ -582,7 +588,7 @@ impl Ink<'_> {
             );
         } else {
             let ink = if state.hover || state.pressed {
-                self.ui.text
+                hovered(self.ui.text, &self.ui)
             } else {
                 self.ui.muted
             };
