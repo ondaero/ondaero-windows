@@ -893,6 +893,13 @@ impl ShelfPage {
                 .filter(|(_, until)| *until > cx.now)
                 .map(|(why, _)| why.as_str()),
         });
+        // The tall tab has no room for how many as well: what can be done with them stays whole.
+        let words = match words.split_once(" \u{b7} ") {
+            Some((count, how)) if cx.upright && count.starts_with(|c: char| c.is_ascii_digit()) => {
+                how.to_owned()
+            }
+            _ => words,
+        };
         // The names say what letting go does.
         let names = self.dropping && !self.targets.is_empty() && self.refusal().is_none();
         if words.is_empty() || names || right - left <= 0.0 {
@@ -1228,8 +1235,8 @@ impl ShelfPage {
                 cx.target(save, Action::Shelf(Ask::Save(item.uri.clone())));
             }
         }
-        // ➚ under the pointer, at the preview's lower right: to another device.
-        if self.sending.is_none() {
+        // ➚ under the pointer, at the preview's lower right: to another device. (Not over how far a save is.)
+        if self.sending.is_none() && saving.is_none() {
             let send = Rect::new(
                 tile.x + cx.px(corner),
                 frame_top + cx.px(FRAME_HEIGHT - REMOVE),

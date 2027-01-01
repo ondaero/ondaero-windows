@@ -1502,73 +1502,6 @@ pub(super) mod tests {
         }
 
         // Started again: as it was. One deleted meanwhile is gone from it, the others stay.
-        // A file the Shelf keeps itself, into Downloads (a folder of this test's): how far it is, and stopped.
-        {
-            let to = files.join("downloads");
-            *os::TEST_DOWNLOADS.lock().unwrap() = Some(to.clone());
-            let own = with_app(|app| app.shelf.own_dir.clone()).unwrap();
-            std::fs::create_dir_all(&own).unwrap();
-            let mine = own.join("Видео.bin");
-            std::fs::write(&mine, "x").unwrap();
-            let sparse = std::process::Command::new("fsutil")
-                .args(["sparse", "setflag"])
-                .arg(&mine)
-                .output()
-                .unwrap();
-            assert!(sparse.status.success());
-            let set = |size: u64| {
-                let file = std::fs::OpenOptions::new().write(true).open(&mine).unwrap();
-                file.set_len(size).unwrap();
-            };
-            set(4 << 30);
-            put(&mine);
-            with_app(App::shelf_sync);
-            let uri = uri_from_path(&mine.to_string_lossy());
-            with_app(|app| app.open_on(Kind::Shelf));
-            run_for(700);
-            with_app(|app| app.shelf_ask(Ask::Save(uri.clone())));
-            let stop = || find(|action| *action == Action::Shelf(Ask::StopSaving(uri.clone())));
-            for _ in 0..20 {
-                if stop().is_some() {
-                    break;
-                }
-                run_for(50);
-            }
-            assert!(stop().is_some(), "no way to stop it");
-            picture("shelf-saving", with_app(|app| app.island.hwnd).unwrap());
-            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
-            with_app(|app| app.shelf_ask(Ask::StopSaving(uri.clone())));
-            run_for(1000);
-            assert!(stop().is_none());
-            assert_eq!(
-                std::fs::read_dir(&to).unwrap().count(),
-                0,
-                "a part was left"
-            );
-            assert!(mine.exists());
-            assert!(with_app(|app| app.shelf.waiting.is_empty()).unwrap());
-            // To its end.
-            set(20 << 20);
-            with_app(|app| app.shelf_ask(Ask::Save(uri.clone())));
-            for _ in 0..40 {
-                if to.join("Видео.bin").exists() {
-                    break;
-                }
-                run_for(50);
-            }
-            run_for(200);
-            assert_eq!(
-                std::fs::metadata(to.join("Видео.bin")).unwrap().len(),
-                20 << 20
-            );
-            assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
-            assert!(with_app(|app| app.shelf.saving.is_empty()).unwrap());
-            picture("shelf-saved", with_app(|app| app.island.hwnd).unwrap());
-            with_app(|app| app.shelf_ask(Ask::Remove(uri)));
-            assert!(!mine.exists());
-            *os::TEST_DOWNLOADS.lock().unwrap() = None;
-        }
-
         let before = kept();
         let again = || {
             with_app(App::finish);
@@ -1594,6 +1527,122 @@ pub(super) mod tests {
         super::super::APP.with(|slot| slot.borrow_mut().take());
         run_for(600);
         std::fs::remove_dir_all(&files).unwrap();
+    }
+
+    /// A large file the Shelf keeps itself, saved into Downloads (a folder of this test's) by presses, with the
+    /// island at `edge`: how far it is, stopped, and then to its end.
+    pub(in crate::win) fn a_save_is_seen_and_stopped(edge: &str, started: fn(&str) -> PathBuf) {
+        use crate::win::PRETEND;
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+        started(edge);
+        run_for(800);
+        let to = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap()).join("downloads");
+        let _ = std::fs::remove_dir_all(&to);
+        *os::TEST_DOWNLOADS.lock().unwrap() = Some(to.clone());
+        let in_it = || std::fs::read_dir(&to).map_or(0, Iterator::count);
+        let own = with_app(|app| app.shelf.own_dir.clone()).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let mine = own.join("Видео.bin");
+        // Large, and no room taken for it on the disk.
+        std::fs::write(&mine, "x").unwrap();
+        let sparse = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&mine)
+            .output()
+            .unwrap();
+        assert!(sparse.status.success());
+        let set = |size: u64| {
+            let file = std::fs::OpenOptions::new().write(true).open(&mine).unwrap();
+            file.set_len(size).unwrap();
+        };
+        set(4 << 30);
+        put(&mine);
+        let uri = uri_from_path(&mine.to_string_lossy());
+
+        let place = |wanted: &Ask| {
+            find(|action| matches!(action, Action::Shelf(ask) if ask == wanted))
+                .map(|at| (at.x, at.y))
+        };
+        let send = |message: u32, at: (i32, i32), held: usize| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| {
+                let mut to = POINT { x: at.0, y: at.1 };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                    let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                    PostMessageW(Some(app.island.hwnd), message, WPARAM(held), place).unwrap();
+                }
+            });
+            run_for(40);
+        };
+        let press = |at: (i32, i32)| {
+            let at = (at.0 + 4, at.1 + 4);
+            send(WM_MOUSEMOVE, at, 0);
+            send(WM_LBUTTONDOWN, at, 1);
+            send(WM_LBUTTONUP, at, 0);
+        };
+        with_app(|app| {
+            app.shelf_sync();
+            app.open_on(Kind::Shelf);
+            app.shelf_ask(Ask::Tab(Tab::Files));
+        });
+        // The pointer, made up, rests on the file: ↓ comes, as it does under a hand.
+        run_for(900);
+        let tile = place(&Ask::Copy(uri.clone())).expect("its tile");
+        let save = || {
+            (0..10)
+                .find_map(|_| {
+                    send(WM_MOUSEMOVE, (tile.0 + 20, tile.1 + 20), 0);
+                    run_for(200);
+                    place(&Ask::Save(uri.clone()))
+                })
+                .expect("its arrow")
+        };
+        let stop = || place(&Ask::StopSaving(uri.clone()));
+        press(save());
+        let button = (0..40).find_map(|_| {
+            run_for(50);
+            stop()
+        });
+        let button = button.expect("no way to stop it");
+        picture(
+            &format!("shelf-saving-{edge}"),
+            with_app(|app| app.island.hwnd).unwrap(),
+        );
+        assert_eq!(in_it(), 1);
+        press(button);
+        run_for(900);
+        assert!(stop().is_none(), "{edge}");
+        assert_eq!(in_it(), 0, "{edge}: a part was left");
+        assert!(mine.exists());
+        assert!(with_app(|app| app.shelf.waiting.is_empty()).unwrap());
+        assert_eq!(
+            with_app(|app| app.island.state),
+            Some(State::Open),
+            "{edge}"
+        );
+
+        set(20 << 20);
+        press(save());
+        for _ in 0..40 {
+            if to.join("Видео.bin").exists() {
+                break;
+            }
+            run_for(50);
+        }
+        run_for(200);
+        let saved = std::fs::metadata(to.join("Видео.bin")).unwrap();
+        assert_eq!((saved.len(), in_it()), (20 << 20, 1), "{edge}");
+        assert!(with_app(|app| app.shelf.saving.is_empty()).unwrap());
+        with_app(|app| app.shelf_ask(Ask::Remove(uri)));
+        assert!(!mine.exists());
+
+        PRETEND.with(|cursor| cursor.set(None));
+        *os::TEST_DOWNLOADS.lock().unwrap() = None;
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+        std::fs::remove_dir_all(&to).unwrap();
     }
 
     fn offered() -> Vec<String> {

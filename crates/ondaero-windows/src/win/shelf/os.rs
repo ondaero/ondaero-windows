@@ -2,17 +2,22 @@
 // Copyright (C) 2026 zickrian
 
 use std::io::{self, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, POINTL, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, POINTL, WPARAM};
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+use windows::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_INFO, FILE_GENERIC_WRITE, FileDispositionInfo, MOVE_FILE_FLAGS,
+    MoveFileExW, SetFileInformationByHandle,
+};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize, DVASPECT_CONTENT, FORMATETC, IDataObject,
@@ -485,16 +490,22 @@ fn save_in(source: &Path, dir: &Path, saving: &Saving) -> Saved {
         let part = dir.join(numbered(&format!("{name}.part"), n));
         let made = std::fs::OpenOptions::new()
             .write(true)
+            .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
             .create_new(true)
             .open(&part);
         match made {
-            Ok(output) => Some(Ok((part, output))),
+            Ok(output) => {
+                // (Where that can't be asked, on some network drives, a save cut short leaves its part.)
+                let _ = gone_when_closed(&output, true);
+                Some(Ok((part, output)))
+            }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => None,
             Err(err) => Some(Err(write_reason(&err))),
         }
     });
     let (part, mut output) = part.unwrap_or_else(|| Err(TOO_MANY.into()))?;
-    let copied = pour(&mut input, &mut output, saving);
+    let copied = pour(&mut input, &mut output, saving)
+        .and_then(|()| gone_when_closed(&output, false).map_err(|err| write_reason(&err)));
     drop(output);
     let failed = |why: String| {
         let _ = std::fs::remove_file(&part);
@@ -521,6 +532,22 @@ fn save_in(source: &Path, dir: &Path, saving: &Saving) -> Saved {
         }
     }
     failed(TOO_MANY.into())
+}
+
+/// Whether Windows deletes `file` when it is closed, by Ondaero or for it, should it end meanwhile.
+fn gone_when_closed(file: &std::fs::File, gone: bool) -> io::Result<()> {
+    let about = FILE_DISPOSITION_INFO {
+        DeleteFile: gone.into(),
+    };
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            std::ptr::from_ref(&about).cast(),
+            size_of_val(&about) as u32,
+        )
+    }
+    .map_err(io::Error::from)
 }
 
 /// All of `input` into `output`, unless it is stopped; or why not.
@@ -586,6 +613,85 @@ fn write_reason(err: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run by the test below, as a program of its own: ends in the middle of a save.
+    #[test]
+    #[ignore = "run by a_save_cut_short_leaves_nothing"]
+    fn ends_while_saving() {
+        let Some(dir) = std::env::var_os("ONDAERO_TEST_SAVE").map(PathBuf::from) else {
+            return;
+        };
+        let saving = Arc::new(Saving::default());
+        let told = saving.clone();
+        let (from, to) = (dir.join("from.bin"), dir.join("to"));
+        std::thread::spawn(move || save_in(&from, &to, &told));
+        while saving.share() == 0.0 {
+            std::thread::yield_now();
+        }
+        assert!(saving.share() < 1.0, "too fast to be cut short");
+        assert!(std::fs::read_dir(dir.join("to")).unwrap().count() == 1);
+        std::fs::write(dir.join("midway"), "").unwrap();
+        std::process::abort();
+    }
+
+    #[test]
+    fn a_save_cut_short_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("ondaero-cut-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        let file = std::fs::File::create(dir.join("from.bin")).unwrap();
+        file.set_len(256 << 20).unwrap();
+        drop(file);
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg("win::shelf::os::tests::ends_while_saving")
+            .env("ONDAERO_TEST_SAVE", &dir)
+            .output()
+            .unwrap();
+        assert!(!ended.status.success());
+        assert!(dir.join("midway").exists(), "{ended:?}");
+        assert_eq!(std::fs::read_dir(dir.join("to")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn why_a_file_is_not_saved_is_said() {
+        let dir = std::env::temp_dir().join(format!("ondaero-why-{}", std::process::id()));
+        let to = dir.join("to");
+        std::fs::create_dir_all(&to).unwrap();
+        let source = dir.join("a.txt");
+        std::fs::write(&source, "a").unwrap();
+        let try_it = || save_in(&source, &to, &Saving::default());
+        // Held by another program.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&source)
+            .unwrap();
+        assert_eq!(try_it(), Err("It can\u{2019}t be read".to_owned()));
+        drop(held);
+        // A folder that may not be written to (S-1-1-0 is everyone).
+        let rights = |words: &[&str]| {
+            let set = std::process::Command::new("icacls")
+                .arg(&to)
+                .args(words)
+                .output();
+            assert!(set.unwrap().status.success());
+        };
+        rights(&["/deny", "*S-1-1-0:(WD)"]);
+        let refused = try_it();
+        rights(&["/remove:d", "*S-1-1-0"]);
+        assert_eq!(
+            refused,
+            Err("Downloads can\u{2019}t be written to".to_owned())
+        );
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+        for full in [39, 112] {
+            let why = write_reason(&io::Error::from_raw_os_error(full));
+            assert_eq!(why, "Not enough space in Downloads");
+        }
+        assert!(try_it().is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_saved_file_is_whole_and_never_over_another() {

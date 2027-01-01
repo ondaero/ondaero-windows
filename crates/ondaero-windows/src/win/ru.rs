@@ -380,6 +380,14 @@ const PATTERNS: &[(&str, &str)] = &[
         "{} of {} \u{b7} click to copy, or drag into any app",
         "{} из {} \u{b7} щелчок \u{2014} копия, или перетащите",
     ),
+    (
+        "click to copy, \u{2193} to save, or drag out",
+        "щелчок \u{2014} копия, \u{2193} \u{2014} в «Загрузки»",
+    ),
+    (
+        "click to copy, or drag into any app",
+        "щелчок \u{2014} копия, или перетащите",
+    ),
     ("{} h ahead of here", "На {} ч больше, чем здесь"),
     ("{} h behind here", "На {} ч меньше, чем здесь"),
     ("Delete tasks: {}?", "Удалить задачи: {}?"),

@@ -795,6 +795,15 @@ fn the_shelf_takes_and_gives_files() {
     super::shelf::tests::files_come_and_go(started);
 }
 
+/// A large file saved from the Shelf into Downloads, by presses, with the island at each edge.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn a_save_from_the_shelf_is_seen_and_stopped() {
+    for edge in ["top", "left", "right", "bottom"] {
+        super::shelf::tests::a_save_is_seen_and_stopped(edge, started);
+    }
+}
+
 /// Real programs with sound (silent ones, started here) come to the mixer and go while it shows: one row each, at the
 /// level Windows has; changed elsewhere, the page follows; one gone under a held slider harms nothing; what is set for
 /// one output never lands on another. This computer's own apps are left as they are, its volume put back.
