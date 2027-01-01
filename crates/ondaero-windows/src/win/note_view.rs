@@ -1961,6 +1961,96 @@ impl TasksWindow {
         picture("8-second-in", hwnd);
     }
 
+    /// This person, Claude and Codex write under one task, all with this account (the two from outside, once the files
+    /// ask them to): three writers are seen, whoever has the task then.
+    pub fn three_write_in_one_task(home: &std::path::Path) {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::{App, with_app};
+        const TITLE: &str = "Первая задача";
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+        };
+        // Who wrote each comment as it is shown, and who has the task.
+        let seen = || {
+            let mut seen = (Vec::new(), None);
+            window(&mut |w| {
+                let task = w.board.tasks.iter().find(|t| t.title == TITLE).unwrap();
+                let held = w.board.holder(task, super::super::tasks_hub::now_ms());
+                let by = |c: &planner::Comment| {
+                    c.agent
+                        .as_ref()
+                        .map_or("me".to_owned(), |agent| agent.name.clone())
+                };
+                let said = w.board.comments.get(&task.id);
+                seen = (
+                    said.into_iter().flatten().map(by).collect(),
+                    held.map(|held| held.name.clone()),
+                );
+            });
+            seen
+        };
+        let wait = |who: &[&str], held: Option<&str>| {
+            let came = (0..250).any(|_| {
+                run_for(100);
+                let (said, holds) = seen();
+                said == who && holds.as_deref() == held
+            });
+            assert!(came, "{:?}, not {who:?} {held:?}", seen());
+        };
+        let open = || {
+            let mut hub = String::new();
+            window(&mut |w| {
+                let task = w.board.tasks.iter().find(|t| t.title == TITLE).unwrap();
+                hub = task.hub.clone();
+                w.panel_scroll = 1e6;
+            });
+            with_app(|app| app.open_task_window(Some(&hub)));
+            window(&mut |w| w.go(View::All));
+            window(&mut |w| {
+                let id = w.board.tasks.iter().find(|t| t.hub == hub).unwrap().id;
+                w.open_task(id, None);
+            });
+            with_app(App::tasks_tell);
+        };
+        // A window nobody sees does not fade: the last view's picture would stay over this one's.
+        let picture = |name: &str, hwnd| {
+            window(&mut |w| w.ghost.visual.SetIsVisible(false).unwrap());
+            run_for(300);
+            picture(name, hwnd);
+        };
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd))
+            .unwrap()
+            .unwrap();
+        open();
+        run_for(800);
+        window(&mut |w| {
+            let Side::Task(id) = w.side else {
+                panic!("no task open")
+            };
+            w.text = "Начинайте со склада на Подоле.".into();
+            w.post_comment(id);
+        });
+        with_app(App::tasks_tell);
+        wait(&["me"], None);
+        std::fs::write(home.join("claude"), "go").unwrap();
+        wait(&["me", "Claude"], Some("Claude"));
+        run_for(900);
+        picture("9-claude", hwnd);
+        std::fs::write(home.join("codex"), "go").unwrap();
+        wait(&["me", "Claude", "Codex"], Some("Codex"));
+        // Closed and opened again, its comments asked of the hub anew.
+        window(&mut |w| w.close_side(false));
+        run_for(500);
+        open();
+        wait(&["me", "Claude", "Codex"], Some("Codex"));
+        run_for(900);
+        picture("9-codex", hwnd);
+        std::fs::write(home.join("free"), "go").unwrap();
+        wait(&["me", "Claude", "Codex", "me"], None);
+        run_for(900);
+        picture("9-free", hwnd);
+    }
+
     /// Someone on the test hub invites this account (asked for in a file) to a space and to a board: both are told of
     /// and wait under the bell; one is accepted, the other declined.
     pub fn invitations_are_answered(home: &std::path::Path, email: &str) {

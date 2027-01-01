@@ -27,6 +27,8 @@
   went away, and Phone Link's. Two phones are two, each with its own charge.
 - The phone's low battery is told of once, not twice, in the program's own language, and Settings → Alerts → Devices'
   battery turns all of it off.
+- A comment of Claude or Codex names the agent as its writer, and the account it came through in small; their marks no
+  longer stand over the words beside them.
 - A hub left while it is out of reach takes its tasks off this computer.
 - A timer changed with no connection no longer undoes a newer one from another device.
 - A full disk or a lost connection no longer deletes to-dos for everyone or loses the order of the menu.

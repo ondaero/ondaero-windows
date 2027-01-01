@@ -165,9 +165,8 @@ fn file(name: &str) -> Option<&'static str> {
 /// The AI plans' logos (pages/usage.js's LOGOS), drawn in their own colours, as GNOME shows them.
 const LOGOS: [&str; 3] = ["isle-claude", "isle-openai", "isle-agy"];
 
-/// A logo as Direct2D's SVG can draw it: made 16 units square (its viewBox keeps it whole), and what it masks or
-/// blurs left out, Direct2D's SVG having neither: Antigravity's mark is then its shape in its own blue.
-fn drawable(svg: &str) -> String {
+/// `svg` made 16 units square, as it is drawn (its viewBox keeps it whole).
+fn squared(svg: &str) -> String {
     let mut svg = svg.to_owned();
     if let Some(start) = svg.find("<svg")
         && let Some(length) = svg[start..].find('>')
@@ -182,6 +181,13 @@ fn drawable(svg: &str) -> String {
         }
         svg.replace_range(start..start + length, &tag);
     }
+    svg
+}
+
+/// A logo as Direct2D's SVG can draw it: what it masks or blurs left out, Direct2D's SVG having neither: Antigravity's
+/// mark is then its shape in its own blue.
+fn drawable(svg: &str) -> String {
+    let mut svg = squared(svg);
     for (open, close) in [("<mask", "</mask>"), ("<defs", "</defs>")] {
         while let Some(at) = svg.find(open) {
             let Some(length) = svg[at..].find(close) else {
@@ -217,6 +223,16 @@ fn drawable(svg: &str) -> String {
         }
     }
     svg
+}
+
+/// `name`'s SVG, its white lines white whatever they are in the file: 16 units square, as it is asked to be drawn.
+fn white(name: &str) -> Option<String> {
+    let svg = file(name)?;
+    Some(paint::white_svg(&if LOGOS.contains(&name) {
+        drawable(svg)
+    } else {
+        squared(svg)
+    }))
 }
 
 /// The documents read so far, on the island's device.
@@ -259,7 +275,7 @@ impl Icons {
         } else if LOGOS.contains(&name) {
             drawable(svg)
         } else {
-            paint::white_svg(svg)
+            white(name)?
         };
         let document = paint::icon(context, &svg, 16.0).ok()?;
         self.read.borrow_mut().insert(name, document.clone());
@@ -306,7 +322,7 @@ impl Icons {
         let key = (name, r << 16 | g << 8 | b);
         let kept = self.colored.borrow().get(&key).cloned();
         let document = kept.or_else(|| {
-            let svg = paint::white_svg(file(name)?).replace("#ffffff", &format!("#{:06x}", key.1));
+            let svg = white(name)?.replace("#ffffff", &format!("#{:06x}", key.1));
             let document = paint::icon(context, &svg, 16.0).ok()?;
             let mut colored = self.colored.borrow_mut();
             if colored.len() >= MOST_COLORED {
@@ -324,6 +340,26 @@ impl Icons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An icon is drawn by its 16 units: a larger one in any colour would stand over the words beside it.
+    #[test]
+    fn every_icon_is_16_units_square_in_any_colour() {
+        let names = lucide::ICONS
+            .iter()
+            .chain(UNMASKED)
+            .chain(WINDOW_ICONS)
+            .chain(FILES)
+            .map(|(name, _)| *name)
+            .filter(|name| !name.starts_with("isle-nav-"));
+        for name in names {
+            let svg = white(name).unwrap();
+            let tag = &svg[svg.find("<svg").unwrap()..];
+            let tag = &tag[..tag.find('>').unwrap()];
+            for side in [" width=\"16\"", " height=\"16\""] {
+                assert!(tag.contains(side), "{name}: {tag}");
+            }
+        }
+    }
 
     #[test]
     fn the_windows_own_symbols_are_drawn_with_the_sets_line() {

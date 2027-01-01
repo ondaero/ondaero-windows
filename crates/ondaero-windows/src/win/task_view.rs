@@ -724,7 +724,7 @@ impl TasksWindow {
             y += p.wrapped("No comments yet", &p.f.body, x, y, inner, ui.muted) + 12.0 * s;
         }
         for (i, comment) in comments.iter().enumerate() {
-            let when = at_of_ms(comment.created_ms)
+            let mut when = at_of_ms(comment.created_ms)
                 .map(|at| planner::at_words(at, p.now.day, p.lang, p.twelve))
                 .unwrap_or_default();
             let who = if comment.by_name.is_empty() {
@@ -733,14 +733,17 @@ impl TasksWindow {
                 comment.by_name.clone()
             };
             let face = [x, y + 2.0 * s, 22.0 * s, 22.0 * s];
-            // An assistant wrote it with that account: its name first, on a square instead of a face.
+            // An assistant wrote it with that account: its name, on a square instead of a face, and whose the account is
+            // among the small words, so that it is not taken for the writer.
             let who = match &comment.agent {
                 Some(agent) => {
                     p.fill(face, 7.0 * s, ui.raised);
                     let (ax, ay) = (face[0] + 3.0 * s, face[1] + 3.0 * s);
                     p.icon(agent.icon(), ax, ay, 16.0 * s, ui.text);
                     let mark = tr(if agent.ai { "AI" } else { "API key" });
-                    format!("{} ({mark}), {who}", agent.name)
+                    let through = tr("through {name}\u{2019}s account").replace("{name}", &who);
+                    when = format!("{when} \u{b7} {through}");
+                    format!("{} ({mark})", agent.name)
                 }
                 None => {
                     p.avatar(&who, face);
@@ -754,7 +757,14 @@ impl TasksWindow {
             let most = room - if mine { 30.0 * s } else { 0.0 };
             let used = p.text_mid(&who, &p.f.nav.strong, from, line, ui.text, most * 0.7);
             let at = from + used + 6.0 * s;
-            p.text_mid(&when, &p.f.small, at, line, ui.muted, from + most - at);
+            p.text_mid(
+                &own(&when),
+                &p.f.small,
+                at,
+                line,
+                ui.muted,
+                from + most - at,
+            );
             if mine {
                 let bin = [x + inner - 24.0 * s, y - 4.0 * s, 28.0 * s, 28.0 * s];
                 p.remove_button(bin, Hit::CommentRemove(i));
