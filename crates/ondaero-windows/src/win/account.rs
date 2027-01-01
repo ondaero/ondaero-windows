@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use super::sync::{refresh, tell};
+use super::sync::refresh;
 use crate::cloud::{self, AccountProblem, EmailChange, Endpoint};
 use crate::line::Hub;
 use crate::onboarding::{self, Entry};
@@ -171,7 +171,7 @@ pub(super) fn delete(now: &HubNote) {
                     n.account_deleted = true;
                 });
                 // As if taken off the hub: only this computer's own tasks stay.
-                tell(json!({"t": "removed"}));
+                super::sync::left();
             }
             Err(problem) => note(|n| n.delete_status = Some(problem.words().into())),
         }

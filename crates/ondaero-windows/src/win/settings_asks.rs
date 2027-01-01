@@ -174,6 +174,7 @@ fn off_hub(id: String, leaving: bool) {
             if leaving {
                 super::secret::forget(&dir);
                 crate::line::Hub::forget(&dir);
+                super::sync::left();
             }
             super::sync::refresh();
         });

@@ -571,7 +571,9 @@ unsafe fn start() -> windows::core::Result<App> {
         );
         let saved = board.local_file(today);
         let unsent = crate::unsent::load(&dir);
-        let unsent_writable = unsent.is_ok();
+        // With a hub that can't be read, what is unsent stays in its file until it can.
+        let unsent_writable = unsent.is_ok()
+            && (!dir.join("hub.json").exists() || crate::line::Hub::load(&dir).is_some());
         let unsent = unsent.unwrap_or_default();
         if crate::line::Hub::load(&dir).is_some() {
             board.keep_unsent(unsent.clone());
@@ -662,6 +664,7 @@ unsafe fn start() -> windows::core::Result<App> {
         _queue: queue,
     };
     app.island.shelf.transfers = app.sync.transfers.list.clone();
+    app.sync_timer_begins();
     app.follow_fullscreen();
     app.follow_monitor();
     app.follow_top();

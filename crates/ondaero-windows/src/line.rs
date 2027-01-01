@@ -472,10 +472,9 @@ impl Hub {
     /// Kept in `hub.json`. The first version's `hub.txt` stays, for a hub that still has its line: the phone's news
     /// comes by it (win/dongles.rs) only while protocol 2 is down.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
-        std::fs::write(
-            dir.join("hub.json"),
-            serde_json::to_string_pretty(self).map_err(other)?,
-        )
+        // Whole or not at all: half a file would leave this computer without its hub.
+        let bytes = serde_json::to_vec_pretty(self).map_err(other)?;
+        crate::local_tasks::write(dir, "hub.json", Some(&bytes))
     }
 
     /// First pairing installs configuration only if no prior configuration occupies the path.

@@ -70,6 +70,10 @@ pub struct Service {
     pub(super) todo: Kept<TodoList>,
     /// The tasks as the server last had them (todo-shared.json): what of the list is still to tell, across restarts.
     pub(super) shared: Kept<crate::sync::Known>,
+    /// The list could not be written last time: until it is, neither is what the server had of it.
+    unsaved: std::cell::Cell<bool>,
+    /// Where they are kept.
+    dir: std::path::PathBuf,
     timed: Kept<Reminders>,
     /// Due reminders handed to the island as alerts and not yet seen on it.
     posted: Vec<u64>,
@@ -140,6 +144,8 @@ impl Service {
             first_snapshot: true,
             todo,
             shared,
+            unsaved: std::cell::Cell::new(false),
+            dir: dir.to_owned(),
             timed,
             posted: Vec::new(),
             today,
@@ -418,10 +424,10 @@ impl App {
                 &mut self.sync.sent_tasks,
                 today,
             );
-            let _ = self.reminders.shared.save();
             if dropped {
                 self.reminders_saved();
             }
+            self.reminders.save_shared();
             // My day is another day's now, with a hub or without one.
             self.tasks_tell();
             self.draw_tasks();
@@ -621,7 +627,24 @@ impl Service {
     }
 
     fn save_todo(&self) {
-        let _ = self.todo.save();
+        self.unsaved.set(self.todo.save().is_err());
+    }
+
+    /// What the server had, written only after the list it speaks of: else, started again, this computer would take
+    /// tasks missing from an old list for ones deleted here, and delete them for everyone.
+    pub(super) fn save_shared(&self) {
+        if self.unsaved.get() {
+            self.save_todo();
+        }
+        if !self.unsaved.get() {
+            let _ = self.shared.save();
+        }
+    }
+
+    /// Another person signed in here: their own list (`reminders::turn_to`). Whether it is another one now; none if
+    /// this one may not be told to the server.
+    pub(super) fn turn_to(&mut self, person: &str) -> Option<bool> {
+        crate::reminders::turn_to(&self.dir, &mut self.todo, &mut self.shared, person).ok()
     }
 
     /// Saved now (the shared ids just given).

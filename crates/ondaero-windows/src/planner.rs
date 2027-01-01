@@ -206,6 +206,9 @@ pub struct Task {
     pub tags: Vec<String>,
     pub due: Option<Due>,
     pub remind: Option<Remind>,
+    /// The reminder's moment as the hub has it, beside the time it was here when it came. Windows' time zone
+    /// changed, the moment is still that one: it is never told anew unless someone sets another.
+    remind_ms: Option<(At, i64)>,
     pub my_day: bool,
     pub done: bool,
     /// Its id on the hub (empty: new here, not yet told).
@@ -254,6 +257,7 @@ impl Task {
             tags: Vec::new(),
             due: None,
             remind: None,
+            remind_ms: None,
             my_day: false,
             done: false,
             hub: String::new(),
@@ -477,6 +481,9 @@ pub struct Board {
     pub menu: Option<OwnMenu>,
     /// What they changed in it that the hub was not told yet.
     menu_changes: Vec<Part>,
+    /// Both as sent and not answered yet, by the request: sent again if the line drops first.
+    sent_layouts: HashMap<String, (u32, BoardLook)>,
+    sent_menus: HashMap<String, Vec<Part>>,
     /// The views this person sees in the order made by hand: lists by the hub's id, and `MY_DAY`.
     by_hand: HashSet<String>,
     /// Their own places in My day, by the task's hub id.
@@ -1921,6 +1928,8 @@ impl Board {
             pending_layouts: HashMap::new(),
             menu: None,
             menu_changes: Vec::new(),
+            sent_layouts: HashMap::new(),
+            sent_menus: HashMap::new(),
             by_hand: HashSet::new(),
             day_ranks: HashMap::new(),
             private_plans: HashMap::new(),
@@ -2244,6 +2253,8 @@ impl Board {
             });
             self.pending_layouts.clear();
             self.menu_changes.clear();
+            self.sent_layouts.clear();
+            self.sent_menus.clear();
         }
         self.menu = self
             .team
@@ -2861,6 +2872,9 @@ impl Board {
         } else {
             task.plan_day == Some(today)
         };
+        task.remind_ms = value["remind_at_ms"]
+            .as_i64()
+            .and_then(|ms| (clock.at_of)(ms).map(|at| (at, ms)));
         task.remind = value["remind_at_ms"]
             .as_i64()
             .and_then(|ms| (clock.at_of)(ms))
@@ -3263,6 +3277,8 @@ impl Board {
     pub fn private_plan_reply(&mut self, message: &Value, today: Day) {
         let id = text(message, "request_id");
         let ok = message["ok"] == true;
+        self.sent_layouts.remove(&id);
+        self.sent_menus.remove(&id);
         if message["op"] == "plan_list" && self.private_plan_query.as_deref() == Some(&id) {
             self.private_plan_query = None;
             if ok && let Some(plans) = message["result"].as_array() {
@@ -3337,6 +3353,22 @@ impl Board {
         for delete in &mut self.list_deletes {
             delete.request = None;
         }
+        // So are the look of a list and the person's own menu; what was chosen since stays over them.
+        for (id, look) in std::mem::take(&mut self.sent_layouts).into_values() {
+            if self.layouts.get(&id) == Some(&look) {
+                self.pending_layouts.entry(id).or_insert(look);
+            }
+        }
+        for part in std::mem::take(&mut self.sent_menus).into_values().flatten() {
+            let as_it_is = self.menu.as_ref().is_some_and(|menu| {
+                let mut same = menu.clone();
+                same.take(part.clone());
+                same == *menu
+            });
+            if as_it_is && !self.menu_changes.iter().any(|one| one.same_part(&part)) {
+                self.menu_changes.push(part);
+            }
+        }
         self.team = None;
         self.invites.gone();
         self.private_plan_ready = false;
@@ -3362,6 +3394,7 @@ impl Board {
         // My day too: it is the day's, with a hub or without one.
         self.turn_day(clock.today);
         self.plan_today(clock.today);
+        self.turn_zone(clock);
         if !self.online {
             return out;
         }
@@ -3373,18 +3406,23 @@ impl Board {
                     } else {
                         "list"
                     };
-                    out.push(json!({"t":"team","op":"layout_set","request_id":new_id(),"list_id":list.hub,"layout":layout}));
+                    let request = new_id();
+                    out.push(json!({"t":"team","op":"layout_set","request_id":request,"list_id":list.hub,"layout":layout}));
+                    self.sent_layouts.insert(request, (id, look));
                 }
             }
         }
         if self.team.is_some_and(|team| team.navigation) && !self.menu_changes.is_empty() {
             let mut menu = json!({});
-            for part in std::mem::take(&mut self.menu_changes) {
+            let parts = std::mem::take(&mut self.menu_changes);
+            for part in &parts {
                 part.put_in(&mut menu);
             }
+            let request = new_id();
             out.push(
-                json!({"t":"team","op":"navigation_set","request_id":new_id(),"navigation":menu}),
+                json!({"t":"team","op":"navigation_set","request_id":request,"navigation":menu}),
             );
+            self.sent_menus.insert(request, parts);
         }
         // This computer's own lists and tasks never go to the hub (they move there only when asked: `move_local`).
         let local = self.local_lists();
@@ -3581,6 +3619,20 @@ impl Board {
             };
         }
         self.plan_today(today);
+    }
+
+    /// Windows' time zone changed: the hub's reminders, at their moments still, shown by the clock here now.
+    fn turn_zone(&mut self, clock: &Clock) {
+        for task in &mut self.tasks {
+            if let Some(remind) = &mut task.remind
+                && let Some((was, ms)) = task.remind_ms
+                && was == remind.at
+                && let Some(at) = (clock.at_of)(ms)
+            {
+                remind.at = at;
+                task.remind_ms = Some((at, ms));
+            }
+        }
     }
 
     /// What was put in My day or taken off it, written as the task's day.
@@ -3949,7 +4001,10 @@ fn task_wire(task: &Task, list: &str, column: Option<Value>, clock: &Clock) -> V
         "due_date": task.due.map(|d| d.day.key()),
         "due_time": task.due.and_then(|d| d.minute).map(|m| format!("{:02}:{:02}", m / 60, m % 60)),
         "plan_day": task.plan_day.map(Day::key),
-        "remind_at_ms": task.remind.and_then(|r| (clock.ms_of)(r.at)),
+        "remind_at_ms": task.remind.and_then(|r| match task.remind_ms {
+            Some((at, ms)) if at == r.at => Some(ms),
+            _ => (clock.ms_of)(r.at),
+        }),
         "remind_repeat": task.remind.map_or(Value::Null, |r| repeat_word(r.repeat)),
         "pinned": task.pinned,
         "tags": task.tags,
@@ -4872,6 +4927,12 @@ mod tests {
         assert_eq!(sent[0]["op"], "layout_set");
         assert_eq!(sent[0]["list_id"], "l3");
         assert_eq!(sent[0]["layout"], "board");
+        // Not answered before the line dropped: told again.
+        board.hub_gone();
+        board.hub_welcome(&welcome, &clock());
+        assert_eq!(board.layouts[&viewer], BoardLook::Columns);
+        let sent = board.changes(13, &clock(), &mut || "again".into());
+        assert_eq!(sent[0]["layout"], "board");
         board.layout_changed("l1", &json!("list"));
         assert_eq!(board.layouts[&personal], BoardLook::Rows);
         assert_eq!(board.layouts[&viewer], BoardLook::Columns);
@@ -4907,6 +4968,18 @@ mod tests {
         assert_eq!(sent[0]["op"], "navigation_set");
         assert_eq!(sent[0]["navigation"], json!({"pinned_spaces": ["x"]}));
         assert!(board.changes(13, &clock(), &mut || "r".into()).is_empty());
+        // The line dropped before the hub answered: told again. Answered, no more.
+        for again in [true, false] {
+            board.hub_gone();
+            board.hub_welcome(&welcome, &clock());
+            let sent = board.changes(14, &clock(), &mut || "again".into());
+            assert_eq!(sent.len(), usize::from(again));
+            board.private_plan_reply(
+                &json!({"t": "team_result", "op": "navigation_set", "request_id": "again", "ok": true}),
+                today(),
+            );
+            welcome["navigation"]["pinned_spaces"] = json!(["x"]);
+        }
         // Another device's change.
         board.menu_changed(&json!({"spaces": [], "pinned_spaces": ["y", "x"], "pinned_lists": []}));
         assert_eq!(ids(&board)[..2], ["y", "x"]);
@@ -4946,6 +5019,38 @@ mod tests {
         assert!(board.teams() && !board.hub_chat());
         board.hub_gone();
         assert_eq!(board.team, None);
+    }
+
+    #[test]
+    fn another_time_zone_moves_no_reminder_of_the_hub() {
+        let mut board = Board::empty();
+        let mut came = welcome();
+        // Seconds, which the planner does not show, are kept too.
+        let ms = crate::calendar::wall(today(), 9, 30, 15, 0);
+        came["tasks"][0]["remind_at_ms"] = json!(ms);
+        let hub = text(&came["tasks"][0], "id");
+        board.hub_welcome(&came, &clock());
+        let id = board.task_by_hub(&hub).unwrap();
+        let _ = board.changes(1, &clock(), &mut fresh_ids());
+        let hour = 3_600_000;
+        let plain = clock();
+        let east = Clock {
+            at_of: &|ms| (plain.at_of)(ms + 2 * hour),
+            ms_of: &|at| (plain.ms_of)(at).map(|ms| ms - 2 * hour),
+            today: today(),
+        };
+        assert!(board.changes(2, &east, &mut fresh_ids()).is_empty());
+        assert_eq!(board.unsent(&east), None);
+        // Shown by the clock here now.
+        let at = board.task(id).unwrap().remind.unwrap().at;
+        assert_eq!(at, At::new(today(), 11, 30));
+        // Set anew here, it is told.
+        board.task_mut(id).unwrap().remind.as_mut().unwrap().at = At::new(today(), 12, 0);
+        let out = board.changes(3, &east, &mut fresh_ids());
+        assert_eq!(
+            out[0]["task"]["remind_at_ms"],
+            crate::calendar::wall(today(), 10, 0, 0, 0)
+        );
     }
 
     /// The task as the hub says it once it took `put`: what the put does not say is as it was (`had`).
