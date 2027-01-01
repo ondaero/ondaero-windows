@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use crate::again::Rule;
 use crate::calendar::Day;
 use crate::drafts::{Drafts, Place, Words};
 use crate::own_menu::{OwnMenu, Part};
@@ -237,9 +238,40 @@ pub struct Task {
     pub rank: Option<String>,
     /// When it was made, by the hub (0: not told yet).
     pub created_ms: i64,
+    /// How it comes again once it is done; only with a due date.
+    pub repeat: Option<Rule>,
+    /// The hub knows of it, or it was set here: only then is it told.
+    repeat_told: bool,
 }
 
 impl Task {
+    /// Due on another day: a repeat means that day of the month from here on, and without a day there is none.
+    pub fn set_due(&mut self, due: Option<Due>) {
+        let day = due.map(|due| due.day);
+        if self.due.map(|due| due.day) != day {
+            match (day, &mut self.repeat) {
+                (Some(day), Some(rule)) => rule.on(day),
+                _ => self.repeat = None,
+            }
+        }
+        self.due = due;
+    }
+
+    pub fn set_repeat(&mut self, mut rule: Option<Rule>) {
+        if let (Some(rule), Some(due)) = (&mut rule, self.due)
+            && rule.day.is_none()
+        {
+            rule.on(due.day);
+        }
+        self.repeat = rule.filter(|_| self.due.is_some());
+        self.repeat_told = true;
+    }
+
+    /// When the next one is due, if it is done on `today`.
+    pub fn next_due(&self, today: Day) -> Option<Day> {
+        self.repeat.as_ref()?.next(self.due?.day, today)
+    }
+
     pub fn pc_reminder(&self, person: &str) -> bool {
         !self.done
             && self.tags.iter().any(|tag| tag == "ondaero-pc")
@@ -296,6 +328,8 @@ impl Task {
             done_at_ms: None,
             rank: None,
             created_ms: 0,
+            repeat: None,
+            repeat_told: false,
         }
     }
 }
@@ -762,6 +796,8 @@ pub struct TeamCapabilities {
     pub space_journal: bool,
     /// The hub keeps the order made by hand (order.rs).
     pub task_order: bool,
+    /// A task may come again (again.rs).
+    pub task_repeats: bool,
     /// The hub is an Ondaero account's (a cloud hub): its devices sign in by e-mail, and it may delete the account.
     pub account: bool,
 }
@@ -787,6 +823,7 @@ impl TeamCapabilities {
             owner_offers: on("owner_offers"),
             space_journal: on("space_journal"),
             task_order: on("task_order"),
+            task_repeats: on("task_repeats"),
             account: on("account"),
         })
     }
@@ -1349,6 +1386,9 @@ impl Board {
         }
         if task.due == is.task.due {
             task.due = was.task.due;
+        }
+        if task.repeat == is.task.repeat {
+            task.repeat.clone_from(&was.task.repeat);
         }
         if task.my_day == is.task.my_day {
             task.my_day = was.task.my_day;
@@ -3623,6 +3663,10 @@ impl Board {
             day,
             minute: minute_of(&text(value, "due_time")),
         });
+        if let Some(rule) = value.get("repeat") {
+            task.repeat = Rule::of(rule);
+            task.repeat_told = true;
+        }
         task.plan_day = Day::parse(&text(value, "plan_day"));
         task.my_day = if shared {
             private_day == Some(today)
@@ -4890,6 +4934,9 @@ fn task_wire(task: &Task, list: &str, column: Option<Value>, clock: &Clock) -> V
     });
     if let Some(column) = column {
         wire["column_id"] = column;
+    }
+    if task.repeat_told {
+        wire["repeat"] = task.repeat.as_ref().map_or(Value::Null, Rule::value);
     }
     // Only a hub that keeps the order gave it one, or lets one be given.
     if let Some(rank) = &task.rank {
@@ -7411,6 +7458,39 @@ mod tests {
         board.task_mut(id).unwrap().title = "Mine".to_owned();
         let out = board.changes(61, &clock(), &mut fresh_ids());
         assert_eq!(out[0]["task"]["title"], "Mine");
+    }
+
+    /// Told only where the hub knows of it or it was set here; another day is the day meant from then on.
+    #[test]
+    fn a_repeat_is_told_and_follows_the_due_date() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        let id = board.task_by_hub("t1").unwrap();
+        let on = |day| {
+            let minute = None;
+            Day::new(2027, 1, day).map(|day| Due { day, minute })
+        };
+        board.task_mut(id).unwrap().title = "Mine".to_owned();
+        let out = board.changes(50, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"].get("repeat"), None);
+        let task = board.task_mut(id).unwrap();
+        task.set_due(on(31));
+        task.set_repeat(Some(Rule::each(crate::again::Unit::Month)));
+        let next = task.next_due(Day::new(2027, 1, 31).unwrap());
+        assert_eq!(next, Day::new(2027, 2, 28));
+        let out = board.changes(60, &clock(), &mut fresh_ids());
+        assert_eq!(
+            out[0]["task"]["repeat"],
+            json!({"every": 1, "unit": "month", "from": "due", "day": 31})
+        );
+        board.task_mut(id).unwrap().set_due(on(12));
+        let out = board.changes(70, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"]["repeat"]["day"], 12);
+        // Without a due date it does not come again, and the hub is told so.
+        board.task_mut(id).unwrap().set_due(None);
+        assert_eq!(board.task(id).unwrap().repeat, None);
+        let out = board.changes(80, &clock(), &mut fresh_ids());
+        assert_eq!(out[0]["task"]["repeat"], Value::Null);
     }
 
     #[test]

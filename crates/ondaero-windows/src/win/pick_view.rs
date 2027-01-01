@@ -189,7 +189,7 @@ impl TasksWindow {
             if let Some(task) = w.board.task_mut(id) {
                 // Each keeps its hour.
                 let minute = task.due.and_then(|due| due.minute);
-                task.due = day.map(|day| Due { day, minute });
+                task.set_due(day.map(|day| Due { day, minute }));
             }
         });
     }

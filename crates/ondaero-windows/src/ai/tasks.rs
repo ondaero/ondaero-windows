@@ -1601,7 +1601,7 @@ fn change(
             board.put_in_column(id, column);
         }
         if let Some(due) = due_of(action, today)? {
-            board.task_mut(id).ok_or("no such task")?.due = due;
+            board.task_mut(id).ok_or("no such task")?.set_due(due);
         }
         let title = text_of(action, "title");
         if !title.is_empty() {

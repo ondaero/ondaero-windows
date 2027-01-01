@@ -49,7 +49,8 @@ impl TasksWindow {
             Hit::ListButton => "List",
             Hit::DueButton => "Due",
             Hit::RemindButton => "Reminder",
-            Hit::RepeatButton => "Repeat",
+            Hit::RepeatButton => "Reminds",
+            Hit::Repeat(super::repeat_view::Press::Open) => "Repeat",
             Hit::MyDayButton => "My day",
             Hit::PinButton => "Pin",
             Hit::AssignButton => "Assigned to",
@@ -76,6 +77,7 @@ impl TasksWindow {
                 _ => "Send",
             }),
             Hit::Time(press) => return self.time_named(press),
+            Hit::Repeat(press) => return self.repeat_named(press),
             Hit::Approval(press) => tr(match press {
                 approvals_view::Press::Open => "Show",
                 approvals_view::Press::Close => "Close",

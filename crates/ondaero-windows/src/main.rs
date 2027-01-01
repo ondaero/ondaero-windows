@@ -5,6 +5,8 @@
 
 // On Linux only their tests use them.
 #[cfg_attr(not(windows), allow(dead_code))]
+mod again;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod agents;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod ai;

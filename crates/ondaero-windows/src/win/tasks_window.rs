@@ -141,6 +141,8 @@ enum Hit {
     Approval(approvals_view::Press),
     /// The person's own time on a task.
     Time(time_view::Press),
+    /// How the open task comes again.
+    Repeat(repeat_view::Press),
     HubChatField,
     HubChatSend,
     HubChatCopy,
@@ -564,6 +566,8 @@ const PERIODS: [(u8, &str); 4] = [(1, "Day"), (3, "3 days"), (7, "Week"), (MONTH
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Picker {
     remind: bool,
+    /// The last day of a repeat, without a time.
+    until: bool,
     day: Day,
     minute: Option<u32>,
     /// A day of the month its grid shows.
@@ -576,6 +580,7 @@ impl Picker {
     fn new(remind: bool, day: Day, minute: Option<u32>) -> Self {
         Self {
             remind,
+            until: false,
             day,
             minute,
             month: day,
@@ -625,6 +630,7 @@ enum Over {
     Files,
     Approvals,
     Time,
+    Repeat,
     HubChat,
     Pop,
     Picker,
@@ -648,6 +654,8 @@ mod hosted_chat;
 
 #[path = "approvals_view.rs"]
 mod approvals_view;
+#[path = "repeat_view.rs"]
+pub(super) mod repeat_view;
 #[path = "time_view.rs"]
 pub(super) mod time_view;
 #[path = "work_view.rs"]
@@ -735,6 +743,7 @@ pub struct TasksWindow {
     files: files_view::State,
     asked: approvals_view::State,
     timed: time_view::State,
+    repeats: repeat_view::State,
     give: give_view::State,
     pub hwnd: HWND,
     /// Settings were asked for (the menu's foot): the window shows them instead, once Isle has the click.
@@ -1133,9 +1142,21 @@ fn tr(words: &str) -> String {
 }
 
 /// What a toast says of a task done, or open again.
-fn finished_words(done: bool, title: &str) -> String {
+fn finished_words(done: bool, title: &str, next: Option<Day>) -> String {
     let what = if done { "Completed" } else { "Open again" };
-    format!("{} \u{201C}{title}\u{201D}", tr(what))
+    let quoted = |title: &str| format!("{} \u{201C}{title}\u{201D}", tr(what));
+    match next {
+        Some(day) if done => {
+            let day = repeat_view::said_day(day, now().day);
+            // A long title would leave no room for the day.
+            let words = match title.char_indices().nth(40) {
+                Some((end, _)) => quoted(&format!("{}\u{2026}", title[..end].trim_end())),
+                None => quoted(title),
+            };
+            format!("{words}. {}", tr("Next: {day}").replace("{day}", &day))
+        }
+        _ => quoted(title),
+    }
 }
 
 /// How long a workspace request waits for the hub's answer, as Hub chat's do; then it is given up
@@ -1322,6 +1343,7 @@ impl TasksWindow {
             files: files_view::State::default(),
             asked: approvals_view::State::default(),
             timed: time_view::State::default(),
+            repeats: repeat_view::State::default(),
             hwnd,
             wants_settings: false,
             wants_pick: None,
@@ -2509,6 +2531,7 @@ impl TasksWindow {
                     Over::Files => self.draw_files(&p),
                     Over::Approvals => self.draw_approvals(&p),
                     Over::Time => self.draw_my_time(&p),
+                    Over::Repeat => self.draw_repeat(&p),
                     Over::Viewer => self.draw_viewer(&p),
                 }
             }
@@ -3575,12 +3598,17 @@ impl TasksWindow {
         let Some(pick) = self.picker else {
             return;
         };
-        let r = self.modal(p, 380.0 * s, 410.0 * s, false);
+        let tall = if pick.until { 372.0 } else { 410.0 };
+        let r = self.modal(p, 380.0 * s, tall * s, false);
         let x = r[0] + 20.0 * s;
         let inner = r[2] - 40.0 * s;
         let mut y = r[1] + 14.0 * s;
         p.text(
-            if pick.remind { "Remind me" } else { "Due" },
+            match (pick.remind, pick.until) {
+                (true, _) => "Remind me",
+                (_, true) => "Last day",
+                _ => "Due",
+            },
             &p.f.title,
             x,
             y,
@@ -3656,48 +3684,50 @@ impl TasksWindow {
             p.ring_if(hit, round, d / 2.0);
         }
         y += 6.0 * line + 8.0 * s;
-        // The time: typed, or by quarters of an hour.
-        p.text("Time", &p.f.small, x, y + 8.0 * s, ui.muted, 54.0 * s);
-        p.button_icon(
-            [x + 56.0 * s, y, 30.0 * s, 32.0 * s],
-            "isle-chevron-left-symbolic",
-            Hit::PickMinute(-15),
-        );
-        let typing = self.edit == Some(Edit::PickTime);
-        let field = [x + 88.0 * s, y, 104.0 * s, 32.0 * s];
-        if typing {
-            p.field(field, &self.text, "9:30", true);
-        } else {
-            let state = (false, false, p.lit(Hit::PickTime));
-            nav::field_box(p.c, field, state, &ui, s);
-            let time = pick
-                .minute
-                .map(|m| planner::time_words(m, p.twelve))
-                .unwrap_or_else(|| tr("All day"));
-            p.text_center(&time, &p.f.body, field, ui.text);
-        }
-        p.hit(field, Hit::PickTime);
-        p.ring_if(Hit::PickTime, field, RADIUS * s);
-        p.button_icon(
-            [x + 194.0 * s, y, 30.0 * s, 32.0 * s],
-            "isle-chevron-right-symbolic",
-            Hit::PickMinute(15),
-        );
-        if !pick.remind {
-            let label = if pick.minute.is_some() {
-                "All day"
-            } else {
-                "Set a time"
-            };
-            p.pill_button(
-                [x + 228.0 * s, y, inner - 228.0 * s, 32.0 * s],
-                "",
-                label,
-                Hit::PickAllDay,
-                false,
+        if !pick.until {
+            // The time: typed, or by quarters of an hour.
+            p.text("Time", &p.f.small, x, y + 8.0 * s, ui.muted, 54.0 * s);
+            p.button_icon(
+                [x + 56.0 * s, y, 30.0 * s, 32.0 * s],
+                "isle-chevron-left-symbolic",
+                Hit::PickMinute(-15),
             );
+            let typing = self.edit == Some(Edit::PickTime);
+            let field = [x + 88.0 * s, y, 104.0 * s, 32.0 * s];
+            if typing {
+                p.field(field, &self.text, "9:30", true);
+            } else {
+                let state = (false, false, p.lit(Hit::PickTime));
+                nav::field_box(p.c, field, state, &ui, s);
+                let time = pick
+                    .minute
+                    .map(|m| planner::time_words(m, p.twelve))
+                    .unwrap_or_else(|| tr("All day"));
+                p.text_center(&time, &p.f.body, field, ui.text);
+            }
+            p.hit(field, Hit::PickTime);
+            p.ring_if(Hit::PickTime, field, RADIUS * s);
+            p.button_icon(
+                [x + 194.0 * s, y, 30.0 * s, 32.0 * s],
+                "isle-chevron-right-symbolic",
+                Hit::PickMinute(15),
+            );
+            if !pick.remind {
+                let label = if pick.minute.is_some() {
+                    "All day"
+                } else {
+                    "Set a time"
+                };
+                p.pill_button(
+                    [x + 228.0 * s, y, inner - 228.0 * s, 32.0 * s],
+                    "",
+                    label,
+                    Hit::PickAllDay,
+                    false,
+                );
+            }
+            y += 38.0 * s;
         }
-        y += 38.0 * s;
         if let Some((Edit::PickTime, words)) = self.error {
             p.text(words, &p.f.head, x, y, ui.danger, inner);
         } else {
@@ -3723,6 +3753,13 @@ impl TasksWindow {
     /// Exactly when, before it is saved.
     fn draw_picked(&self, p: &Painter, pick: Picker, [x, y, inner]: [f64; 3]) {
         let words = match (pick.remind, pick.minute) {
+            _ if pick.until => {
+                format!(
+                    "{}: {}",
+                    tr("Last day"),
+                    planner::long_date(pick.day, p.lang)
+                )
+            }
             (true, Some(m)) => format!(
                 "{} {}",
                 tr("Remind me on"),
@@ -5044,6 +5081,9 @@ impl TasksWindow {
         if self.over == Some(Over::Time) {
             return self.time_wheel(step);
         }
+        if self.over == Some(Over::Repeat) {
+            return self.repeat_wheel(step);
+        }
         if self.over == Some(Over::Dialog) && matches!(self.dialog, Some(Dialog::Give(_))) {
             return self.give_wheel(step);
         }
@@ -5584,6 +5624,7 @@ impl TasksWindow {
     fn close_over(&mut self, keyboard: bool) {
         let from = self.pop.take().and_then(|p| p.from);
         let remind = self.picker.is_some_and(|p| p.remind);
+        let until = self.picker.is_some_and(|p| p.until);
         let was = self.over.take();
         if matches!(was, Some(Over::Team(_))) {
             self.inviting = None;
@@ -5623,6 +5664,12 @@ impl TasksWindow {
                 }
             }
             Some(Over::Pop) => from,
+            // Back to the window it was opened from.
+            Some(Over::Picker) if until => {
+                self.over = Some(Over::Repeat);
+                Some(Hit::Repeat(repeat_view::Press::Until))
+            }
+            Some(Over::Repeat) => Some(Hit::Repeat(repeat_view::Press::Open)),
             Some(Over::Picker) => Some(if remind {
                 Hit::RemindButton
             } else {
@@ -6650,7 +6697,7 @@ impl TasksWindow {
         if let Side::Task(id) = self.side
             && let Some(task) = self.board.task_mut(id)
         {
-            task.due = due;
+            task.set_due(due);
         }
     }
 
@@ -6958,7 +7005,8 @@ impl TasksWindow {
                         .is_some_and(|l| index < l.columns.len())
                     && let Some(done) = self.board.put_in_column(task.id, index)
                 {
-                    self.toast = Some(finished_words(done, &task.title));
+                    let next = task.next_due(today);
+                    self.toast = Some(finished_words(done, &task.title, next));
                 }
             }
             PopKind::Assign => {
@@ -7124,14 +7172,15 @@ impl TasksWindow {
             RowAction::Done => {
                 task.done = !task.done;
                 let (done, title) = (task.done, task.title.clone());
-                self.toast = Some(finished_words(done, &title));
+                let next = task.next_due(now().day);
+                self.toast = Some(finished_words(done, &title, next));
             }
             RowAction::Pin => task.pinned = !task.pinned,
             RowAction::Due(day) => {
                 let minute = task.due.and_then(|d| d.minute);
-                task.due = Some(Due { day, minute });
+                task.set_due(Some(Due { day, minute }));
             }
-            RowAction::NoDue => task.due = None,
+            RowAction::NoDue => task.set_due(None),
             RowAction::Evening => {
                 let at = planner::this_evening(now())
                     .unwrap_or(planner::tomorrow_morning(now(), 9 * 60));
@@ -7187,7 +7236,8 @@ impl TasksWindow {
         let was = self.board.task(id).map(|t| t.done);
         self.board.shift(id, right);
         if let Some(task) = self.board.task(id).filter(|t| Some(t.done) != was) {
-            self.toast = Some(finished_words(task.done, &task.title));
+            let next = task.next_due(now().day);
+            self.toast = Some(finished_words(task.done, &task.title, next));
         }
     }
 
@@ -7224,6 +7274,7 @@ impl TasksWindow {
                     | Hit::RemindButton
                     | Hit::RemindOff
                     | Hit::RepeatButton
+                    | Hit::Repeat(_)
                     | Hit::PinButton
             )
         {
@@ -7609,6 +7660,7 @@ impl TasksWindow {
             Hit::FilesPress(press) => self.files_press(press, keyboard),
             Hit::Approval(press) => self.approval_press(press, keyboard),
             Hit::Time(press) => self.time_press(press, keyboard),
+            Hit::Repeat(press) => self.repeat_press(press, keyboard),
             Hit::Bell => self.show_feed(),
             Hit::AppSettings => self.wants_settings = true,
             // What can be set of the page in sight; the app's own settings are at the menu's foot.
@@ -7684,7 +7736,8 @@ impl TasksWindow {
                     task.done = !task.done;
                     if task.done {
                         let title = task.title.clone();
-                        self.toast = Some(finished_words(true, &title));
+                        let next = task.next_due(today);
+                        self.toast = Some(finished_words(true, &title, next));
                     }
                 }
             }
@@ -8168,7 +8221,9 @@ impl TasksWindow {
                     self.error = Some((Edit::PickTime, "Type a time like 9:30"));
                 } else if let Some(pick) = self.picker {
                     self.close_over(keyboard);
-                    if pick.remind {
+                    if pick.until {
+                        self.repeat_until(pick.day);
+                    } else if pick.remind {
                         self.set_remind(At {
                             day: pick.day,
                             minute: pick.minute.unwrap_or(9 * 60),
@@ -8442,6 +8497,10 @@ impl TasksWindow {
         if self.over == Some(Over::Time) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
             return self.time_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Repeat) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.repeat_wheel(if key == VK_UP.0 { step } else { -step });
         }
         // Files copied in Explorer go onto the open task.
         if self.over.is_none()
@@ -11377,6 +11436,54 @@ mod layout_tests {
             w.go(was);
             w.board.hub_holder(&json!({"task_id": hub}));
             w.board.online = online;
+            // A task that comes again: the usual ones, every part of the rule, its last day, and what "done" says then.
+            use repeat_view::Press as Again;
+            w.board.team.as_mut().unwrap().task_repeats = true;
+            let side = w.side;
+            let of = |w: &TasksWindow| match w.side {
+                Side::Task(id) => w.board.task(id).cloned().unwrap(),
+                _ => unreachable!(),
+            };
+            if !matches!(w.side, Side::Task(_)) {
+                let id = w.board.task_by_hub(&hub).unwrap();
+                w.open_task(id, None);
+            }
+            w.set_due(None);
+            shot(&mut w, "26-repeat-line");
+            w.activate(Hit::Repeat(Again::Open), false);
+            shot(&mut w, "26-repeat-none");
+            w.activate(Hit::Repeat(Again::Usual(2)), false);
+            assert_eq!(of(&w).due.map(|due| due.day), Some(now().day));
+            shot(&mut w, "26-repeat-week");
+            w.activate(Hit::Repeat(Again::Every(1)), false);
+            let other = crate::again::weekday(now().day) % 7 + 1;
+            w.activate(Hit::Repeat(Again::Day(other)), false);
+            w.activate(Hit::Repeat(Again::Times), false);
+            w.activate(Hit::Repeat(Again::Left(-1)), false);
+            let rule = of(&w).repeat.unwrap();
+            assert_eq!((rule.every, rule.days.len(), rule.left), (2, 2, Some(4)));
+            shot(&mut w, "26-repeat-times");
+            w.activate(Hit::Repeat(Again::Until), false);
+            shot(&mut w, "26-repeat-last-day");
+            w.activate(Hit::PickSave, false);
+            assert_eq!(w.over, Some(Over::Repeat));
+            let rule = of(&w).repeat.unwrap();
+            assert!(rule.until.is_some() && rule.left.is_none());
+            shot(&mut w, "26-repeat-until");
+            w.close_over(false);
+            shot(&mut w, "26-repeat-set");
+            let one = of(&w);
+            let words = finished_words(true, &one.title, one.next_due(now().day));
+            w.toast = Some(words);
+            shot(&mut w, "26-repeat-done");
+            w.toast = None;
+            w.activate(Hit::Repeat(Again::Open), false);
+            w.activate(Hit::Repeat(Again::Off), false);
+            assert_eq!(of(&w).repeat, None);
+            w.close_over(false);
+            if side != w.side {
+                w.close_side(false);
+            }
             // A space offered to this person, then one of theirs handed over.
             w.board.team.as_mut().unwrap().owner_offers = true;
             let me = w.board.me.0.clone();

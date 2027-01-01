@@ -1296,6 +1296,9 @@ impl TasksWindow {
             };
             put(Some("isle-calendar"), words, ink);
         }
+        if task.repeat.is_some() && !task.done {
+            put(Some("isle-repeat"), String::new(), ui.muted);
+        }
         if !matches!(self.view, View::List(_))
             && let Some(list) = self.board.list(task.list)
         {

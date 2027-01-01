@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A task can come again: "Repeat" in an open task, with the usual choices, every so many days, weeks, months or years,
+  days of the week, and an end. Once it is done the next one is there with its new due date, and the message says the day.
+  It needs a server that knows of it. The reminder's own repeat is now called "Reminds".
 - Tasks look the same here and on the site: menus and dialogs have a shadow in the dark, what is under the pointer is seen
   on black, and headings in a note and words in Welcome have the sizes the site has.
 - In a contrast theme a switch that cannot be changed now is grey and no longer looks ready; a delete button, a tick, a

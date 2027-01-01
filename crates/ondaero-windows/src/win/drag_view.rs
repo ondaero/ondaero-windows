@@ -540,7 +540,7 @@ impl TasksWindow {
             }
             (Held::Task(id), Landing::Due(due)) => {
                 if let Some(task) = self.board.task_mut(id) {
-                    task.due = due;
+                    task.set_due(due);
                 }
                 let words = due.map_or_else(
                     || tr("No date"),
@@ -625,6 +625,7 @@ impl TasksWindow {
             return;
         };
         let (list, title) = (task.list, task.title.clone());
+        let next = task.next_due(super::now().day);
         let name = self
             .board
             .list(list)
@@ -632,7 +633,7 @@ impl TasksWindow {
             .map(|c| c.name.clone())
             .unwrap_or_default();
         self.toast = Some(match finished {
-            Some(done) => super::finished_words(done, &title),
+            Some(done) => super::finished_words(done, &title, next),
             None => format!("{} \u{2192} {}", tr("Moved"), tr(&name)),
         });
     }

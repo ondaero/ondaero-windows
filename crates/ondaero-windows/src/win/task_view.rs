@@ -323,6 +323,20 @@ impl TasksWindow {
             hit: Hit::DueButton,
             clear: task.due.map(|_| Hit::DueClear),
         });
+        if task.repeat.is_some() || self.board.team.is_some_and(|team| team.task_repeats) {
+            let words = task.repeat.as_ref().map_or_else(
+                || tr("Does not repeat"),
+                |rule| super::repeat_view::rule_words(rule, p.now.day),
+            );
+            put(Property {
+                icon: "isle-repeat",
+                name: "Repeat",
+                value: &words,
+                set: task.repeat.is_some(),
+                hit: Hit::Repeat(super::repeat_view::Press::Open),
+                clear: None,
+            });
+        }
         // Who it is for: only where others may change tasks too.
         if shared {
             let names: Vec<String> = task
@@ -370,8 +384,12 @@ impl TasksWindow {
         if let Some(r) = task.remind {
             put(Property {
                 icon: "isle-reset",
-                name: "Repeat",
-                value: &tr(r.repeat.name()),
+                name: "Reminds",
+                value: &tr(if r.repeat == Repeat::Never {
+                    "Once"
+                } else {
+                    r.repeat.name()
+                }),
                 set: r.repeat != Repeat::Never,
                 hit: Hit::RepeatButton,
                 clear: None,

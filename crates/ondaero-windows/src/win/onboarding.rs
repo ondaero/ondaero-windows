@@ -1223,6 +1223,7 @@ mod tests {
             a_name_goes_between_devices();
             super::super::tasks_window::TasksWindow::an_assistant_asks();
             super::super::tasks_window::TasksWindow::a_task_is_timed();
+            super::super::tasks_window::TasksWindow::a_task_comes_again();
         }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);
