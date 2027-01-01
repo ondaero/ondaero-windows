@@ -2800,6 +2800,16 @@ const LINES: &[(&str, &str)] = &[
     ),
     // Settings.
     ("Start with Windows", "Запускать вместе с Windows"),
+    ("Shortcut on the desktop", "Ярлык на рабочем столе"),
+    ("Opens Tasks", "Открывает задачи"),
+    (
+        "The shortcut could not be put on the desktop",
+        "Не удалось положить ярлык на рабочий стол",
+    ),
+    (
+        "The shortcut could not be taken off the desktop",
+        "Не удалось убрать ярлык с рабочего стола",
+    ),
     ("Open on hover", "Открывать при наведении"),
     ("Hover delay", "Задержка наведения"),
     (

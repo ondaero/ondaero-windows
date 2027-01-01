@@ -139,6 +139,7 @@ pub enum Key {
     HideInFullscreen,
     /// Kept by Windows (your Run list), not in Isle's file.
     StartWithWindows,
+    DesktopShortcut,
     /// GNOME's Island page: the notch's height, the song's title on the closed island, how long the pointer rests
     /// before it opens, tabs turning on hover, hiding itself, its display, alerts over a full-screen app.
     SongTitle,
@@ -2575,6 +2576,12 @@ fn listed(section: Section, settings: &Settings) -> Vec<Group> {
                             subtitle: "Ondaero waits in the notification area, bottom right",
                             control: Control::Switch,
                         },
+                        Row {
+                            key: Key::DesktopShortcut,
+                            title: "Shortcut on the desktop",
+                            subtitle: "Opens Tasks",
+                            control: Control::Switch,
+                        },
                     ],
                 },
             ];
@@ -3231,6 +3238,9 @@ fn usage_place(settings: &Settings, plan: Plan) -> usize {
         .unwrap_or(0)
 }
 
+/// Whether the shortcut is on the desktop, as last looked for (win/desktop_link.rs).
+pub static ON_DESKTOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `key`'s value with `settings` (and whether Isle starts with Windows, which Windows keeps).
 pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value {
     match key {
@@ -3311,6 +3321,7 @@ pub fn value(key: Key, settings: &Settings, starts_with_windows: bool) -> Value 
         }
         Key::HideInFullscreen => Value::On(settings.hide_in_fullscreen),
         Key::StartWithWindows => Value::On(starts_with_windows),
+        Key::DesktopShortcut => Value::On(ON_DESKTOP.load(std::sync::atomic::Ordering::Relaxed)),
         Key::CheckUpdates => Value::On(settings.check_updates),
         Key::EventAlerts => Value::On(settings.event_alerts),
         // A number set by hand shows as the nearest choice.
@@ -3966,7 +3977,10 @@ mod tests {
                     };
                     for v in values {
                         // Its choices follow the AI picked a row before (tested on its own).
-                        if row.key == Key::StartWithWindows || row.key == Key::VoiceModel {
+                        if matches!(
+                            row.key,
+                            Key::StartWithWindows | Key::DesktopShortcut | Key::VoiceModel
+                        ) {
                             continue;
                         }
                         // A colour of one's own is asked for, not set (tested on its own).

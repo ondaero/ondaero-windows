@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Started from its shortcut, Ondaero opens Tasks, not Settings; also when it runs already.
+- Settings → General can put a shortcut on the desktop and take it away.
+
 ## 0.12.0
 
 - A card moved into a board's column for finished work is done, and open again once it is moved out.

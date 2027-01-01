@@ -312,6 +312,7 @@ pub enum Asked {
     /// The settings as they are to be (saved and shown at once).
     Settings(Settings),
     StartWithWindows(bool),
+    DesktopShortcut(bool),
     /// A link, opened in the browser.
     Open(&'static str),
     /// A row's button: what it does, once Isle is free (it may ask first).
@@ -1431,6 +1432,8 @@ impl SettingsWindow {
                     (Control::Switch | Control::Ordered, Value::On(on)) => {
                         if key == Key::StartWithWindows {
                             Asked::StartWithWindows(!on)
+                        } else if key == Key::DesktopShortcut {
+                            Asked::DesktopShortcut(!on)
                         } else {
                             Asked::Settings(panel::set(settings, key, Value::On(!on)))
                         }

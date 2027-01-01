@@ -20,6 +20,7 @@ mod connectivity;
 mod copies;
 mod decision;
 mod desk;
+mod desktop_link;
 mod devices;
 pub(crate) mod dongles;
 mod field;
@@ -387,8 +388,7 @@ pub fn run() {
     }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        // One Isle at a time: a second start asks the first to open Settings (as an app in the notification area does
-        // when started again), and goes.
+        // One Ondaero at a time: a second start asks the first to open Tasks, and goes.
         let guard = CreateMutexW(None, true, w!("Local\\Ondaero.app"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(first) = FindWindowW(w!("OndaeroIsland"), PCWSTR::null()) {
@@ -396,12 +396,7 @@ pub fn run() {
                 GetWindowThreadProcessId(first, Some(&raw mut process));
                 // This start was the user's: the first may come to the front.
                 let _ = AllowSetForegroundWindow(process);
-                let _ = PostMessageW(
-                    Some(first),
-                    AGAIN_MESSAGE,
-                    WPARAM(usize::from(tasks_asked())),
-                    LPARAM(0),
-                );
+                let _ = PostMessageW(Some(first), AGAIN_MESSAGE, WPARAM(0), LPARAM(0));
             }
             return;
         }
@@ -435,7 +430,7 @@ pub fn run() {
         with_app(|app| app.tick_clock());
         with_app(App::welcome_first_run);
         if tasks_asked() {
-            with_app(App::open_tasks);
+            with_app(App::started_by_hand);
         }
         run_loop();
         // Quit (the tray's Quit, or the window gone): what is unsaved written, then all let go (the icon, the hot
@@ -1766,11 +1761,7 @@ impl App {
                 done
             }
             AGAIN_MESSAGE => {
-                if wparam.0 == 1 {
-                    self.open_tasks();
-                } else {
-                    self.open_settings();
-                }
+                self.started_by_hand();
                 done
             }
             REDRAW_MESSAGE => {
@@ -3368,6 +3359,7 @@ impl App {
             tasks_window::tell_island(board);
         }
         let starts = tray::starts_with_windows();
+        crate::panel::ON_DESKTOP.store(desktop_link::there(), std::sync::atomic::Ordering::Relaxed);
         if let Some(window) = &mut self.settings_window {
             let _ = window.draw(&self.graphics, &self.settings, starts);
         }
@@ -3576,6 +3568,19 @@ impl App {
                 tray::set_starts_with_windows(on);
                 self.draw_settings();
             }
+            Asked::DesktopShortcut(on) => {
+                if !desktop_link::set(on) {
+                    self.tray.say(
+                        "Ondaero",
+                        &ru::tr(if on {
+                            "The shortcut could not be put on the desktop"
+                        } else {
+                            "The shortcut could not be taken off the desktop"
+                        }),
+                    );
+                }
+                self.draw_settings();
+            }
             Asked::Nothing => self.draw_settings(),
             Asked::Tasks => {
                 self.show_mode(Mode::Tasks);
@@ -3693,9 +3698,12 @@ fn settings_path() -> PathBuf {
     paths::roaming().join("settings.json")
 }
 
+/// What the shortcuts start Ondaero with: signing in to Windows starts it without, and opens no window.
+const TASKS_ARGUMENT: &str = "--tasks";
+
 /// Whether this start asked for the Tasks window (`ondaero.exe --tasks`).
 fn tasks_asked() -> bool {
-    std::env::args().skip(1).any(|arg| arg == "--tasks")
+    std::env::args().skip(1).any(|arg| arg == TASKS_ARGUMENT)
 }
 
 /// Ondaero's window, for Tasks and Settings: an ordinary one, with Windows' title bar and Mica, Ondaero's icon, in the
@@ -3749,6 +3757,15 @@ unsafe fn main_window_handle() -> windows::core::Result<HWND> {
 
 impl App {
     /// Ondaero's window showing Tasks: opened where it was last, or brought to the front.
+    /// Started by the person: Tasks, or Welcome while it is still to be answered.
+    fn started_by_hand(&mut self) {
+        self.open_main(if self.welcome_shown() {
+            Mode::Welcome
+        } else {
+            Mode::Tasks
+        });
+    }
+
     fn open_tasks(&mut self) {
         self.open_main(Mode::Tasks);
     }
