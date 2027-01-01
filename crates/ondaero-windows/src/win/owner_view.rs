@@ -3,7 +3,7 @@
 //! A shared space handed over to another of its people: whom, what it means, and the offer that waits for their
 //! answer. Nobody becomes its owner before they say yes (`owner_offer` in ondaero-hub).
 
-use super::{Dialog, Edit, Hit, Over, Painter, RADIUS, TasksWindow, member_role, tr};
+use super::{Dialog, Edit, Hit, Painter, RADIUS, TasksWindow, member_role, tr};
 use crate::invites::Given;
 use crate::planner::{self, Lang, Member};
 
@@ -45,7 +45,7 @@ impl TasksWindow {
         self.team_page = 0;
         self.dialog_sure = false;
         self.dialog = Some(Dialog::HandOver);
-        self.over = Some(Over::Dialog);
+        self.show_dialog();
         self.focus = Some(if self.offered().is_some() {
             Hit::DialogNo
         } else {

@@ -1624,6 +1624,7 @@ impl TasksWindow {
             zoom: 1.0,
             ..Viewer::default()
         };
+        self.over_from = self.focus;
         self.over = Some(Over::Viewer);
         self.focus = Some(Hit::Viewer(Viewing::Close));
     }
@@ -1631,7 +1632,7 @@ impl TasksWindow {
     fn view_press(&mut self, what: Viewing) {
         match what {
             Viewing::Picture => {}
-            Viewing::Close => self.over = None,
+            Viewing::Close => self.close_over(false),
             Viewing::Turn(next) => {
                 let count = self.viewer.all.len().max(1);
                 let step = if next { 1 } else { count - 1 };

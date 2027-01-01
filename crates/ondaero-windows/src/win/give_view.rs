@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use super::{Dialog, Edit, Hit, Over, Painter, Pick, RADIUS, Side, TasksWindow, tr};
+use super::{Dialog, Edit, Hit, Painter, Pick, RADIUS, Side, TasksWindow, tr};
 use crate::agents::{Agent, agent_icon};
 use crate::handoff::{self, Run, Stands};
 use crate::planner;
@@ -178,7 +178,7 @@ impl TasksWindow {
         self.dialog_pick = agent.map_or_else(first, |agent| agent as usize);
         self.error = None;
         self.dialog = Some(Dialog::Give(id));
-        self.over = Some(Over::Dialog);
+        self.show_dialog();
         self.focus = Some(if self.give.folder.is_some() {
             Hit::DialogYes
         } else {

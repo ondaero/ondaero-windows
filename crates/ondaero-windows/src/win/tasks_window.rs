@@ -714,6 +714,8 @@ pub struct TasksWindow {
     opened_from: Option<Hit>,
     over: Option<Over>,
     pop: Option<Pop>,
+    /// What opened the dialog or the picture: it gets the focus back.
+    over_from: Option<Hit>,
     picker: Option<Picker>,
     dialog: Option<Dialog>,
     dialog_pick: usize,
@@ -1246,6 +1248,7 @@ impl TasksWindow {
             opened_from: None,
             over: None,
             pop: None,
+            over_from: None,
             picker: None,
             dialog: None,
             dialog_pick: 0,
@@ -1844,7 +1847,7 @@ impl TasksWindow {
             return;
         }
         self.dialog = Some(Dialog::ClearDone(view));
-        self.over = Some(Over::Dialog);
+        self.show_dialog();
         self.focus = Some(Hit::DialogNo);
     }
 
@@ -4856,6 +4859,31 @@ impl TasksWindow {
         true
     }
 
+    /// The dialog said in `dialog`, over what has the focus now; its own focus is set after.
+    fn show_dialog(&mut self) {
+        if self.over != Some(Over::Dialog) {
+            self.over_from = self.focus;
+        }
+        // What is typed under it is kept, and nothing more goes there.
+        if self.edit != Some(Edit::Dialog) {
+            self.finish_edit(true);
+        }
+        self.over = Some(Over::Dialog);
+    }
+
+    /// Words typed in a dialog, for the assistant or as an address: a stray click beside them does not throw them
+    /// away, as on the web. Esc and Cancel do.
+    fn typed_over(&self) -> Option<Hit> {
+        let field = match (self.over?, self.edit) {
+            (Over::Dialog, None | Some(Edit::Dialog)) => Hit::DialogField,
+            (Over::HubChat, _) => Hit::HubChatField,
+            (Over::Team(_), Some(Edit::InviteEmail(id))) => Hit::InviteEmail(id),
+            _ => return None,
+        };
+        let text = self.text.trim();
+        (!text.is_empty() && text != self.edit_from.trim()).then_some(field)
+    }
+
     fn close_over(&mut self, keyboard: bool) {
         let from = self.pop.take().and_then(|p| p.from);
         let remind = self.picker.is_some_and(|p| p.remind);
@@ -4874,7 +4902,8 @@ impl TasksWindow {
         if matches!(
             self.edit,
             Some(Edit::Search | Edit::Dialog | Edit::HubChat | Edit::PickTime)
-        ) {
+        ) || self.edit.is_none()
+        {
             self.edit = None;
             self.text.clear();
             self.high_surrogate = None;
@@ -4908,7 +4937,8 @@ impl TasksWindow {
             Some(Over::Files) if self.rect_of(Hit::Files)[2] > 0.0 => Some(Hit::Files),
             Some(Over::Files) => Some(Hit::Person),
             Some(Over::Feed) => Some(Hit::Bell),
-            _ => self.focus,
+            Some(Over::Dialog | Over::Viewer) => self.over_from.take(),
+            None => self.focus,
         };
         self.ringed = keyboard;
     }
@@ -5882,7 +5912,7 @@ impl TasksWindow {
             }
             ListAction::Delete => {
                 self.dialog = Some(Dialog::DeleteList(id));
-                self.over = Some(Over::Dialog);
+                self.show_dialog();
                 self.focus = Some(Hit::DialogNo);
             }
         }
@@ -6037,7 +6067,7 @@ impl TasksWindow {
                     ColumnAction::Delete => {
                         self.deleting_column = Some(hub);
                         self.dialog = Some(Dialog::DeleteColumn(list, column));
-                        self.over = Some(Over::Dialog);
+                        self.show_dialog();
                         self.focus = Some(Hit::DialogNo);
                     }
                 }
@@ -6366,7 +6396,9 @@ impl TasksWindow {
             // The note's own.
             _ if self.note_press(hit) => {}
             Hit::Scrim => {
-                if self.over.is_some() {
+                if let Some(field) = self.typed_over() {
+                    self.focus = Some(field);
+                } else if self.over.is_some() {
                     self.close_over(keyboard);
                 } else if self.menu_over {
                     self.menu_over = false;
@@ -6466,7 +6498,7 @@ impl TasksWindow {
             Hit::CreateView => {
                 self.dialog = Some(Dialog::CreateView);
                 self.dialog_pick = 0;
-                self.over = Some(Over::Dialog);
+                self.show_dialog();
                 self.focus = Some(Hit::DialogPick(0));
             }
             Hit::ListsHead => self.lists_open = !self.lists_open,
@@ -6530,7 +6562,7 @@ impl TasksWindow {
                     } else {
                         Dialog::ManageSpace
                     });
-                    self.over = Some(Over::Dialog);
+                    self.show_dialog();
                     self.focus = Some(Hit::DialogField);
                 }
             }
@@ -6551,7 +6583,7 @@ impl TasksWindow {
                     self.finish_edit(true);
                     self.managed_space = serde_json::json!({"space_id": id});
                     self.dialog = Some(Dialog::LeaveSpace);
-                    self.over = Some(Over::Dialog);
+                    self.show_dialog();
                     self.focus = Some(Hit::DialogNo);
                 }
             }
@@ -6708,9 +6740,8 @@ impl TasksWindow {
             Hit::HubChat => {
                 self.finish_edit(true);
                 self.over = Some(Over::HubChat);
-                self.edit = Some(Edit::HubChat);
+                self.start_edit(Edit::HubChat, String::new());
                 self.focus = Some(Hit::HubChatField);
-                self.text.clear();
                 self.hub_chat_scroll = 0.0;
                 self.request_hub_chat(hosted_chat::Op::Capabilities, None);
             }
@@ -6780,9 +6811,9 @@ impl TasksWindow {
                 View::List(id) if self.board.columns_editable(id) => {
                     self.finish_edit(true);
                     self.dialog = Some(Dialog::NewColumn(id));
-                    self.edit = Some(Edit::Dialog);
-                    self.text.clear();
-                    self.over = Some(Over::Dialog);
+                    self.show_dialog();
+                    self.start_edit(Edit::Dialog, String::new());
+                    self.focus = Some(Hit::DialogField);
                 }
                 _ => {}
             },
@@ -6973,9 +7004,9 @@ impl TasksWindow {
                     day: today,
                     minute: None,
                 }));
-                self.edit = Some(Edit::Dialog);
-                self.text.clear();
-                self.over = Some(Over::Dialog);
+                self.show_dialog();
+                self.start_edit(Edit::Dialog, String::new());
+                self.focus = Some(Hit::DialogField);
             }
             Hit::CalSlot(n, hour) => {
                 self.finish_edit(true);
@@ -6983,10 +7014,12 @@ impl TasksWindow {
                     day: Day::from_number(n),
                     minute: Some(hour * 60),
                 }));
-                self.edit = Some(Edit::Dialog);
-                self.text.clear();
-                self.over = Some(Over::Dialog);
+                self.show_dialog();
+                self.start_edit(Edit::Dialog, String::new());
+                self.focus = Some(Hit::DialogField);
             }
+            // The chat's own, over an open task too.
+            Hit::Close if self.over.is_some() => self.close_over(keyboard),
             Hit::Close => self.close_side(keyboard),
             Hit::Title => {
                 if self.edit == Some(Edit::Title) {
@@ -7462,7 +7495,12 @@ impl TasksWindow {
                 return true;
             }
             if key == VK_TAB.0 {
-                self.finish_edit(true);
+                // On to the buttons and back: what is typed in a window over the page stays there.
+                if matches!(self.edit, Some(Edit::Dialog | Edit::Search | Edit::HubChat)) {
+                    self.edit = None;
+                } else {
+                    self.finish_edit(true);
+                }
             } else if key == VK_DOWN.0 && self.edit == Some(Edit::Search) {
                 self.edit = None;
                 self.focus_step(true);
@@ -7656,6 +7694,13 @@ impl TasksWindow {
         };
         self.focus = Some(all[next]);
         self.ringed = true;
+        // A field come to by Tab is typed in at once.
+        self.edit = match all[next] {
+            Hit::DialogField => Some(Edit::Dialog),
+            Hit::SearchField => Some(Edit::Search),
+            Hit::HubChatField => Some(Edit::HubChat),
+            _ => self.edit,
+        };
     }
 
     /// Up and Down: the next row (task, menu item, result) in that direction.
@@ -8435,6 +8480,100 @@ mod layout_tests {
         crate::win::APP.with(|slot| slot.borrow_mut().take());
     }
 
+    // A window over the page keeps what is typed in it through Tab and a stray click, and gives the focus back.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_dialog_keeps_what_is_typed_and_gives_the_focus_back() {
+        let (g, hwnd, root, _queue) = hidden();
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (1180, 760);
+        w.go(View::Calendar);
+        w.draw(&g, false).unwrap();
+        let tab = |w: &mut TasksWindow, shift| {
+            w.key(VK_TAB.0, shift, false);
+            w.draw(&g, false).unwrap();
+        };
+        let open = |w: &mut TasksWindow| {
+            w.focus = Some(Hit::CalAdd);
+            w.activate(Hit::CalAdd, true);
+            w.draw(&g, false).unwrap();
+            assert_eq!(w.focus, Some(Hit::DialogField));
+        };
+        open(&mut w);
+        "Испечь".chars().for_each(|c| w.typed(c));
+        tab(&mut w, false);
+        assert_eq!((w.focus, w.text.as_str()), (Some(Hit::DialogNo), "Испечь"));
+        // Back in the field, more is typed.
+        tab(&mut w, true);
+        assert!(w.focus == Some(Hit::DialogField) && w.typing());
+        w.key(0x23, false, false);
+        " торт".chars().for_each(|c| w.typed(c));
+        // A click beside it.
+        w.press(5, 400);
+        w.release(5, 400);
+        w.draw(&g, false).unwrap();
+        assert_eq!(
+            (w.over, w.focus),
+            (Some(Over::Dialog), Some(Hit::DialogField))
+        );
+        // Round and round, it never leaves the dialog.
+        for _ in 0..7 {
+            tab(&mut w, false);
+            assert!(matches!(
+                w.focus,
+                Some(Hit::DialogField | Hit::DialogNo | Hit::DialogYes)
+            ));
+        }
+        while w.focus != Some(Hit::DialogYes) {
+            tab(&mut w, false);
+        }
+        w.key(VK_RETURN.0, false, false);
+        assert!(w.over.is_none() && w.board.tasks.iter().any(|t| t.title == "Испечь торт"));
+        w.close_side(false);
+        // Nothing typed: a click beside it closes it, as Esc does; either way the focus is where it was.
+        open(&mut w);
+        w.press(5, 400);
+        w.release(5, 400);
+        assert_eq!((w.over, w.focus), (None, Some(Hit::CalAdd)));
+        open(&mut w);
+        "Черновик".chars().for_each(|c| w.typed(c));
+        w.key(VK_ESCAPE.0, false, false);
+        assert_eq!((w.over, w.focus), (None, Some(Hit::CalAdd)));
+        open(&mut w);
+        assert_eq!(w.text, "");
+        w.key(VK_ESCAPE.0, false, false);
+        // A question from a menu: back to what the menu was of.
+        let site = w.board.task_by_hub("t1").unwrap();
+        let site = w.board.task(site).unwrap().list;
+        w.go(View::List(site));
+        w.draw(&g, false).unwrap();
+        w.activate(Hit::ColumnMenu(1), false);
+        let last = w.column_actions(1).len() - 1;
+        w.activate(Hit::Pop(last), false);
+        assert_eq!((w.over, w.focus), (Some(Over::Dialog), Some(Hit::DialogNo)));
+        w.key(VK_RETURN.0, false, false);
+        assert_eq!((w.over, w.focus), (None, Some(Hit::ColumnMenu(1))));
+        // What is looked for stays while the results are gone through.
+        w.activate(Hit::Search, true);
+        "меню".chars().for_each(|c| w.typed(c));
+        w.draw(&g, false).unwrap();
+        tab(&mut w, false);
+        assert!(matches!(w.focus, Some(Hit::Found(_) | Hit::FoundList(_))) && w.text == "меню");
+        w.key(VK_ESCAPE.0, false, false);
+        assert_eq!((w.focus, w.text.as_str()), (Some(Hit::Search), ""));
+        // The chat's cross closes the chat, and the task under it stays.
+        let task = w.board.task_by_hub("t1").unwrap();
+        w.open_task(task, None);
+        w.activate(Hit::HubChat, false);
+        "Привет".chars().for_each(|c| w.typed(c));
+        w.draw(&g, false).unwrap();
+        w.activate(Hit::Scrim, false);
+        assert_eq!((w.over, w.text.as_str()), (Some(Over::HubChat), "Привет"));
+        w.activate(Hit::Close, false);
+        assert_eq!((w.over, w.side), (None, Side::Task(task)));
+        crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
     /// The hub's answer that one invitation to the bakery waits.
     fn mailed_to(w: &mut TasksWindow, email: &str) {
         let asked = w.board.outbox.last().unwrap();
@@ -8812,6 +8951,8 @@ mod layout_tests {
             ("narrow-en", English, true, false, 1.5, 820.0, 640.0),
             // A small display with the window made half as large again.
             ("zoomed", Russian, true, false, 1.5, 910.0, 485.0),
+            // As small as the window goes.
+            ("least", Russian, false, false, 1.0, 600.0, 460.0),
         ] {
             super::super::ru::choose(language);
             pictures::display(Some(scale), contrast);
