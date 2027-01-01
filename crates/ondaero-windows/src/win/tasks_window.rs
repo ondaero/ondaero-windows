@@ -10461,6 +10461,12 @@ mod layout_tests {
         w.activate(Hit::Search, true);
         "меню".chars().for_each(|c| w.typed(c));
         w.draw(&g, false).unwrap();
+        // Over a list, where to look comes first; Down goes past it.
+        for here in [false, true] {
+            tab(&mut w, false);
+            assert_eq!(w.focus, Some(Hit::SearchHere(here)));
+            w.draw(&g, false).unwrap();
+        }
         tab(&mut w, false);
         assert!(matches!(w.focus, Some(Hit::Found(_) | Hit::FoundList(_))) && w.text == "меню");
         w.key(VK_ESCAPE.0, false, false);
