@@ -2702,7 +2702,7 @@ impl TasksWindow {
                 .map(|one| tag_label(&format!("{}{one}", crate::views::DEVICE))),
         );
         words.extend(of.tag.as_deref().map(tag_label));
-        words.extend(of.more.priority.map(priority_name));
+        words.extend(of.more.priority.map(priority_filter));
         words.extend(of.more.hot.then(|| tr("Hot")));
         words.extend(of.person.as_deref().map(|id| match id {
             "" => tr("Unassigned"),
@@ -10607,7 +10607,8 @@ mod layout_tests {
         w.board.task_mut(a).unwrap().assignees = vec![w.board.me.0.clone()];
         assert!(seen(&w, a) && !seen(&w, b));
         let words = w.choice_words(&w.choice());
-        for part in ["P0", "Назначено мне", "выполнено за 7 дней"] {
+        for part in ["Приоритет: Срочный", "Назначено мне", "выполнено за 7 дней"]
+        {
             assert!(words.contains(part), "{words}");
         }
         // Done long ago it is not of this week.
