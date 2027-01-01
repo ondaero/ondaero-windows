@@ -4906,6 +4906,32 @@ impl TasksWindow {
 
     pub fn wheel(&mut self, delta: i32, sideways: bool, shift: bool) -> bool {
         let step = f64::from(delta) / 120.0 * 48.0 * self.scale();
+        self.scroll_by(step, sideways, shift || self.most_scroll.get() <= 0.0)
+    }
+
+    /// Whether a finger dragged from here moves the page: what is there to be dragged goes with it itself.
+    pub fn finger_pans(&self, x: i32, y: i32) -> bool {
+        self.over != Some(Over::Viewer)
+            && !matches!(
+                self.hit_at(f64::from(x), f64::from(y)),
+                Some(Hit::Edge(_) | Hit::Track | Hit::Thumb)
+            )
+    }
+
+    /// A page dragged by a finger: what is under where it came down goes with it.
+    pub fn finger(&mut self, pan: super::touch::Pan) -> bool {
+        if pan.begins {
+            self.pointer = (f64::from(pan.at.0), f64::from(pan.at.1));
+            self.hover = None;
+        }
+        let (x, y) = (f64::from(pan.by.0), f64::from(pan.by.1));
+        let down = y != 0.0 && self.scroll_by(y, false, false);
+        // To the left shows what is on the right.
+        (x != 0.0 && self.over.is_none() && self.scroll_by(-x, true, false)) || down
+    }
+
+    /// What is under the pointer moved by `step` pixels; `across`: a board goes sideways by it.
+    fn scroll_by(&mut self, step: f64, sideways: bool, across: bool) -> bool {
         if self.over == Some(Over::HubChat) {
             let before = self.hub_chat_scroll;
             self.hub_chat_scroll = (before + step).clamp(0.0, self.hub_chat_limit.get());
@@ -4951,8 +4977,7 @@ impl TasksWindow {
         if self.strip.get().limit > 0.
             && !self.menu_over
             && (sideways
-                || shift
-                || self.most_scroll.get() <= 0.
+                || across
                 || matches!(
                     self.hit_at(self.pointer.0, self.pointer.1),
                     Some(Hit::Track | Hit::Thumb | Hit::Pan(_))
@@ -10374,6 +10399,10 @@ mod layout_tests {
             ("zoomed", Russian, true, false, 1.5, 910.0, 485.0),
             // As small as the window goes.
             ("least", Russian, false, false, 1.0, 600.0, 460.0),
+            // A tablet on its side and upright, a large display.
+            ("tablet", Russian, true, false, 1.5, 1280.0, 720.0),
+            ("upright", Russian, true, false, 1.5, 768.0, 1024.0),
+            ("wide", Russian, true, false, 1.0, 2560.0, 1400.0),
         ] {
             super::super::ru::choose(language);
             pictures::display(Some(scale), contrast);
@@ -10389,6 +10418,12 @@ mod layout_tests {
                 let percent = (scale * 100.0) as u32;
                 pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
                 w.draw(&g, false).unwrap();
+                // Nothing to press stands past the window's sides.
+                for (r, hit) in w.targets.borrow().iter() {
+                    let right = r[0] + r[2];
+                    let fits = r[0] >= -1.0 && right <= f64::from(w.size.0) + 1.0;
+                    assert!(fits, "{name} {shade}: {hit:?} {r:?}");
+                }
             };
             // Signed in, and nothing has come from the hub yet.
             let came = std::mem::replace(&mut w.board, Board::empty());
@@ -11627,6 +11662,25 @@ mod layout_tests {
         assert_eq!(w.pan.get(), 0.);
         assert_eq!(w.rect_of(Hit::Column(1)), second_col);
         assert!(w.wheel(120, false, false));
+        // A finger on the page drags it, and not what is under it: as far as it goes itself.
+        let w_at = (second_col[0] + 20.0, second_col[1] + 80.0);
+        let pan = |begins, by| super::super::touch::Pan {
+            begins,
+            at: (w_at.0 as i32, w_at.1 as i32),
+            by,
+        };
+        let before = w.scroll;
+        assert!(w.finger_pans(w_at.0 as i32, w_at.1 as i32));
+        assert!(!w.finger(pan(true, (0, 0))));
+        assert!(w.finger(pan(false, (0, -20))));
+        assert_eq!(w.scroll, before + 20.0);
+        assert!(w.finger(pan(false, (0, 20))));
+        assert_eq!((w.scroll, w.edit, w.pressed), (before, None, None));
+        // Sideways, a board; its scroll bar goes with the finger itself.
+        assert!(w.finger(pan(false, (-30, 0))) && w.pan.get() == 30.0);
+        assert!(w.finger(pan(false, (30, 0))) && w.pan.get() == 0.0);
+        let thumb = w.rect_of(Hit::Thumb);
+        assert!(!w.finger_pans(thumb[0] as i32 + 2, thumb[1] as i32 + 2));
         w.draw(&g, false)?;
         // The gear sets the page in sight, and never opens the app's settings.
         w.activate(Hit::Gear, false);

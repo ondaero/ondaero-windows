@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On a touch screen a finger dragged over a page scrolls it, a board sideways too, instead of carrying off the task
+  under it. A press held opens the task's menu.
 - What was typed and not added (a task, a step, a comment) and files still on their way outlive closing the app. Files
   that missed the server go by themselves once it is back.
 - A task changed on this computer without a connection and on another device meanwhile keeps both changes: the lines of

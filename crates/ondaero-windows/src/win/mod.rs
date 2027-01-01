@@ -75,6 +75,7 @@ mod tasks_window;
 mod text;
 mod theme;
 mod toasts;
+mod touch;
 mod tray;
 mod updates;
 mod usage;
@@ -309,6 +310,8 @@ struct App {
     unsent_writable: bool,
     /// What the file of changes the hub hasn't taken yet holds now.
     unsent_saved: Option<crate::unsent::Unsent>,
+    /// A finger dragging Ondaero's page.
+    finger: touch::Finger,
     /// What the file of drafts holds.
     drafts_saved: crate::drafts::Drafts,
     local_move: bool,
@@ -653,6 +656,7 @@ unsafe fn start() -> windows::core::Result<App> {
         local_saved,
         unsent_saved,
         drafts_saved,
+        finger: touch::Finger::default(),
         local_writable,
         unsent_writable,
         local_move: false,
@@ -3587,6 +3591,20 @@ impl App {
                 }
                 (Some(LRESULT(1)), None)
             }
+            windows::Win32::UI::WindowsAndMessaging::WM_GESTURENOTIFY => {
+                let (x, y) = touch::down(window.hwnd, lparam);
+                touch::pans(window.hwnd, window.finger_pans(x, y, &self.settings));
+                (None, None)
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_GESTURE => {
+                let Some(pan) = self.finger.gesture(window.hwnd, lparam) else {
+                    return (None, None);
+                };
+                if window.scroll_by(f64::from(pan.by.1), &self.settings) {
+                    self.draw_settings();
+                }
+                (done, None)
+            }
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 if window.wheel(delta, &self.settings) {
@@ -3958,7 +3976,7 @@ impl App {
     /// A message to the Tasks window; its answer, if it was the window's to take.
     fn tasks_message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         use windows::Win32::UI::WindowsAndMessaging::{
-            IDC_IBEAM, SetCursor, WM_MOUSEHWHEEL, WM_RBUTTONDOWN,
+            IDC_IBEAM, SetCursor, WM_GESTURE, WM_GESTURENOTIFY, WM_MOUSEHWHEEL, WM_RBUTTONDOWN,
         };
         let window = self.tasks_window.as_mut()?;
         let done = Some(LRESULT(0));
@@ -4039,6 +4057,15 @@ impl App {
                     return None;
                 }
                 true
+            }
+            WM_GESTURENOTIFY => {
+                let (x, y) = touch::down(window.hwnd, lparam);
+                touch::pans(window.hwnd, window.finger_pans(x, y));
+                return None;
+            }
+            WM_GESTURE => {
+                let pan = self.finger.gesture(window.hwnd, lparam)?;
+                window.finger(pan)
             }
             WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;

@@ -1722,11 +1722,22 @@ impl SettingsWindow {
 
     /// The wheel turned: the page scrolls, never past its ends.
     pub fn wheel(&mut self, delta: i32, settings: &Settings) -> bool {
+        self.scroll_by(f64::from(delta) / 120.0 * 48.0 * self.scale(), settings)
+    }
+
+    /// The page moved down by `step` pixels (up, if less than none).
+    pub fn scroll_by(&mut self, step: f64, settings: &Settings) -> bool {
         let before = self.scroll;
         let most = self.most_scroll(&self.layout(settings));
-        self.scroll =
-            (self.scroll - f64::from(delta) / 120.0 * 48.0 * self.scale()).clamp(0.0, most);
+        self.scroll = (self.scroll - step).clamp(0.0, most);
         self.scroll != before
+    }
+
+    /// Whether a finger dragged from here moves the page: the scroll bar and a slider go with it themselves.
+    pub fn finger_pans(&self, x: i32, y: i32, settings: &Settings) -> bool {
+        let (x, y) = (f64::from(x), f64::from(y));
+        !self.on_bar(x)
+            && !matches!(self.spot(x, y, settings), Some(Spot::Row(key)) if self.is_slider(key, settings))
     }
 
     /// Whether the pointer is over a link (its cursor the hand, as Windows' links have).
