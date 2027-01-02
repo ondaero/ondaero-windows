@@ -1338,6 +1338,7 @@ mod tests {
             super::super::tasks_window::TasksWindow::marks_wait_for_the_hub();
         }
         if std::env::var_os("ONDAERO_TEST_LINKS").is_some() {
+            super::super::tasks_window::TasksWindow::two_change_one_task();
             super::super::tasks_window::TasksWindow::links_are_made_ready();
         }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {

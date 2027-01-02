@@ -679,6 +679,10 @@ impl TasksWindow {
         live::a_link_waited_for_the_sign_in();
     }
 
+    pub fn two_change_one_task() {
+        live::two_change_one_task();
+    }
+
     pub fn links_are_made_ready() {
         live::links_are_made_ready();
     }
@@ -915,6 +919,61 @@ mod live {
     }
 
     /// The tasks the links of the test below are to: what became of each while the program was closed.
+    /// Renamed on the site while its note is written here, closer and closer together: both stay, each time.
+    pub(super) fn two_change_one_task() {
+        let hub_id = with_app(|app| {
+            let board = &app.tasks_window.as_ref().unwrap().board;
+            let list = board.list(board.first_list().unwrap()).unwrap();
+            let task = json!({"title": "Вдвоём", "list_id": list.hub});
+            ask_hub("POST", "/api/v1/tasks", None, &task)["task"]["id"].clone()
+        })
+        .unwrap();
+        let hub_id = hub_id.as_str().unwrap().to_owned();
+        wait("not told", 60, &|w| w.board.task_by_hub(&hub_id).is_some());
+        for turn in 0..20_u64 {
+            let (title, note) = (format!("Имя {turn}"), format!("Заметка {turn}"));
+            let (path, new) = (format!("/api/v1/tasks/{hub_id}"), title.clone());
+            let site = std::thread::spawn(move || {
+                let _first = (turn % 2 == 0)
+                    .then(|| std::thread::sleep(std::time::Duration::from_millis(turn)));
+                // As the site does: what was changed between reading and writing is read again.
+                let gave = (0..5).any(|_| {
+                    let was = ask_hub("GET", &path, None, &json!({}))["version"].clone();
+                    let name = json!({"title": new, "version": was});
+                    std::panic::catch_unwind(|| ask_hub("PATCH", &path, None, &name)).is_ok()
+                });
+                assert!(gave);
+            });
+            if turn % 2 == 1 {
+                std::thread::sleep(std::time::Duration::from_millis(turn));
+            }
+            window(&mut |w| {
+                let id = w.board.task_by_hub(&hub_id).unwrap();
+                w.board.task_mut(id).unwrap().note = note.clone();
+            });
+            site.join().unwrap();
+            run_for(700);
+            let told = there(&hub_id);
+            assert_eq!(
+                (&told["title"], &told["note"]),
+                (&json!(title), &json!(note)),
+                "turn {turn}"
+            );
+            window(&mut |w| {
+                let id = w.board.task_by_hub(&hub_id).unwrap();
+                let task = w.board.task(id).unwrap();
+                assert_eq!((&task.title, &task.note), (&title, &note), "turn {turn}");
+            });
+        }
+        ask_hub(
+            "DELETE",
+            &format!("/api/v1/tasks/{hub_id}"),
+            None,
+            &json!({}),
+        );
+        println!("TWO ok");
+    }
+
     pub(super) fn links_are_made_ready() {
         let (home, space) = with_app(|app| {
             let board = &app.tasks_window.as_ref().unwrap().board;
