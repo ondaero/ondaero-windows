@@ -647,6 +647,8 @@ pub struct Board {
     pub team: Option<TeamCapabilities>,
     /// The tasks and lists as the hub last had them, by id here: what `changes` compares with.
     told_tasks: HashMap<u32, Value>,
+    /// When, by the hub, each task was last changed there, as far as is known here.
+    told_at: HashMap<u32, i64>,
     // The hub left these cards unassigned. They appear in the first column.
     implicit_column: HashSet<u32>,
     told_lists: HashMap<u32, Value>,
@@ -672,6 +674,8 @@ pub struct Board {
     pub drafts_of: String,
     /// Changed here and elsewhere meanwhile: the task, and the other's title if that is what both changed.
     pub met: Vec<(u32, Option<String>)>,
+    /// Changed or made here, and not to be had at the hub: said once the window is there to say it.
+    pub unkept: Vec<Unkept>,
     /// How many changes wait for the hub.
     pub unsent_count: usize,
     /// Comments typed and not sent yet, by task.
@@ -2619,6 +2623,7 @@ impl Board {
             email_invites: false,
             team: None,
             told_tasks: HashMap::new(),
+            told_at: HashMap::new(),
             implicit_column: HashSet::new(),
             told_lists: HashMap::new(),
             sent_tasks: HashMap::new(),
@@ -2632,6 +2637,7 @@ impl Board {
             kept_words: Vec::new(),
             drafts_of: String::new(),
             met: Vec::new(),
+            unkept: Vec::new(),
             unsent_count: 0,
             comment_drafts: HashMap::new(),
             today: None,
@@ -3479,6 +3485,8 @@ impl Board {
                 sent_ms: None,
             };
             self.keep_task(&kept, Some(said), clock);
+        } else {
+            self.passed_over.remove(&id);
         }
     }
 
@@ -3500,7 +3508,12 @@ impl Board {
             }
         }
         // One the hub had and has no more is deleted there; one it took is as it says.
-        if said.map_or(!kept.new, |said| taken(said, kept.sent_ms)) {
+        let lost = |there| Unkept::of(&kept.task, kept.base.as_ref(), there);
+        let Some(said) = said.map(Some).or_else(|| kept.new.then_some(None)) else {
+            self.unkept.extend(lost(false));
+            return;
+        };
+        if said.is_some_and(|said| taken(said, kept.sent_ms)) {
             return;
         }
         // Changed there too meanwhile: of a note both stay, and another title is told of.
@@ -3530,10 +3543,12 @@ impl Board {
             .list_by_hub(&text(&task, "list_id"))
             .is_none_or(|list| !self.writable(list))
         {
+            self.unkept.extend(lost(said.is_some()));
             return;
         }
         let before = self.task_by_hub(&hub);
         if before.is_some_and(|id| said.is_some() && !self.task_writable(id)) {
+            self.unkept.extend(lost(true));
             return;
         }
         let told = before.and_then(|id| self.told_tasks.get(&id).cloned());
@@ -3829,6 +3844,18 @@ impl Board {
         )
     }
 
+    /// The hub did not take a change of this task, and says how it is.
+    pub fn hub_refused(&mut self, value: &Value, clock: &Clock) {
+        if let Some(id) = self.task_by_hub(&text(value, "id"))
+            && let Some(sent) = self.sent_tasks.remove(&id)
+        {
+            let base = self.told_tasks.get(&id);
+            self.unkept.extend(Unkept::of(&sent.wire, base, true));
+            self.passed_over.remove(&id);
+        }
+        self.hub_task(value, clock);
+    }
+
     /// A task made or changed.
     pub fn hub_task(&mut self, value: &Value, clock: &Clock) {
         self.turn_day(clock.today);
@@ -3865,7 +3892,8 @@ impl Board {
                 return;
             }
             let sent = self.sent_tasks.remove(&id);
-            let newer = |sent: &Sent| value["updated_ms"].as_i64().is_some_and(|at| at > sent.at);
+            // Of two at the very same moment too the hub keeps the first: `put_over` sees whose it is.
+            let newer = |sent: &Sent| value["updated_ms"].as_i64().is_some_and(|at| at >= sent.at);
             if let Some(sent) = sent.filter(newer)
                 && let Some(base) = self.told_tasks.get(&id).cloned()
                 && self.passed_over.insert(id)
@@ -4013,6 +4041,15 @@ impl Board {
             self.implicit_column.remove(&id);
         }
         self.told_tasks.insert(id, told);
+        if let Some(at) = value["updated_ms"].as_i64() {
+            self.told_at.insert(id, at);
+        }
+    }
+
+    /// When a change of this task made now is said to be: the hub drops one older than what it has, and its clock
+    /// is only guessed here, a little behind.
+    fn stamp(&self, id: u32, now_ms: i64) -> i64 {
+        now_ms.max(self.told_at.get(&id).map_or(0, |at| at + 1))
     }
 
     /// A task deleted (on any device).
@@ -4022,6 +4059,7 @@ impl Board {
             self.tasks.retain(|t| t.id != id);
             self.implicit_column.remove(&id);
             self.told_tasks.remove(&id);
+            self.told_at.remove(&id);
             self.sent_tasks.remove(&id);
             self.comments.remove(&id);
         }
@@ -5003,13 +5041,14 @@ impl Board {
             if put.get("done").is_some() {
                 put["done_at_ms"] = json!(task.done_at_ms);
             }
-            put["updated_ms"] = json!(now_ms);
+            let at = self.stamp(id, now_ms);
+            put["updated_ms"] = json!(at);
             let column = put["column_id"].is_string();
             out.push(json!({"t": "task", "op": "put", "task": put}));
             if column {
                 self.implicit_column.remove(&id);
             }
-            self.sent_tasks.insert(id, Sent { wire, at: now_ms });
+            self.sent_tasks.insert(id, Sent { wire, at });
         }
         self.tasks
             .retain(|t| !t.hub.is_empty() || local.contains(&t.list));
@@ -5019,10 +5058,12 @@ impl Board {
         // A task deleted here is told once its delete can no longer be undone.
         for id in self.gone_tasks() {
             if let Some(hub) = self.hub_id(id) {
-                out.push(json!({"t": "task", "op": "delete", "id": hub, "updated_ms": now_ms}));
-                self.sent_deletes.insert(hub, now_ms);
+                let at = self.stamp(id, now_ms);
+                out.push(json!({"t": "task", "op": "delete", "id": hub, "updated_ms": at}));
+                self.sent_deletes.insert(hub, at);
             }
             self.told_tasks.remove(&id);
+            self.told_at.remove(&id);
             self.sent_tasks.remove(&id);
             self.comments.remove(&id);
         }
@@ -5410,6 +5451,40 @@ fn turned(ids: &[String], id: &str) -> Vec<String> {
         left.push(id.to_owned());
     }
     left
+}
+
+/// A change that has nowhere to go: its task is deleted, or no more this person's to change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unkept {
+    pub title: String,
+    /// The task is still there to read.
+    pub there: bool,
+    /// What was written of it here, to copy; empty if only something short was changed.
+    pub words: String,
+}
+
+impl Unkept {
+    /// Of `mine`, as it was before the change (`base`; none if it was made here). None if nothing was changed.
+    fn of(mine: &Value, base: Option<&Value>, there: bool) -> Option<Self> {
+        let title = text(mine, "title");
+        let note = text(mine, "note");
+        let words = match base {
+            Some(base) => {
+                if changed_keys(mine, base, None).is_empty() {
+                    return None;
+                }
+                let new = |key: &str, now: &str| (text(base, key) != now).then(|| now.to_owned());
+                let all = [new("title", &title), new("note", &note)];
+                all.into_iter().flatten().collect::<Vec<_>>().join("\n")
+            }
+            None => [title.as_str(), &note].join("\n"),
+        };
+        Some(Self {
+            title,
+            there,
+            words: words.trim().to_owned(),
+        })
+    }
 }
 
 /// Whether what the hub says of a thing (`said`) has in it the change sent at `sent`: it is that one or a newer.
@@ -6621,6 +6696,31 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0]["task"]["note"], "mine");
         assert_eq!(sent[0]["task"]["title"], "Theirs");
+        // At the very same moment too; and again after one that was taken.
+        let (mut board, id) = begun();
+        board.hub_task(&said("mine", "T", 100), &clock());
+        for (note, at) in [("second", 110), ("third", 120)] {
+            board.task_mut(id).unwrap().note = note.into();
+            assert_eq!(board.changes(at, &clock(), &mut String::new).len(), 1);
+            let was = if at == 110 { "mine" } else { "second" };
+            board.hub_task(&said(was, "Theirs", at), &clock());
+            assert_eq!(board.task(id).unwrap().note, note);
+            let again = board.changes(at + 5, &clock(), &mut String::new);
+            assert_eq!(again[0]["task"]["note"], note);
+            board.hub_task(&said(note, "Theirs", at + 5), &clock());
+        }
+        // The clock here behind the hub's: a change, and a delete, are still newer than what was heard.
+        let (mut board, id) = begun();
+        board.hub_task(&said("one", "Theirs", 500), &clock());
+        let sent = board.changes(200, &clock(), &mut String::new);
+        assert_eq!(sent[0]["task"]["updated_ms"], 501);
+        board.hub_task(&said("mine", "Theirs", 501), &clock());
+        board.tasks.retain(|t| t.id != id);
+        let sent = board.changes(210, &clock(), &mut String::new);
+        assert_eq!(
+            (&sent[0]["op"], &sent[0]["updated_ms"]),
+            (&json!("delete"), &json!(502))
+        );
         // Taken, alone or with what was changed after it: nothing to tell.
         for (title, at) in [("T", 100), ("Theirs", 105)] {
             let (mut board, _) = begun();
@@ -8011,6 +8111,83 @@ mod tests {
         let out = board.changes(6, &clock(), &mut fresh_ids());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["task"]["note"], "Written offline");
+    }
+
+    #[test]
+    fn a_change_that_has_nowhere_to_go_is_said() {
+        let away = |new: bool| {
+            let mut board = Board::empty();
+            board.hub_welcome(&welcome(), &clock());
+            board.changes(5, &clock(), &mut fresh_ids());
+            board.hub_gone();
+            let id = board.task_by_hub("t1").unwrap();
+            let list = board.task(id).unwrap().list;
+            board.task_mut(id).unwrap().note = "Written offline".into();
+            if new {
+                board.add("Made offline", list, 0, None, false).unwrap();
+            }
+            assert!(board.changes(6, &clock(), &mut fresh_ids()).is_empty());
+            board
+        };
+        let of = |title: &str, there: bool, words: &str| Unkept {
+            title: title.into(),
+            there,
+            words: words.into(),
+        };
+        // Deleted there meanwhile; the one not touched here that went too is not spoken of.
+        let mut gone = welcome();
+        gone["tasks"] = json!([]);
+        // Or only to be read from now on: the task is as it is there, and the new one has no place.
+        let mut read = welcome();
+        read["spaces"][1]["role"] = json!("viewer");
+        read["members"][1]["role"] = json!("viewer");
+        for (said, new, lost) in [
+            (&gone, false, vec![of("Report", false, "Written offline")]),
+            (
+                &read,
+                true,
+                vec![
+                    of("Report", true, "Written offline"),
+                    of("Made offline", false, "Made offline"),
+                ],
+            ),
+            (&welcome(), true, vec![]),
+        ] {
+            let board = away(new);
+            for mut board in [restarted(&board), board] {
+                board.hub_welcome(said, &clock());
+                assert_eq!(board.unkept, lost);
+                let sent = board.changes(7, &clock(), &mut fresh_ids());
+                assert_eq!(sent.is_empty(), !lost.is_empty());
+                // Said once.
+                board.unkept.clear();
+                board.hub_gone();
+                board.hub_welcome(said, &clock());
+                assert!(board.unkept.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_the_hub_refuses_is_said_and_the_task_is_as_it_is_there() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        board.changes(5, &clock(), &mut fresh_ids());
+        let id = board.task_by_hub("t1").unwrap();
+        board.task_mut(id).unwrap().done = true;
+        assert_eq!(board.changes(60, &clock(), &mut fresh_ids()).len(), 1);
+        board.hub_refused(&welcome()["tasks"][0], &clock());
+        assert!(!board.task(id).unwrap().done);
+        let said = Unkept {
+            title: "Report".into(),
+            there: true,
+            words: String::new(),
+        };
+        assert_eq!(std::mem::take(&mut board.unkept), [said]);
+        assert!(board.changes(61, &clock(), &mut fresh_ids()).is_empty());
+        // Once more, with nothing waiting for it: nothing new to say.
+        board.hub_refused(&welcome()["tasks"][0], &clock());
+        assert!(board.unkept.is_empty());
     }
 
     /// `board` as the app has it after being closed and started again: what the file kept, and nothing else.

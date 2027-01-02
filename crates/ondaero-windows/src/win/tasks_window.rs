@@ -2274,6 +2274,44 @@ impl TasksWindow {
         }
     }
 
+    /// Changes that have nowhere to go: each is said, and what was written is offered to copy.
+    pub(super) fn say_unkept(&mut self) {
+        let mut all = Vec::new();
+        let mut last = None;
+        for one in std::mem::take(&mut self.board.unkept) {
+            let words = tr(if one.there {
+                "Your change of \u{201C}{name}\u{201D} was not saved: you may no longer change this task."
+            } else {
+                "Your change of \u{201C}{name}\u{201D} was not saved: the task was deleted or is not open to your account."
+            })
+            .replace("{name}", &one.title);
+            self.board.note(words.clone(), None);
+            last = Some(words);
+            all.extend((!one.words.is_empty()).then_some(one.words));
+        }
+        let Some(words) = last else {
+            return;
+        };
+        if all.is_empty() {
+            self.toast = Some(words);
+            return;
+        }
+        // What is offered already stays with it.
+        let before = self
+            .lost
+            .take()
+            .filter(|lost| lost.whose == self.board.drafts_of);
+        all.splice(0..0, before.map(|lost| lost.text));
+        self.toast = None;
+        self.lost = Some(Lost {
+            text: all.join("\n\n"),
+            whose: self.board.drafts_of.clone(),
+            words,
+            until: Instant::now() + LOST_FOR,
+        });
+        self.arm_undo_timer();
+    }
+
     /// The open task deleted elsewhere, or no more open to this person: its place closes, and that is said.
     fn meet_open(&mut self) {
         let Side::Task(id) = self.side else {

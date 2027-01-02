@@ -278,6 +278,8 @@ impl App {
                 let timed = board.time.on_task(&id).is_some();
                 if op == "delete" {
                     board.hub_task_gone(&id);
+                } else if message["refused"] == true {
+                    board.hub_refused(&message["task"], &clock);
                 } else {
                     board.hub_task(&message["task"], &clock);
                 }
@@ -875,6 +877,9 @@ impl App {
         self.agents_told();
         for (id, theirs) in std::mem::take(&mut self.planner_mut().met) {
             self.met(id, theirs);
+        }
+        if let Some(window) = &mut self.tasks_window {
+            window.say_unkept();
         }
         let clock = Clock {
             at_of: &at_of,

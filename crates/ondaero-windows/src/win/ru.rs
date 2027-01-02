@@ -2480,6 +2480,14 @@ const LINES: &[(&str, &str)] = &[
         "Помечать задачу могут только те, кто может её менять.",
     ),
     (
+        "Your change of \u{201C}{name}\u{201D} was not saved: you may no longer change this task.",
+        "Правка задачи «{name}» не сохранилась: её вам больше нельзя менять.",
+    ),
+    (
+        "Your change of \u{201C}{name}\u{201D} was not saved: the task was deleted or is not open to your account.",
+        "Правка задачи «{name}» не сохранилась: задача удалена или не открыта для вашего аккаунта.",
+    ),
+    (
         "The hub did not take the mark: the task is as it was.",
         "Сервер не принял пометку: задача осталась прежней.",
     ),

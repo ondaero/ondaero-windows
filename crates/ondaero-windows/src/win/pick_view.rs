@@ -972,6 +972,26 @@ mod live {
             &json!({}),
         );
         println!("TWO ok");
+        window(&mut |w| {
+            w.board.unkept = vec![planner::Unkept {
+                title: "Договориться с поставщиком о доставке на субботу".into(),
+                there: true,
+                words: "Позвонить до обеда".into(),
+            }];
+        });
+        window(&mut |w| {
+            assert!(
+                w.lost
+                    .as_ref()
+                    .unwrap()
+                    .words
+                    .contains("больше нельзя менять")
+            );
+            assert!(w.board.feed[0].text.contains("не сохранилась"));
+        });
+        run_for(700);
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+        picture("34-unkept", hwnd.unwrap().unwrap());
     }
 
     pub(super) fn links_are_made_ready() {
