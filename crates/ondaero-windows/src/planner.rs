@@ -744,7 +744,9 @@ const COMMENT_PLACE: &str = "comment";
 pub const ANSWER_MS: i64 = 15_000;
 
 /// How long a delete can be undone.
-pub const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+pub const UNDO_FOR: std::time::Duration = std::time::Duration::from_secs(6);
+/// The longest a pointer on the toast holds it: a delete waits for the hub meanwhile.
+const UNDO_HELD: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Deletes that can still be undone, the newest last: the tasks they took, and until when.
 #[derive(Debug, Clone, Default)]
@@ -760,6 +762,7 @@ pub struct Undo {
     /// A move or a change instead: nothing is held back for it, each task is put as it was.
     pub moved: Vec<(Placed, Placed)>,
     pub until: std::time::Instant,
+    most: std::time::Instant,
 }
 
 /// A task as it was at a moment, with its place in the person's own order of My day.
@@ -842,6 +845,7 @@ impl Undos {
             tasks,
             moved: Vec::new(),
             until: now + UNDO_FOR,
+            most: now + UNDO_HELD,
         });
     }
 
@@ -857,12 +861,20 @@ impl Undos {
             tasks: Vec::new(),
             moved,
             until: now + UNDO_FOR,
+            most: now + UNDO_HELD,
         });
     }
 
     /// The newest delete still undoable: what the toast shows.
     pub fn last(&self, now: std::time::Instant) -> Option<&Undo> {
         self.items.last().filter(|undo| undo.until > now)
+    }
+
+    /// The newest is being read: it stays until then, though not for ever.
+    pub fn hold(&mut self, until: std::time::Instant) {
+        if let Some(undo) = self.items.last_mut() {
+            undo.until = undo.until.max(until.min(undo.most));
+        }
     }
 
     /// The newest delete still undoable, taken to be undone (Undo, Ctrl+Z).
@@ -7902,6 +7914,11 @@ mod tests {
         assert_eq!(undos.expire(past), vec![1]);
         assert_eq!(undos.next(), None);
         undos.push("Task deleted".to_owned(), vec![task(4)], past);
+        // Read, it stays longer, though not for ever.
+        undos.hold(past + UNDO_FOR * 2);
+        assert!(undos.last(past + UNDO_FOR).is_some());
+        undos.hold(past + UNDO_HELD * 2);
+        assert!(undos.last(past + UNDO_HELD).is_none());
         assert_eq!(undos.drain(), vec![4]);
     }
 

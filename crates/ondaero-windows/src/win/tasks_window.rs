@@ -357,6 +357,7 @@ enum Hit {
     FeedItem(usize),
     FeedClear,
     ToastUndo,
+    ToastClose,
     /// What was typed in a task that is gone, copied.
     ToastCopy,
     /// The bar of several picked tasks.
@@ -878,6 +879,8 @@ pub struct TasksWindow {
     lost: Option<Lost>,
     /// The toast last drawn, and until when it stays.
     toast_seen: std::cell::RefCell<Option<(String, Instant)>>,
+    /// Where the message in sight is.
+    toast_at: std::cell::Cell<[f64; 4]>,
     /// The file asked about before it is deleted: its id and name.
     deleting: Option<(String, String)>,
     /// The toast says that what was typed does not fit: it goes once the words get shorter.
@@ -1494,6 +1497,7 @@ impl TasksWindow {
             toast: None,
             lost: None,
             toast_seen: std::cell::RefCell::default(),
+            toast_at: std::cell::Cell::default(),
             deleting: None,
             undos: planner::Undos::default(),
             give: give_view::State::default(),
@@ -1880,10 +1884,29 @@ impl TasksWindow {
         self.arm_undo_timer();
     }
 
+    /// Whether the message is not to go by itself: the pointer or the focus is on it.
+    fn toast_held(&self) -> bool {
+        inside(self.toast_at.get(), self.pointer.0, self.pointer.1)
+            || matches!(
+                self.focus,
+                Some(Hit::ToastUndo | Hit::ToastCopy | Hit::ToastClose)
+            )
+    }
+
     /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub), a message read by now gone, a change the
     /// hub should have answered by now; whether anything changed.
     pub(super) fn undo_expired(&mut self) -> bool {
         let now = super::sync::hub_now_ms();
+        if self.toast_held() {
+            let until = Instant::now() + std::time::Duration::from_secs(2);
+            if self.undos.count() > 0 {
+                self.undos.hold(until);
+            } else if let Some((_, seen)) = self.toast_seen.borrow_mut().as_mut() {
+                *seen = until.max(*seen);
+            } else if let Some(lost) = &mut self.lost {
+                lost.until = until.max(lost.until);
+            }
+        }
         let unheard = self.board.tasks.iter().any(|t| {
             let id = t.id;
             self.board.unheard(id, now) && !self.board.unheard(id, now - 2000)
@@ -2498,7 +2521,7 @@ impl TasksWindow {
             Hit::CalAdd => "Add",
             Hit::ExpandTask if self.full_task() => "Smaller",
             Hit::ExpandTask => "Whole window",
-            Hit::Close | Hit::TeamClose => "Close",
+            Hit::Close | Hit::TeamClose | Hit::ToastClose => "Close",
             Hit::TeamBack => "Back",
             Hit::CardDay(_) => "My day",
             Hit::CardDue(_) => "Due",
@@ -2726,6 +2749,7 @@ impl TasksWindow {
                 self.draw_rail(&p, true);
             }
             self.time_toast();
+            self.toast_at.set([0.0; 4]);
             if let Some(undo) = self.undos.last(Instant::now()) {
                 self.draw_toast(&p, &undo.words, Some(("Undo", Hit::ToastUndo)));
             } else if let Some(words) = &self.toast {
@@ -3081,17 +3105,16 @@ impl TasksWindow {
 
     fn draw_toast(&self, p: &Painter, words: &str, button: Option<(&'static str, Hit)>) {
         let s = p.s;
+        let p = &p.on_island();
         let ui = p.ui;
         let (left, right) = self.middle();
         let words = tr(words);
         let tw = p.measure(&words, &p.f.body);
         let u = button.map_or(0.0, |(name, _)| p.measure(&tr(name), &p.f.head) + 28.0 * s);
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
-        let around = if button.is_some() {
-            u + 34.0 * s
-        } else {
-            36.0 * s
-        };
+        // The words' own margin, the button and the cross.
+        let gap = if button.is_some() { 12.0 * s } else { 0.0 };
+        let around = 18.0 * s + gap + u + 46.0 * s;
         let (x, width) = toast_place(left, right, w, tw + around, s);
         let foot = self.pick_room(p, left, (right - left).max(80.0 * s));
         let most = width - around + 2.0 * s;
@@ -3102,7 +3125,11 @@ impl TasksWindow {
             44.0 * s
         };
         let r = [x, h - 28.0 * s - high - foot, width, high];
-        p.fill(r, blocks::BLOCK_RADIUS * s, ui.solid);
+        self.toast_at.set(r);
+        p.ink().black(r);
+        p.stroke(r, blocks::ISLAND_RADIUS * s, ui.line);
+        // A press on the words is not one on what they lie over.
+        p.hit(r, Hit::Scrim.not_scrim());
         if tw > most {
             p.wrapped(
                 &words,
@@ -3110,28 +3137,18 @@ impl TasksWindow {
                 r[0] + 18.0 * s,
                 r[1] + 12.0 * s,
                 most,
-                ui.on_solid,
+                ui.text,
             );
         } else {
-            p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.on_solid, most);
+            p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.text, most);
         }
+        let middle = r[1] + (high - 32.0 * s) / 2.0;
+        let cross = [r[0] + r[2] - 38.0 * s, middle, 32.0 * s, 32.0 * s];
         if let Some((name, hit)) = button {
-            let u = [
-                r[0] + r[2] - u - 6.0 * s,
-                r[1] + (high - 32.0 * s) / 2.0,
-                u,
-                32.0 * s,
-            ];
-            // On the solid ground the words' colour is the other one.
-            let quiet = |a| D2D1_COLOR_F { a, ..ui.on_solid };
-            if p.lit(hit) {
-                p.fill(u, u[3] / 2.0, quiet(0.16));
-            }
-            p.stroke(u, u[3] / 2.0, quiet(0.5));
-            p.text_center(name, &p.f.head, u, ui.on_solid);
-            p.hit(u, hit);
-            p.ring_if(hit, u, u[3] / 2.0);
+            let u = [cross[0] - 4.0 * s - u, middle, u, 32.0 * s];
+            p.pill_button(u, "", name, hit, false);
         }
+        p.button_small(cross, "isle-close-symbolic", Hit::ToastClose);
     }
 
     /// What the page can be narrowed to: everything, one state of a task, a priority, or one of the tags it has here.
@@ -4992,6 +5009,7 @@ impl TasksWindow {
 
     pub fn leave(&mut self) -> bool {
         self.rested = false;
+        self.pointer = (-1.0, -1.0);
         self.hover.take().is_some()
     }
 
@@ -7645,7 +7663,7 @@ impl TasksWindow {
             ));
             return;
         }
-        if !matches!(hit, Hit::ToastUndo | Hit::ToastCopy) {
+        if !matches!(hit, Hit::ToastUndo | Hit::ToastCopy | Hit::ToastClose) {
             self.toast = None;
         }
         match hit {
@@ -8648,6 +8666,15 @@ impl TasksWindow {
             }
             Hit::ToastUndo => {
                 self.undo();
+            }
+            Hit::ToastClose => {
+                if self.undos.last(Instant::now()).is_some() {
+                    let ids = self.undos.drain();
+                    self.board.release(&ids);
+                } else if self.toast.take().is_none() {
+                    self.lost = None;
+                }
+                self.arm_undo_timer();
             }
             Hit::ToastCopy => {
                 if let Some(lost) = &self.lost {
@@ -11880,6 +11907,26 @@ mod layout_tests {
             assert!(!w.undo_expired() && w.toast.is_some());
             w.toast_seen.borrow_mut().as_mut().unwrap().1 = Instant::now();
             assert!(w.undo_expired() && w.toast.is_none());
+            // Not from under the pointer, nor a deleted task's Undo; the cross closes it at once.
+            w.toast = Some("x".into());
+            shot(&mut w, "60-message");
+            let at = w.toast_at.get();
+            w.pointer = (at[0] + 20.0, at[1] + 20.0);
+            w.toast_seen.borrow_mut().as_mut().unwrap().1 = Instant::now();
+            assert!(!w.undo_expired() && w.toast.is_some());
+            w.leave();
+            w.toast_seen.borrow_mut().as_mut().unwrap().1 = Instant::now();
+            assert!(w.undo_expired() && w.toast.is_none());
+            w.toast = Some("x".into());
+            w.activate(Hit::ToastClose, false);
+            assert!(w.toast.is_none());
+            let spare = w.board.clone();
+            let gone = vec![w.board.task(id).unwrap().clone()];
+            (w.undos).push("Task deleted".into(), gone, Instant::now());
+            shot(&mut w, "60-deleted");
+            w.activate(Hit::ToastClose, false);
+            assert_eq!(w.undos.count(), 0);
+            w.board = spare;
             // Files on their way: one goes, one waits, one did not get there, one is too big.
             let hub = w.board.task(task(&w, "p1")).unwrap().hub.clone();
             let big = crate::people_files::MOST + 1;

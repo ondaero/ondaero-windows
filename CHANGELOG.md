@@ -83,6 +83,8 @@
   closed and opened again.
 - On the island, a task being renamed stays in sight while the list around it changes, and a name opened and left as it
   was no longer undoes one given elsewhere meanwhile.
+- The message at the foot of the tasks window looks as on the site and has a cross that closes it. It stays while the
+  pointer is on it, so Undo no longer goes from under the hand.
 
 ## 0.13.0
 
