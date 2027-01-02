@@ -87,6 +87,7 @@
   pointer is on it, so Undo no longer goes from under the hand.
 - An automation may wait for an event of a calendar you connected: a ready one tells you 10 minutes before it starts.
 - A ready automation for the end of the workday: how many tasks are left for today.
+- A change made at the same moment as someone else's change of the same task is no longer lost, and no longer brings back the task's old name.
 
 ## 0.13.0
 

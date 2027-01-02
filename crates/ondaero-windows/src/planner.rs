@@ -653,6 +653,8 @@ pub struct Board {
     /// What was sent of them and the hub has not answered yet: it answers a change it took with the thing as it
     /// then is, and says nothing of one it did not take. `changes` compares with these first.
     sent_tasks: HashMap<u32, Sent>,
+    /// Those of them told again after another's change, until the hub takes one: not over and over.
+    passed_over: HashSet<u32>,
     sent_lists: HashMap<u32, Sent>,
     /// Task deletes sent and not answered, by the hub's id: when.
     sent_deletes: HashMap<String, i64>,
@@ -2620,6 +2622,7 @@ impl Board {
             implicit_column: HashSet::new(),
             told_lists: HashMap::new(),
             sent_tasks: HashMap::new(),
+            passed_over: HashSet::new(),
             sent_lists: HashMap::new(),
             sent_deletes: HashMap::new(),
             sent_comments: Vec::new(),
@@ -3462,6 +3465,23 @@ impl Board {
         }
     }
 
+    /// The hub says (`said`, kept already) a task newer than the change sent of it (`sent`, made over `base`). If that
+    /// is not in there, someone else's came first and the hub passed it over: it goes over theirs, to be told again.
+    fn put_over(&mut self, id: u32, sent: Value, base: Value, said: &Value, clock: &Clock) {
+        let Some(theirs) = self.told_tasks.get(&id) else {
+            return;
+        };
+        if (changed_keys(&sent, &base, None).iter()).any(|key| theirs.get(key) == base.get(key)) {
+            let kept = UnsentTask {
+                task: sent,
+                base: Some(base),
+                new: false,
+                sent_ms: None,
+            };
+            self.keep_task(&kept, Some(said), clock);
+        }
+    }
+
     /// A task changed here put back over what the hub said of it (`said`; none if it isn't there).
     fn keep_task(&mut self, kept: &UnsentTask, said: Option<&Value>, clock: &Clock) {
         let hub = text(&kept.task, "id");
@@ -3844,7 +3864,17 @@ impl Board {
             if self.task_writable(id) && !taken(value, Some(sent.at)) {
                 return;
             }
-            self.sent_tasks.remove(&id);
+            let sent = self.sent_tasks.remove(&id);
+            let newer = |sent: &Sent| value["updated_ms"].as_i64().is_some_and(|at| at > sent.at);
+            if let Some(sent) = sent.filter(newer)
+                && let Some(base) = self.told_tasks.get(&id).cloned()
+                && self.passed_over.insert(id)
+            {
+                self.hub_task(value, clock);
+                self.put_over(id, sent.wire, base, value, clock);
+                return;
+            }
+            self.passed_over.remove(&id);
         }
         let Some(list) = self.list_by_hub(&text(value, "list_id")) else {
             // A list this person doesn't see (or not yet): not theirs to show.
@@ -4958,7 +4988,12 @@ impl Board {
                 Some(base) => {
                     let sent = self.sent_tasks.get(&id).map(|sent| &sent.wire);
                     let mut put = json!({"id": wire["id"], "title": wire["title"]});
-                    for key in changed_keys(&wire, base, sent) {
+                    let changed = changed_keys(&wire, base, sent);
+                    // The hub wants a title with every change: this one is not new, and may be older than its own.
+                    if !changed.contains(&"title") {
+                        put["title_kept"] = json!(true);
+                    }
+                    for key in changed {
                         put[key] = wire[key].clone();
                     }
                     put
@@ -6558,6 +6593,47 @@ mod tests {
     }
 
     #[test]
+    fn a_change_the_hub_passed_over_for_another_is_told_again() {
+        let mut first = team_welcome();
+        first["tasks"] =
+            json!([{"id": "t", "list_id": "l1", "title": "T", "note": "one", "updated_ms": 1}]);
+        let begun = || {
+            let mut board = Board::empty();
+            board.hub_welcome(&first, &clock());
+            let id = board.task_by_hub("t").unwrap();
+            board.task_mut(id).unwrap().note = "mine".into();
+            let sent = board.changes(100, &clock(), &mut String::new);
+            assert_eq!(sent[0]["task"]["note"], "mine");
+            // The name is not changed here: one given elsewhere at this moment stays.
+            assert_eq!(sent[0]["task"]["title_kept"], true);
+            (board, id)
+        };
+        let said = |note: &str, title: &str, at: i64| json!({"id": "t", "list_id": "l1", "title": title, "note": note, "updated_ms": at});
+        // Renamed elsewhere a moment later, and that came first: the note was not taken.
+        let (mut board, id) = begun();
+        board.hub_task(&said("one", "Theirs", 105), &clock());
+        let task = board.task(id).unwrap();
+        assert_eq!(
+            (task.note.as_str(), task.title.as_str()),
+            ("mine", "Theirs")
+        );
+        let sent = board.changes(200, &clock(), &mut String::new);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["task"]["note"], "mine");
+        assert_eq!(sent[0]["task"]["title"], "Theirs");
+        // Taken, alone or with what was changed after it: nothing to tell.
+        for (title, at) in [("T", 100), ("Theirs", 105)] {
+            let (mut board, _) = begun();
+            board.hub_task(&said("mine", title, at), &clock());
+            assert!(board.changes(200, &clock(), &mut String::new).is_empty());
+        }
+        // Written over elsewhere after it: the last one stays.
+        let (mut board, id) = begun();
+        board.hub_task(&said("theirs", "T", 105), &clock());
+        assert_eq!(board.task(id).unwrap().note, "theirs");
+    }
+
+    #[test]
     fn steps_and_tags_changed_here_and_elsewhere_while_apart_are_all_there() {
         let step =
             |id: &str, title: &str, done: bool| json!({"id": id, "title": title, "done": done});
@@ -7980,7 +8056,7 @@ mod tests {
             assert_eq!(out.len(), 1);
             assert_eq!(
                 out[0]["task"],
-                json!({"id": "t1", "title": "Report, for Friday", "note": "Written offline",
+                json!({"id": "t1", "title": "Report, for Friday", "title_kept": true, "note": "Written offline",
                     "done": true, "done_at_ms": 60, "updated_ms": 60})
             );
         }
