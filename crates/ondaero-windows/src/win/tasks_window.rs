@@ -8668,7 +8668,8 @@ impl TasksWindow {
                 self.undo();
             }
             Hit::ToastClose => {
-                if self.undos.last(Instant::now()).is_some() {
+                // Also one whose time has just passed: it was still in sight.
+                if self.undos.count() > 0 {
                     let ids = self.undos.drain();
                     self.board.release(&ids);
                 } else if self.toast.take().is_none() {
