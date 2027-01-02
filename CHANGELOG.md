@@ -20,6 +20,8 @@
   reminder too. Turned off in Settings → Alerts → Tasks.
 - A link to a task, in a note, from the assistant or `ondaero://task/…`, opens it in Ondaero, also when Ondaero was closed.
   A task that is gone or not open to you is said so.
+- An open task deleted on another device, or closed to you, leaves no empty place beside the page: it closes, and that
+  is said.
 - "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it
   back as it was. "Bin" in the menu keeps deleted tasks for 30 days: "Put back" returns one to its list. Both need a
   server that keeps them.

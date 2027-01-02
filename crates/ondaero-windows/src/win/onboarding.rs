@@ -1125,6 +1125,14 @@ mod tests {
         super::super::tasks_window::TasksWindow::marks_go_after_a_start();
     }
 
+    /// A link to a task starts the program (`ONDAERO_TEST_LINK`: which); after the test below, on its home.
+    #[test]
+    #[ignore = "needs a test hub and its tasks: ONDAERO_TEST_LINKS, ONDAERO_TEST_LINK, ONDAERO_TEST_SWITCH"]
+    fn a_link_starts_the_program() {
+        let what = std::env::var("ONDAERO_TEST_LINK").unwrap();
+        super::super::tasks_window::TasksWindow::a_link_starts_the_program(&what);
+    }
+
     /// The whole app's Welcome against a test cloud hub with sign-up open (`ONDAERO_CLOUD_URL`), its data in
     /// `ONDAERO_TEST_HOME`, the hub's mail in the file `ONDAERO_TEST_MAIL` (a line of JSON a letter: `to`, `body`): an
     /// address without an account is told so, the account is made, and signing up with it again is refused. With
@@ -1240,6 +1248,9 @@ mod tests {
         }
         if std::env::var_os("ONDAERO_TEST_SWITCH").is_some() {
             super::super::tasks_window::TasksWindow::marks_wait_for_the_hub();
+        }
+        if std::env::var_os("ONDAERO_TEST_LINKS").is_some() {
+            super::super::tasks_window::TasksWindow::links_are_made_ready();
         }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);

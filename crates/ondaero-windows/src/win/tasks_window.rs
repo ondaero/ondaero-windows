@@ -2184,6 +2184,7 @@ impl TasksWindow {
 
     /// The hub said about lists: a view on a list that is gone goes to My day, and that is said; a refused delete too.
     pub(super) fn lists_heard(&mut self, refused: Option<&str>) {
+        let mut said = false;
         if let View::List(id) = self.view
             && self.board.list(id).is_none()
         {
@@ -2191,6 +2192,7 @@ impl TasksWindow {
             self.go(View::MyDay);
             if words.is_some() {
                 self.toast = words;
+                said = true;
             }
         }
         self.note_place();
@@ -2200,6 +2202,7 @@ impl TasksWindow {
             self.focus = Some(Hit::Nav(View::MyDay));
         }
         self.follow_column();
+        self.meet_open(said);
         self.meet_note();
         if let Some(error) = refused {
             let words = match error {
@@ -2209,6 +2212,26 @@ impl TasksWindow {
             };
             self.toast = Some(tr(words));
             self.board.note(tr(words), None);
+        }
+    }
+
+    /// The open task deleted elsewhere, or no more open to this person: its place closes, and that is said.
+    fn meet_open(&mut self, said: bool) {
+        let Side::Task(id) = self.side else {
+            return;
+        };
+        if self.board.task(id).is_some() {
+            return;
+        }
+        self.close_over(false);
+        // What was being typed has no task to go to.
+        self.finish_edit(false);
+        self.close_side(false);
+        // Its row went too.
+        self.focus = Some(Hit::Quick);
+        // Signed out of the hub, nothing of it is here; `said`: its list went too, which is enough.
+        if !self.board.spaces.is_empty() && !said {
+            self.toast = Some(tr("This task was deleted or is not open to your account"));
         }
     }
 
@@ -2236,6 +2259,8 @@ impl TasksWindow {
     /// The hub said what there is: the task a link asked for before that is shown.
     pub fn show_wanted(&mut self) {
         if let Some(hub) = self.board.wanted_task.take() {
+            // It said the task is waited for.
+            self.toast = None;
             self.show_hub_task(&hub);
         }
     }

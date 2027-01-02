@@ -674,6 +674,14 @@ impl TasksWindow {
     pub fn marks_go_after_a_start() {
         live::marks_go_after_a_start();
     }
+
+    pub fn links_are_made_ready() {
+        live::links_are_made_ready();
+    }
+
+    pub fn a_link_starts_the_program(what: &str) {
+        live::a_link_starts_the_program(what);
+    }
 }
 
 /// The priority and being hot with a real hub: changed elsewhere, here with the hub away, and kept over a restart.
@@ -828,6 +836,108 @@ mod live {
         run_for(300);
         picture("21-marks-away", hwnd);
         // Closed like that.
+    }
+
+    /// The tasks the links of the test below are to: what became of each while the program was closed.
+    pub(super) fn links_are_made_ready() {
+        let (home, space) = with_app(|app| {
+            let board = &app.tasks_window.as_ref().unwrap().board;
+            let list = board.list(board.first_list().unwrap()).unwrap();
+            (list.hub.clone(), list.space.clone())
+        })
+        .unwrap();
+        let other = json!({"name": "Другая доска", "space_id": space});
+        let other = ask_hub("POST", "/api/v1/lists", None, &other)["id"].clone();
+        let make = |title: &str| {
+            let task = json!({"title": title, "list_id": home});
+            ask_hub("POST", "/api/v1/tasks", None, &task)["task"].clone()
+        };
+        assert!(other.is_string());
+        let (moved, deleted) = (make("Ссылка А"), make("Ссылка Б"));
+        wait("not told", 100, &|w| {
+            let here = |task: &Value| w.board.task_by_hub(task["id"].as_str().unwrap()).is_some();
+            here(&moved) && here(&deleted)
+        });
+        run_for(500);
+        // No message is heard from here on: the program is as good as closed.
+        let path = |task: &Value| format!("/api/v1/tasks/{}", task["id"].as_str().unwrap());
+        let to = json!({"list_id": other, "version": moved["version"]});
+        ask_hub("PATCH", &path(&moved), None, &to);
+        ask_hub("DELETE", &path(&deleted), None, &json!({}));
+        let new = make("Ссылка В");
+        let all = json!({"moved": moved["id"], "deleted": deleted["id"], "new": new["id"], "other": other});
+        let file = std::env::var_os("ONDAERO_TEST_LINKS").unwrap();
+        std::fs::write(file, all.to_string()).unwrap();
+    }
+
+    /// The program started by a link, signed in as the test above left it.
+    pub(super) fn a_link_starts_the_program(what: &str) {
+        let file = std::env::var_os("ONDAERO_TEST_LINKS").unwrap();
+        let all: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let task = all[what].as_str().unwrap().to_owned();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        with_app(App::welcome_first_run);
+        with_app(|app| app.open_linked(&task));
+        let said =
+            |w: &TasksWindow, words: &str| w.toast.as_deref().is_some_and(|t| t.contains(words));
+        let shot = |name: &str| {
+            // As above: a picture of a covered window does not wait for the page before to go.
+            window(&mut |w| w.ghost.visual.SetIsVisible(false).unwrap());
+            run_for(50);
+            let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+            picture(name, hwnd.unwrap().unwrap());
+        };
+        if what == "new" {
+            window(&mut |w| {
+                assert!(!w.reads(&task) && said(w, "откроется"), "{:?}", w.toast);
+            });
+            run_for(900);
+            shot("30-link-waits");
+            hub(true);
+        }
+        wait("not connected", 300, &|w| w.board.online);
+        run_for(700);
+        shot(&format!("31-link-{what}"));
+        let on = |w: &TasksWindow| match w.view {
+            View::List(id) => w.board.list(id).map(|l| l.hub.clone()),
+            _ => None,
+        };
+        window(&mut |w| match what {
+            "moved" => {
+                assert!(w.reads(&task));
+                assert_eq!(on(w).as_deref(), all["other"].as_str());
+            }
+            "deleted" => {
+                assert_eq!(w.side, Side::Nothing);
+                assert!(said(w, "удалена"), "{:?}", w.toast);
+            }
+            _ => assert!(w.reads(&task)),
+        });
+        window(&mut |w| assert!(!said(w, "откроется"), "{:?}", w.toast));
+        if what == "new" {
+            // Deleted elsewhere while it is read, its name being changed here.
+            window(&mut |w| {
+                w.toast = None;
+                w.activate(Hit::Title, true);
+                assert!(w.edit.is_some());
+            });
+            ask_hub("DELETE", &format!("/api/v1/tasks/{task}"), None, &json!({}));
+            wait("still open", 60, &|w| w.side == Side::Nothing);
+            window(&mut |w| {
+                assert!(said(w, "удалена") && w.edit.is_none(), "{:?}", w.toast);
+            });
+            run_for(900);
+            shot("32-link-gone");
+            with_app(|app| app.open_linked(&task));
+            window(&mut |w| assert!(w.side == Side::Nothing && said(w, "удалена")));
+        }
+        with_app(App::finish);
+        APP.with(|slot| slot.borrow_mut().take());
     }
 
     /// The same program started again, the hub still away; then back.
