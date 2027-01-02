@@ -683,8 +683,16 @@ impl TasksWindow {
         live::links_are_made_ready();
     }
 
-    pub fn one_person_leaves() -> String {
+    pub fn one_person_leaves() -> (String, String) {
         live::one_person_leaves()
+    }
+
+    pub fn one_is_taken_out_of_a_space(home: &std::path::Path) {
+        live::one_is_taken_out_of_a_space(home);
+    }
+
+    pub fn the_first_is_back_at_their_task(task: &str) {
+        live::the_first_is_back_at_their_task(task);
     }
 
     pub fn nothing_of_theirs_is_left() {
@@ -949,7 +957,8 @@ mod live {
     }
 
     /// Signed in, with a task open, pages narrowed, words typed and a word on the island: what another must not see.
-    pub(super) fn one_person_leaves() -> String {
+    /// A task of theirs, and their address.
+    pub(super) fn one_person_leaves() -> (String, String) {
         unsafe {
             crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
             windows::Win32::System::Ole::OleInitialize(None).unwrap();
@@ -989,7 +998,88 @@ mod live {
                 words,
             ));
         });
-        one
+        let me = ask_hub("GET", "/api/v1/me", None, &json!({}));
+        let email = me["user"]["email"].as_str();
+        (one, email.unwrap_or_else(|| panic!("{me}")).to_owned())
+    }
+
+    fn shot(name: &str) {
+        // As above: a picture of a covered window does not wait for the page before to go.
+        window(&mut |w| w.ghost.visual.SetIsVisible(false).unwrap());
+        run_for(200);
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+        picture(name, hwnd.unwrap().unwrap());
+    }
+
+    /// Somebody else, who watches `home`, shares a space and then takes this person out while they write in its task.
+    pub(super) fn one_is_taken_out_of_a_space(home: &std::path::Path) {
+        let me = ask_hub("GET", "/api/v1/me", None, &json!({}));
+        std::fs::write(home.join("room-ask"), me["user"].to_string()).unwrap();
+        let there = |name: &str| {
+            let came = (0..200).any(|_| {
+                run_for(100);
+                home.join(name).exists()
+            });
+            assert!(came, "{name}");
+        };
+        there("room-made");
+        let all = std::fs::read_to_string(home.join("room-made")).unwrap();
+        let all: Value = serde_json::from_str(&all).unwrap();
+        let of = |name: &str| all[name].as_str().unwrap().to_owned();
+        // Asked by address: the letter may take a moment.
+        for _ in 0..100 {
+            let invites = ask_hub("GET", "/api/v1/invites", None, &json!({}));
+            for one in invites["invites"].as_array().unwrap() {
+                let path = format!("/api/v1/invites/{}/accept", one["id"].as_str().unwrap());
+                ask_hub("POST", &path, None, &json!({}));
+            }
+            run_for(200);
+            if home.join("room-in").exists() {
+                break;
+            }
+        }
+        there("room-in");
+        let task = of("task");
+        wait("not in", 100, &|w| w.board.task_by_hub(&task).is_some());
+        with_app(|app| app.open_linked(&task));
+        window(&mut |w| {
+            assert!(w.reads(&task));
+            w.activate(Hit::Note, true);
+            "Набрано".chars().for_each(|c| w.typed(c));
+        });
+        std::fs::write(home.join("room-out"), "").unwrap();
+        there("room-done");
+        wait("still open", 60, &|w| w.side == Side::Nothing);
+        run_for(900);
+        window(&mut |w| {
+            assert!(w.board.task_by_hub(&task).is_none() && w.edit.is_none());
+            assert!(w.board.lists.iter().all(|list| list.hub != of("list")));
+            assert!(w.lost.as_ref().unwrap().text.ends_with("Набрано"));
+            // What is theirs stays.
+            assert!(named(w, "Моя задача").is_some());
+        });
+        shot("36-taken-out");
+        with_app(|app| app.open_linked(&task));
+        window(&mut |w| {
+            let said = w.toast.as_deref().unwrap_or_default();
+            assert!(said.contains("не открыта") && w.side == Side::Nothing);
+        });
+    }
+
+    pub(super) fn the_first_is_back_at_their_task(task: &str) {
+        wait("not connected", 300, &|w| w.board.online);
+        wait("not opened", 60, &|w| w.reads(task));
+        window(&mut |w| {
+            assert!(w.toast.is_none() && w.lost.is_none(), "{:?}", w.toast);
+            assert!(named(w, "Моя задача").is_none());
+        });
+        run_for(700);
+        shot("37-back-at-it");
+        // The page narrowed before they signed in is whole.
+        window(&mut |w| {
+            w.go(View::All);
+            assert!(w.tag.is_none() && w.scope.is_none() && w.assignee.is_none());
+        });
     }
 
     pub(super) fn nothing_of_theirs_is_left() {

@@ -1154,7 +1154,7 @@ mod tests {
     #[ignore = "needs a test hub and its tasks: ONDAERO_TEST_LINKS, ONDAERO_TEST_MAIL, ONDAERO_CLOUD_URL"]
     fn another_person_signs_in() {
         use super::super::tasks_window::TasksWindow;
-        let task = TasksWindow::one_person_leaves();
+        let (task, before) = TasksWindow::one_person_leaves();
         super::super::settings_asks::press(crate::panel::Key::SignOut);
         TasksWindow::nothing_of_theirs_is_left();
         let email = format!("next{}@example.test", now_ms());
@@ -1190,6 +1190,34 @@ mod tests {
         }));
         press(Act::Finish);
         TasksWindow::the_next_person_has_their_own(&task);
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        TasksWindow::one_is_taken_out_of_a_space(&home);
+
+        // The first one comes back: the link pressed before they signed in opens their task.
+        super::super::settings_asks::press(crate::panel::Key::SignOut);
+        TasksWindow::nothing_of_theirs_is_left();
+        with_app(App::show_welcome);
+        with_app(|app| app.open_linked(&task));
+        press(Act::Cloud);
+        note(|n| {
+            n.texts.insert(Entry::Email, before.clone());
+        });
+        press(Act::SendEmail);
+        assert!(settled());
+        let flow = panel::hub_note().flow;
+        assert_eq!(flow.step, Some(Step::EmailCode), "{flow:?}");
+        let code = code_to(&before);
+        note(|n| {
+            n.texts.insert(Entry::AccountCode, code);
+        });
+        press(Act::SignInEmail);
+        let in_again = (0..150).any(|_| {
+            run_for(100);
+            panel::hub_note().flow.step == Some(Step::Done)
+        });
+        assert!(in_again, "{:?}", panel::hub_note().flow);
+        press(Act::Finish);
+        TasksWindow::the_first_is_back_at_their_task(&task);
         with_app(App::finish);
         super::super::APP.with(|slot| slot.borrow_mut().take());
     }
