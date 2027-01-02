@@ -408,7 +408,11 @@ impl Names<'_> {
                 n if n % 60 == 0 => (n / 60, "{n} h before"),
                 n => (n, "{n} min before"),
             };
+            // A label elsewhere, and so with a capital in Russian; here it is inside a sentence.
             let before = self.say(unit).replace("{n}", &n.to_string());
+            let mut letters = before.chars();
+            let first = letters.next().map(|one| one.to_lowercase().to_string());
+            let before = first.unwrap_or_default() + letters.as_str();
             words = format!("{words} ({before})");
         }
         let only: Vec<String> = rule.only.iter().map(|one| self.condition(one)).collect();

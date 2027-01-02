@@ -12345,6 +12345,30 @@ mod layout_tests {
                     w.panel_scroll = w.most_panel.get();
                     shot(&mut w, "25-auto-line");
                     w.activate(Hit::Auto(Auto::Task), false);
+                    // For all there is: also an hour and an event of a calendar.
+                    w.close_over(false);
+                    w.activate(Hit::Auto(Auto::All), false);
+                    let n = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.number,
+                        _ => panic!("not asked"),
+                    };
+                    let event = json!({"rules": [{"id": "e", "version": 1, "name": "Итоги", "on": true, "scope": {"kind": "all"},
+                        "when": {"kind": "calendar.event", "minutes": 10},
+                        "do": [{"kind": "task", "title": "Записать итоги: {event}", "list_id": ""}]}]});
+                    shot(&mut w, "25-auto-all-loading");
+                    assert!(w.board.automations.heard(n, Some(&json!({"rules": []}))));
+                    shot(&mut w, "25-auto-all-empty");
+                    w.close_over(false);
+                    w.activate(Hit::Auto(Auto::All), false);
+                    let n = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.number,
+                        _ => panic!("not asked"),
+                    };
+                    assert!(w.board.automations.heard(n, Some(&event)));
+                    shot(&mut w, "25-auto-all-event");
+                    w.close_over(false);
+                    w.open_task(id, None);
+                    w.activate(Hit::Auto(Auto::Task), false);
                     shot(&mut w, "25-auto-loading");
                     let n = match w.board.asks.last() {
                         Some(planner::Ask::Rules(request)) => request.number,
