@@ -85,6 +85,7 @@
   was no longer undoes one given elsewhere meanwhile.
 - The message at the foot of the tasks window looks as on the site and has a cross that closes it. It stays while the
   pointer is on it, so Undo no longer goes from under the hand.
+- An automation may wait for an event of a calendar you connected: a ready one tells you 10 minutes before it starts.
 
 ## 0.13.0
 

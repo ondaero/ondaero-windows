@@ -59,6 +59,11 @@ pub struct Rule {
 }
 
 impl Rule {
+    /// At an hour and before an event of a calendar there is no task.
+    fn no_task(&self) -> bool {
+        matches!(self.when["kind"].as_str(), Some("time" | "calendar.event"))
+    }
+
     fn of(wire: &Value) -> Option<Self> {
         let text = |value: &Value| value.as_str().map(str::to_owned);
         let all = |value: &Value| value.as_array().cloned().unwrap_or_default();
@@ -106,6 +111,7 @@ pub enum Ready {
     Late,
     Done,
     Morning,
+    Event,
 }
 
 impl Ready {
@@ -114,6 +120,7 @@ impl Ready {
             Self::Late => "Tell me when a task is late",
             Self::Done => "Tell me when somebody finishes a task",
             Self::Morning => "Tell me every workday at 9:00 how many tasks are for today",
+            Self::Event => "Tell me 10 minutes before an event in my calendar",
         }
     }
 }
@@ -219,10 +226,12 @@ impl Automations {
 
     /// The ready ones there are for this place.
     pub fn ready(&self) -> Vec<Ready> {
-        // An hour is not a task's.
+        // Neither an hour nor an event is a task's.
         let task = self.around.first().is_some_and(|one| one.kind == "task");
         let mut all = vec![Ready::Late, Ready::Done];
-        all.extend((!task).then_some(Ready::Morning));
+        if !task {
+            all.extend([Ready::Morning, Ready::Event]);
+        }
         all
     }
 
@@ -236,6 +245,7 @@ impl Automations {
             Ready::Late => json!({"kind": "task.overdue"}),
             Ready::Done => json!({"kind": "task.done", "others": true}),
             Ready::Morning => json!({"kind": "time", "at": "09:00", "days": [1, 2, 3, 4, 5]}),
+            Ready::Event => json!({"kind": "calendar.event", "minutes": 10}),
         };
         let text = if ready == Ready::Morning { words } else { "" };
         let act = json!({"kind": "notify", "to": ["me"], "text": text});
@@ -251,7 +261,7 @@ impl Automations {
         let all = self.rules.iter().filter(|rule| {
             match self.around.iter().position(|one| *one == rule.scope) {
                 Some(0) => stands == Stands::Own,
-                Some(_) => stands == Stands::Wider && !(task && rule.when["kind"] == "time"),
+                Some(_) => stands == Stands::Wider && !(task && rule.no_task()),
                 None => false,
             }
         });
@@ -324,6 +334,25 @@ impl Names<'_> {
         })
     }
 
+    /// What the hub will put in, by its name and not by its mark: "Notes: [event name]".
+    fn worded(&self, text: &str) -> String {
+        let marks = [
+            ("{title}", "task name"),
+            ("{list}", "board"),
+            ("{status}", "status"),
+            ("{due}", "due date"),
+            ("{count}", "tasks for today"),
+            ("{event}", "event name"),
+            ("{time}", "start time"),
+            ("{place}", "place"),
+        ];
+        marks
+            .into_iter()
+            .fold(text.to_owned(), |text, (mark, name)| {
+                text.replace(mark, &format!("[{}]", self.say(name)))
+            })
+    }
+
     fn priority(&self, value: &str) -> String {
         self.say(match value {
             "P0" => "Urgent",
@@ -352,6 +381,7 @@ impl Names<'_> {
             "task.priority" => "when the priority changes",
             "task.hot" => "when the hot mark changes",
             "agent.finished" => "when an AI assistant finishes",
+            "calendar.event" => "before an event in the calendar",
             "time" => "at {at}, {days}",
             _ => "when something newer than this program happens",
         });
@@ -372,6 +402,7 @@ impl Names<'_> {
         let mut words = words.replace("{at}", at).replace("{days}", &days);
         if let Some(minutes) = when["minutes"].as_i64() {
             let (n, unit) = match minutes {
+                0 if when["kind"] == "calendar.event" => (0, "when it starts"),
                 0 => (0, "when it is due"),
                 n if n % 1440 == 0 => (n / 1440, "{n} days before"),
                 n if n % 60 == 0 => (n / 60, "{n} h before"),
@@ -444,7 +475,7 @@ impl Names<'_> {
             "task" => put(
                 "make the task \u{201C}{title}\u{201D}",
                 "{title}",
-                one["title"].as_str().unwrap_or_default(),
+                &self.worded(one["title"].as_str().unwrap_or_default()),
             ),
             _ => self.say("do something newer than this program"),
         }
@@ -466,7 +497,7 @@ impl Names<'_> {
 pub fn why(reason: &str) -> &'static str {
     match reason {
         "conditions" => "the conditions did not fit",
-        "moved" => "the task or its date changed meanwhile",
+        "moved" => "the task, its date or the event changed meanwhile",
         "gone" => "the task or its place is gone",
         "off" => "it was turned off",
         "chain" => "automations set each other off in a circle",
@@ -521,6 +552,10 @@ mod tests {
                 "c",
                 json!({"when": {"kind": "time", "at": "09:00", "days": [1, 3]}, "if": [], "do": [{"kind": "hot", "value": false}]}),
             ),
+            wire(
+                "d",
+                json!({"when": {"kind": "calendar.event", "minutes": 0}, "if": [], "do": [{"kind": "task", "title": "Notes: {event}", "list_id": ""}]}),
+            ),
         ]);
         let names = Names {
             tr: &|words| words.to_owned(),
@@ -535,6 +570,7 @@ mod tests {
                 "When a task moves, only if status: Oven or Done; it is hot \u{2192} notify yourself, Anna, somebody who left; set priority \u{201C}Urgent\u{201D}",
                 "Before a task is due (2 h before) \u{2192} move to \u{201C}a column that is gone\u{201D}; make the task \u{201C}Next\u{201D}",
                 "At 09:00, d1, d3 \u{2192} take off the hot mark",
+                "Before an event in the calendar (when it starts) \u{2192} make the task \u{201C}Notes: [event name]\u{201D}",
             ]
         );
     }

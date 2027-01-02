@@ -860,6 +860,22 @@ const LINES: &[(&str, &str)] = &[
         "when an AI assistant finishes",
         "когда ИИ-ассистент закончил",
     ),
+    (
+        "before an event in the calendar",
+        "перед событием календаря",
+    ),
+    ("when it starts", "в момент начала"),
+    ("task name", "название задачи"),
+    ("board", "доска"),
+    ("due date", "срок"),
+    ("tasks for today", "задач на сегодня"),
+    ("event name", "название события"),
+    ("start time", "время начала"),
+    ("place", "место"),
+    (
+        "Tell me 10 minutes before an event in my calendar",
+        "За 10 минут до события календаря сообщать мне",
+    ),
     ("at {at}, {days}", "в {at}, {days}"),
     (
         "when something newer than this program happens",
@@ -897,8 +913,8 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("the conditions did not fit", "условия не подошли"),
     (
-        "the task or its date changed meanwhile",
-        "задача или её срок тем временем изменились",
+        "the task, its date or the event changed meanwhile",
+        "задача, её срок или событие тем временем изменились",
     ),
     (
         "the task or its place is gone",
