@@ -24,8 +24,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_F2, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SPACE, VK_TAB, VK_UP,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_F2, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::Result;
@@ -9132,8 +9132,25 @@ impl TasksWindow {
             .iter()
             .find_map(|(k, step)| (*k == key).then_some(*step))
         {
-            pick.go(pick.day.add(step));
+            let day = pick.day.add(step);
+            pick.go(day);
+            self.focus = Some(Hit::PickDate(day.number()));
             return true;
+        }
+        // Page Up and Page Down: the same day a month away. Enter on the chosen day keeps it.
+        if self.over == Some(Over::Picker)
+            && let Some(pick) = &mut self.picker
+        {
+            if key == VK_PRIOR.0 || key == VK_NEXT.0 {
+                let day = pick.day.a_month_on(key == VK_NEXT.0);
+                pick.go(day);
+                self.focus = Some(Hit::PickDate(day.number()));
+                return true;
+            }
+            if key == VK_RETURN.0 && self.focus == Some(Hit::PickDate(pick.day.number())) {
+                self.activate(Hit::PickSave, true);
+                return true;
+            }
         }
         match key {
             k if k == VK_TAB.0 => {
@@ -9302,12 +9319,27 @@ impl TasksWindow {
     fn focusable(&self) -> Vec<Hit> {
         let from = self.modal_from.get();
         let mut seen = Vec::new();
+        // The picker's days are one stop, the arrows go over them: Tab does not pass all six weeks.
+        let day = self
+            .picker
+            .map(|pick| match pick.day.month == pick.month.month {
+                true if pick.day.year == pick.month.year => pick.day,
+                _ => Day {
+                    day: 1,
+                    ..pick.month
+                },
+            });
         for (_, hit) in
             self.targets
                 .borrow()
                 .iter()
                 .skip(if self.over.is_some() { from } else { 0 })
         {
+            if let Hit::PickDate(n) = hit
+                && day.is_some_and(|day| day.number() != *n)
+            {
+                continue;
+            }
             if hit.stops() && *hit != Hit::Scrim.not_scrim() && !seen.contains(hit) {
                 seen.push(*hit);
             }
@@ -13197,7 +13229,32 @@ mod layout_tests {
             w.over = Some(Over::Picker);
             w.key(VK_DOWN.0, false, false);
             w.key(VK_LEFT.0, false, false);
-            assert_eq!(w.picker.unwrap().day, today.add(6));
+            let day = today.add(6);
+            assert_eq!(w.picker.unwrap().day, day);
+            assert_eq!(w.focus, Some(Hit::PickDate(day.number())));
+            w.key(VK_NEXT.0, false, false);
+            w.key(VK_PRIOR.0, false, false);
+            assert_eq!(
+                w.picker.unwrap().month,
+                day.a_month_on(true).a_month_on(false)
+            );
+            w.picker.as_mut().unwrap().go(day);
+            w.focus = Some(Hit::PickDate(day.number()));
+        });
+        run_for(100);
+        window(&mut |w| {
+            // The days are one stop of Tab, and Enter on the chosen one keeps it.
+            let stops = w.focusable();
+            let days = stops.iter().filter(|h| matches!(h, Hit::PickDate(_)));
+            assert_eq!(days.count(), 1, "{stops:?}");
+            w.key(VK_TAB.0, false, false);
+            assert_eq!(w.focus, Some(Hit::PickMinute(-15)));
+            w.key(VK_TAB.0, true, false);
+            w.key(VK_RETURN.0, false, false);
+            assert!(w.over.is_none());
+            let Side::Task(id) = w.side else { panic!() };
+            let due = w.board.task(id).unwrap().due.unwrap();
+            assert_eq!((due.day, due.minute), (today.add(6), Some(570)));
             w.close_over(false);
             w.close_side(false);
             // Clearing asks first, and only then clears.

@@ -4,6 +4,8 @@
 
 - A reminder that came due while the computer was off comes once it is back, and says when it was. One that comes while the
   computer is locked or nobody is at it waits on the island.
+- Choosing a date with the keyboard: Tab passes the month in one step, Page Up and Page Down change the month, Enter on the
+  chosen day keeps it.
 - Without an account, a task's reminder is kept over a start and rings on this computer.
 - "Not connected to the server" stands in a bar over the page, as on the site, and no longer pushes the menu down. A short break is not shown.
 - A message that something did not work is red and stays until it is closed or something else is pressed.
