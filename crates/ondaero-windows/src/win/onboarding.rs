@@ -1133,6 +1133,67 @@ mod tests {
         super::super::tasks_window::TasksWindow::a_link_starts_the_program(&what);
     }
 
+    /// The code in the last letter to `email`.
+    fn code_to(email: &str) -> String {
+        let mails =
+            std::fs::read_to_string(std::env::var_os("ONDAERO_TEST_MAIL").unwrap()).unwrap();
+        let letter = mails.lines().rfind(|line| line.contains(email)).unwrap();
+        let letter: Value = serde_json::from_str(letter).unwrap();
+        // Its first six digits that stand alone and are no colour.
+        letter["body"]
+            .as_str()
+            .unwrap()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
+            .find(|word| word.len() == 6 && word.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap()
+            .to_owned()
+    }
+
+    /// One person signs out and another makes an account in the same program; after the tests above, on their home.
+    #[test]
+    #[ignore = "needs a test hub and its tasks: ONDAERO_TEST_LINKS, ONDAERO_TEST_MAIL, ONDAERO_CLOUD_URL"]
+    fn another_person_signs_in() {
+        use super::super::tasks_window::TasksWindow;
+        let task = TasksWindow::one_person_leaves();
+        super::super::settings_asks::press(crate::panel::Key::SignOut);
+        TasksWindow::nothing_of_theirs_is_left();
+        let email = format!("next{}@example.test", now_ms());
+        with_app(App::show_welcome);
+        with_app(|app| app.open_linked(&task));
+        let settled = || {
+            (0..100).any(|_| {
+                run_for(100);
+                !panel::hub_note().flow.busy
+            })
+        };
+        press(Act::Cloud);
+        press(Act::CreateAccount);
+        note(|n| {
+            n.texts.insert(Entry::Email, email.clone());
+        });
+        press(Act::SendEmail);
+        assert!(settled());
+        assert_eq!(
+            panel::hub_note().flow.step,
+            Some(Step::EmailCode),
+            "{:?}",
+            panel::hub_note().flow
+        );
+        let code = code_to(&email);
+        note(|n| {
+            n.texts.insert(Entry::AccountCode, code);
+        });
+        press(Act::SignInEmail);
+        assert!((0..100).any(|_| {
+            run_for(100);
+            panel::hub_note().flow.step == Some(Step::Done)
+        }));
+        press(Act::Finish);
+        TasksWindow::the_next_person_has_their_own(&task);
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+    }
+
     /// The whole app's Welcome against a test cloud hub with sign-up open (`ONDAERO_CLOUD_URL`), its data in
     /// `ONDAERO_TEST_HOME`, the hub's mail in the file `ONDAERO_TEST_MAIL` (a line of JSON a letter: `to`, `body`): an
     /// address without an account is told so, the account is made, and signing up with it again is refused. With
@@ -1199,18 +1260,7 @@ mod tests {
         press(Act::SendEmail);
         assert_eq!(settled().flow.step, Some(Step::EmailCode));
         shot("5-code");
-        let mails =
-            std::fs::read_to_string(std::env::var_os("ONDAERO_TEST_MAIL").unwrap()).unwrap();
-        let letter = mails.lines().rfind(|line| line.contains(&email)).unwrap();
-        let letter: Value = serde_json::from_str(letter).unwrap();
-        // Its first six digits that stand alone and are no colour.
-        let code = letter["body"]
-            .as_str()
-            .unwrap()
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
-            .find(|word| word.len() == 6 && word.bytes().all(|b| b.is_ascii_digit()))
-            .unwrap()
-            .to_owned();
+        let code = code_to(&email);
         note(|n| {
             n.texts.insert(Entry::AccountCode, code);
         });

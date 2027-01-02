@@ -269,6 +269,11 @@ impl Alerts {
         shown
     }
 
+    /// Only those of the waiting ones that `keep` says.
+    pub fn keep_waiting(&mut self, keep: impl Fn(&Alert) -> bool) {
+        self.waiting.retain(keep);
+    }
+
     /// Those of `key` (on show first, then waiting), for what they hold.
     pub fn of(&self, key: &str) -> impl Iterator<Item = &Alert> {
         self.shown

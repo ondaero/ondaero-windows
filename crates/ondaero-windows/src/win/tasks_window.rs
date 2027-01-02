@@ -5589,19 +5589,33 @@ impl TasksWindow {
         }
     }
 
+    /// How pages were left and come back to, with `all` the one in sight too.
+    fn forget_pages(&mut self, all: bool) {
+        self.sifts.clear();
+        self.behind.clear();
+        self.ahead.clear();
+        if all {
+            self.sift(Sift::default());
+        }
+    }
+
+    /// Signed out: nothing of that person is left for whoever is here next.
+    pub(super) fn signed_out(&mut self) {
+        self.forget_pages(true);
+        (self.toast, self.lost) = (None, None);
+    }
+
     /// What this person chose for their pages; the filters of whoever was here before go.
     fn pages_came(&mut self) {
         let whose = Some(self.board.me.0.clone());
         if self.pages_of == whose {
             return;
         }
-        self.pages_of = whose;
+        let another = std::mem::replace(&mut self.pages_of, whose).is_some();
         if matches!(self.view, View::Custom(id) if self.saved_view(id).is_none()) {
             self.go(View::MyDay);
         }
-        self.sifts.clear();
-        self.behind.clear();
-        self.ahead.clear();
+        self.forget_pages(another);
         if let Some(dir) = super::sync::dir() {
             self.pages_done = crate::own_menu::load(&dir, crate::own_menu::PAGES, &self.board.me.0)
                 .iter()

@@ -683,6 +683,18 @@ impl TasksWindow {
         live::links_are_made_ready();
     }
 
+    pub fn one_person_leaves() -> String {
+        live::one_person_leaves()
+    }
+
+    pub fn nothing_of_theirs_is_left() {
+        live::nothing_of_theirs_is_left();
+    }
+
+    pub fn the_next_person_has_their_own(task: &str) {
+        live::the_next_person_has_their_own(task);
+    }
+
     pub fn a_link_starts_the_program(what: &str) {
         live::a_link_starts_the_program(what);
     }
@@ -881,6 +893,101 @@ mod live {
         let all = json!({"moved": moved["id"], "deleted": deleted["id"], "new": new["id"], "other": other});
         let file = std::env::var_os("ONDAERO_TEST_LINKS").unwrap();
         std::fs::write(file, all.to_string()).unwrap();
+    }
+
+    /// Whether the page in sight, and those left, show all there is.
+    fn whole(w: &TasksWindow) -> bool {
+        let none = crate::views::More::default();
+        w.tag.is_none()
+            && w.scope.is_none()
+            && w.assignee.is_none()
+            && w.more == none
+            && w.sifts.is_empty()
+    }
+
+    /// Signed in, with a task open, pages narrowed, words typed and a word on the island: what another must not see.
+    pub(super) fn one_person_leaves() -> String {
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        with_app(|app| app.open_main(crate::win::Mode::Tasks));
+        wait("not connected", 300, &|w| w.board.online);
+        run_for(700);
+        let list = with_app(|app| {
+            let board = &app.tasks_window.as_ref().unwrap().board;
+            let list = board.list(board.first_list().unwrap()).unwrap();
+            (list.hub.clone(), list.space.clone())
+        })
+        .unwrap();
+        let one = json!({"title": "Чужая тайна", "list_id": list.0});
+        let one = ask_hub("POST", "/api/v1/tasks", None, &one)["task"]["id"].clone();
+        let one = one.as_str().unwrap().to_owned();
+        wait("not told", 60, &|w| w.board.task_by_hub(&one).is_some());
+        window(&mut |w| {
+            w.go(View::All);
+            w.scope = Some(list.1.clone());
+            w.tag = Some("тайна".into());
+            w.go(View::Next7);
+        });
+        with_app(|app| app.open_linked(&one));
+        window(&mut |w| {
+            assert!(w.reads(&one));
+            w.activate(Hit::Note, true);
+            "Набрано".chars().for_each(|c| w.typed(c));
+        });
+        with_app(|app| {
+            let words = ("Чужая тайна".to_owned(), "слова".to_owned());
+            app.post(crate::win::tasks_hub::task_alert(
+                "task-comment",
+                one.clone(),
+                words,
+            ));
+        });
+        one
+    }
+
+    pub(super) fn nothing_of_theirs_is_left() {
+        wait("still signed in", 100, &|w| {
+            !w.board.online && w.board.tasks.is_empty()
+        });
+        run_for(700);
+        window(&mut |w| {
+            assert!(whole(w) && w.side == Side::Nothing && w.behind.is_empty());
+            assert!(w.toast.is_none() && w.lost.is_none(), "{:?}", w.toast);
+            assert!(w.text.is_empty() && w.board.feed.is_empty());
+        });
+        let island = with_app(|app| app.island.alerts.keys()).unwrap();
+        assert!(!island.contains(&"task-comment"), "{island:?}");
+        // Left so on purpose: whoever comes next starts anew all the same.
+        window(&mut |w| {
+            w.go(View::All);
+            w.tag = Some("тайна".into());
+        });
+    }
+
+    pub(super) fn the_next_person_has_their_own(task: &str) {
+        wait("not connected", 300, &|w| w.board.online);
+        run_for(900);
+        window(&mut |w| {
+            assert!(whole(w) && w.behind.is_empty() && w.board.tasks.is_empty());
+            // The link the other pressed before they signed in is not open to them.
+            let said = w.toast.as_deref().unwrap_or_default();
+            assert!(
+                said.contains("не открыта") && w.side == Side::Nothing,
+                "{said}"
+            );
+            // What they add is there.
+            let list = w.board.first_list().unwrap();
+            w.board.add("Моя задача", list, 0, None, false).unwrap();
+        });
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+        run_for(900);
+        picture("35-next-person", hwnd.unwrap().unwrap());
+        with_app(|app| app.open_linked(task));
+        window(&mut |w| assert!(w.side == Side::Nothing && w.toast.is_some()));
     }
 
     /// The program started by a link, signed in as the test above left it.

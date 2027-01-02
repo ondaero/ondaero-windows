@@ -519,6 +519,12 @@ impl App {
             window.lists_heard(refused.as_deref());
             window.arm_holder_timer();
         }
+        if message["t"] == "removed" {
+            if let Some(window) = &mut self.tasks_window {
+                window.signed_out();
+            }
+            self.forget_news();
+        }
         self.views_came(taken, message["t"] == "welcome");
         // Moving this computer's tasks waited for the hub's lists.
         if message["t"] == "welcome" && self.local_move {
@@ -533,6 +539,33 @@ impl App {
         }
         self.tasks_tell();
         self.draw_tasks();
+    }
+
+    /// Signed out: what the island says, or is to say, of that person's tasks goes.
+    fn forget_news(&mut self) {
+        let theirs = |alert: &super::alert::Alert| {
+            use super::pages::Action;
+            let hubs = match &alert.action {
+                Some((_, Action::DeviceTask(hub, _) | Action::TaskDone(hub, ..))) => {
+                    !hub.is_empty()
+                }
+                _ => false,
+            };
+            hubs || matches!(
+                alert.key,
+                "task-comment"
+                    | "task-assigned"
+                    | "task-rule"
+                    | "invite"
+                    | "approval"
+                    | "people-file"
+            )
+        };
+        let alerts = &mut self.island.alerts;
+        alerts.keep_waiting(|alert| !theirs(alert));
+        if alerts.shown.as_ref().is_some_and(theirs) {
+            self.alert_done();
+        }
     }
 
     /// What someone else did with a task of this person's, said on the island. One task's news replaces its last.
