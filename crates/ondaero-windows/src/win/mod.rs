@@ -3454,6 +3454,11 @@ impl App {
                 }
                 return (done, None);
             }
+            WM_TIMER if wparam.0 == tasks_window::CUT_TIMER => {
+                // Drawn, it is timed anew: what is due is said, and nothing more is waited for.
+                self.draw_tasks();
+                return (done, None);
+            }
             WM_TIMER if wparam.0 == tasks_window::HOLDER_TIMER => {
                 if let Some(window) = &self.tasks_window {
                     window.arm_holder_timer();

@@ -210,6 +210,32 @@ impl TasksWindow {
         (day.year, day.month) == (month.year, month.month)
     }
 
+    /// The hub out of reach, and how much waits for it: a bar over the page, as on the site. How much of the page it
+    /// takes.
+    fn draw_cut_off(&self, p: &Painter, x: f64, y: f64, width: f64) -> f64 {
+        let p = &p.on_island();
+        let (s, ui) = (p.s, p.ui);
+        let words = self.cut_off_words();
+        let left = x + 42.0 * s;
+        let most = (width - 60.0 * s).max(60.0 * s);
+        let high = (p.wrapped_height(&words, &p.f.body, most) + 24.0 * s).max(44.0 * s);
+        let r = [x, y, width, high];
+        p.ink().black(r);
+        if high_contrast() {
+            p.stroke(r, blocks::ISLAND_RADIUS * s, ui.line);
+        }
+        let middle = y + (high - 16.0 * s) / 2.0;
+        p.icon(
+            "isle-wifi-off-symbolic",
+            x + 16.0 * s,
+            middle,
+            16.0 * s,
+            ui.danger,
+        );
+        p.wrapped(&words, &p.f.body, left, y + 12.0 * s, most, ui.text);
+        high + 12.0 * s
+    }
+
     pub(super) fn draw_middle(&self, p: &Painter) {
         let s = p.s;
         let ui = p.ui;
@@ -231,11 +257,9 @@ impl TasksWindow {
             }
         }
         let mut top = TOOLS_AT * s;
-        // The rail says when the hub is out of reach; where it is folded, the page does.
         // While nothing has come from it yet, the page's block is about that alone.
-        if self.cut_off() && !self.waiting() && self.menu_width() == 0.0 {
-            let words = self.cut_off_words();
-            top += p.wrapped(&words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
+        if self.cut_off_long() && !self.waiting() {
+            top += self.draw_cut_off(p, x, top, full);
         }
         top += self.draw_time_bar(p, x, top, full);
         if self.view == View::MyDay && !self.waiting() {

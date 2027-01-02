@@ -879,6 +879,8 @@ pub struct TasksWindow {
     failed: Option<String>,
     /// What was being typed in a task that went away meanwhile, to copy.
     lost: Option<Lost>,
+    /// Since when the hub is out of reach.
+    cut_since: Cell<Option<Instant>>,
     /// The toast last drawn, and until when it stays.
     toast_seen: std::cell::RefCell<Option<(String, Instant)>>,
     /// Where the message in sight is.
@@ -1253,6 +1255,10 @@ pub const UNDO_TIMER: usize = 97;
 pub const NOTE_TIMER: usize = 96;
 /// An agent's time on a task is over: drawn again without it.
 pub const HOLDER_TIMER: usize = 992;
+/// For the moment when the hub has been out of reach long enough to say so.
+pub const CUT_TIMER: usize = 995;
+/// Not for a start or a short break, which would move the page and back.
+const CUT_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn team_pages(count: usize, space: f64, requested: usize) -> (usize, usize, usize) {
     let reserve = if count as f64 * 42. > space { 36. } else { 0. };
@@ -1499,6 +1505,7 @@ impl TasksWindow {
             toast: None,
             failed: None,
             lost: None,
+            cut_since: Cell::new(None),
             toast_seen: std::cell::RefCell::default(),
             toast_at: std::cell::Cell::default(),
             deleting: None,
@@ -2510,6 +2517,28 @@ impl TasksWindow {
         !self.board.online && !self.board.only_local()
     }
 
+    /// Times that, before a drawing.
+    fn time_cut(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        let since = self
+            .cut_off()
+            .then(|| self.cut_since.get().unwrap_or_else(Instant::now));
+        self.cut_since.set(since);
+        let left = since.map(|since| CUT_FOR.saturating_sub(since.elapsed()));
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), CUT_TIMER);
+            if let Some(left) = left.filter(|left| !left.is_zero()) {
+                let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX) + 1;
+                SetTimer(Some(self.hwnd), CUT_TIMER, ms, None);
+            }
+        }
+    }
+
+    /// It has been so for a while: said over the page.
+    fn cut_off_long(&self) -> bool {
+        self.cut_off() && (self.cut_since.get()).is_some_and(|since| since.elapsed() >= CUT_FOR)
+    }
+
     /// What is said of that: how much waits to be sent, once anything does.
     fn cut_off_words(&self) -> String {
         let waiting = self.board.unsent_count + self.board.uploads.waiting();
@@ -2713,6 +2742,7 @@ impl TasksWindow {
     // Drawing.
 
     pub fn draw(&self, graphics: &Graphics, twelve: bool) -> Result<()> {
+        self.time_cut();
         let s = self.scale();
         let dark = self.theme_dark.unwrap_or_else(|| self.dark());
         let ui = nav::window_colors(dark);
@@ -2807,7 +2837,7 @@ impl TasksWindow {
                 self.draw_toast(&p, &lost.words, Some(copy));
             }
             // Without how much waits: that changes with every task.
-            if self.cut_off() {
+            if self.cut_off_long() {
                 let words = "Not connected to the hub. Changes made now are sent once it is back.";
                 super::spoken::heed(&tr(words));
             }
@@ -11517,6 +11547,8 @@ mod layout_tests {
         // The connection goes, and what waits is counted without a word.
         w.board.online = false;
         let off = "Not connected to the hub. Changes made now are sent once it is back.";
+        assert!(said(&mut w).is_empty(), "it may be back at once");
+        w.cut_since.set(Instant::now().checked_sub(CUT_FOR));
         assert_eq!(said(&mut w), [off]);
         w.board.unsent_count = 3;
         assert!(said(&mut w).is_empty());
@@ -11952,8 +11984,15 @@ mod layout_tests {
             w.fail(tr("The link could not be copied. Try again."));
             shot(&mut w, "58-failed");
             (w.toast, w.board.online, w.board.unsent_count) = (None, false, 3);
+            // A short break is not said: the page would move and back.
+            w.time_cut();
+            assert!(w.cut_since.get().is_some() && !w.cut_off_long());
+            w.cut_since.set(Instant::now().checked_sub(CUT_FOR));
+            assert!(w.cut_off_long());
             shot(&mut w, "59-waiting");
             (w.board.online, w.board.unsent_count) = (true, 0);
+            w.time_cut();
+            assert!(w.cut_since.get().is_none());
             w.activate(Hit::AsAtHub, false);
             assert_eq!(w.board.task(id).unwrap().title, was);
             assert!(!w.board.unheard(id, long_ago + 60_000));

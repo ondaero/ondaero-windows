@@ -206,7 +206,6 @@ impl TasksWindow {
             s,
             wide,
         };
-        self.rail_state(p, &mut column);
         self.rail_pinned(p, &mut column);
         self.rail_spaces(p, &mut column);
         self.rail_lists(p, &mut column);
@@ -231,15 +230,6 @@ impl TasksWindow {
                 thumb,
             ];
             p.fill(bar, 1.5 * s, ui.line);
-        }
-    }
-
-    /// The hub out of reach, said above the lists; and signing in, where this computer has its tasks to itself.
-    fn rail_state(&self, p: &Painter, column: &mut Column) {
-        // While nothing has come from it yet, the page says so.
-        if self.cut_off() && !self.waiting() {
-            column.y += 6.0 * p.s;
-            self.rail_note(p, column, &self.cut_off_words());
         }
     }
 
