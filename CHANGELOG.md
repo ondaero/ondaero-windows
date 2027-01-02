@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 - A reminder that came due while the computer was off comes once it is back, and says when it was. One that comes while the
   computer is locked or nobody is at it waits on the island.
