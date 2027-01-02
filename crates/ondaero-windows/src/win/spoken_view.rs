@@ -266,6 +266,36 @@ impl TasksWindow {
     }
 
     /// What a drawing put down, for who listens: none when nobody does.
+    /// What opened over the page says of itself: a question whole, of the rest the heading and the line under it. A
+    /// menu and the search have none. With it, what tells it from what opened before.
+    pub(super) fn opened_words(&self, nodes: &[Node]) -> Option<(String, String)> {
+        let over = self.over?;
+        let words: Vec<_> = nodes
+            .iter()
+            // Close and Back stand before the heading.
+            .skip_while(|n| n.kind == Spoken::Button && !matches!(over, Over::Pop | Over::Search))
+            .take_while(|n| n.kind == Spoken::Words)
+            .take(if over == Over::Dialog { usize::MAX } else { 2 })
+            .map(|n| n.name.trim())
+            .collect();
+        let title = words.first()?.to_string();
+        let mut all = String::new();
+        for one in words {
+            if !all.is_empty() {
+                let ended = all.ends_with(['.', '?', '!', ':', '\u{2026}']);
+                all.push_str(if ended { " " } else { ". " });
+            }
+            all.push_str(one);
+        }
+        let which = match (over, self.dialog) {
+            // Its heading counts the time.
+            (Over::Dialog, Some(Dialog::WorkedTime(stop))) => format!("worked {stop}"),
+            (Over::Dialog | Over::Team(_), _) => all.clone(),
+            _ => title,
+        };
+        Some((all, which))
+    }
+
     pub(super) fn say(&self, log: Option<Vec<spoken::Said>>) {
         let Some(log) = log else {
             return;
@@ -324,6 +354,12 @@ impl TasksWindow {
             typed.or(self.focus).map(spoken::id),
             notice.as_deref(),
         );
+        let (words, which) = self.opened_words(&nodes).unzip();
+        if self.said_over.replace(which.clone()) != which
+            && let Some(words) = words
+        {
+            spoken::announce(self.hwnd, words);
+        }
         #[cfg(test)]
         self.spoken.replace(nodes);
     }

@@ -424,6 +424,13 @@ pub fn tell(hwnd: HWND, nodes: Vec<Node>, focus: Option<Id>, notice: Option<&str
     }
 }
 
+/// Said at once: a question, or the heading of what opened over the page.
+pub fn announce(hwnd: HWND, words: String) {
+    if let Some(window) = window(hwnd) {
+        let _ = speaker().send((window, Event::Notice(words)));
+    }
+}
+
 enum Event {
     Changed,
     Focus(Id),

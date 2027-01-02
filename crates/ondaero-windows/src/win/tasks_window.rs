@@ -981,6 +981,8 @@ pub struct TasksWindow {
     targets: RefCell<Vec<([f64; 4], Hit)>>,
     /// Where the overlay's own targets start: Tab keeps within them.
     modal_from: Cell<usize>,
+    /// What stood over the page as a screen reader was last told of it: what opens since is said.
+    said_over: RefCell<Option<String>>,
     theme_dark: Option<bool>,
     /// A letter that comes after a key Tasks took (N), not typed.
     swallow_char: bool,
@@ -1552,6 +1554,7 @@ impl TasksWindow {
             most_menu: Cell::new(0.0),
             targets: RefCell::default(),
             modal_from: Cell::new(0),
+            said_over: RefCell::default(),
             focus_at: Cell::new(0),
             #[cfg(test)]
             spoken: RefCell::default(),
@@ -11250,6 +11253,22 @@ mod layout_tests {
             }
         }
 
+        #[implement(IUIAutomationNotificationEventHandler)]
+        struct Told(std::sync::mpsc::Sender<String>);
+        impl IUIAutomationNotificationEventHandler_Impl for Told_Impl {
+            fn HandleNotificationEvent(
+                &self,
+                _: windows::core::Ref<IUIAutomationElement>,
+                _: NotificationKind,
+                _: NotificationProcessing,
+                words: &windows::core::BSTR,
+                _: &windows::core::BSTR,
+            ) -> Result<()> {
+                let _ = self.0.send(String::from_utf16_lossy(words));
+                Ok(())
+            }
+        }
+
         let (g, hwnd, root, _queue) = hidden();
         super::super::ru::choose(crate::settings::Language::English);
         let today = now().day;
@@ -11264,14 +11283,18 @@ mod layout_tests {
         // Asked for the first time, the window is told of when it is drawn next.
         let at = hwnd.0 as isize;
         let (said, came) = std::sync::mpsc::channel::<String>();
+        let (told, heard) = std::sync::mpsc::channel::<String>();
         let (ended, end) = std::sync::mpsc::channel();
         let wanted = tick.clone();
         let client = std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let all: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let all: IUIAutomation5 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
             let hwnd = HWND(at as *mut _);
             let window = all.ElementFromHandle(hwnd).unwrap();
+            let told: IUIAutomationNotificationEventHandler = Told(told).into();
+            all.AddNotificationEventHandler(&window, TreeScope_Element, None, &told)
+                .unwrap();
             let everything = all.CreateTrueCondition().unwrap();
             let find = |name: &str| {
                 for _ in 0..100 {
@@ -11311,7 +11334,7 @@ mod layout_tests {
             for _ in 0..100 {
                 if value.CurrentValue().unwrap() == "Order flour" {
                     ended.send(()).unwrap();
-                    std::thread::sleep(Duration::from_millis(300));
+                    std::thread::sleep(Duration::from_millis(1500));
                     all.RemoveAllEventHandlers().unwrap();
                     return;
                 }
@@ -11334,7 +11357,16 @@ mod layout_tests {
                     unsafe { DispatchMessageW(&message) };
                 }
             }
-            done |= end.try_recv().is_ok();
+            if end.try_recv().is_ok() {
+                done = true;
+                // A question opens: it is said, once.
+                let list = w.board.task(task).unwrap().list;
+                w.finish_edit(true);
+                w.dialog = Some(Dialog::DeleteList(list));
+                w.show_dialog();
+                w.draw(&g, false).unwrap();
+                w.draw(&g, false).unwrap();
+            }
             focus.extend(came.try_iter());
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -11342,8 +11374,12 @@ mod layout_tests {
         focus.extend(came.try_iter());
         assert!(done);
         assert!(w.board.task(task).unwrap().done);
-        assert_eq!(w.text, "Order flour");
         assert!(focus.contains(&tick), "{focus:?}");
+        let heard: Vec<_> = heard.try_iter().collect();
+        // Asked from the same process, Windows hands each over twice: the question came as often as the notice did.
+        let notices = heard.iter().filter(|s| s.starts_with("Completed")).count();
+        let asked = heard.iter().filter(|s| s.starts_with("Delete")).count();
+        assert!(asked > 0 && asked == notices, "{heard:?}");
         spoken::forget(hwnd);
     }
 
@@ -11388,6 +11424,13 @@ mod layout_tests {
                 let percent = (scale * 100.0) as u32;
                 pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
                 w.draw(&g, false).unwrap();
+                // A question and a page over the window say what they are; a menu is known by what is in it.
+                let opened = w.opened_words(&w.spoken.borrow());
+                if std::env::var_os("ONDAERO_SAY").is_some() {
+                    println!("SAY {name}: {opened:?}");
+                }
+                let known = matches!(w.over, None | Some(Over::Pop | Over::Search | Over::Viewer));
+                assert!(known || opened.is_some(), "{name} {shade}: {:?}", w.over);
                 // Everything to press has a name for who doesn't see it.
                 for n in w.spoken.borrow().iter() {
                     assert!(!n.name.trim().is_empty(), "{name} {shade}: {n:?}");
