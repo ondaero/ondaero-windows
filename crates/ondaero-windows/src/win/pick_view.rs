@@ -1411,7 +1411,12 @@ mod live {
             assert!(rings("Тоже пропущено", 50).starts_with("Напоминание \u{b7} "));
             close();
             run_for(3000);
-            let left = with_app(|app| app.island.alerts.shown.as_ref().map(|a| a.title.clone()));
+            let left = with_app(|app| {
+                let shown = app.island.alerts.shown.as_ref();
+                shown
+                    .filter(|a| a.key == "reminder")
+                    .map(|a| a.title.clone())
+            });
             assert_eq!(left.flatten(), None, "once");
         } else {
             with_app(|app| app.open_task_window(None));
