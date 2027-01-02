@@ -182,6 +182,10 @@ impl Rect {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     DeviceTask(String, u32),
+    /// A task's reminder: the task ticked off (or back on), by its id on the hub, else here.
+    TaskDone(String, u32, bool),
+    /// The reminder told again in SNOOZE_MS.
+    TaskLater(String, u32),
     /// A tab: its page.
     Tab(Kind),
     /// The header's gear: Settings.

@@ -542,7 +542,7 @@ fn spotify_link(uri: &str) -> Option<(&str, &str)> {
 }
 
 /// `text` as a link carries it.
-fn encoded(text: &str) -> String {
+pub fn encoded(text: &str) -> String {
     let mut out = String::new();
     for byte in text.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {

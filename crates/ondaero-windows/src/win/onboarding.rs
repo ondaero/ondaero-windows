@@ -1118,6 +1118,119 @@ mod tests {
     use super::super::shelf::tests::{picture, run_for};
     use super::*;
 
+    /// What was changed while the hub was away, sent by the program started anew; after the test below, on its home.
+    #[test]
+    #[ignore = "needs a hub of its own that is stopped and started: ONDAERO_TEST_SWITCH"]
+    fn marks_go_after_a_start() {
+        super::super::tasks_window::TasksWindow::marks_go_after_a_start();
+    }
+
+    /// The reminders the hub keeps, as they come due and after the program was off (`ONDAERO_TEST_RINGS`: `here`, then
+    /// `late`); after the test below, on its home.
+    #[test]
+    #[ignore = "needs a test hub and an account there: ONDAERO_TEST_RINGS"]
+    fn reminders_come_from_the_hub() {
+        let late = std::env::var("ONDAERO_TEST_RINGS").unwrap() == "late";
+        super::super::tasks_window::TasksWindow::reminders_come_from_the_hub(late);
+    }
+
+    /// A link to a task starts the program (`ONDAERO_TEST_LINK`: which); after the test below, on its home.
+    #[test]
+    #[ignore = "needs a test hub and its tasks: ONDAERO_TEST_LINKS, ONDAERO_TEST_LINK, ONDAERO_TEST_SWITCH"]
+    fn a_link_starts_the_program() {
+        let what = std::env::var("ONDAERO_TEST_LINK").unwrap();
+        super::super::tasks_window::TasksWindow::a_link_starts_the_program(&what);
+    }
+
+    /// The code in the last letter to `email`.
+    fn code_to(email: &str) -> String {
+        let mails =
+            std::fs::read_to_string(std::env::var_os("ONDAERO_TEST_MAIL").unwrap()).unwrap();
+        let letter = mails.lines().rfind(|line| line.contains(email)).unwrap();
+        let letter: Value = serde_json::from_str(letter).unwrap();
+        // Its first six digits that stand alone and are no colour.
+        letter["body"]
+            .as_str()
+            .unwrap()
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
+            .find(|word| word.len() == 6 && word.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap()
+            .to_owned()
+    }
+
+    /// One person signs out and another makes an account in the same program; after the tests above, on their home.
+    #[test]
+    #[ignore = "needs a test hub and its tasks: ONDAERO_TEST_LINKS, ONDAERO_TEST_MAIL, ONDAERO_CLOUD_URL"]
+    fn another_person_signs_in() {
+        use super::super::tasks_window::TasksWindow;
+        let (task, before) = TasksWindow::one_person_leaves();
+        super::super::settings_asks::press(crate::panel::Key::SignOut);
+        TasksWindow::nothing_of_theirs_is_left();
+        let email = format!("next{}@example.test", now_ms());
+        with_app(App::show_welcome);
+        with_app(|app| app.open_linked(&task));
+        let settled = || {
+            (0..100).any(|_| {
+                run_for(100);
+                !panel::hub_note().flow.busy
+            })
+        };
+        press(Act::Cloud);
+        press(Act::CreateAccount);
+        note(|n| {
+            n.texts.insert(Entry::Email, email.clone());
+        });
+        press(Act::SendEmail);
+        assert!(settled());
+        assert_eq!(
+            panel::hub_note().flow.step,
+            Some(Step::EmailCode),
+            "{:?}",
+            panel::hub_note().flow
+        );
+        let code = code_to(&email);
+        note(|n| {
+            n.texts.insert(Entry::AccountCode, code);
+        });
+        press(Act::SignInEmail);
+        assert!((0..100).any(|_| {
+            run_for(100);
+            panel::hub_note().flow.step == Some(Step::Done)
+        }));
+        press(Act::Finish);
+        TasksWindow::the_next_person_has_their_own(&task);
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        TasksWindow::one_is_taken_out_of_a_space(&home);
+
+        // The first one comes back: the link pressed before they signed in opens their task.
+        super::super::settings_asks::press(crate::panel::Key::SignOut);
+        TasksWindow::nothing_of_theirs_is_left();
+        with_app(App::show_welcome);
+        with_app(|app| app.open_linked(&task));
+        press(Act::Cloud);
+        note(|n| {
+            n.texts.insert(Entry::Email, before.clone());
+        });
+        press(Act::SendEmail);
+        assert!(settled());
+        let flow = panel::hub_note().flow;
+        assert_eq!(flow.step, Some(Step::EmailCode), "{flow:?}");
+        let code = code_to(&before);
+        note(|n| {
+            n.texts.insert(Entry::AccountCode, code);
+        });
+        press(Act::SignInEmail);
+        let in_again = (0..150).any(|_| {
+            run_for(100);
+            panel::hub_note().flow.step == Some(Step::Done)
+        });
+        assert!(in_again, "{:?}", panel::hub_note().flow);
+        press(Act::Finish);
+        TasksWindow::the_first_is_back_at_their_task(&task);
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+    }
+
     /// The whole app's Welcome against a test cloud hub with sign-up open (`ONDAERO_CLOUD_URL`), its data in
     /// `ONDAERO_TEST_HOME`, the hub's mail in the file `ONDAERO_TEST_MAIL` (a line of JSON a letter: `to`, `body`): an
     /// address without an account is told so, the account is made, and signing up with it again is refused. With
@@ -1161,6 +1274,11 @@ mod tests {
             }
         });
         let email = format!("new{}@example.test", now_ms());
+        // A link pressed before there is an account: what it leads to is told once signed in.
+        let links = std::env::var_os("ONDAERO_TEST_LINKS").is_some();
+        if links {
+            with_app(|app| app.open_linked("someone-elses"));
+        }
         shot("1-welcome");
         press(Act::Cloud);
         shot("2-sign-in");
@@ -1179,18 +1297,7 @@ mod tests {
         press(Act::SendEmail);
         assert_eq!(settled().flow.step, Some(Step::EmailCode));
         shot("5-code");
-        let mails =
-            std::fs::read_to_string(std::env::var_os("ONDAERO_TEST_MAIL").unwrap()).unwrap();
-        let letter = mails.lines().rfind(|line| line.contains(&email)).unwrap();
-        let letter: Value = serde_json::from_str(letter).unwrap();
-        // Its first six digits that stand alone and are no colour.
-        let code = letter["body"]
-            .as_str()
-            .unwrap()
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '#')
-            .find(|word| word.len() == 6 && word.bytes().all(|b| b.is_ascii_digit()))
-            .unwrap()
-            .to_owned();
+        let code = code_to(&email);
         note(|n| {
             n.texts.insert(Entry::AccountCode, code);
         });
@@ -1207,6 +1314,11 @@ mod tests {
             crate::cloud::ask_code(&crate::cloud::endpoint(), &email, true),
             Err(crate::cloud::Problem::AccountExists)
         );
+        if links {
+            press(Act::Finish);
+            run_for(900);
+            super::super::tasks_window::TasksWindow::a_link_waited_for_the_sign_in();
+        }
         if std::env::var_os("ONDAERO_TEST_SECOND").is_some() {
             press(Act::Finish);
             super::super::tasks_window::TasksWindow::a_second_device_comes(&home, &email);
@@ -1224,9 +1336,19 @@ mod tests {
             super::super::tasks_window::TasksWindow::an_assistant_asks();
             super::super::tasks_window::TasksWindow::a_task_is_timed();
             super::super::tasks_window::TasksWindow::a_task_comes_again();
+            super::super::tasks_window::TasksWindow::views_are_shared();
+            super::super::tasks_window::TasksWindow::what_was_comes_back();
+            super::super::tasks_window::TasksWindow::automations_work();
             if let Some(file) = std::env::var_os("ONDAERO_TEST_PHONE") {
                 super::super::tasks_window::TasksWindow::a_routine_is_shared(file.as_ref());
             }
+        }
+        if std::env::var_os("ONDAERO_TEST_SWITCH").is_some() {
+            super::super::tasks_window::TasksWindow::marks_wait_for_the_hub();
+        }
+        if std::env::var_os("ONDAERO_TEST_LINKS").is_some() {
+            super::super::tasks_window::TasksWindow::two_change_one_task();
+            super::super::tasks_window::TasksWindow::links_are_made_ready();
         }
         if std::env::var_os("ONDAERO_TEST_INVITES").is_some() {
             super::super::tasks_window::TasksWindow::invitations_are_answered(&home, &email);

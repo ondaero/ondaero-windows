@@ -1557,8 +1557,12 @@ fn wall_of_universal(zone: &DYNAMIC_TIME_ZONE_INFORMATION, ticks: i64) -> Option
 
 /// A wall-clock time here in WinRT's count (also FILETIME's).
 fn universal(at: Wall) -> Option<i64> {
+    universal_in(&here(), at)
+}
+
+/// A wall-clock time in `zone` in the same count.
+fn universal_in(zone: &DYNAMIC_TIME_ZONE_INFORMATION, at: Wall) -> Option<i64> {
     let (day, hour, minute, second, millis) = rules::civil(at);
-    let zone = here();
     let local = SYSTEMTIME {
         wYear: u16::try_from(day.year).ok()?,
         wMonth: day.month as u16,
@@ -1572,7 +1576,7 @@ fn universal(at: Wall) -> Option<i64> {
     let mut universal = SYSTEMTIME::default();
     let mut file = FILETIME::default();
     unsafe {
-        TzSpecificLocalTimeToSystemTimeEx(Some(&zone), &local, &mut universal).ok()?;
+        TzSpecificLocalTimeToSystemTimeEx(Some(zone), &local, &mut universal).ok()?;
         SystemTimeToFileTime(&universal, &mut file).ok()?;
     }
     Some((i64::from(file.dwHighDateTime) << 32) | i64::from(file.dwLowDateTime))
@@ -1594,6 +1598,37 @@ pub(crate) fn ms_at_wall(at: Wall) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A time set on the clock is that time on the clock, on the days the clocks change too: every half hour of two
+    /// years in zones that change them at other times of the year, by a half hour, and not at all.
+    #[test]
+    fn a_time_set_here_stays_as_the_clocks_change() {
+        let half = 1_800_000;
+        for (name, skipped) in [
+            ("Europe/Kyiv", 4),
+            ("America/New_York", 4),
+            ("Australia/Lord_Howe", 2),
+            ("Asia/Tokyo", 0),
+        ] {
+            let zone = kept_zone(name).unwrap();
+            let start = Day::new(2027, 1, 1).unwrap().start();
+            let mut moved = Vec::new();
+            for step in 0..2 * 365 * 48 {
+                let at = start + step * half;
+                let moment = universal_in(&zone, at).unwrap();
+                let back = wall_of_universal(&zone, moment).unwrap();
+                if back != at {
+                    moved.push((at, back - at));
+                }
+            }
+            // Only an hour the clocks skip is another: as far on as they went.
+            assert_eq!(moved.len(), skipped, "{name}: {moved:?}");
+            assert!(
+                moved.iter().all(|(_, by)| (1..=2 * half).contains(by)),
+                "{name}: {moved:?}"
+            );
+        }
+    }
 
     /// Kyiv and New York through the year: winter, summer, and the weeks one of them has changed its clocks and the
     /// other not.

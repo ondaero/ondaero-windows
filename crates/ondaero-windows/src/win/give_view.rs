@@ -367,7 +367,7 @@ impl TasksWindow {
                 if let Some(task) = self.board.task(id).map(|t| t.hub.clone())
                     && let Err(why) = runs::go_on(&task)
                 {
-                    self.toast = Some(tr(why));
+                    self.fail(tr(why));
                 }
             }
             Press::Folder => {}
@@ -397,7 +397,7 @@ impl TasksWindow {
                 runs::with(|store| store.change(&run.task, |run| run.written = true));
                 self.board.move_to_stage(id, &COLUMN_REVIEW);
             }
-            None => self.toast = Some(tr("Connect to your hub first")),
+            None => self.fail(tr("Connect to your hub first")),
         }
     }
 

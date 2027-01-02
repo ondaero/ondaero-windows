@@ -72,7 +72,7 @@ pub const PILL_EDGE: Edge = Edge {
     bottom: 0.04,
 };
 
-fn mix(a: f64, b: f64, t: f64) -> f64 {
+pub fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 

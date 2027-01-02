@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use ondaero_core::reminders::{Reminder, Reminders};
 use ondaero_core::todo::{TodoItem, TodoList};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 /// A reminder is at most a week away (MAX_DELAY_MS in isled's reminders.rs).
 pub const MAX_DELAY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -196,6 +196,43 @@ pub fn empty_words(list: &TodoList) -> &'static str {
     }
 }
 
+/// Up to when the reminders of this computer's own tasks were looked at, kept, so that one that came due while the app
+/// was off is told of as it starts.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Watch {
+    until: i64,
+    /// Each task's moment as last seen; none before the first look.
+    #[serde(skip)]
+    known: Option<Vec<(u32, i64)>>,
+}
+
+impl Watch {
+    /// The tasks whose moment came since the last look, the earliest first, and whether this is to be kept. One given a
+    /// time already past is not among them: only what was waited for rings.
+    pub fn look(&mut self, mut moments: Vec<(u32, i64)>, now: i64) -> (Vec<(u32, i64)>, bool) {
+        moments.sort_by_key(|(id, at)| (*at, *id));
+        if self.until == 0 {
+            self.until = now;
+        }
+        let waited = |one: &(u32, i64)| self.known.as_ref().is_none_or(|known| known.contains(one));
+        let rang: Vec<_> = moments
+            .iter()
+            .filter(|one| one.1 > self.until && one.1 <= now && waited(one))
+            .copied()
+            .collect();
+        let changed = !rang.is_empty() || self.known.as_ref() != Some(&moments);
+        self.until = now;
+        self.known = Some(moments);
+        (rang, changed)
+    }
+
+    /// When the next one after `now` is.
+    pub fn next(&self, now: i64) -> Option<i64> {
+        let known = self.known.iter().flatten();
+        known.map(|(_, at)| *at).filter(|at| *at > now).min()
+    }
+}
+
 /// The timed reminders due at `now`, soonest first.
 pub fn due(reminders: &Reminders, now: i64) -> impl Iterator<Item = &Reminder> {
     reminders.items().iter().filter(move |r| r.due_ms <= now)
@@ -222,6 +259,33 @@ pub fn remind(reminders: &mut Reminders, text: &str, delay_ms: i64, now: i64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_task_of_this_computer_rings_once_also_after_a_start() {
+        let mut watch = Watch::default();
+        // The first look ever: what is long past is not told.
+        assert_eq!(watch.look(vec![(1, 50), (2, 200)], 100), (vec![], true));
+        assert_eq!(watch.next(100), Some(200));
+        assert_eq!(watch.look(vec![(1, 50), (2, 200)], 150), (vec![], false));
+        // Given a time already past.
+        assert_eq!(
+            watch.look(vec![(1, 50), (2, 200), (3, 160)], 170),
+            (vec![], true)
+        );
+        assert_eq!(
+            watch.look(vec![(1, 50), (2, 200), (3, 160)], 201),
+            (vec![(2, 200)], true)
+        );
+        assert_eq!(watch.look(vec![(2, 200), (4, 300)], 202), (vec![], true));
+        // Off as it came due; the tasks have other numbers after a start.
+        let kept = serde_json::to_vec(&watch).unwrap();
+        let mut watch: Watch = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(
+            watch.look(vec![(7, 200), (8, 300), (9, 900)], 500),
+            (vec![(8, 300)], true)
+        );
+        assert_eq!(watch.look(vec![(7, 200), (8, 300)], 501), (vec![], true));
+    }
 
     #[test]
     fn to_dos_and_reminders_hold_what_isled_s_do() {

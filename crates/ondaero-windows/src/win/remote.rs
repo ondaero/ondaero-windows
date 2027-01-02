@@ -20,8 +20,15 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
-/// A web link opened in the default browser (only http and https: nothing else is run).
+/// A web link opened: a task's in Tasks, if it is there, any other in the browser.
 pub fn open(url: &str) {
+    if !super::ask_for_task(url) {
+        browse(url);
+    }
+}
+
+/// A web link opened in the default browser (only http and https: nothing else is run).
+pub fn browse(url: &str) {
     if !(url.starts_with("https://") || url.starts_with("http://"))
         || url.chars().any(char::is_whitespace)
     {

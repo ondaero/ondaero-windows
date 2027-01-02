@@ -333,6 +333,8 @@ pub struct Settings {
     pub alert_power: bool,
     pub alert_bluetooth: bool,
     pub alert_bluetooth_battery: bool,
+    /// A task given to this person, and a comment on one of theirs.
+    pub alert_tasks: bool,
     /// The playing song's lyrics looked up on LRCLIB (lyrics-online), and on NetEase too when LRCLIB has none
     /// (lyrics-netease).
     pub lyrics_online: bool,
@@ -485,6 +487,7 @@ impl Default for Settings {
             alert_power: true,
             alert_bluetooth: true,
             alert_bluetooth_battery: true,
+            alert_tasks: true,
             lyrics_online: true,
             lyrics_netease: false,
             usage_enabled: true,

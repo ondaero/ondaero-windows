@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 zickrian
 
-use std::io;
+use std::cell::RefCell;
+use std::io::{self, Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, POINTL, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, POINTL, WPARAM};
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_INFO, FILE_GENERIC_WRITE, FileDispositionInfo, MOVE_FILE_FLAGS,
+    MoveFileExW, SetFileInformationByHandle,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -197,6 +205,78 @@ impl IDropTarget_Impl for Target_Impl {
     }
 }
 
+/// Takes drags over a copy of the island on another display: the island comes there and takes them itself.
+#[implement(IDropTarget)]
+pub struct CopyTarget {
+    hwnd: HWND,
+    /// What the drag over it carries.
+    what: RefCell<Carried>,
+}
+
+// As the island's own: only the thread that registered it calls it.
+unsafe impl Send for CopyTarget {}
+unsafe impl Sync for CopyTarget {}
+
+impl CopyTarget {
+    pub fn new(hwnd: HWND) -> Self {
+        Self {
+            hwnd,
+            what: RefCell::new(Carried::Nothing),
+        }
+    }
+
+    fn come(&self, at: &POINTL) {
+        let what = self.what.borrow().clone();
+        if what != Carried::Nothing {
+            with_app(|app| app.copy_dragged(self.hwnd, what, (at.x, at.y)));
+        }
+    }
+}
+
+impl IDropTarget_Impl for CopyTarget_Impl {
+    fn DragEnter(
+        &self,
+        data: Ref<IDataObject>,
+        _keys: MODIFIERKEYS_FLAGS,
+        at: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        let what = data.as_ref().map(carried).unwrap_or(Carried::Nothing);
+        self.what.replace(what);
+        self.come(at);
+        answer(effect, DROPEFFECT_NONE);
+        Ok(())
+    }
+
+    fn DragOver(
+        &self,
+        _keys: MODIFIERKEYS_FLAGS,
+        at: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        self.come(at);
+        answer(effect, DROPEFFECT_NONE);
+        Ok(())
+    }
+
+    fn DragLeave(&self) -> Result<()> {
+        self.what.replace(Carried::Nothing);
+        Ok(())
+    }
+
+    fn Drop(
+        &self,
+        _data: Ref<IDataObject>,
+        _keys: MODIFIERKEYS_FLAGS,
+        _at: &POINTL,
+        effect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        self.what.replace(Carried::Nothing);
+        answer(effect, DROPEFFECT_NONE);
+        Ok(())
+    }
+}
+
 /// Explorer's own data for the file at `path`: what any app takes a dragged or pasted file as.
 pub(super) fn shell_data(path: &str) -> Option<IDataObject> {
     unsafe {
@@ -206,13 +286,14 @@ pub(super) fn shell_data(path: &str) -> Option<IDataObject> {
 }
 
 /// Drags the file at `path` out of the island, until it is dropped or the drag is given up (Windows runs the drag,
-/// with its own picture of the file). Whether anything took it.
+/// with its own picture of the file). Whether it could be: not with the file out of reach.
 pub fn drag_out(hwnd: HWND, path: &str) -> bool {
     let Some(data) = shell_data(path) else {
         return false;
     };
-    let effect = unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY) };
-    effect.is_ok_and(|effect| effect != DROPEFFECT_NONE)
+    // A copy alone is offered: the file itself never goes.
+    let _ = unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY) };
+    true
 }
 
 /// Runs `work` on a thread of its own with COM (Windows' shell asks for it).
@@ -269,7 +350,14 @@ pub struct ClipboardImage {
 /// copies it (files.js's `_copy`).
 pub type Picture = Arc<Mutex<Option<(ClipboardImage, bool)>>>;
 
-pub fn copy(hwnd: HWND, path: &str, message: u32, kind: usize, picture: Picture) {
+pub fn copy(
+    hwnd: HWND,
+    path: &str,
+    message: u32,
+    kind: usize,
+    picture: Picture,
+    done: impl FnOnce(bool) + Send + 'static,
+) {
     let path = path.to_owned();
     let window = hwnd.0 as usize;
     on_thread("isle-shelf-copy", move || {
@@ -287,19 +375,24 @@ pub fn copy(hwnd: HWND, path: &str, message: u32, kind: usize, picture: Picture)
                     LPARAM(0),
                 );
             }
+            done(true);
             return;
         }
         unsafe {
             if OleInitialize(None).is_err() {
+                done(false);
                 return;
             }
+            let mut there = false;
             if let Some(data) = shell_data(&path)
                 && OleSetClipboard(&data).is_ok()
             {
                 // Rendered now, so the copy outlives this thread.
                 let _ = OleFlushClipboard();
+                there = true;
             }
             OleUninitialize();
+            done(there);
         }
     });
 }
@@ -387,8 +480,37 @@ pub type Saved = std::result::Result<PathBuf, String>;
 
 /// Why a file that left the Shelf can't be saved (GONE).
 const GONE: &str = "It is no longer on the Shelf";
+/// Given up by the person: nothing to tell them.
+pub const STOPPED: &str = "Stopped";
+/// Read and written this much at a time: how soon a save that is stopped ends.
+const PIECE: usize = 1 << 20;
+
+/// How far a save is, as its thread leaves it for the page, and whether it is to stop.
+#[derive(Debug, Default)]
+pub struct Saving {
+    size: AtomicU64,
+    done: AtomicU64,
+    stop: AtomicBool,
+}
+
+impl Saving {
+    /// From 0 to 1.
+    pub fn share(&self) -> f64 {
+        let size = self.size.load(Ordering::Relaxed);
+        if size == 0 {
+            return 0.0;
+        }
+        (self.done.load(Ordering::Relaxed) as f64 / size as f64).min(1.0)
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Names tried before giving up: "Photo.jpg", "Photo (2).jpg"… (MAX_NAMES).
 const MAX_NAMES: usize = 999;
+const TOO_MANY: &str = "Too many files of that name in Downloads";
 
 /// The user's Downloads folder, wherever Windows keeps it.
 fn downloads() -> Option<PathBuf> {
@@ -401,55 +523,137 @@ fn downloads() -> Option<PathBuf> {
 }
 
 /// Copies the file at `path` into Downloads under its own name, numbered rather than over a file, on a thread of
-/// its own (a large video never holds the island up); `done` hears how it went.
-pub fn save_to_downloads(path: &str, done: impl FnOnce(Saved) + Send + 'static) {
+/// its own (a large video never holds the island up); how far it is, and `done` hears how it went.
+pub fn save_to_downloads(path: &str, done: impl FnOnce(Saved) + Send + 'static) -> Arc<Saving> {
     let path = path.to_owned();
-    on_thread("isle-shelf-save", move || done(save(Path::new(&path))));
+    let saving = Arc::new(Saving::default());
+    let told = saving.clone();
+    on_thread("isle-shelf-save", move || {
+        done(save(Path::new(&path), &told));
+    });
+    saving
 }
 
-fn save(source: &Path) -> Saved {
-    let mut input = std::fs::File::open(source).map_err(|err| {
-        if err.kind() == io::ErrorKind::NotFound {
-            GONE.to_owned()
-        } else {
-            "It can\u{2019}t be read".to_owned()
-        }
-    })?;
+/// Where a test has files saved, this computer's own Downloads left alone.
+#[cfg(test)]
+pub static TEST_DOWNLOADS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn save(source: &Path, saving: &Saving) -> Saved {
+    #[cfg(test)]
+    if let Some(dir) = TEST_DOWNLOADS.lock().unwrap().clone() {
+        return save_in(source, &dir, saving);
+    }
     let dir = downloads().ok_or_else(|| "Downloads can\u{2019}t be written to".to_owned())?;
-    std::fs::create_dir_all(&dir).map_err(|err| write_reason(&err))?;
+    save_in(source, &dir, saving)
+}
+
+/// Copies `source` into `dir`. Under a name of its own until it is whole: a large file cut short (Ondaero closed
+/// meanwhile) never looks like the file itself.
+fn save_in(source: &Path, dir: &Path, saving: &Saving) -> Saved {
+    let mut input = std::fs::File::open(source).map_err(|err| read_reason(&err))?;
+    let size = input.metadata().map_or(0, |about| about.len());
+    saving.size.store(size, Ordering::Relaxed);
+    std::fs::create_dir_all(dir).map_err(|err| write_reason(&err))?;
     let name = source
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "File".into());
+    // Made new, or not at all: a name in use is skipped, and only a file this save made is ever deleted.
+    let part = (1..=MAX_NAMES).find_map(|n| {
+        let part = dir.join(numbered(&format!("{name}.part"), n));
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .access_mode(FILE_GENERIC_WRITE.0 | DELETE.0)
+            .create_new(true)
+            .open(&part);
+        match made {
+            Ok(output) => {
+                // (Where that can't be asked, on some network drives, a save cut short leaves its part.)
+                let _ = gone_when_closed(&output, true);
+                Some(Ok((part, output)))
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => None,
+            Err(err) => Some(Err(write_reason(&err))),
+        }
+    });
+    let (part, mut output) = part.unwrap_or_else(|| Err(TOO_MANY.into()))?;
+    let copied = pour(&mut input, &mut output, saving)
+        .and_then(|()| gone_when_closed(&output, false).map_err(|err| write_reason(&err)));
+    drop(output);
+    let failed = |why: String| {
+        let _ = std::fs::remove_file(&part);
+        Err(why)
+    };
+    if let Err(why) = copied {
+        return failed(why);
+    }
+    keep_zone(source, &part);
     for n in 1..=MAX_NAMES {
         let target = dir.join(numbered(&name, n));
-        // Made new, or not at all: a name in use is skipped, and only a file this save made is ever deleted.
-        let mut output = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&target)
-        {
-            Ok(output) => output,
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(write_reason(&err)),
+        // Never over a file there (`std::fs::rename` would put it in its place).
+        let moved = unsafe {
+            MoveFileExW(
+                &HSTRING::from(part.as_os_str()),
+                &HSTRING::from(target.as_os_str()),
+                MOVE_FILE_FLAGS(0),
+            )
         };
-        return match io::copy(&mut input, &mut output) {
-            Ok(_) => {
-                keep_zone(source, &target);
-                Ok(target)
-            }
-            Err(err) => {
-                drop(output);
-                let _ = std::fs::remove_file(&target);
-                Err(if err.kind() == io::ErrorKind::NotFound {
-                    GONE.to_owned()
-                } else {
-                    write_reason(&err)
-                })
-            }
-        };
+        match moved {
+            Ok(()) => return Ok(target),
+            Err(_) if target.exists() => {}
+            Err(err) => return failed(write_reason(&err.into())),
+        }
     }
-    Err("Too many files of that name in Downloads".into())
+    failed(TOO_MANY.into())
+}
+
+/// Whether Windows deletes `file` when it is closed, by Ondaero or for it, should it end meanwhile.
+fn gone_when_closed(file: &std::fs::File, gone: bool) -> io::Result<()> {
+    let about = FILE_DISPOSITION_INFO {
+        DeleteFile: gone.into(),
+    };
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            std::ptr::from_ref(&about).cast(),
+            size_of_val(&about) as u32,
+        )
+    }
+    .map_err(io::Error::from)
+}
+
+/// All of `input` into `output`, unless it is stopped; or why not.
+fn pour(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    saving: &Saving,
+) -> std::result::Result<(), String> {
+    let mut piece = vec![0; PIECE];
+    loop {
+        if saving.stop.load(Ordering::Relaxed) {
+            return Err(STOPPED.to_owned());
+        }
+        let got = match input.read(&mut piece) {
+            Ok(0) => return Ok(()),
+            Ok(got) => got,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(read_reason(&err)),
+        };
+        output
+            .write_all(&piece[..got])
+            .map_err(|err| write_reason(&err))?;
+        saving.done.fetch_add(got as u64, Ordering::Relaxed);
+    }
+}
+
+/// Why the Shelf's file can't be had.
+fn read_reason(err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::NotFound {
+        GONE.to_owned()
+    } else {
+        "It can\u{2019}t be read".to_owned()
+    }
 }
 
 /// The mark of a file come from elsewhere (its `Zone.Identifier` stream, as a phone's files have), kept on its copy:
@@ -476,5 +680,124 @@ fn write_reason(err: &io::Error) -> String {
         "Downloads can\u{2019}t be written to".into()
     } else {
         err.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run by the test below, as a program of its own: ends in the middle of a save.
+    #[test]
+    #[ignore = "run by a_save_cut_short_leaves_nothing"]
+    fn ends_while_saving() {
+        let Some(dir) = std::env::var_os("ONDAERO_TEST_SAVE").map(PathBuf::from) else {
+            return;
+        };
+        let saving = Arc::new(Saving::default());
+        let told = saving.clone();
+        let (from, to) = (dir.join("from.bin"), dir.join("to"));
+        std::thread::spawn(move || save_in(&from, &to, &told));
+        while saving.share() == 0.0 {
+            std::thread::yield_now();
+        }
+        assert!(saving.share() < 1.0, "too fast to be cut short");
+        assert!(std::fs::read_dir(dir.join("to")).unwrap().count() == 1);
+        std::fs::write(dir.join("midway"), "").unwrap();
+        std::process::abort();
+    }
+
+    #[test]
+    fn a_save_cut_short_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("ondaero-cut-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        let file = std::fs::File::create(dir.join("from.bin")).unwrap();
+        file.set_len(256 << 20).unwrap();
+        drop(file);
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact"])
+            .arg("win::shelf::os::tests::ends_while_saving")
+            .env("ONDAERO_TEST_SAVE", &dir)
+            .output()
+            .unwrap();
+        assert!(!ended.status.success());
+        assert!(dir.join("midway").exists(), "{ended:?}");
+        assert_eq!(std::fs::read_dir(dir.join("to")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn why_a_file_is_not_saved_is_said() {
+        let dir = std::env::temp_dir().join(format!("ondaero-why-{}", std::process::id()));
+        let to = dir.join("to");
+        std::fs::create_dir_all(&to).unwrap();
+        let source = dir.join("a.txt");
+        std::fs::write(&source, "a").unwrap();
+        let try_it = || save_in(&source, &to, &Saving::default());
+        // Held by another program.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&source)
+            .unwrap();
+        assert_eq!(try_it(), Err("It can\u{2019}t be read".to_owned()));
+        drop(held);
+        // A folder that may not be written to (S-1-1-0 is everyone).
+        let rights = |words: &[&str]| {
+            let set = std::process::Command::new("icacls")
+                .arg(&to)
+                .args(words)
+                .output();
+            assert!(set.unwrap().status.success());
+        };
+        rights(&["/deny", "*S-1-1-0:(WD)"]);
+        let refused = try_it();
+        rights(&["/remove:d", "*S-1-1-0"]);
+        assert_eq!(
+            refused,
+            Err("Downloads can\u{2019}t be written to".to_owned())
+        );
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+        for full in [39, 112] {
+            let why = write_reason(&io::Error::from_raw_os_error(full));
+            assert_eq!(why, "Not enough space in Downloads");
+        }
+        assert!(try_it().is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_file_is_whole_and_never_over_another() {
+        let dir = std::env::temp_dir().join(format!("ondaero-save-{}", std::process::id()));
+        let to = dir.join("to");
+        std::fs::create_dir_all(&to).unwrap();
+        let source = dir.join("Отчёт.txt");
+        std::fs::write(&source, "новый").unwrap();
+        std::fs::write(source.with_extension("txt:Zone.Identifier"), "ZoneId=3").unwrap();
+        std::fs::write(to.join("Отчёт.txt"), "старый").unwrap();
+        // Cut short once before.
+        std::fs::write(to.join("Отчёт.txt.part"), "нов").unwrap();
+
+        let saving = Saving::default();
+        let saved = save_in(&source, &to, &saving).unwrap();
+        assert_eq!(saving.share(), 1.0);
+        assert_eq!(saved, to.join("Отчёт (2).txt"));
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(&saved), "новый");
+        assert_eq!(read(&to.join("Отчёт (2).txt:Zone.Identifier")), "ZoneId=3");
+        assert_eq!(read(&to.join("Отчёт.txt")), "старый");
+        assert_eq!(read(&source), "новый");
+        // No part of its own left, and the one there before is not its to delete.
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3);
+        assert_eq!(
+            save_in(&dir.join("нет.txt"), &to, &Saving::default()),
+            Err(GONE.to_owned())
+        );
+        // Stopped: nothing of it stays.
+        let saving = Saving::default();
+        saving.stop();
+        assert_eq!(save_in(&source, &to, &saving), Err(STOPPED.to_owned()));
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

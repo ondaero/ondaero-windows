@@ -210,6 +210,32 @@ impl TasksWindow {
         (day.year, day.month) == (month.year, month.month)
     }
 
+    /// The hub out of reach, and how much waits for it: a bar over the page, as on the site. How much of the page it
+    /// takes.
+    fn draw_cut_off(&self, p: &Painter, x: f64, y: f64, width: f64) -> f64 {
+        let p = &p.on_island();
+        let (s, ui) = (p.s, p.ui);
+        let words = self.cut_off_words();
+        let left = x + 42.0 * s;
+        let most = (width - 60.0 * s).max(60.0 * s);
+        let high = (p.wrapped_height(&words, &p.f.body, most) + 24.0 * s).max(44.0 * s);
+        let r = [x, y, width, high];
+        p.ink().black(r);
+        if high_contrast() {
+            p.stroke(r, blocks::ISLAND_RADIUS * s, ui.line);
+        }
+        let middle = y + (high - 16.0 * s) / 2.0;
+        p.icon(
+            "isle-wifi-off-symbolic",
+            x + 16.0 * s,
+            middle,
+            16.0 * s,
+            ui.danger,
+        );
+        p.wrapped(&words, &p.f.body, left, y + 12.0 * s, most, ui.text);
+        high + 12.0 * s
+    }
+
     pub(super) fn draw_middle(&self, p: &Painter) {
         let s = p.s;
         let ui = p.ui;
@@ -231,11 +257,9 @@ impl TasksWindow {
             }
         }
         let mut top = TOOLS_AT * s;
-        // The rail says when the hub is out of reach; where it is folded, the page does.
         // While nothing has come from it yet, the page's block is about that alone.
-        if self.cut_off() && !self.waiting() && self.menu_width() == 0.0 {
-            let words = self.cut_off_words();
-            top += p.wrapped(&words, &p.f.small, x, top, full, ui.muted) + 12.0 * s;
+        if self.cut_off_long() && !self.waiting() {
+            top += self.draw_cut_off(p, x, top, full);
         }
         top += self.draw_time_bar(p, x, top, full);
         if self.view == View::MyDay && !self.waiting() {
@@ -252,7 +276,7 @@ impl TasksWindow {
                 p.ink().block([x, top, width, h - top + PAST * s]);
                 self.draw_waiting(p, [x, top, width]);
             }
-            View::MyDay | View::All | View::Custom(_) => {
+            View::MyDay | View::All | View::Hot | View::Custom(_) => {
                 self.draw_list_page(p, [x, top, width, h - top]);
             }
             View::List(id) => match self.look(id) {
@@ -317,10 +341,10 @@ impl TasksWindow {
             View::All if self.mine() => tr("From every list you can see"),
             View::All if self.left_out() > 0 => tr("From the lists you chose"),
             View::All => tr("From every list you can see"),
+            View::Hot => tr("What to do first"),
             View::Custom(id) => match self.saved_view(id) {
                 Some(view) => {
-                    let (tag, scope) = (view.tag.as_deref(), view.scope.as_deref());
-                    let words = self.choice_words(&view.filter, tag, scope);
+                    let words = self.choice_words(view);
                     if super::super::ru::bare(&words) == view.name {
                         String::new()
                     } else {
@@ -656,8 +680,14 @@ impl TasksWindow {
                     tools.push((name, "isle-group", Hit::GroupButton, on));
                 }
                 if look != BoardLook::Calendar && self.board.may_order(View::List(id)) {
-                    let on = self.board.by_hand(View::List(id));
-                    tools.push((tr("Own order"), "isle-order", Hit::OwnOrder, on));
+                    let sort = self.board.sort_of(View::List(id));
+                    let words = if self.board.may_sort_by_priority(View::List(id)) {
+                        super::sort_name(sort)
+                    } else {
+                        "Own order"
+                    };
+                    let on = sort != planner::Sort::Due;
+                    tools.push((tr(words), "isle-order", Hit::OwnOrder, on));
                 }
             }
             View::All => {
@@ -681,10 +711,16 @@ impl TasksWindow {
             }
             _ => {}
         }
-        let name = match (&self.filter, &self.tag) {
-            (_, None) => filter_name(&self.filter),
-            (Filter::Everything, Some(tag)) => tag_label(tag),
-            (filter, Some(tag)) => format!("{} \u{B7} {}", filter_name(filter), tag_label(tag)),
+        let state = (self.filter != Filter::Everything).then(|| filter_name(&self.filter));
+        let parts = [
+            state,
+            self.more.priority.map(priority_filter),
+            self.more.hot.then(|| tr("Hot")),
+            self.tag.as_deref().map(tag_label),
+        ];
+        let name = match parts.into_iter().flatten().collect::<Vec<_>>() {
+            none if none.is_empty() => filter_name(&Filter::Everything),
+            some => some.join(" \u{B7} "),
         };
         tools.push((name, "isle-filter", Hit::FilterButton, filtered));
         tools
@@ -865,7 +901,7 @@ impl TasksWindow {
                 "You can look at this list but not change it. Ask its owner for the right to edit.";
             let wide = x + width - 24.0 * s - places.title;
             y += p.wrapped(words, &p.f.body, places.title, y + 11.0 * s, wide, ui.muted) + 18.0 * s;
-        } else {
+        } else if self.may_add_here() {
             y += self.draw_quick(p, [x, y, width, ROW * s], &places);
         }
         let bottom = top + height;
@@ -874,6 +910,12 @@ impl TasksWindow {
         p.unclip();
         self.most_scroll
             .set((used - (bottom - y) + 16.0 * s).max(0.0));
+    }
+
+    /// What is added on the page of hot tasks is hot: no field where the list it goes to can't have such.
+    pub(super) fn may_add_here(&self) -> bool {
+        self.view != View::Hot
+            || (self.capture_list()).is_some_and(|list| self.board.may_heat_in(list))
     }
 
     /// Signed in, and nothing has come from the hub yet: that, instead of saying that there are no tasks, and where
@@ -899,6 +941,7 @@ impl TasksWindow {
             let field = [r[0] + 14.0 * s, r[1] + 6.0 * s, r[2] - 28.0 * s, 40.0 * s];
             let hint = match self.view {
                 View::MyDay => hint,
+                View::Hot => "What cannot wait?",
                 _ => "Add a task \u{b7} tomorrow 09:30 #work @pc",
             };
             self.entry(p, field, hint, "Add", None);
@@ -1039,8 +1082,8 @@ impl TasksWindow {
             }
             return y - top;
         }
-        if self.board.by_hand(self.view) {
-            // In the order made by hand, dates do not part them.
+        if self.board.sort_of(self.view) != planner::Sort::Due {
+            // In the order made by hand or by priority, dates do not part them.
             let used = self.rows(p, &tasks, [x, y, width], places, true);
             self.zone(p, [x, y - 10.0 * s, width, used + 28.0 * s], Zone::Order);
             return y + used - top;
@@ -1051,7 +1094,10 @@ impl TasksWindow {
         let ids = |ids: &[u32]| -> Vec<&planner::Task> {
             ids.iter().filter_map(|id| self.board.task(*id)).collect()
         };
-        if self.view == View::MyDay {
+        if self.view == View::Hot {
+            // One after another: what comes first is what matters most.
+            y += self.rows(p, &open, [x, y, width], places, true);
+        } else if self.view == View::MyDay {
             // Picked for today: when each is due matters only once it is past.
             shown.push(("Overdue", ids(&groups[0]), Some(Zone::Overdue)));
             shown.push(("Today", ids(&groups[1..].concat()), Some(Zone::Day(today))));
@@ -1116,6 +1162,10 @@ impl TasksWindow {
                 } else {
                     "Add what you want to do today above."
                 },
+            ),
+            View::Hot if !self.filtered() => (
+                "No hot tasks now",
+                "Mark one in its menu or in the open task.",
             ),
             View::Custom(_) => (
                 "Nothing here now",
@@ -1242,7 +1292,8 @@ impl TasksWindow {
         let lit = [hit, menu, delete].into_iter().any(|a| p.lit(a))
             || [menu, delete].into_iter().any(|a| p.focus == Some(a));
         // While several are picked, a row is only picked.
-        if !picking {
+        let renaming = self.edit == Some(Edit::RowTitle(task.id));
+        if !picking && !renaming {
             let m = [places.more, mid - 14.0 * s, 28.0 * s, 28.0 * s];
             p.button_small(m, "isle-more", menu);
         }
@@ -1256,7 +1307,7 @@ impl TasksWindow {
         if !task.assignees.is_empty() {
             right -= 10.0 * s;
         }
-        if self.board.task_writable(task.id) && !picking {
+        if self.board.task_writable(task.id) && !picking && !renaming {
             let b = [right - 28.0 * s, mid - 14.0 * s, 28.0 * s, 28.0 * s];
             if lit {
                 p.remove_button(b, delete);
@@ -1274,10 +1325,24 @@ impl TasksWindow {
         } else {
             [r[0], mid - 21.0 * s, r[2], 22.0 * s]
         };
-        p.text_mid(&own(&task.title), &p.f.task, x, line, ink, room);
+        if renaming {
+            let middle = line[1] + line[3] / 2.0;
+            self.title_field(p, task.id, [x, middle, room]);
+        } else {
+            p.text_mid(&own(&task.title), &p.f.task, x, line, ink, room);
+        }
         if !bits.is_empty() {
             p.bits(&bits, x, mid + 4.0 * s, room, 1, true);
         }
+    }
+
+    /// A title written over where it stands, from `x` and around `middle`.
+    fn title_field(&self, p: &Painter, id: u32, [x, middle, room]: [f64; 3]) {
+        let s = p.s;
+        // Clear of the tick beside it.
+        let r = [x - 6.0 * s, middle - 15.0 * s, room + 6.0 * s, 30.0 * s];
+        p.field(r, &self.text, "Task title", true);
+        p.hit(r, Hit::RowTitle(id));
     }
 
     /// What is said of a task under its title. `said`: when it is due shows elsewhere; `card`: in a board, where the
@@ -1337,8 +1402,16 @@ impl TasksWindow {
             let words = if card { String::new() } else { tr("My day") };
             put(Some("isle-sun-symbolic"), words, ui.muted);
         }
-        for words in self.mark_words(task) {
-            put(None, words, ui.text);
+        if self.board.is_hot(task) && self.view != View::Hot {
+            put(Some("isle-flame"), tr("Hot task"), ui.text);
+        }
+        let (priority, blocked) = self.board.marks(task);
+        if let Some(one) = priority {
+            let ink = if one == 0 { ui.danger } else { ui.text };
+            put(Some("isle-flag"), priority_name(Some(one)), ink);
+        }
+        if blocked {
+            put(None, tr("Blocked"), ui.text);
         }
         if let Some((words, icon)) = self.holder_words(task) {
             put(Some(icon), words, ui.muted);
@@ -1571,7 +1644,7 @@ impl TasksWindow {
                 rows.push(task);
             }
         }
-        let by_hand = self.board.by_hand(View::List(id));
+        let sort = self.board.sort_of(View::List(id));
         for (i, column) in columns.iter().enumerate() {
             let cx = x + i as f64 * strip.pitch - self.pan.get();
             if cx + column_width <= x || cx >= self.middle().1 {
@@ -1580,15 +1653,20 @@ impl TasksWindow {
             let cards = &mut grouped[i];
             // Those just added first, then the pinned, the dated by date, and the rest, the newest above.
             cards.sort_by_key(|t| {
-                if by_hand {
+                if sort == planner::Sort::Hand {
                     // Already in the order made by hand.
-                    return (t.done, false, false, false, None, std::cmp::Reverse(0));
+                    return (t.done, false, 0, false, false, None, std::cmp::Reverse(0));
                 }
+                let rank = match sort {
+                    planner::Sort::Priority => self.board.rank_of(t),
+                    _ => 0,
+                };
                 let fresh = self.fresh.contains(&t.id);
                 let due = t.due.filter(|_| !fresh);
                 (
                     t.done,
                     !fresh,
+                    if fresh { 0 } else { rank },
                     !t.pinned && !fresh,
                     due.is_none(),
                     due,
@@ -1782,7 +1860,10 @@ impl TasksWindow {
         let x = from + 28.0 * s;
         let room = r[2] - (2.0 * COLUMN_SIDE + 28.0) * s;
         let ink = if task.done { ui.muted } else { ui.text };
-        if let Some(title) = &card.title {
+        let renaming = self.edit == Some(Edit::RowTitle(task.id));
+        if renaming {
+            self.title_field(p, task.id, [x, r[1] + 22.0 * s, room]);
+        } else if let Some(title) = &card.title {
             let _ = title.draw(p.c, x, r[1] + 12.0 * s, ink);
         }
         let details = r[1] + card.at.details;
@@ -1801,7 +1882,7 @@ impl TasksWindow {
             Some(title) if card.bits.is_empty() => x + title.width,
             _ => x + last,
         };
-        if !self.picking() {
+        if !self.picking() && !renaming {
             self.card_actions(p, task, r, words);
         }
     }

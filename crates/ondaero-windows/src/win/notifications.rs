@@ -322,6 +322,26 @@ fn ask(listener: &UserNotificationListener, window: Window) -> Reach {
 
 impl App {
     /// A click on its page.
+    /// One of `who`'s comes, as a read of Windows' list brings it; this computer's own are not read.
+    #[cfg(test)]
+    pub(super) fn notices_for_test(&mut self, who: &str) {
+        self.notifications.listener = None;
+        self.notifications.work = None;
+        self.notifications.reach = Reach::Reading;
+        self.island.notifications.reach = Reach::Reading;
+        *self.notifications.read.lock().unwrap() = Some(Read {
+            items: vec![Item {
+                id: 1,
+                app_name: who.into(),
+                title: "Новое письмо".into(),
+                at_ms: super::island::now_ms(),
+                ..Item::default()
+            }],
+            logos: HashMap::new(),
+        });
+        self.notifications_read();
+    }
+
     pub(super) fn notifications_ask(&mut self, ask: Ask) {
         match ask {
             Ask::Open(id) => match self.notification_opens(id) {
@@ -368,6 +388,10 @@ impl App {
                 self.adopt(next);
             }
             Ask::Dismiss(id) => self.notifications_remove(id),
+            Ask::More(id) => {
+                self.island.notifications.turn(id);
+                self.island.changed(&self.graphics, &self.settings);
+            }
             Ask::Clear => {
                 self.notifications.tell(Work::Clear);
                 self.island.notifications.list.get_mut().clear();
@@ -469,6 +493,7 @@ impl App {
 
     /// The island opened: Do Not Disturb and access as they are now, and looked at while it stays open.
     pub(super) fn notifications_opened(&mut self) {
+        self.island.notifications.to_top();
         // Read where Windows keeps it: once more now, so one past its time since is gone from the page.
         if self.notifications.wake.is_some() {
             self.notifications.tell(Work::Read);
@@ -564,7 +589,7 @@ impl App {
     }
 
     /// Takes `key`'s alert `id` away; the one on show gives way to the next, or the island closes.
-    fn notifications_unalert(&mut self, key: &'static str, id: &str) {
+    pub(super) fn notifications_unalert(&mut self, key: &'static str, id: &str) {
         if self.island.alerts.remove(key, id) && self.island.state == State::Alert {
             self.alert_done();
         }
@@ -613,9 +638,10 @@ impl App {
         page.muted = self.settings.notifications_muted;
         page.reach = reach;
         page.set_logos(read.logos);
+        let page_top = page.at_top();
         let list = page.list.get_mut();
         let arrived = list.update(read.items);
-        if on_page {
+        if on_page && page_top {
             // On screen: seen at once, the tab's dot never lit.
             list.see_all();
         }
@@ -1130,4 +1156,412 @@ fn local_day(universal: i64) -> (u32, u32, u32) {
         u32::from(local.wDay),
         u32::from(local.wMonth),
     )
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::win::pages::Action;
+    use crate::win::shelf::tests::{find, picture, run_for};
+    use crate::win::{APP, PRETEND, with_app};
+    use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    };
+
+    pub(in crate::win) fn smaller(edge: &str, started: fn(&str) -> PathBuf) {
+        started(edge);
+        with_app(|app| {
+            app.notifications.listener = None;
+            app.notifications.work = None;
+            app.notifications.reach = Reach::Reading;
+            app.island.notifications.reach = Reach::Reading;
+        });
+        let read = |ids: std::ops::RangeInclusive<u32>| {
+            with_app(|app| {
+                let items = ids
+                    .map(|id| Item {
+                        id,
+                        app: "Почта".into(),
+                        app_name: "Почта".into(),
+                        title: format!("Письмо {id}"),
+                        body: "Коротко".into(),
+                        at_ms: crate::win::island::now_ms() - 3_600_000 + i64::from(id) * 1000,
+                        ..Item::default()
+                    })
+                    .collect();
+                *app.notifications.read.lock().unwrap() = Some(Read {
+                    items,
+                    logos: HashMap::new(),
+                });
+                app.notifications_read();
+            });
+        };
+        let send = |message: u32, at: (i32, i32)| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| unsafe {
+                let mut to = POINT { x: at.0, y: at.1 };
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                PostMessageW(Some(app.island.hwnd), message, WPARAM(0), place).unwrap();
+            });
+        };
+        let state = || with_app(|app| app.island.state).unwrap();
+        let on = || with_app(|app| app.pointer_on_island()).unwrap();
+        // The island's far side from its edge: where it draws back from first.
+        let far = || {
+            with_app(|app| {
+                let all = app.island.shape_box().unwrap();
+                let x = i32::midpoint(all.left, all.right);
+                let y = match edge {
+                    "bottom" => all.top + 12,
+                    _ => all.bottom - 12,
+                };
+                let mut at = app.island.outer(POINT { x, y });
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(app.island.hwnd, &mut at);
+                }
+                (at.x, at.y)
+            })
+            .unwrap()
+        };
+        let mut beside = 0;
+        for what in ["group", "one", "clear", "gone"] {
+            PRETEND.with(|cursor| cursor.set(None));
+            read(if what == "one" { 1..=2 } else { 1..=8 });
+            with_app(|app| app.open_on(Kind::Notifications));
+            if what != "one" {
+                with_app(|app| app.notifications_ask(Ask::More(8)));
+            }
+            let middle = far();
+            PRETEND.with(|cursor| cursor.set(Some(middle)));
+            run_for(1000);
+            let at = far();
+            send(WM_MOUSEMOVE, at);
+            run_for(200);
+            assert!(on() && state() == State::Open, "{edge}, {what}");
+            match what {
+                "group" => with_app(|app| app.notifications_ask(Ask::More(8))),
+                "one" => with_app(|app| app.notifications_ask(Ask::Dismiss(2))),
+                "clear" => with_app(|app| app.notifications_ask(Ask::Clear)),
+                // Read on another device, or taken back by its app.
+                _ => {
+                    read(8..=8);
+                    Some(())
+                }
+            };
+            // Windows tells of a pointer at rest whose window's shape changed.
+            for _ in 0..8 {
+                run_for(150);
+                send(WM_MOUSEMOVE, at);
+            }
+            let left = !on();
+            beside += usize::from(left);
+            if left {
+                send(windows::Win32::UI::Controls::WM_MOUSELEAVE, at);
+            }
+            run_for(900);
+            println!("{edge} {what}: beside {left}, {:?}", state());
+            assert_eq!(state(), State::Open, "{edge}, {what}: closed by itself");
+            // Gone away: it closes.
+            PRETEND.with(|cursor| cursor.set(Some((at.0 + 900, at.1 + 500))));
+            if !left {
+                send(
+                    windows::Win32::UI::Controls::WM_MOUSELEAVE,
+                    (at.0 + 900, at.1 + 500),
+                );
+            }
+            run_for(900);
+            assert_eq!(state(), State::Closed, "{edge}, {what}: stayed");
+            run_for(500);
+        }
+        assert!(beside > 0, "{edge}: never beside it");
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(App::finish);
+        APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+
+    /// The body of `side_tests::the_notifications_page_keeps_its_place`.
+    pub(in crate::win) fn the_page(edge: &str, started: fn(&str) -> PathBuf) {
+        started(edge);
+        // None of this computer's own: they are neither read nor put away.
+        with_app(|app| {
+            assert!(!app.notifications.direct);
+            app.notifications.listener = None;
+            app.notifications.work = None;
+            app.notifications.reach = Reach::Reading;
+            app.island.notifications.reach = Reach::Reading;
+        });
+        let item = |id: u32| Item {
+            id,
+            app_name: "Почта".into(),
+            title: format!("Письмо {id}"),
+            body: match id % 4 {
+                0 => String::new(),
+                1 => "Коротко".into(),
+                2 => "Длинное сообщение без конца, которое не помещается в одну строку. ".repeat(9),
+                _ => "Слово".repeat(80),
+            },
+            at_ms: crate::win::island::now_ms() - 3_600_000 + i64::from(id) * 1000,
+            buttons: (id % 5 == 0)
+                .then(|| crate::notifications::Button {
+                    label: "Понятно".into(),
+                    link: String::new(),
+                })
+                .into_iter()
+                .collect(),
+            ..Item::default()
+        };
+        // As a read of Windows' list does.
+        let read = |ids: &[u32]| {
+            with_app(|app| {
+                let items = ids.iter().map(|id| item(*id)).collect();
+                *app.notifications.read.lock().unwrap() = Some(Read {
+                    items,
+                    logos: HashMap::new(),
+                });
+                app.notifications_read();
+            });
+            run_for(300);
+        };
+        let unseen =
+            || with_app(|app| app.island.notifications.list.borrow().unseen_count()).unwrap();
+        let there = || {
+            with_app(|app| {
+                let list = app.island.notifications.list.borrow();
+                list.items().iter().map(|i| i.id).collect::<Vec<_>>()
+            })
+            .unwrap()
+        };
+        let card = |id: u32| {
+            let at = find(|a| *a == Action::Notifications(Ask::Open(id)));
+            at.map(|at| (at.x, at.y))
+        };
+        let any = |wanted: fn(&Ask) -> bool| {
+            find(|a| matches!(a, Action::Notifications(ask) if wanted(ask))).map(|a| (a.x, a.y))
+        };
+        let send = |message: u32, at: (i32, i32), wparam: usize| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| {
+                let mut to = POINT { x: at.0, y: at.1 };
+                unsafe {
+                    if message != WM_MOUSEWHEEL {
+                        let _ =
+                            windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                    }
+                    let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                    PostMessageW(Some(app.island.hwnd), message, WPARAM(wparam), place).unwrap();
+                }
+            });
+            run_for(40);
+        };
+        let shot = |name: &str| {
+            picture(
+                &format!("{edge}-{name}"),
+                with_app(|app| app.island.hwnd).unwrap(),
+            );
+        };
+        let show = || {
+            // The pointer, made up, rests on it: this computer's own, moved off it, would close it.
+            let on = with_app(|app| {
+                let all = app.island.shape_box().unwrap();
+                let (x, y) = (
+                    i32::midpoint(all.left, all.right),
+                    i32::midpoint(all.top, all.bottom),
+                );
+                let mut at = app.island.outer(POINT { x, y });
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(app.island.hwnd, &mut at);
+                }
+                (at.x, at.y)
+            });
+            PRETEND.with(|cursor| cursor.set(on));
+            with_app(|app| app.open_on(Kind::Notifications));
+            run_for(1000);
+            with_app(|app| {
+                let by = crate::win::island::CLOSED_BY.with(|by| by.get());
+                assert_eq!(app.island.state, State::Open, "{edge}: {by:?}");
+                assert_eq!(app.island.page(), Kind::Notifications);
+                app.redraw();
+            });
+        };
+
+        // Empty: said so, and nothing to clear.
+        read(&[]);
+        show();
+        assert!(any(|ask| matches!(ask, Ask::Clear)).is_none());
+        assert!(any(|ask| matches!(ask, Ask::DoNotDisturb)).is_some());
+        shot("empty");
+
+        // Come while another page is open: counted, and seen on the page alone.
+        show();
+        with_app(|app| {
+            app.open_on(Kind::Mixer);
+        });
+        run_for(900);
+        let all: Vec<u32> = (1..=40).collect();
+        read(&all);
+        assert_eq!(unseen(), 40, "{edge}");
+        show();
+        assert_eq!((unseen(), there().len()), (0, 40), "{edge}");
+        assert!(card(40).is_some(), "{edge}: the newest first");
+        shot("full");
+        show();
+
+        // Scrolled: another above does not move what is read, and waits unseen.
+        let over = card(40).unwrap();
+        send(WM_MOUSEMOVE, over, 0);
+        for _ in 0..6 {
+            send(WM_MOUSEWHEEL, over, (-120i32 as usize & 0xFFFF) << 16);
+        }
+        // The first one whole: its top is where it starts.
+        let whole = |from: &[u32]| {
+            let mut seen: Vec<_> = from
+                .iter()
+                .filter_map(|id| Some((*id, card(*id)?)))
+                .collect();
+            seen.sort_by_key(|(_, at)| at.1);
+            // (The last may be a sliver at the list's edge, there or not by a part of a pixel.)
+            seen.pop();
+            seen
+        };
+        let before = whole(&all);
+        let two = |seen: Vec<(u32, (i32, i32))>| seen.into_iter().take(2).collect::<Vec<_>>();
+        assert!(before.len() >= 2, "{edge}: {before:?}");
+        assert!(
+            before.iter().all(|(id, _)| *id < 40),
+            "{edge}: not scrolled"
+        );
+        let more: Vec<u32> = (1..=42).collect();
+        read(&more);
+        assert_eq!(two(whole(&more)), two(before.clone()), "{edge}: moved");
+        assert_eq!(unseen(), 2, "{edge}");
+        // Gone above it: the same.
+        read(&(1..=41).filter(|id| *id != 40).collect::<Vec<_>>());
+        assert_eq!(
+            two(whole(&more)),
+            two(before.clone()),
+            "{edge}: moved as one went"
+        );
+
+        // To its end and no further, the last one in view.
+        for _ in 0..90 {
+            with_app(|app| {
+                app.island.notifications.wheel(-120, app.island.scale());
+                app.redraw();
+            });
+        }
+        run_for(100);
+        assert!(card(1).is_some(), "{edge}: no end");
+        shot("end");
+        // Come to again: from the newest.
+        with_app(|app| app.island.go(&app.graphics, State::Closed, &app.settings));
+        run_for(900);
+        show();
+        assert!(card(41).is_some(), "{edge}: not at the top");
+        assert_eq!(unseen(), 0, "{edge}");
+
+        // A press on one (its app unknown) puts it away, and the page stays; so do its × and its button.
+        let press = |at: (i32, i32)| {
+            send(WM_MOUSEMOVE, at, 0);
+            run_for(200);
+            send(WM_LBUTTONDOWN, at, 1);
+            send(WM_LBUTTONUP, at, 0);
+            run_for(300);
+            assert_eq!(
+                with_app(|app| app.island.state),
+                Some(State::Open),
+                "{edge}"
+            );
+        };
+        press(card(41).unwrap());
+        assert!(!there().contains(&41), "{edge}");
+        let next = card(39).expect("the next one");
+        // (Again if this computer's own pointer lies over the island: Windows tells of that one too.)
+        let cross = (0..5).find_map(|_| {
+            send(WM_MOUSEMOVE, next, 0);
+            run_for(200);
+            find(|a| *a == Action::Notifications(Ask::Dismiss(39)))
+        });
+        let cross = cross.expect("its cross");
+        press((cross.x + 4, cross.y + 4));
+        assert!(!there().contains(&39), "{edge}");
+        read(&[35]);
+        let button = find(|a| *a == Action::Notifications(Ask::Button(35, 0))).expect("its button");
+        press((button.x + 4, button.y + 4));
+        assert!(there().is_empty(), "{edge}");
+
+        // Many of one app lie in one row, the newest shown; pressed, all of them, and back.
+        with_app(|app| {
+            let of = |id: u32| {
+                let app = if id == 7 { "Чат" } else { "Почта" };
+                Item {
+                    app: app.into(),
+                    app_name: app.into(),
+                    title: format!("{app} {id}"),
+                    body: "Коротко".into(),
+                    buttons: Vec::new(),
+                    ..item(id)
+                }
+            };
+            *app.notifications.read.lock().unwrap() = Some(Read {
+                items: (1..=8).map(of).collect(),
+                logos: HashMap::new(),
+            });
+            app.notifications_read();
+        });
+        run_for(300);
+        assert!(card(8).is_some() && card(7).is_some(), "{edge}");
+        assert!(card(6).is_none(), "{edge}: not in its row");
+        shot("grouped");
+        show();
+        let more = |a: &Ask| matches!(a, Ask::More(8));
+        for shown in [true, false] {
+            let at = any(more).expect("the others");
+            press((at.0 + 6, at.1 + 6));
+            // (The island takes its new height first.)
+            run_for(900);
+            assert_eq!(card(6).is_some(), shown, "{edge}");
+            // (At the bottom the island grows upwards, its button with it.)
+            if edge == "bottom" {
+                assert!(any(more).is_some());
+            } else {
+                assert_eq!(any(more), Some(at), "{edge}: the button went away");
+            }
+            if shown {
+                shot("group-open");
+                show();
+                assert!(card(6).is_none(), "{edge}: come to again, back in its row");
+                press(any(more).map(|at| (at.0 + 6, at.1 + 6)).unwrap());
+                assert!(card(6).is_some());
+            }
+        }
+        assert_eq!(there().len(), 8, "{edge}");
+        // Put away, the next of its app stands there.
+        // (Not by a press on it: that opens its app, and the island closes.)
+        with_app(|app| app.notifications_ask(Ask::Dismiss(8)));
+        run_for(300);
+        assert!(!there().contains(&8) && card(6).is_some(), "{edge}");
+
+        // Do Not Disturb, by the bell: said so; again, off.
+        read(&[1, 2]);
+        let bell = any(|ask| matches!(ask, Ask::DoNotDisturb)).unwrap();
+        press((bell.0 + 4, bell.1 + 4));
+        assert_eq!(with_app(|app| app.settings.notifications_muted), Some(true));
+        shot("quiet");
+        show();
+        with_app(|app| app.notifications_ask(Ask::DoNotDisturb));
+        // (Its words gone, the island is less tall: where Clear is once it has settled.)
+        run_for(900);
+        // Cleared (the page's own list: nothing listens to Windows' here).
+        let clear = any(|ask| matches!(ask, Ask::Clear)).unwrap();
+        press((clear.0 + 4, clear.1 + 4));
+        assert!(there().is_empty(), "{edge}");
+
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(App::finish);
+        APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
 }

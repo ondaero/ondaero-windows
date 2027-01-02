@@ -1214,7 +1214,9 @@ impl TasksWindow {
             }
             Hit::NoteLink(i) => {
                 let link = self.noted.links.borrow().get(i).cloned();
-                if let Some(link) = link {
+                if let Some(link) = link
+                    && !super::super::ask_for_task(&link)
+                {
                     super::super::notifications::open_link(&link);
                 }
             }
@@ -1296,7 +1298,7 @@ impl TasksWindow {
             self.note_typed();
         } else {
             self.text = to;
-            self.toast = Some(tr("This address can\u{2019}t be opened. Check it"));
+            self.fail(tr("This address can\u{2019}t be opened. Check it"));
         }
     }
 
@@ -1797,7 +1799,7 @@ impl TasksWindow {
             }
         }
         if let Some(words) = &self.toast {
-            self.draw_toast(p, words, false);
+            self.draw_toast(p, words, None);
         }
     }
 
@@ -2346,12 +2348,10 @@ impl TasksWindow {
         });
         with_app(App::tasks_tell);
         window(&mut |w| {
-            let (_, hub, now) = urgent(w);
-            assert_eq!(now, Some(1));
-            w.board.mark_priority(&hub, None);
+            assert_eq!(urgent(w).2, Some(1));
         });
         wait("the hub did not take the priority", &|w| {
-            urgent(w).2 == Some(1)
+            urgent(w).2 == Some(1) && !w.board.marks_wait()
         });
         let mut anchor = 0;
         window(&mut |w| {

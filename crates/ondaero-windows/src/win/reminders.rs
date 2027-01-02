@@ -26,10 +26,11 @@ use windows::core::PWSTR;
 
 use super::App;
 use super::alert::{Alert, Lead};
+use super::decision::{Button, Decision};
 use super::field::Said;
 use super::island::now_ms;
 use super::pages::Kind;
-use super::pages::reminders::{Ask, NEW, RENAME};
+use super::pages::reminders::{Ask, Listed, NEW, RENAME};
 use crate::layout::State;
 use crate::reminders::Kept;
 
@@ -45,6 +46,10 @@ const DUE_TIMER: usize = TIMERS[0];
 const PAGE_TIMER: usize = TIMERS[1];
 /// A reminder's alert shows this long (alerts.js's REMINDER_DURATION).
 const REMINDER_MS: u32 = 8000;
+/// A reminder told later than this says when it was.
+const LATE_MS: i64 = 2 * 60_000;
+/// A task's reminder put off comes back after this long.
+const SNOOZE_MS: i64 = 10 * 60_000;
 /// How late Windows may ring the clock timer, to ring it with others it has then.
 const TIMER_SLACK_MS: u32 = 1000;
 const NAP_MS: i64 = 30_000;
@@ -64,6 +69,9 @@ const AWAY_LOOK_MS: u32 = 1_000;
 /// FILETIME counts from 1601, in tenths of a microsecond; the Unix epoch is this far in.
 const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 
+/// The task of each timed reminder that is one's, by the reminder's id: its id on the hub, else here.
+type Later = std::collections::HashMap<u64, (String, u32)>;
+
 pub struct Service {
     first_snapshot: bool,
     /// The Reminders page's list (todo.json), and the timed reminders (reminders.json), beside Settings.
@@ -77,6 +85,12 @@ pub struct Service {
     timed: Kept<Reminders>,
     /// Due reminders handed to the island as alerts and not yet seen on it.
     posted: Vec<u64>,
+    /// The timed reminders that are a task's, put off: the task by its id on the hub, else here.
+    later: Kept<Later>,
+    /// Of those the hub told late: how many others were missed.
+    more: std::collections::HashMap<u64, u64>,
+    /// The reminders of this computer's own tasks, which no hub rings.
+    watch: Kept<crate::reminders::Watch>,
     /// The day it is: its first millisecond.
     today: i64,
     /// A reminder's alert waited on screen while no one was there.
@@ -130,7 +144,13 @@ impl Service {
     pub fn start(hwnd: HWND, dir: &Path) -> Self {
         let today = start_of_day(now_ms());
         let (mut todo, mut shared) = crate::reminders::load_todo(dir);
-        let timed = Kept::load(dir.join("reminders.json"));
+        let timed: Kept<Reminders> = Kept::load(dir.join("reminders.json"));
+        let mut later: Kept<Later> = Kept::load(dir.join("reminders-tasks.json"));
+        // A task of this computer alone may have another number after a start: its reminder is then its words.
+        let kept = timed.value.items();
+        later
+            .value
+            .retain(|id, (hub, _)| !hub.is_empty() && kept.iter().any(|one| one.id == *id));
         let sent = &mut crate::sync::SentTasks::new();
         if crate::sync::drop_done_before(&mut todo.value, &mut shared.value, sent, today) {
             let _ = todo.save();
@@ -148,6 +168,9 @@ impl Service {
             dir: dir.to_owned(),
             timed,
             posted: Vec::new(),
+            later,
+            more: std::collections::HashMap::new(),
+            watch: Kept::load(dir.join("reminders-local.json")),
             today,
             waited: false,
             clock: ClockTimer::new(hwnd),
@@ -160,9 +183,10 @@ impl App {
     pub(super) fn reminders_ask(&mut self, ask: Ask) {
         match ask {
             // The press already put the caret where it landed (`win::field`).
-            Ask::Field(_) => {}
+            Ask::Field(NEW) => self.island.reminders.reveal_new(),
+            Ask::Field(_) => self.island.reminders.reveal_renamed(),
             Ask::New => {
-                self.island.reminders.show_agents(false);
+                self.island.reminders.show(Listed::Mine);
                 self.focus_field((Kind::Reminders, NEW));
                 self.island.reminders.reveal_new();
                 self.redraw();
@@ -195,8 +219,11 @@ impl App {
             }
             Ask::All => self.open_task_window(None),
             Ask::Agents => {
-                let shown = self.island.reminders.agents_shown();
-                self.island.reminders.show_agents(!shown);
+                self.island.reminders.turn(Listed::Agents);
+                self.redraw();
+            }
+            Ask::Hot => {
+                self.island.reminders.turn(Listed::Hot);
                 self.redraw();
             }
             Ask::Work(hub) => self.open_task_window(Some(&hub)),
@@ -254,10 +281,12 @@ impl App {
                 let Some((id, field)) = self.island.reminders.rename.take() else {
                     return false;
                 };
-                // Enter or a press elsewhere keeps the new name (as in Files); Esc, the old.
+                // Enter or a press elsewhere keeps the new name (as in Files); Esc, the old. Left as it was, it does
+                // not undo a name given elsewhere meanwhile.
                 let title = field.edit.text().trim().to_owned();
                 let renamed = said != Said::Escape
                     && !title.is_empty()
+                    && title != self.island.reminders.renamed_from.trim()
                     && self
                         .reminders
                         .todo
@@ -340,6 +369,17 @@ impl App {
             self.reminders_saved();
         }
         done
+    }
+
+    /// A to-do named otherwise than on the island, for a test.
+    #[cfg(test)]
+    pub(super) fn todo_rename(&mut self, id: u64, title: &str) {
+        assert!(crate::reminders::rename_todo(
+            &mut self.reminders.todo.value,
+            id,
+            title
+        ));
+        self.reminders_saved();
     }
 
     /// The assistant deletes a to-do; whether it was there.
@@ -439,6 +479,7 @@ impl App {
             self.tasks_tell();
             self.draw_tasks();
         }
+        self.local_alerts(now);
         self.reminders_alerts(now);
         self.reminders_wake(now);
     }
@@ -467,16 +508,25 @@ impl App {
         if self.island.state == State::Open || self.unseen() {
             return;
         }
-        let due: Vec<(u64, String)> = crate::reminders::due(&self.reminders.timed.value, now)
+        let due: Vec<(u64, String, i64)> = crate::reminders::due(&self.reminders.timed.value, now)
             .filter(|r| !self.reminders.posted.contains(&r.id))
             .map(|r| {
                 (
                     r.id,
                     r.text.chars().take(crate::reminders::MAX_TEXT).collect(),
+                    r.due_ms,
                 )
             })
             .collect();
-        for (id, text) in due {
+        for (id, text, at) in due {
+            let target = self.reminders.later.value.get(&id).cloned();
+            // Ticked off or deleted since: nothing to tell of.
+            if let (Some((hub, task)), Some(_)) = (&target, self.planner_now())
+                && self.reminded(hub, *task).is_none_or(|(_, done, _)| done)
+            {
+                self.reminders.seen(id);
+                continue;
+            }
             self.post(Alert {
                 key: KEY,
                 id: id.to_string(),
@@ -486,9 +536,10 @@ impl App {
                 title: text,
                 // Its words are the point: two lines, as a meeting's title.
                 title_lines: 2,
-                subtitle: "Reminder".to_owned(),
+                subtitle: self.reminder_words(at, now, self.reminders.more.get(&id).copied()),
                 tone: None,
-                action: None,
+                decision: self.reminder_buttons(target.as_ref()),
+                action: target.map(opens),
                 millis: REMINDER_MS,
                 page: None,
                 trail: super::osd::Trail::None,
@@ -532,8 +583,194 @@ impl App {
         }
     }
 
-    pub(super) fn task_reminder(&mut self, title: &str, task_id: &str) {
-        self.task_notice(title, task_id, None);
+    /// A task's reminder from the hub, due at `at`, or now; `more` others were missed. Told as a timed one is: it waits
+    /// for someone to see it, also over a start.
+    pub(super) fn task_reminder(
+        &mut self,
+        title: &str,
+        task_id: &str,
+        at: Option<i64>,
+        more: Option<u64>,
+    ) {
+        let now = now_ms();
+        let here = (self.planner_now()).is_some_and(|board| board.task_by_hub(task_id).is_some());
+        let target = (task_id.to_owned(), 0);
+        if here && self.ring(title, target.clone(), at.unwrap_or(now).min(now), more) {
+            self.reminders_tick();
+            return;
+        }
+        // Not among the tasks here (a space kept out of sight), or too many wait: told at once, and gone by itself.
+        self.task_notice(title, task_id, (!task_id.is_empty()).then_some(target));
+    }
+
+    /// A task's reminder among the timed ones, due; whether there was room.
+    fn ring(&mut self, title: &str, target: (String, u32), at: i64, more: Option<u64>) -> bool {
+        let text: String = title
+            .trim()
+            .chars()
+            .take(crate::reminders::MAX_TEXT)
+            .collect();
+        let Some(id) = self.reminders.timed.value.add(&text, at) else {
+            return false;
+        };
+        let _ = self.reminders.timed.save();
+        self.reminders.later.value.insert(id, target);
+        let _ = self.reminders.later.save();
+        self.reminders.more.extend(more.map(|more| (id, more)));
+        true
+    }
+
+    /// The reminders of this computer's own tasks that came due, also while the app was off.
+    fn local_alerts(&mut self, now: i64) {
+        let Some(board) = self.planner_now() else {
+            return;
+        };
+        let moments = board.local_moments(&super::tasks_hub::clock());
+        let (rang, changed) = self.reminders.watch.value.look(moments, now);
+        for (id, at) in &rang {
+            let board = self.planner_mut();
+            let Some(title) = board.task(*id).map(|task| task.title.clone()) else {
+                continue;
+            };
+            board.local_rang(*id, &super::tasks_hub::clock(), now);
+            self.ring(&title, (String::new(), *id), *at, None);
+        }
+        if changed {
+            let _ = self.reminders.watch.save();
+        }
+        if !rang.is_empty() {
+            self.tasks_tell();
+            self.draw_tasks();
+        }
+    }
+
+    /// This computer's own tasks may have changed: the next of them awaited.
+    pub(super) fn local_awaited(&mut self) {
+        let now = now_ms();
+        self.local_alerts(now);
+        self.reminders_wake(now);
+    }
+
+    /// What stands under a reminder: when it was, if it is late, and how many others were missed.
+    fn reminder_words(&self, at: i64, now: i64, more: Option<u64>) -> String {
+        let when = (now - at > LATE_MS)
+            .then(|| super::tasks_hub::at_of(at))
+            .flatten();
+        let Some(when) = when else {
+            return "Reminder".to_owned();
+        };
+        let twelve = super::twelve_hour(&self.settings);
+        let when = crate::planner::at_words(
+            when,
+            super::tasks_hub::today(),
+            super::tasks_window::lang(),
+            twelve,
+        );
+        let mut words = format!("{} \u{b7} {when}", super::ru::tr("Reminder"));
+        if let Some(more) = more {
+            let more = super::ru::tr("more missed: {n}").replace("{n}", &more.to_string());
+            words = format!("{words} \u{b7} {more}");
+        }
+        words
+    }
+
+    /// A task's reminder now, and those put off due at once, for a test.
+    #[cfg(test)]
+    pub(super) fn device_notice(&mut self, id: u32) {
+        let title = self.planner_mut().task(id).unwrap().title.clone();
+        self.task_notice(&title, &format!("local-{id}"), Some((String::new(), id)));
+    }
+
+    #[cfg(test)]
+    pub(super) fn later_now(&mut self) {
+        self.reminders_alerts(now_ms() + SNOOZE_MS);
+    }
+
+    /// The task a reminder is of: its id here, whether it is done, and whether it may be ticked.
+    fn reminded(&self, hub: &str, id: u32) -> Option<(u32, bool, bool)> {
+        let board = self.planner_now()?;
+        let id = if hub.is_empty() {
+            id
+        } else {
+            board.task_by_hub(hub)?
+        };
+        let task = board.task(id)?;
+        Some((id, task.done, board.task_writable(id)))
+    }
+
+    /// What a task's reminder can be answered with; only what can really be done.
+    fn reminder_buttons(&self, target: Option<&(String, u32)>) -> Option<Box<Decision>> {
+        use super::pages::Action;
+        let (hub, id) = target?.clone();
+        let (word, open) = opens((hub.clone(), id));
+        let mut buttons = vec![Button {
+            primary: true,
+            ..Button::new(word, open)
+        }];
+        if let Some((_, false, writable)) = self.reminded(&hub, id) {
+            if writable {
+                buttons.push(Button::new("Done", Action::TaskDone(hub.clone(), id, true)));
+            }
+            buttons.push(Button::new("In 10 minutes", Action::TaskLater(hub, id)));
+        }
+        Some(Box::new(Decision {
+            buttons,
+            ..Decision::default()
+        }))
+    }
+
+    /// Done on a task's reminder, or its Undo: as its tick in the Tasks window.
+    pub(super) fn reminder_done(&mut self, hub: &str, id: u32, done: bool) {
+        let today = super::tasks_hub::today();
+        let found = self.reminded(hub, id).filter(|(.., writable)| *writable);
+        let task = found.and_then(|(id, ..)| {
+            let task = self.planner_mut().task_mut(id)?;
+            task.done = done;
+            Some((task.title.clone(), task.next_due(today).is_some()))
+        });
+        if self.island.state == State::Alert {
+            self.alert_done();
+        }
+        let Some((title, repeats)) = task else {
+            return;
+        };
+        self.tasks_tell();
+        self.draw_tasks();
+        if !done {
+            return;
+        }
+        // One that repeats is another by the time it could be taken back.
+        let undo = super::pages::Action::TaskDone(hub.to_owned(), id, false);
+        self.post(Alert {
+            key: "task-done",
+            id: format!("{hub}{id}"),
+            lead: Lead::Icon("isle-check-symbolic"),
+            title,
+            subtitle: "Completed".to_owned(),
+            action: (!repeats).then_some(("Undo", undo)),
+            millis: 5000,
+            ..Default::default()
+        });
+    }
+
+    /// A task's reminder put off: told again in SNOOZE_MS, as a timed reminder is.
+    pub(super) fn reminder_later(&mut self, hub: String, id: u32) {
+        let title = self
+            .reminded(&hub, id)
+            .and_then(|(id, ..)| self.planner_now()?.task(id))
+            .map(|task| {
+                let title = task.title.trim().chars();
+                title.take(crate::reminders::MAX_TEXT).collect::<String>()
+            });
+        // No longer there, or as many put off as there may be: the reminder stays to be answered otherwise.
+        let Some(timer) = title.and_then(|title| self.remind(&title, SNOOZE_MS)) else {
+            return;
+        };
+        self.reminders.later.value.insert(timer, (hub, id));
+        let _ = self.reminders.later.save();
+        if self.island.state == State::Alert {
+            self.alert_done();
+        }
     }
 
     fn task_notice(&mut self, title: &str, task_id: &str, target: Option<(String, u32)>) {
@@ -554,12 +791,24 @@ impl App {
             title_lines: 2,
             subtitle: "Reminder".to_owned(),
             tone: None,
-            action: target.map(|(hub, id)| ("Open", super::pages::Action::DeviceTask(hub, id))),
+            decision: self.reminder_buttons(target.as_ref()),
+            action: target.map(opens),
             millis: REMINDER_MS,
             page: None,
             trail: super::osd::Trail::None,
             ..Default::default()
         });
+    }
+
+    /// The words of an automation; a press opens the task they are about. The person asked for it, so it is not among
+    /// the news of tasks that a setting turns off.
+    pub(super) fn rule_said(&mut self, data: &serde_json::Value) {
+        if self.quiet() {
+            return;
+        }
+        if let Some(alert) = super::tasks_hub::rule_alert(data) {
+            self.post(alert);
+        }
     }
 
     /// The timed reminder whose alert is on show, if one is.
@@ -588,7 +837,12 @@ impl App {
     fn reminders_wake(&mut self, now: i64) {
         let timed = &self.reminders.timed.value;
         let next_day = next_day(self.reminders.today);
-        let at = crate::reminders::next_due(timed, now).map_or(next_day, |due| due.min(next_day));
+        let next = [
+            crate::reminders::next_due(timed, now),
+            self.reminders.watch.value.next(now),
+        ];
+        let next = next.into_iter().flatten().min();
+        let at = next.map_or(next_day, |due| due.min(next_day));
         let waiting =
             !self.reminders.posted.is_empty() || crate::reminders::due(timed, now).next().is_some();
         let retry = waiting.then(|| {
@@ -603,7 +857,7 @@ impl App {
                 clock.set(at);
                 None
             }
-            None => Some(match crate::reminders::next_due(timed, now) {
+            None => Some(match next {
                 Some(_) => (at - now + 50).min(NAP_MS),
                 None => (at - now).min(DAY_NAP_MS),
             }),
@@ -664,7 +918,16 @@ impl Service {
         if self.timed.value.dismiss(id) {
             let _ = self.timed.save();
         }
+        self.more.remove(&id);
+        if self.later.value.remove(&id).is_some() {
+            let _ = self.later.save();
+        }
     }
+}
+
+/// A task's reminder's Open.
+fn opens((hub, id): (String, u32)) -> (&'static str, super::pages::Action) {
+    ("Open", super::pages::Action::DeviceTask(hub, id))
 }
 
 /// Whether no one is there: nothing touched for IDLE_MS, or the computer locked.
@@ -744,4 +1007,36 @@ pub(super) fn start_of_day(at: i64) -> i64 {
 /// The day after the one starting at `today`: a day is 23 to 25 hours long, so 25 hours on is always in it.
 fn next_day(today: i64) -> i64 {
     start_of_day(today + 25 * 3_600_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reminder_put_off_knows_its_task_after_a_start() {
+        let dir = std::env::temp_dir().join(format!("ondaero-later-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut service = Service::start(HWND::default(), &dir);
+        let mut put_off = |text: &str, hub: &str| {
+            let id = service.timed.value.add(text, now_ms() + SNOOZE_MS).unwrap();
+            service.later.value.insert(id, (hub.to_owned(), 7));
+            id
+        };
+        let (hubs, own) = (put_off("Банк", "t1"), put_off("Дом", ""));
+        service.timed.save().unwrap();
+        service.later.save().unwrap();
+        drop(service);
+
+        let mut service = Service::start(HWND::default(), &dir);
+        assert_eq!(service.later.value.get(&hubs), Some(&("t1".to_owned(), 7)));
+        assert!(!service.later.value.contains_key(&own));
+        service.seen(hubs);
+        drop(service);
+        let service = Service::start(HWND::default(), &dir);
+        assert!(service.later.value.is_empty());
+        assert_eq!(service.timed.value.items().len(), 1);
+        drop(service);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

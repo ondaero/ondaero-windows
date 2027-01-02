@@ -47,6 +47,7 @@ const PICTURE: usize = 4;
 const CLIPS: usize = 5;
 const SHELVED: usize = 6;
 const PHONE: usize = 7;
+const COPIED: usize = 8;
 /// Its timers' ids on the island's window: 14 wakes the page when something on it changes by itself (a "Copied" fades,
 /// the hint forgets a file added, a landing gives up waiting for the file's colour).
 pub const TIMERS: [usize; 3] = [14, 15, 24];
@@ -86,6 +87,8 @@ pub struct Service {
     pruning: Arc<AtomicBool>,
     pruned: Arc<Mutex<Vec<String>>>,
     saved: Arc<Mutex<Vec<(String, Saved)>>>,
+    /// Files clicked, and whether each is on the clipboard.
+    copied: Arc<Mutex<Vec<(String, bool)>>>,
     /// Files being saved into Downloads: a second ↓ on one is let be.
     saving: HashSet<String>,
     picture: Picture,
@@ -140,6 +143,7 @@ impl Service {
             pruning: Arc::default(),
             pruned: Arc::default(),
             saved: Arc::default(),
+            copied: Arc::default(),
             saving: HashSet::new(),
             picture: Arc::default(),
             history: History::start(hwnd, dir, MESSAGE, CLIPS),
@@ -222,8 +226,11 @@ pub fn drag_out() {
     .flatten() else {
         return;
     };
-    os::drag_out(hwnd, &path);
+    let there = os::drag_out(hwnd, &path);
     with_app(|app| {
+        if !there {
+            app.shelf_say(OUT_OF_REACH);
+        }
         app.shelf.dragging_out = false;
         // Closes after the usual wait unless the pointer is back on it (GNOME's drag-end).
         app.tracking = false;
@@ -255,6 +262,7 @@ impl App {
                 }
             }
             Ask::Save(uri) => self.shelf_save(uri),
+            Ask::StopSaving(uri) => self.island.shelf.stop_saving(&uri),
             Ask::Send(uri) => {
                 let name = self
                     .shelf
@@ -475,7 +483,31 @@ impl App {
                     .unwrap_or_default();
                 for (uri, result) in saved {
                     self.shelf.saving.remove(&uri);
+                    self.island.shelf.set_saving(&uri, None);
+                    if result.is_ok() {
+                        self.island.shelf.flash_copied(&uri);
+                    }
+                    if result.as_ref().is_err_and(|why| why == os::STOPPED) {
+                        continue;
+                    }
                     self.shelf_tell(saved_alert(result));
+                }
+                self.shelf_redraw();
+            }
+            COPIED => {
+                let copied = self
+                    .shelf
+                    .copied
+                    .lock()
+                    .map(|mut copied| std::mem::take(&mut *copied))
+                    .unwrap_or_default();
+                for (uri, done) in copied {
+                    if done {
+                        self.island.shelf.flash_copied(&uri);
+                        self.shelf_redraw();
+                    } else {
+                        self.shelf_say(OUT_OF_REACH);
+                    }
                 }
             }
             PICTURE => {
@@ -727,7 +759,7 @@ impl App {
                 let _gone = OnPanic(|| pruning.store(false, Ordering::Release));
                 let gone: Vec<String> = files
                     .into_iter()
-                    .filter(|(_, path)| !Path::new(path).exists())
+                    .filter(|(_, path)| is_gone(Path::new(path)))
                     .map(|(uri, _)| uri)
                     .collect();
                 if !gone.is_empty()
@@ -768,15 +800,28 @@ impl App {
             os::open(&path);
             return;
         }
+        // Said once it is on the clipboard: a file out of reach is not.
+        let (copied, window) = (self.shelf.copied.clone(), self.island.hwnd.0 as usize);
         os::copy(
             self.island.hwnd,
             &path,
             MESSAGE,
             PICTURE,
             self.shelf.picture.clone(),
+            move |done| {
+                if let Ok(mut copied) = copied.lock() {
+                    copied.push((uri, done));
+                }
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(window as *mut _)),
+                        MESSAGE,
+                        WPARAM(COPIED),
+                        LPARAM(0),
+                    );
+                }
+            },
         );
-        self.island.shelf.flash_copied(&uri);
-        self.shelf_redraw();
     }
 
     /// ↓ on a file the Shelf keeps itself: into Downloads, then an alert says so, with Show (controller.js's
@@ -790,9 +835,10 @@ impl App {
             return;
         }
         let (saved, window) = (self.shelf.saved.clone(), self.island.hwnd.0 as usize);
-        os::save_to_downloads(&path, move |result| {
+        let of = uri.clone();
+        let saving = os::save_to_downloads(&path, move |result| {
             if let Ok(mut saved) = saved.lock() {
-                saved.push((uri, result));
+                saved.push((of, result));
             }
             unsafe {
                 let _ = PostMessageW(
@@ -803,6 +849,8 @@ impl App {
                 );
             }
         });
+        self.island.shelf.set_saving(&uri, Some(saving));
+        self.shelf_wake();
     }
 
     /// The alert with `key` is no longer needed: off the island, or out of those waiting.
@@ -1092,6 +1140,13 @@ impl App {
     }
 }
 
+const OUT_OF_REACH: &str = "This file cannot be reached now";
+
+/// Whether the file is gone for good: not merely out of reach, its drive unplugged or its share offline.
+fn is_gone(path: &Path) -> bool {
+    !path.exists() && path.ancestors().last().is_some_and(Path::exists)
+}
+
 /// The time now in epoch milliseconds, as the shelf dates its files.
 fn rules_now_ms() -> i64 {
     super::island::now_ms()
@@ -1141,6 +1196,7 @@ fn saved_alert(result: Saved) -> Alert {
 pub(super) mod tests {
     use windows::Win32::Foundation::POINTL;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::System::Com::IDataObject;
     use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
@@ -1169,7 +1225,7 @@ pub(super) mod tests {
     }
 
     /// Where on the screen the open island asks for what `wanted` picks.
-    pub(in crate::win) fn find(wanted: impl Fn(&Action) -> bool) -> Option<POINTL> {
+    pub(in crate::win) fn find(mut wanted: impl FnMut(&Action) -> bool) -> Option<POINTL> {
         with_app(|app| {
             let shape = app.island.shape_box()?;
             for y in (shape.top..shape.bottom).step_by(4) {
@@ -1230,6 +1286,535 @@ pub(super) mod tests {
         effect
     }
 
+    /// Explorer's own data for several files at once, as a selection dragged out of a folder.
+    fn many(paths: &[PathBuf]) -> IDataObject {
+        use windows::Win32::UI::Shell::{
+            BHID_DataObject, ILFree, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
+        };
+        unsafe {
+            let mut all = Vec::new();
+            for path in paths {
+                let mut id = std::ptr::null_mut();
+                let name = windows::core::HSTRING::from(path.as_os_str());
+                SHParseDisplayName(&name, None, &mut id, 0, None).unwrap();
+                all.push(id.cast_const());
+            }
+            let items = SHCreateShellItemArrayFromIDLists(&all).unwrap();
+            for id in all {
+                ILFree(Some(id));
+            }
+            items.BindToHandler(None, &BHID_DataObject).unwrap()
+        }
+    }
+
+    /// The body of `side_tests::the_shelf_takes_and_gives_files`.
+    pub(in crate::win) fn files_come_and_go(started: fn(&str) -> PathBuf) {
+        use windows::Win32::UI::Shell::{BHID_SFUIObject, IShellItem, SHCreateItemFromParsingName};
+        const NONE: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);
+
+        let files = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap())
+            .join("files")
+            .components()
+            .collect::<PathBuf>();
+        let _ = std::fs::remove_dir_all(&files);
+        std::fs::create_dir_all(files.join("out")).unwrap();
+        let make = |name: &str| {
+            let path = files.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        let long = format!("{}.txt", "Длинное имя ".repeat(6).trim());
+        let first = [
+            make("Договор № 5 — копия.txt"),
+            make(&long),
+            make("100% #1 [x] 🎧.txt"),
+        ];
+        let more: Vec<_> = (1..=4).map(|n| make(&format!("ещё {n}.txt"))).collect();
+        // Larger than 4 GB, and no room taken for it on the disk.
+        let big = make("большой.bin");
+        let sparse = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&big)
+            .output()
+            .unwrap();
+        assert!(sparse.status.success());
+        let file = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
+        file.set_len(5 << 30).unwrap();
+        drop(file);
+        let _ = std::fs::remove_file(super::super::paths::roaming().join("shelf.json"));
+
+        started("top");
+        run_for(800);
+        let target = || with_app(|app| app.shelf._target.clone().unwrap()).unwrap();
+        // The top of the island's middle, wherever it is now.
+        let over = || {
+            with_app(|app| {
+                let shape = app.island.shape_box().unwrap();
+                let (x, y) = ((shape.left + shape.right) / 2, shape.top + 2);
+                let mut at = app.island.outer(POINT { x, y });
+                unsafe {
+                    let _ = ClientToScreen(app.island.hwnd, &mut at);
+                }
+                POINTL { x: at.x, y: at.y }
+            })
+            .unwrap()
+        };
+        let enter = |data: &IDataObject, ms: u64| {
+            let mut effect = DROPEFFECT_COPY;
+            unsafe { target().DragEnter(data, NONE, over(), &mut effect) }.unwrap();
+            let until = Instant::now() + Duration::from_millis(ms);
+            while Instant::now() < until {
+                run_for(40);
+                effect = DROPEFFECT_COPY;
+                unsafe { target().DragOver(NONE, over(), &mut effect) }.unwrap();
+            }
+            effect
+        };
+        let let_go = |data: &IDataObject| {
+            let mut effect = DROPEFFECT_COPY;
+            unsafe { target().Drop(data, NONE, over(), &mut effect) }.unwrap();
+            run_for(300);
+            effect
+        };
+        let state = || with_app(|app| (app.island.state, app.island.page())).unwrap();
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
+        let three_names = sorted(first.iter().map(name).collect());
+
+        // Given up: nothing kept, and the island is let go of.
+        let three = many(&first);
+        assert_eq!(enter(&three, 900), DROPEFFECT_COPY);
+        assert_eq!(state(), (State::Open, Kind::Shelf));
+        unsafe { target().DragLeave() }.unwrap();
+        run_for(1500);
+        assert!(kept().is_empty(), "{:?}", kept());
+        assert!(!with_app(|app| app.island.shelf.dropping()).unwrap());
+
+        // From another page: it turns to the Shelf and stays there, an alert or not, as long as they are held.
+        with_app(|app| app.open_on(Kind::Mixer));
+        run_for(900);
+        assert_eq!(enter(&three, 700), DROPEFFECT_COPY);
+        with_app(|app| {
+            app.post(Alert {
+                key: "test",
+                title: "Проба".into(),
+                millis: 1_000,
+                ..Default::default()
+            });
+        });
+        run_for(600);
+        assert_eq!(state(), (State::Open, Kind::Shelf), "while held");
+        assert_eq!(let_go(&three), DROPEFFECT_COPY);
+        assert_eq!(sorted(kept()), three_names);
+        // The same again: no second of any.
+        enter(&three, 300);
+        assert_eq!(let_go(&three), DROPEFFECT_COPY);
+        assert_eq!(sorted(kept()), three_names);
+        let before = kept();
+        // More than there is room for: none of them, and Windows is told so.
+        let four = many(&more);
+        assert_eq!(enter(&four, 500), DROPEFFECT_NONE);
+        assert_eq!(let_go(&four), DROPEFFECT_NONE);
+        assert_eq!(kept(), before);
+        // A large one at once.
+        let large = many(std::slice::from_ref(&big));
+        enter(&large, 300);
+        let began = Instant::now();
+        assert_eq!(let_go(&large), DROPEFFECT_COPY);
+        assert!(began.elapsed() < Duration::from_millis(1500));
+        assert_eq!(kept()[0], "большой.bin");
+        picture("shelf-added", with_app(|app| app.island.hwnd).unwrap());
+
+        // Pressed and pulled: the one under the pointer is what goes. (Once it has closed after the drop, this
+        // computer's own pointer being elsewhere.)
+        run_for(1500);
+        with_app(|app| app.open_on(Kind::Shelf));
+        run_for(900);
+        let uri = uri_from_path(&first[0].to_string_lossy());
+        let tile = with_app(|app| {
+            let shape = app.island.shape_box().unwrap();
+            let wanted = Some(Action::Shelf(Ask::Copy(uri.clone())));
+            (shape.top..shape.bottom)
+                .step_by(4)
+                .flat_map(|y| (shape.left..shape.right).step_by(4).map(move |x| (x, y)))
+                .find(|&(x, y)| app.island.hit(x, y) == wanted)
+        });
+        let (x, y) = tile.unwrap().unwrap_or_else(|| {
+            let mut all = Vec::new();
+            find(|action| {
+                let words = format!("{action:?}");
+                if !all.contains(&words) {
+                    all.push(words);
+                }
+                false
+            });
+            panic!("no tile, {:?} {all:?}", state())
+        });
+        let pulled = with_app(|app| {
+            app.shelf_press(x, y);
+            assert!(!app.shelf_drags(x + 1, y), "a click's own tremble");
+            assert!(app.shelf_drags(x + 40, y));
+            app.shelf.drag_path.take()
+        });
+        let pulled = pulled.flatten().expect("its path");
+        assert_eq!(Path::new(&pulled), first[0]);
+
+        picture("shelf-files", with_app(|app| app.island.hwnd).unwrap());
+        // Into a folder as Explorer's own takes it, and with Ctrl held, it is a copy; with Shift, which asks
+        // to move it, Explorer takes nothing, a copy alone being offered.
+        let folder: IShellItem = unsafe {
+            let name = windows::core::HSTRING::from(files.join("out").as_os_str());
+            SHCreateItemFromParsingName(&name, None).unwrap()
+        };
+        let folder: IDropTarget = unsafe { folder.BindToHandler(None, &BHID_SFUIObject) }.unwrap();
+        for (path, held) in [(&first[0], 0x1), (&first[2], 0x5), (&first[2], 0x9)] {
+            let data = os::shell_data(&path.to_string_lossy()).unwrap();
+            let (at, held) = (POINTL::default(), MODIFIERKEYS_FLAGS(held));
+            let mut effect = DROPEFFECT_COPY;
+            unsafe {
+                folder.DragEnter(&data, held, at, &mut effect).unwrap();
+                effect = DROPEFFECT_COPY;
+                folder.DragOver(held, at, &mut effect).unwrap();
+                // As Windows' own drag ends then.
+                if effect == DROPEFFECT_NONE {
+                    assert_eq!(held, MODIFIERKEYS_FLAGS(0x5));
+                    folder.DragLeave().unwrap();
+                    assert!(path.exists());
+                    continue;
+                }
+                assert_eq!(effect, DROPEFFECT_COPY);
+                folder.Drop(&data, held, at, &mut effect).unwrap();
+            }
+            let copy = files.join("out").join(path.file_name().unwrap());
+            for _ in 0..40 {
+                if copy.exists() {
+                    break;
+                }
+                run_for(100);
+            }
+            run_for(300);
+            let words = Some(name(path));
+            assert_eq!(std::fs::read_to_string(&copy).ok(), words);
+            assert_eq!(std::fs::read_to_string(path).ok(), words, "moved");
+        }
+
+        // Started again: as it was. One deleted meanwhile is gone from it, the others stay.
+        let before = kept();
+        let again = || {
+            with_app(App::finish);
+            super::super::APP.with(|slot| slot.borrow_mut().take());
+            run_for(600);
+            started("top");
+            run_for(800);
+        };
+        again();
+        assert_eq!(kept(), before);
+        std::fs::remove_file(&first[1]).unwrap();
+        again();
+        with_app(|app| app.open_on(Kind::Shelf));
+        run_for(1500);
+        let left: Vec<_> = before.into_iter().filter(|name| *name != long).collect();
+        assert_eq!(kept(), left);
+        // Taken off the Shelf, a file is still where it was.
+        with_app(|app| app.shelf_ask(Ask::Remove(uri)));
+        assert_eq!(kept().len(), left.len() - 1);
+        assert!(first[0].exists() && big.exists());
+
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+        std::fs::remove_dir_all(&files).unwrap();
+    }
+
+    /// A large file the Shelf keeps itself, saved into Downloads (a folder of this test's) by presses, with the
+    /// island at `edge`: how far it is, stopped, and then to its end.
+    pub(in crate::win) fn a_save_is_seen_and_stopped(edge: &str, started: fn(&str) -> PathBuf) {
+        use crate::win::PRETEND;
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+        started(edge);
+        run_for(800);
+        let to = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap()).join("downloads");
+        let _ = std::fs::remove_dir_all(&to);
+        *os::TEST_DOWNLOADS.lock().unwrap() = Some(to.clone());
+        let in_it = || std::fs::read_dir(&to).map_or(0, Iterator::count);
+        let own = with_app(|app| app.shelf.own_dir.clone()).unwrap();
+        std::fs::create_dir_all(&own).unwrap();
+        let mine = own.join("Видео.bin");
+        // Large, and no room taken for it on the disk.
+        std::fs::write(&mine, "x").unwrap();
+        let sparse = std::process::Command::new("fsutil")
+            .args(["sparse", "setflag"])
+            .arg(&mine)
+            .output()
+            .unwrap();
+        assert!(sparse.status.success());
+        let set = |size: u64| {
+            let file = std::fs::OpenOptions::new().write(true).open(&mine).unwrap();
+            file.set_len(size).unwrap();
+        };
+        set(4 << 30);
+        put(&mine);
+        let uri = uri_from_path(&mine.to_string_lossy());
+
+        let place = |wanted: &Ask| {
+            find(|action| matches!(action, Action::Shelf(ask) if ask == wanted))
+                .map(|at| (at.x, at.y))
+        };
+        let send = |message: u32, at: (i32, i32), held: usize| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| {
+                let mut to = POINT { x: at.0, y: at.1 };
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                    let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                    PostMessageW(Some(app.island.hwnd), message, WPARAM(held), place).unwrap();
+                }
+            });
+            run_for(40);
+        };
+        let press = |at: (i32, i32)| {
+            let at = (at.0 + 4, at.1 + 4);
+            send(WM_MOUSEMOVE, at, 0);
+            send(WM_LBUTTONDOWN, at, 1);
+            send(WM_LBUTTONUP, at, 0);
+        };
+        with_app(|app| {
+            app.shelf_sync();
+            app.open_on(Kind::Shelf);
+            app.shelf_ask(Ask::Tab(Tab::Files));
+        });
+        // The pointer, made up, rests on the file: ↓ comes, as it does under a hand.
+        run_for(900);
+        let tile = place(&Ask::Copy(uri.clone())).expect("its tile");
+        let save = || {
+            (0..10)
+                .find_map(|_| {
+                    send(WM_MOUSEMOVE, (tile.0 + 20, tile.1 + 20), 0);
+                    run_for(200);
+                    place(&Ask::Save(uri.clone()))
+                })
+                .expect("its arrow")
+        };
+        let stop = || place(&Ask::StopSaving(uri.clone()));
+        press(save());
+        let button = (0..40).find_map(|_| {
+            run_for(50);
+            stop()
+        });
+        let button = button.expect("no way to stop it");
+        picture(
+            &format!("shelf-saving-{edge}"),
+            with_app(|app| app.island.hwnd).unwrap(),
+        );
+        assert_eq!(in_it(), 1);
+        press(button);
+        run_for(900);
+        assert!(stop().is_none(), "{edge}");
+        assert_eq!(in_it(), 0, "{edge}: a part was left");
+        assert!(mine.exists());
+        assert!(with_app(|app| app.shelf.waiting.is_empty()).unwrap());
+        assert_eq!(
+            with_app(|app| app.island.state),
+            Some(State::Open),
+            "{edge}"
+        );
+
+        set(20 << 20);
+        press(save());
+        for _ in 0..40 {
+            if to.join("Видео.bin").exists() {
+                break;
+            }
+            run_for(50);
+        }
+        run_for(200);
+        let saved = std::fs::metadata(to.join("Видео.bin")).unwrap();
+        assert_eq!((saved.len(), in_it()), (20 << 20, 1), "{edge}");
+        assert!(with_app(|app| app.shelf.saving.is_empty()).unwrap());
+        with_app(|app| app.shelf_ask(Ask::Remove(uri)));
+        assert!(!mine.exists());
+
+        PRETEND.with(|cursor| cursor.set(None));
+        *os::TEST_DOWNLOADS.lock().unwrap() = None;
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+        std::fs::remove_dir_all(&to).unwrap();
+    }
+
+    /// The island on every display, at `edge`: the pointer on a copy brings it there and opens it, its tabs are pressed,
+    /// and it goes back once left; files dragged onto a copy bring it there too, and land on the Shelf once.
+    pub(in crate::win) fn works_on_every_display(edge: &str, started: fn(&str) -> PathBuf) {
+        use crate::win::{PRETEND, WM_MOUSELEAVE};
+        use windows::Win32::Graphics::Gdi::{
+            ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+            MonitorFromWindow, ScreenToClient,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE};
+        const NONE: MODIFIERKEYS_FLAGS = MODIFIERKEYS_FLAGS(0);
+        let _ = std::fs::remove_file(super::super::paths::roaming().join("shelf.json"));
+        started(edge);
+        PRETEND.with(|cursor| cursor.set(Some((-30_000, -30_000))));
+        with_app(|app| {
+            let next = crate::settings::Settings {
+                island_monitor: crate::settings::Monitor::All,
+                open_on_hover: true,
+                ..app.settings.clone()
+            };
+            app.adopt(next);
+        });
+        run_for(1200);
+        let all = with_app(|app| app.copies.len()).unwrap();
+        assert!(all >= 2, "one display alone: {all}");
+
+        let here = || {
+            with_app(|app| unsafe { MonitorFromWindow(app.island.hwnd, MONITOR_DEFAULTTONEAREST) })
+                .unwrap()
+        };
+        let state = || with_app(|app| app.island.state).unwrap();
+        // The middle of a shown copy's shape, its window and its display.
+        let copy = || {
+            with_app(|app| {
+                let copy = app.copies.iter().find(|copy| !copy.island.hidden).unwrap();
+                let shape = copy.island.shape_box().unwrap();
+                let mut at = copy.island.outer(POINT {
+                    x: i32::midpoint(shape.left, shape.right),
+                    y: i32::midpoint(shape.top, shape.bottom),
+                });
+                unsafe {
+                    let _ = ClientToScreen(copy.island.hwnd, &mut at);
+                }
+                (copy.island.hwnd, copy.monitor, (at.x, at.y))
+            })
+            .unwrap()
+        };
+        let send = |hwnd: HWND, message: u32, at: (i32, i32), held: usize| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            let mut to = POINT { x: at.0, y: at.1 };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut to);
+                let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                PostMessageW(Some(hwnd), message, WPARAM(held), place).unwrap();
+            }
+            run_for(60);
+        };
+        let window = || with_app(|app| app.island.hwnd).unwrap();
+        let bounds = |monitor: HMONITOR| {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+            }
+            info.rcMonitor
+        };
+        let away = || {
+            send(window(), WM_MOUSELEAVE, (-30_000, -30_000), 0);
+            run_for(2000);
+            assert_eq!(state(), State::Closed, "{edge}: left open");
+        };
+
+        let home = here();
+        // By the pointer.
+        let (hwnd, there, at) = copy();
+        assert_ne!(there, home);
+        send(hwnd, WM_MOUSEMOVE, at, 0);
+        run_for(1500);
+        assert_eq!(here(), there, "{edge}: it did not come");
+        assert_eq!(state(), State::Open, "{edge}");
+        with_app(|app| app.island.assert_targets_within(edge));
+        for kind in [Kind::Shelf, Kind::Mixer, Kind::Notifications, Kind::Home] {
+            let tab = find(|action| matches!(action, Action::Tab(one) if *one == kind)).unwrap();
+            let (x, y) = (tab.x + 8, tab.y + 8);
+            let screen = bounds(there);
+            assert!((screen.left..screen.right).contains(&x), "{edge}: {x}");
+            assert!((screen.top..screen.bottom).contains(&y), "{edge}: {y}");
+            send(window(), WM_MOUSEMOVE, (x, y), 0);
+            send(window(), WM_LBUTTONDOWN, (x, y), 1);
+            send(window(), WM_LBUTTONUP, (x, y), 0);
+            run_for(500);
+            assert_eq!(with_app(|app| app.island.page()), Some(kind), "{edge}");
+            assert_eq!(state(), State::Open, "{edge}");
+        }
+        picture(&format!("display2-{edge}"), window());
+        away();
+        // (Where the window in use is now: whoever works here may have changed it.)
+        let home = here();
+        assert!(with_app(|app| !app.pointed).unwrap(), "{edge}: stays there");
+
+        // By files.
+        let files = PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap())
+            .join("files")
+            .components()
+            .collect::<PathBuf>();
+        std::fs::create_dir_all(&files).unwrap();
+        let three = ["раз.txt", "два.txt", "три.txt"].map(|name| {
+            std::fs::write(files.join(name), name).unwrap();
+            files.join(name)
+        });
+        let data = many(&three);
+        let (hwnd, there, at) = copy();
+        assert_ne!(there, home);
+        PRETEND.with(|cursor| cursor.set(Some(at)));
+        let point = POINTL { x: at.0, y: at.1 };
+        let target = with_app(|app| {
+            let copy = app.copies.iter().find(|copy| copy.island.hwnd == hwnd);
+            copy.unwrap().target.clone().expect("takes no drops")
+        });
+        let target = target.unwrap();
+        let mut effect = DROPEFFECT_COPY;
+        unsafe { target.DragEnter(&data, NONE, point, &mut effect) }.unwrap();
+        // The copy is gone from under the pointer: Windows turns to the island there.
+        assert_eq!(here(), there, "{edge}: it did not come for files");
+        assert!(
+            with_app(|app| app
+                .copies
+                .iter()
+                .all(|c| c.island.hwnd != hwnd || c.island.hidden))
+            .unwrap()
+        );
+        unsafe { target.DragLeave() }.unwrap();
+        let island = with_app(|app| app.shelf._target.clone().unwrap()).unwrap();
+        unsafe { island.DragEnter(&data, NONE, point, &mut effect) }.unwrap();
+        run_for(700);
+        effect = DROPEFFECT_COPY;
+        unsafe { island.DragOver(NONE, point, &mut effect) }.unwrap();
+        assert_eq!(effect, DROPEFFECT_COPY, "{edge}: refused");
+        assert_eq!(state(), State::Open);
+        unsafe { island.Drop(&data, NONE, point, &mut effect) }.unwrap();
+        assert_eq!(kept().len(), 3, "{edge}");
+        run_for(300);
+        away();
+        assert!(three.iter().all(|path| path.exists()));
+
+        // Onto a copy, and given up before the island hears of it: it closes.
+        let (hwnd, _, at) = copy();
+        PRETEND.with(|cursor| cursor.set(Some((-30_000, -30_000))));
+        let point = POINTL { x: at.0, y: at.1 };
+        let target = with_app(|app| {
+            let copy = app.copies.iter().find(|copy| copy.island.hwnd == hwnd);
+            copy.unwrap().target.clone().unwrap()
+        });
+        unsafe { target.unwrap().DragEnter(&data, NONE, point, &mut effect) }.unwrap();
+        run_for(2500);
+        assert_eq!(
+            state(),
+            State::Closed,
+            "{edge}: left open by a drag given up"
+        );
+        assert_eq!(kept().len(), 3, "{edge}");
+
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(App::finish);
+        super::super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+        std::fs::remove_dir_all(&files).unwrap();
+    }
+
     fn offered() -> Vec<String> {
         with_app(|app| {
             let files = &app.planner_now().unwrap().files;
@@ -1243,12 +1828,35 @@ pub(super) mod tests {
         .unwrap()
     }
 
-    fn kept() -> Vec<String> {
+    /// `path` put on the Shelf, as a drop does.
+    pub(in crate::win) fn put(path: &Path) {
+        with_app(|app| {
+            app.shelf.shelf.add(ShelfItem {
+                uri: uri_from_path(&path.to_string_lossy()),
+                name: file_name(&path.to_string_lossy()).to_owned(),
+                added_at_ms: rules_now_ms(),
+            });
+            app.shelf.save();
+        });
+    }
+
+    pub(in crate::win) fn kept() -> Vec<String> {
         with_app(|app| {
             let items = app.shelf.shelf.items();
             items.iter().map(|item| item.name.clone()).collect()
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_file_out_of_reach_stays_on_the_shelf() {
+        let dir = std::env::temp_dir();
+        assert!(is_gone(&dir.join("ondaero no such file.txt")));
+        assert!(!is_gone(&dir));
+        // No drive of that letter here, as with a stick unplugged.
+        let free = (b'D'..=b'Z').map(|letter| format!("{}:\\", letter as char));
+        let free = free.rev().find(|drive| !Path::new(drive).exists());
+        assert!(!is_gone(&Path::new(&free.unwrap()).join("файл.txt")));
     }
 
     /// The whole app against a test hub (as `tasks_hub`'s test), its data in `ONDAERO_TEST_HOME`: nothing of the

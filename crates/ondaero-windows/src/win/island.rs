@@ -327,11 +327,87 @@ struct Echo {
     quiet: bool,
 }
 
-/// Tabs switching: the page left, which way, since when.
+/// A page on its way in or out: how far aside (CSS px), how much of it shows, and how far its tab's name has opened
+/// (its room, and its words).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Gliding {
+    kind: Kind,
+    aside: f64,
+    alpha: f64,
+    opened: f64,
+    named: f64,
+}
+
+/// Tabs switching: the pages on their way, each from where it was as this began, the one coming last; where those
+/// leaving go; since when. Another tab pressed meanwhile goes on from what is on the screen.
 struct Switch {
-    from: Kind,
-    forward: bool,
+    pages: Vec<Gliding>,
+    away: f64,
     started: Instant,
+}
+
+impl Switch {
+    /// From `page`, or what `before` has under way, to `kind`.
+    fn to(before: Option<&Self>, page: Kind, kind: Kind, forward: bool, now: Instant) -> Self {
+        let way = if forward { 1.0 } else { -1.0 };
+        let mut pages: Vec<Gliding> = before.map_or_else(
+            || {
+                vec![Gliding {
+                    kind: page,
+                    aside: 0.0,
+                    alpha: 1.0,
+                    opened: 1.0,
+                    named: 1.0,
+                }]
+            },
+            |before| before.at(now).filter(|page| page.opened > 0.01).collect(),
+        );
+        let coming = pages
+            .iter()
+            .position(|page| page.kind == kind)
+            .map(|at| pages.remove(at))
+            .unwrap_or(Gliding {
+                kind,
+                aside: way * SLIDE_DISTANCE,
+                alpha: 0.0,
+                opened: 0.0,
+                named: 0.0,
+            });
+        pages.push(coming);
+        Self {
+            pages,
+            away: -way * SLIDE_DISTANCE,
+            started: now,
+        }
+    }
+
+    /// The pages as they are at `now`.
+    fn at(&self, now: Instant) -> impl Iterator<Item = Gliding> + '_ {
+        let t = now.saturating_duration_since(self.started).as_secs_f64() / SLIDE.as_secs_f64();
+        let (slid, named) = (ease_out(t), Curve::OutQuad.at(t.min(1.0)));
+        let last = self.pages.len().saturating_sub(1);
+        self.pages.iter().enumerate().map(move |(index, from)| {
+            let (aside, shown) = if index == last {
+                (0.0, 1.0)
+            } else {
+                (self.away, 0.0)
+            };
+            Gliding {
+                kind: from.kind,
+                aside: crate::look::mix(from.aside, aside, slid),
+                alpha: crate::look::mix(from.alpha, shown, slid),
+                opened: crate::look::mix(from.opened, shown, slid),
+                named: crate::look::mix(from.named, shown, named),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What last closed the island, for a test to say.
+    pub static CLOSED_BY: std::cell::Cell<Option<&'static std::panic::Location<'static>>> =
+        const { std::cell::Cell::new(None) };
 }
 
 pub struct Island {
@@ -729,6 +805,11 @@ impl Island {
         let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
         let dpi = f64::from(dpi_x) / 96.0;
         let rect: RECT = info.rcMonitor;
+        // This computer's display as if set to another scale (`ONDAERO_TEST_SCALE`, 1.5 for 150%).
+        #[cfg(test)]
+        let dpi = std::env::var("ONDAERO_TEST_SCALE")
+            .ok()
+            .map_or(dpi, |scale| scale.parse().unwrap());
         // A picture's display: 1920 × 1080 at its scale.
         #[cfg(test)]
         let (dpi, rect) = super::graphics::pictures::scale().map_or((dpi, rect), |scale| {
@@ -1231,7 +1312,13 @@ impl Island {
     }
 
     /// Moves to `state` (or to its new size, the settings or what it shows having changed), on the springs.
+    #[track_caller]
     pub fn go(&mut self, graphics: &Graphics, state: State, settings: &Settings) {
+        #[cfg(test)]
+        if state == State::Closed && self.state != State::Closed {
+            let caller = std::panic::Location::caller();
+            CLOSED_BY.with(|by| by.set(Some(caller)));
+        }
         if self.left_out != settings.hidden_pages {
             self.left_out = settings.hidden_pages.clone();
             // The page on show left out: the first still there.
@@ -1851,11 +1938,16 @@ impl Island {
         let tabs = self.available();
         let order = |k: Kind| tabs.iter().position(|&p| p == k).unwrap_or(0);
         if self.state == State::Open && !self.hidden && self.animations {
-            self.switch = Some(Switch {
-                from: self.page,
-                forward: order(kind) > order(self.page),
-                started: Instant::now(),
-            });
+            self.switch = Some(Switch::to(
+                self.switch.as_ref(),
+                self.page,
+                kind,
+                order(kind) > order(self.page),
+                Instant::now(),
+            ));
+        }
+        if kind == Kind::Notifications {
+            self.notifications.to_top();
         }
         self.page = kind;
     }
@@ -1961,9 +2053,13 @@ impl Island {
         }
     }
 
-    /// The tab under the window's point (`x`, `y`), as last drawn.
+    /// The header's tab under the window's point (`x`, `y`), as last drawn. Home's cards open their pages by a click
+    /// only: a pointer resting on one reads it.
     pub fn tab_under(&self, x: i32, y: i32) -> Option<Kind> {
         let (x, y) = (f64::from(x), f64::from(y));
+        if !self.over_header(x, y) {
+            return None;
+        }
         self.targets
             .borrow()
             .iter()
@@ -2036,6 +2132,16 @@ impl Island {
             && self.page == Kind::Reminders
             && self.reminders.hover_moved(at);
         (changed || row) && self.state != State::Closed
+    }
+
+    /// How far its window's points are from its own.
+    pub fn moved(&self) -> (i32, i32) {
+        self.shift
+    }
+
+    /// What can be clicked, as last drawn.
+    pub fn targets(&self) -> Vec<(Rect, Action)> {
+        self.targets.borrow().clone()
     }
 
     /// What a click at the window's point (`x`, `y`, pixels) lands on.
@@ -2403,7 +2509,7 @@ impl Island {
         }
         let wash = self.sync_wash(now);
         // What is on show can be clicked as soon as it shows (what is clicked is where it was drawn this frame),
-        // but not while pages slide.
+        // but no page while it slides.
         let settled = self.switch.is_none();
         let now_ms = now_ms();
         let (lead, end, second) = self.closed_state();
@@ -2580,31 +2686,20 @@ impl Island {
                             } else {
                                 (at, self.page_area(&at))
                             };
-                            self.draw_header(&cx(alpha, live, shift), &header);
+                            // (Its tabs are there to be pressed while the pages slide, too.)
+                            self.draw_header(&cx(alpha, current, shift), &header);
                             match &self.switch {
                                 Some(switch) => {
-                                    let t = ease_out(
-                                        now.duration_since(switch.started).as_secs_f64()
-                                            / SLIDE.as_secs_f64(),
-                                    );
-                                    let way = if switch.forward { 1.0 } else { -1.0 };
-                                    let distance = SLIDE_DISTANCE * scale;
-                                    translated(context, -way * distance * t, 0.0, || {
-                                        self.draw_page(
-                                            &cx(alpha * (1.0 - t), false, shift),
-                                            switch.from,
-                                            area,
-                                            now_ms,
-                                        );
-                                    });
-                                    translated(context, way * distance * (1.0 - t), 0.0, || {
-                                        self.draw_page(
-                                            &cx(alpha * t, false, shift),
-                                            self.page,
-                                            area,
-                                            now_ms,
-                                        );
-                                    });
+                                    for page in switch.at(now) {
+                                        translated(context, page.aside * scale, 0.0, || {
+                                            self.draw_page(
+                                                &cx(alpha * page.alpha, false, shift),
+                                                page.kind,
+                                                area,
+                                                now_ms,
+                                            );
+                                        });
+                                    }
                                 }
                                 None => {
                                     self.draw_page(&cx(alpha, live, shift), self.page, area, now_ms)
@@ -4476,12 +4571,8 @@ impl Island {
         let fit = self.header_fit(cx.graphics);
         // How far the open name has opened: the page left closes its name as the new one opens its own, its room
         // eased out cubically and its words quadratically (expanded.js's `_syncTabs`).
-        let t = self.switch.as_ref().map(|s| {
-            (
-                s.from,
-                (s.started.elapsed().as_secs_f64() / SLIDE.as_secs_f64()).clamp(0.0, 1.0),
-            )
-        });
+        let now = Instant::now();
+        let under_way: Vec<Gliding> = self.switch.iter().flat_map(|s| s.at(now)).collect();
         let mut x = left;
         let tabs = self.available();
         let columns = tabs.len().div_ceil(layout::side_rows(tabs.len())).max(1);
@@ -4495,9 +4586,8 @@ impl Island {
                 status
             };
             let open = kind == self.page;
-            let (opened, named) = match t {
-                Some((_, t)) if open => (ease_out(t), Curve::OutQuad.at(t)),
-                Some((from, t)) if from == kind => (1.0 - ease_out(t), 1.0 - Curve::OutQuad.at(t)),
+            let (opened, named) = match under_way.iter().find(|page| page.kind == kind) {
+                Some(page) => (page.opened, page.named),
                 _ if open => (1.0, 1.0),
                 _ => (0.0, 0.0),
             };
@@ -4950,5 +5040,56 @@ fn clipped(context: &ID2D1DeviceContext5, rect: Rect, draw: impl FnOnce()) {
         );
         draw();
         context.PopAxisAlignedClip();
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    /// A tab pressed while the pages still slide: nothing on the screen jumps, whichever it is, and each ends where
+    /// it should.
+    #[test]
+    fn another_tab_goes_on_from_what_is_shown() {
+        let start = Instant::now();
+        let first = Switch::to(None, Kind::Home, Kind::Shelf, true, start);
+        let middle = start + SLIDE / 4;
+        let shown: Vec<_> = first.at(middle).collect();
+        assert!(
+            shown
+                .iter()
+                .all(|page| page.alpha > 0.1 && page.alpha < 0.9)
+        );
+        for (kind, forward) in [
+            (Kind::Mixer, true),
+            (Kind::Mixer, false),
+            (Kind::Home, false),
+        ] {
+            let next = Switch::to(Some(&first), Kind::Shelf, kind, forward, middle);
+            for was in &shown {
+                let is = next.at(middle).find(|page| page.kind == was.kind).unwrap();
+                assert!((is.aside - was.aside).abs() < 1e-9, "{was:?} {is:?}");
+                assert!((is.alpha - was.alpha).abs() < 1e-9, "{was:?} {is:?}");
+                assert!((is.opened - was.opened).abs() < 1e-9, "{was:?} {is:?}");
+                assert!((is.named - was.named).abs() < 1e-9, "{was:?} {is:?}");
+            }
+            let mut names = 0;
+            for page in next.at(middle + SLIDE) {
+                let here = page.kind == kind;
+                names += 1;
+                assert_eq!(page.alpha, if here { 1.0 } else { 0.0 });
+                assert_eq!(page.aside == 0.0, here);
+            }
+            assert_eq!(names, if kind == Kind::Home { 2 } else { 3 }, "each once");
+        }
+        // Done long ago: only the page on show is left from it.
+        let late = Switch::to(
+            Some(&first),
+            Kind::Shelf,
+            Kind::Mixer,
+            true,
+            start + 2 * SLIDE,
+        );
+        assert_eq!(late.pages.len(), 2);
     }
 }

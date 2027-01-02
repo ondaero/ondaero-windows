@@ -118,6 +118,13 @@ impl Day {
         self.number() * DAY_MS
     }
 
+    /// The same day a month on or back; the month's last one if it is shorter.
+    pub fn a_month_on(self, forward: bool) -> Self {
+        let (year, month) = add_months(self.year, self.month, if forward { 1 } else { -1 });
+        let day = self.day.min(days_in_month(year, month));
+        Self { year, month, day }
+    }
+
     /// The day `days` later (or earlier).
     pub fn add(self, days: i64) -> Self {
         Self::from_number(self.number() + days)

@@ -169,6 +169,8 @@ impl TasksWindow {
             gap,
             sheet(p, [x, y, inner], |p, at| self.draw_work(p, task, at)),
         );
+        y = after(y, gap, self.draw_auto_line(p, task, [x, y, inner]));
+        y = after(y, gap, self.draw_past_line(p, task, [x, y, inner]));
         y = after(
             y,
             gap,
@@ -371,7 +373,11 @@ impl TasksWindow {
         }
         let remind = task.remind.map_or_else(
             || tr("Off"),
-            |r| planner::at_words(r.at, p.now.day, p.lang, p.twelve),
+            |r| match r.before {
+                // Its moment is in the menu; the due time stands above.
+                Some(before) => super::before_words(before),
+                None => planner::at_words(r.at, p.now.day, p.lang, p.twelve),
+            },
         );
         put(Property {
             icon: "isle-bell",
@@ -381,7 +387,8 @@ impl TasksWindow {
             hit: Hit::RemindButton,
             clear: task.remind.map(|_| Hit::RemindOff),
         });
-        if let Some(r) = task.remind {
+        // One before the due time goes with that, and does not repeat by itself.
+        if let Some(r) = task.remind.filter(|r| r.before.is_none()) {
             put(Property {
                 icon: "isle-reset",
                 name: "Reminds",
@@ -416,6 +423,28 @@ impl TasksWindow {
             hit: Hit::PinButton,
             clear: None,
         });
+        if self.board.may_prioritize(task) {
+            let priority = self.board.marks(task).0;
+            put(Property {
+                icon: "isle-flag",
+                name: "Task priority",
+                value: &priority_name(priority),
+                set: priority.is_some(),
+                hit: Hit::PriorityButton,
+                clear: None,
+            });
+        }
+        if self.board.may_heat(task) {
+            let hot = self.board.is_hot(task);
+            put(Property {
+                icon: "isle-flame",
+                name: "Hot task",
+                value: &tr(if hot { "Yes" } else { "No" }),
+                set: hot,
+                hit: Hit::HotButton,
+                clear: None,
+            });
+        }
         if self.board.task_writable(task.id) {
             // Where the task shows by itself once a device is unlocked.
             let row = [x, y, width, PROPERTY * s];
@@ -756,7 +785,7 @@ impl TasksWindow {
         let (s, ui) = (p.s, p.ui);
         let words =
             "The server has not confirmed the last change. So far only this computer has it.";
-        let mut y = y + p.wrapped(words, &p.f.body, x, y, inner, ui.danger) + 8.0 * s;
+        let mut y = y + p.heeded(words, &p.f.body, x, y, inner, ui.danger) + 8.0 * s;
         let mut left = x;
         let back = self.board.at_hub(id);
         for (label, hit) in [
@@ -813,6 +842,7 @@ impl TasksWindow {
         let mut y = y + STEP * s;
         if let Some(status) = failed {
             let why = crate::uploads::refused(status);
+            super::super::spoken::heed(&format!("{}: {}", one.name(), tr(why)));
             y += p.wrapped(why, &p.f.small, words, y, inner - WORDS * s, ui.danger) + 6.0 * s;
             if one.again() {
                 let label = tr("Try again");

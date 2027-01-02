@@ -182,6 +182,13 @@ pub struct Alerts {
 }
 
 impl Alerts {
+    /// The one on show and those waiting, by key.
+    #[cfg(test)]
+    pub fn keys(&self) -> Vec<&'static str> {
+        let all = self.shown.iter().chain(&self.waiting);
+        all.map(|one| one.key).collect()
+    }
+
     /// `alert` shows now if none does or it replaces the one on show (same key); otherwise it waits. Whether it
     /// shows now.
     pub fn post(&mut self, mut alert: Alert) -> bool {
@@ -260,6 +267,11 @@ impl Alerts {
             self.shown = None;
         }
         shown
+    }
+
+    /// Only those of the waiting ones that `keep` says.
+    pub fn keep_waiting(&mut self, keep: impl Fn(&Alert) -> bool) {
+        self.waiting.retain(keep);
     }
 
     /// Those of `key` (on show first, then waiting), for what they hold.

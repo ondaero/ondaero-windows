@@ -791,6 +791,7 @@ impl App {
                         // Those are told of in this program's own words (`tasks_heard`).
                         .is_some_and(|code| {
                             code == "reminder"
+                                || code.starts_with("rule")
                                 || code.starts_with("owner_")
                                 || code.starts_with("battery_")
                         }))
@@ -830,7 +831,7 @@ impl App {
                     self.post(super::devices::alert(told));
                 }
             }
-            // A task's reminder, from the hub (its clock, so it comes while this computer was asleep too).
+            // A task's reminder, from the hub (its clock; one that came due while no device was there comes with when it was).
             "event" if message["kind"] == "note" && message["data"]["code"] == "reminder" => {
                 let data = &message["data"];
                 let title = data["args"]["title"]
@@ -838,7 +839,21 @@ impl App {
                     .or(data["text"].as_str())
                     .unwrap_or_default();
                 let task = data["args"]["task_id"].as_str().unwrap_or_default();
-                self.task_reminder(title, task);
+                let (at, more) = (
+                    data["args"]["at_ms"].as_i64(),
+                    data["args"]["more"].as_u64(),
+                );
+                self.task_reminder(title, task, at, more);
+            }
+            // What an automation of this person's had to say, or why one of them was stopped.
+            "event"
+                if message["kind"] == "note"
+                    && matches!(
+                        message["data"]["code"].as_str(),
+                        Some("rule" | "rule_paused")
+                    ) =>
+            {
+                self.rule_said(&message["data"]);
             }
             "offline" => {
                 super::dongles::set_protocol_2(false);

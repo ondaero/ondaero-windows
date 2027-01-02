@@ -28,6 +28,8 @@ const UNREVEAL_MS: u32 = 900;
 /// HOVER_TAB_AFTER_OPEN_MS in expanded.js).
 const HOVER_TAB_MS: u32 = 150;
 const HOVER_TAB_AFTER_OPEN: Duration = Duration::from_millis(400);
+/// How far the pointer goes from where the page turned before another tab counts, in CSS pixels (half a tab).
+const HOVER_TAB_AWAY: f64 = 14.0;
 
 impl App {
     /// The pointer moved over the island: with `hover-tabs`, a tab it rests on turns to its page.
@@ -35,10 +37,25 @@ impl App {
         if !self.settings.hover_tabs || self.island.state != State::Open {
             return;
         }
+        // The page turned (by this, a click, the wheel): its tab spells its name and the others move, and the next one
+        // comes under a hand that rests. It counts once the pointer has gone from where it was.
+        let page = self.island.page();
+        let was = self.hover_at.replace((page, x, y));
+        if let Some((before, x, y)) = was
+            && before != page
+        {
+            self.hover_rest = Some((x, y));
+        }
+        if let Some((from_x, from_y)) = self.hover_rest {
+            let gone = f64::from(x - from_x).hypot(f64::from(y - from_y));
+            if gone > HOVER_TAB_AWAY * self.island.scale() {
+                self.hover_rest = None;
+            }
+        }
         let tab = self
             .island
             .tab_under(x, y)
-            .filter(|&kind| kind != self.island.page());
+            .filter(|&kind| kind != page && self.hover_rest.is_none());
         if tab == self.hover_tab {
             return;
         }
@@ -79,6 +96,8 @@ impl App {
     pub(super) fn opened(&mut self) {
         self.opened_at = Some(Instant::now());
         self.hover_tab = None;
+        self.hover_at = None;
+        self.hover_rest = None;
     }
 
     /// The pointer came onto the island (or the strip left of it at the screen's top): tucked away, it comes back

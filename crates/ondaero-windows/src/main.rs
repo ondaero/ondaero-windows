@@ -20,6 +20,7 @@ mod aura;
 mod battery;
 // Its gestures and forms beyond what the assistant's view and the alerts that ask use yet are kept with it, as
 // bot.js has them.
+mod automations;
 #[allow(dead_code)]
 mod bot;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -91,6 +92,7 @@ mod own_menu;
 mod package;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod panel;
+mod past;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod people_files;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -105,6 +107,7 @@ mod questions;
 mod reminders;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod report;
+mod said;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod settings;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -119,6 +122,7 @@ mod spring;
 mod swipe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sync;
+mod task_link;
 mod task_work;
 #[cfg(test)]
 mod testing;
@@ -139,6 +143,7 @@ mod updating;
 mod uploads;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod usage;
+mod views;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod visibility;
 mod voice;

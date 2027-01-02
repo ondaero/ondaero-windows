@@ -24,8 +24,8 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SPACE, VK_TAB, VK_UP,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_F, VK_F2, VK_LEFT, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 use windows::core::Result;
@@ -141,6 +141,9 @@ enum Hit {
     Approval(approvals_view::Press),
     /// The person's own time on a task.
     Time(time_view::Press),
+    /// What a task said before, and the bin.
+    Past(past_view::Press),
+    Auto(auto_view::Press),
     /// How the open task comes again.
     Repeat(repeat_view::Press),
     /// The person's own routine.
@@ -232,6 +235,8 @@ enum Hit {
     ColumnMenu(usize),
     Check(u32),
     Row(u32),
+    /// Its title while it is written over there.
+    RowTitle(u32),
     RowMenu(u32),
     CardDay(u32),
     CardDue(u32),
@@ -278,6 +283,8 @@ enum Hit {
     RepeatButton,
     MyDayButton,
     PinButton,
+    PriorityButton,
+    HotButton,
     /// The view in the order made by hand, or by date.
     OwnOrder,
     GroupButton,
@@ -343,9 +350,16 @@ enum Hit {
     SearchField,
     Found(u32),
     FoundList(u32),
+    /// The search goes through the open list only, or through everything.
+    SearchHere(bool),
+    /// What was written under a task, by its place in what the hub found.
+    FoundSaid(usize),
     FeedItem(usize),
     FeedClear,
     ToastUndo,
+    ToastClose,
+    /// What was typed in a task that is gone, copied.
+    ToastCopy,
     /// The bar of several picked tasks.
     Pick(pick_view::Act),
 }
@@ -379,6 +393,8 @@ enum Edit {
     /// A column's new name, typed where its name was.
     RenameColumn(usize),
     Title,
+    /// A task's title, typed where it is in its row or card.
+    RowTitle(u32),
     Note,
     NewList,
     NewTeamList(u32),
@@ -423,6 +439,7 @@ enum PopKind {
     Tag,
     /// How important a task is.
     Priority(u32),
+    PickPriority,
     Row(u32),
     /// A list's own menu (a right click on it in the menu).
     ListMenu(u32),
@@ -434,6 +451,8 @@ enum PopKind {
     Filter,
     /// What the rows are grouped by.
     Groups,
+    /// How a list is sorted.
+    Sort,
     /// How many days a list's calendar shows.
     Period,
     /// What can be set of the page in sight (the gear).
@@ -456,10 +475,10 @@ enum ColumnAction {
 
 /// How important a task may be, in words.
 const PRIORITIES: [(Option<u8>, &str); 5] = [
-    (Some(0), "P0 · critical"),
-    (Some(1), "P1 · high"),
-    (Some(2), "P2 · normal"),
-    (Some(3), "P3 · low"),
+    (Some(0), "Urgent"),
+    (Some(1), "High"),
+    (Some(2), "Normal"),
+    (Some(3), "Low"),
     (None, "No priority"),
 ];
 
@@ -468,6 +487,7 @@ const PRIORITIES: [(Option<u8>, &str); 5] = [
 enum RowAction {
     Done,
     Open,
+    Rename,
     MyDay,
     Pin,
     Due(Day),
@@ -477,6 +497,7 @@ enum RowAction {
     Device(&'static str),
     Shift(bool),
     Priority,
+    Hot,
     /// Several tasks picked, this one first.
     Several,
     /// To it on the web.
@@ -488,10 +509,10 @@ impl RowAction {
     /// The group it stands in: a line parts one from the next.
     fn group(self) -> u8 {
         match self {
-            Self::Open | Self::Done | Self::MyDay | Self::Pin => 0,
+            Self::Open | Self::Rename | Self::Done | Self::MyDay | Self::Pin => 0,
             Self::Due(_) | Self::NoDue => 1,
             Self::Evening | Self::Device(_) => 2,
-            Self::Shift(_) | Self::Priority => 3,
+            Self::Shift(_) | Self::Priority | Self::Hot => 3,
             Self::Several | Self::Link | Self::Delete => 4,
         }
     }
@@ -512,6 +533,7 @@ enum ListAction {
     BringBack,
     LeaveOut,
     ShowInAll,
+    Automations,
     Delete,
 }
 
@@ -545,6 +567,7 @@ impl ListAction {
             Self::BringBack => "Bring back to the menu",
             Self::LeaveOut => "Leave out of All tasks",
             Self::ShowInAll => "Show in All tasks",
+            Self::Automations => "Automations\u{2026}",
             Self::Delete => "Delete list\u{2026}",
         }
     }
@@ -632,6 +655,8 @@ enum Over {
     Files,
     Approvals,
     Time,
+    Past,
+    Auto,
     Repeat,
     Routine,
     HubChat,
@@ -657,10 +682,16 @@ mod hosted_chat;
 
 #[path = "approvals_view.rs"]
 mod approvals_view;
+#[path = "auto_view.rs"]
+mod auto_view;
+#[path = "past_view.rs"]
+mod past_view;
 #[path = "repeat_view.rs"]
 pub(super) mod repeat_view;
 #[path = "routine_view.rs"]
 pub(super) mod routine_view;
+#[path = "search_view.rs"]
+mod search_view;
 #[path = "time_view.rs"]
 pub(super) mod time_view;
 #[path = "work_view.rs"]
@@ -748,6 +779,9 @@ pub struct TasksWindow {
     files: files_view::State,
     asked: approvals_view::State,
     timed: time_view::State,
+    past: past_view::State,
+    found: search_view::State,
+    auto: auto_view::State,
     repeats: repeat_view::State,
     routine: routine_view::State,
     give: give_view::State,
@@ -841,8 +875,16 @@ pub struct TasksWindow {
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
     toast: Option<String>,
+    /// The toast that says something went wrong: red, and there until it is closed or the next click.
+    failed: Option<String>,
+    /// What was being typed in a task that went away meanwhile, to copy.
+    lost: Option<Lost>,
+    /// Since when the hub is out of reach.
+    cut_since: Cell<Option<Instant>>,
     /// The toast last drawn, and until when it stays.
     toast_seen: std::cell::RefCell<Option<(String, Instant)>>,
+    /// Where the message in sight is.
+    toast_at: std::cell::Cell<[f64; 4]>,
     /// The file asked about before it is deleted: its id and name.
     deleting: Option<(String, String)>,
     /// The toast says that what was typed does not fit: it goes once the words get shorter.
@@ -858,6 +900,8 @@ pub struct TasksWindow {
     filter: Filter,
     /// Only tasks with this tag.
     tag: Option<String>,
+    /// What narrows besides them (views.rs).
+    more: crate::views::More,
     /// How the other pages were left: each has a filter of its own, while the program runs.
     sifts: HashMap<View, Sift>,
     /// The list in sight as it was last known: itself, its space, and both their names.
@@ -944,6 +988,13 @@ pub struct TasksWindow {
     targets: RefCell<Vec<([f64; 4], Hit)>>,
     /// Where the overlay's own targets start: Tab keeps within them.
     modal_from: Cell<usize>,
+    /// What stood over the page as a screen reader was last told of it: what opens since is said.
+    said_over: RefCell<Option<String>>,
+    /// The troubles and states it was told of then.
+    said_heeds: RefCell<Vec<String>>,
+    /// All it was told of so far, for a test.
+    #[cfg(test)]
+    said_news: RefCell<Vec<String>>,
     theme_dark: Option<bool>,
     /// A letter that comes after a key Tasks took (N), not typed.
     swallow_char: bool,
@@ -1099,7 +1150,7 @@ pub(super) fn name_a_file(
     }
 }
 
-fn lang() -> Lang {
+pub(super) fn lang() -> Lang {
     if super::ru::on() { Lang::Ru } else { Lang::En }
 }
 
@@ -1147,7 +1198,35 @@ fn tr(words: &str) -> String {
     super::ru::tr(words).into_owned()
 }
 
+const GONE: &str = "This task was deleted or is not open to your account";
+
+/// What was typed in a task that is gone, and what is said of that.
+struct Lost {
+    text: String,
+    whose: String,
+    words: String,
+    until: Instant,
+}
+
+/// How long it is offered.
+const LOST_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// What a toast says of a task done, or open again.
+/// A reminder before the due time, in words.
+fn before_words(minutes: u32) -> String {
+    match minutes {
+        0 => tr("When it is due"),
+        30 => tr("30 minutes before"),
+        60 => tr("An hour before"),
+        1440 => tr("A day before"),
+        m if m.is_multiple_of(1440) => {
+            tr("{n} days before").replace("{n}", &(m / 1440).to_string())
+        }
+        m if m.is_multiple_of(60) => tr("{n} h before").replace("{n}", &(m / 60).to_string()),
+        m => tr("{n} min before").replace("{n}", &m.to_string()),
+    }
+}
+
 fn finished_words(done: bool, title: &str, next: Option<Day>) -> String {
     let what = if done { "Completed" } else { "Open again" };
     let quoted = |title: &str| format!("{} \u{201C}{title}\u{201D}", tr(what));
@@ -1176,6 +1255,10 @@ pub const UNDO_TIMER: usize = 97;
 pub const NOTE_TIMER: usize = 96;
 /// An agent's time on a task is over: drawn again without it.
 pub const HOLDER_TIMER: usize = 992;
+/// For the moment when the hub has been out of reach long enough to say so.
+pub const CUT_TIMER: usize = 995;
+/// Not for a start or a short break, which would move the page and back.
+const CUT_FOR: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn team_pages(count: usize, space: f64, requested: usize) -> (usize, usize, usize) {
     let reserve = if count as f64 * 42. > space { 36. } else { 0. };
@@ -1349,6 +1432,9 @@ impl TasksWindow {
             files: files_view::State::default(),
             asked: approvals_view::State::default(),
             timed: time_view::State::default(),
+            past: past_view::State::default(),
+            found: search_view::State::default(),
+            auto: auto_view::State::default(),
             repeats: repeat_view::State::default(),
             routine: routine_view::State::default(),
             hwnd,
@@ -1417,7 +1503,11 @@ impl TasksWindow {
             caret: crate::typing::Caret::default(),
             error: None,
             toast: None,
+            failed: None,
+            lost: None,
+            cut_since: Cell::new(None),
             toast_seen: std::cell::RefCell::default(),
+            toast_at: std::cell::Cell::default(),
             deleting: None,
             undos: planner::Undos::default(),
             give: give_view::State::default(),
@@ -1426,6 +1516,7 @@ impl TasksWindow {
             edit_column: String::new(),
             filter: Filter::Everything,
             tag: None,
+            more: crate::views::More::default(),
             sifts: HashMap::new(),
             place: None,
             leaving: None,
@@ -1482,6 +1573,10 @@ impl TasksWindow {
             most_menu: Cell::new(0.0),
             targets: RefCell::default(),
             modal_from: Cell::new(0),
+            said_over: RefCell::default(),
+            said_heeds: RefCell::default(),
+            #[cfg(test)]
+            said_news: RefCell::default(),
             focus_at: Cell::new(0),
             #[cfg(test)]
             spoken: RefCell::default(),
@@ -1674,7 +1769,7 @@ impl TasksWindow {
         self.finish_edit(true);
         let gone = self.board.delete_held(ids);
         if gone.is_empty() {
-            self.toast = Some(tr("Only those who may change these tasks delete them"));
+            self.fail(tr("Only those who may change these tasks delete them"));
             return;
         }
         if let Side::Task(id) = self.side
@@ -1717,6 +1812,7 @@ impl TasksWindow {
                 _ if several => format!("{} {back}", tr("Tasks put back as they were:")),
                 _ => tr("Put back where it was"),
             });
+            self.failed = self.toast.clone().filter(|_| back == 0);
             self.arm_undo_timer();
             return true;
         }
@@ -1726,6 +1822,7 @@ impl TasksWindow {
         } else {
             tr("Restored")
         });
+        self.failed = self.toast.clone().filter(|_| back == 0);
         self.arm_undo_timer();
         true
     }
@@ -1740,7 +1837,8 @@ impl TasksWindow {
                 Instant::now() + std::time::Duration::from_millis(wait)
             });
             let toast = self.toast_seen.borrow().as_ref().map(|(_, until)| *until);
-            if let Some(until) = [self.undos.next(), unheard, toast]
+            let lost = self.lost.as_ref().map(|lost| lost.until);
+            if let Some(until) = [self.undos.next(), unheard, toast, lost]
                 .into_iter()
                 .flatten()
                 .min()
@@ -1765,19 +1863,6 @@ impl TasksWindow {
         }
     }
 
-    /// How important a task is and whether it is blocked, in words.
-    fn mark_words(&self, task: &planner::Task) -> Vec<String> {
-        let (priority, blocked) = self.board.marks(task);
-        let named = PRIORITIES
-            .iter()
-            .find(|(p, _)| p.is_some() && *p == priority);
-        let priority = named.map(|(_, words)| tr(words));
-        priority
-            .into_iter()
-            .chain(blocked.then(|| tr("Blocked")))
-            .collect()
-    }
-
     /// The agent on a task, in words, and its mark.
     fn holder_words(&self, task: &planner::Task) -> Option<(String, &'static str)> {
         let held = self.board.holder(task, super::tasks_hub::now_ms())?;
@@ -1797,13 +1882,19 @@ impl TasksWindow {
         std::time::Duration::from_millis((2000 + words.chars().count() as u64 * 80).max(6000))
     }
 
-    /// The message in sight, timed from when it is first drawn; that of a field too full stays with the field.
+    /// Says what went wrong.
+    pub(super) fn fail(&mut self, words: String) {
+        self.failed = Some(words.clone());
+        self.toast = Some(words);
+    }
+
+    /// The message in sight, timed from when it is first drawn; that of a field too full stays with the field, and
+    /// what went wrong stays until it is closed.
     fn time_toast(&self) {
         let mut seen = self.toast_seen.borrow_mut();
-        let shown = self
-            .toast
-            .as_ref()
-            .filter(|words| self.cut.as_ref() != Some(words));
+        let shown = self.toast.as_ref().filter(|words| {
+            self.cut.as_ref() != Some(words) && self.failed.as_ref() != Some(words)
+        });
         if seen.as_ref().map(|(words, _)| words) != shown {
             *seen = shown.map(|words| (words.clone(), Instant::now() + Self::toast_for(words)));
         }
@@ -1811,10 +1902,29 @@ impl TasksWindow {
         self.arm_undo_timer();
     }
 
+    /// Whether the message is not to go by itself: the pointer or the focus is on it.
+    fn toast_held(&self) -> bool {
+        inside(self.toast_at.get(), self.pointer.0, self.pointer.1)
+            || matches!(
+                self.focus,
+                Some(Hit::ToastUndo | Hit::ToastCopy | Hit::ToastClose)
+            )
+    }
+
     /// `UNDO_TIMER` came: deletes past their Undo let go (told to the hub), a message read by now gone, a change the
     /// hub should have answered by now; whether anything changed.
     pub(super) fn undo_expired(&mut self) -> bool {
         let now = super::sync::hub_now_ms();
+        if self.toast_held() {
+            let until = Instant::now() + std::time::Duration::from_secs(2);
+            if self.undos.count() > 0 {
+                self.undos.hold(until);
+            } else if let Some((_, seen)) = self.toast_seen.borrow_mut().as_mut() {
+                *seen = until.max(*seen);
+            } else if let Some(lost) = &mut self.lost {
+                lost.until = until.max(lost.until);
+            }
+        }
         let unheard = self.board.tasks.iter().any(|t| {
             let id = t.id;
             self.board.unheard(id, now) && !self.board.unheard(id, now - 2000)
@@ -1827,11 +1937,12 @@ impl TasksWindow {
         if read {
             self.toast = None;
         }
+        let lost = self.lost.take_if(|lost| lost.until <= Instant::now());
         let before = self.undos.count();
         let ids = self.undos.expire(Instant::now());
         self.board.release(&ids);
         self.arm_undo_timer();
-        read || unheard || self.undos.count() != before
+        read || unheard || lost.is_some() || self.undos.count() != before
     }
 
     fn spaces_actions(&self) -> Vec<(&'static str, Hit)> {
@@ -2004,6 +2115,7 @@ impl TasksWindow {
                 }
             }
         }
+        actions.extend(self.auto_action(list));
         if self.board.list_deletable(list) {
             actions.push(ListAction::Delete);
         }
@@ -2057,8 +2169,10 @@ impl TasksWindow {
                     .into_iter()
                     .map(|action| (action.words(), PageAction::List(action), false)),
             );
-        } else if matches!(self.view, View::MyDay | View::All | View::Custom(_))
-            && !self.done_shown(self.view).is_empty()
+        } else if matches!(
+            self.view,
+            View::MyDay | View::All | View::Hot | View::Custom(_)
+        ) && !self.done_shown(self.view).is_empty()
         {
             actions.push(("Clear completed\u{2026}", PageAction::ClearDone, false));
         }
@@ -2142,13 +2256,18 @@ impl TasksWindow {
 
     /// The hub said about lists: a view on a list that is gone goes to My day, and that is said; a refused delete too.
     pub(super) fn lists_heard(&mut self, refused: Option<&str>) {
+        // Before its page goes, which would take what is typed in it along.
+        let before = self.toast.clone();
+        self.meet_open();
         if let View::List(id) = self.view
             && self.board.list(id).is_none()
         {
             let words = self.lost_words(id);
             self.go(View::MyDay);
-            if words.is_some() {
-                self.toast = words;
+            // Its list went too: that is said instead.
+            match (&mut self.lost, words) {
+                (Some(lost), Some(words)) => lost.words = words,
+                (_, words) => self.toast = words.or(before),
             }
         }
         self.note_place();
@@ -2157,6 +2276,9 @@ impl TasksWindow {
         {
             self.focus = Some(Hit::Nav(View::MyDay));
         }
+        // What one person typed is not offered to the next.
+        let whose = &self.board.drafts_of;
+        self.lost.take_if(|lost| lost.whose != *whose);
         self.follow_column();
         self.meet_note();
         if let Some(error) = refused {
@@ -2165,15 +2287,173 @@ impl TasksWindow {
                 "default_list" => "The hub did not delete the list: it is your default list",
                 _ => "The hub could not delete the list. It is back as it was.",
             };
-            self.toast = Some(tr(words));
+            self.fail(tr(words));
             self.board.note(tr(words), None);
         }
     }
 
-    /// The hub's task `hub` shown: its list, the task open on the right.
+    /// Changes that have nowhere to go: each is said, and what was written is offered to copy.
+    pub(super) fn say_unkept(&mut self) {
+        let mut all = Vec::new();
+        let mut last = None;
+        for one in std::mem::take(&mut self.board.unkept) {
+            let words = tr(if one.there {
+                "Your change of \u{201C}{name}\u{201D} was not saved: you may no longer change this task."
+            } else {
+                "Your change of \u{201C}{name}\u{201D} was not saved: the task was deleted or is not open to your account."
+            })
+            .replace("{name}", &one.title);
+            self.board.note(words.clone(), None);
+            last = Some(words);
+            all.extend((!one.words.is_empty()).then_some(one.words));
+        }
+        let Some(words) = last else {
+            return;
+        };
+        if all.is_empty() {
+            return self.fail(words);
+        }
+        // What is offered already stays with it.
+        let before = self
+            .lost
+            .take()
+            .filter(|lost| lost.whose == self.board.drafts_of);
+        all.splice(0..0, before.map(|lost| lost.text));
+        self.toast = None;
+        self.lost = Some(Lost {
+            text: all.join("\n\n"),
+            whose: self.board.drafts_of.clone(),
+            words,
+            until: Instant::now() + LOST_FOR,
+        });
+        self.arm_undo_timer();
+    }
+
+    /// The open task deleted elsewhere, or no more open to this person: its place closes, and that is said.
+    fn meet_open(&mut self) {
+        let Side::Task(id) = self.side else {
+            return;
+        };
+        if self.board.task(id).is_some() {
+            return;
+        }
+        // What was being typed has no task to go to: offered to copy.
+        let typed = self.typed_in_task(id);
+        // Open over it, and its own.
+        for _ in 0..2 {
+            let its_own = match self.over {
+                Some(Over::Past | Over::Repeat | Over::Picker | Over::Viewer) => true,
+                Some(Over::Pop) => self.pop.as_ref().is_some_and(|pop| {
+                    matches!(
+                        pop.kind,
+                        PopKind::Remind
+                            | PopKind::Due
+                            | PopKind::List
+                            | PopKind::Repeat
+                            | PopKind::Tag
+                            | PopKind::Priority(_)
+                            | PopKind::Row(_)
+                            | PopKind::Stage
+                            | PopKind::Assign
+                    )
+                }),
+                Some(Over::Dialog) => matches!(
+                    self.dialog,
+                    Some(Dialog::DeleteFile(..) | Dialog::DeleteComment(_))
+                ),
+                _ => false,
+            };
+            if its_own {
+                self.close_over(false);
+            }
+        }
+        if self.edits_task() {
+            self.finish_edit(false);
+        }
+        self.expanded = false;
+        self.side = Side::Nothing;
+        self.opened_from = None;
+        // What is typed elsewhere goes on.
+        if self.edit.is_none() && self.over.is_none() {
+            self.focus = Some(Hit::Quick);
+        }
+        // Signed out of the hub, nothing of it is here.
+        if self.board.spaces.is_empty() {
+            return;
+        }
+        self.board.comment_drafts.remove(&id);
+        self.toast = None;
+        if typed.is_empty() {
+            self.toast = Some(tr(GONE));
+            return;
+        }
+        self.lost = Some(Lost {
+            text: typed,
+            whose: self.board.drafts_of.clone(),
+            words: tr(GONE),
+            until: Instant::now() + LOST_FOR,
+        });
+        self.arm_undo_timer();
+    }
+
+    /// Whether what is typed now is the open task's.
+    fn edits_task(&self) -> bool {
+        matches!(
+            self.edit,
+            Some(
+                Edit::Title
+                    | Edit::Note
+                    | Edit::Subtask
+                    | Edit::RenameStep(_)
+                    | Edit::Tag
+                    | Edit::Comment
+            )
+        )
+    }
+
+    /// What was typed in the open task and is nowhere else: its note as it is now, a name, a step, a comment.
+    fn typed_in_task(&self, id: u32) -> String {
+        let here = match (self.edit, &self.pad) {
+            (Some(Edit::Note), Some(pad)) => {
+                let typed = pad.changed || pad.can_undo();
+                typed.then(|| pad.write())
+            }
+            _ if self.edits_task() => (self.text != self.edit_from).then(|| self.text.clone()),
+            _ => None,
+        };
+        let comment = self.board.comment_drafts.get(&id).cloned();
+        let all = here.into_iter().chain(comment);
+        let all: Vec<_> = all.filter(|text| !text.trim().is_empty()).collect();
+        all.join("\n\n")
+    }
+
+    /// The hub's task `hub` shown: the list it is in now, the task open on the right. Not known yet, it is once the hub
+    /// has said what there is; known to be nowhere, that is said.
     pub fn show_hub_task(&mut self, hub: &str) {
+        self.board.wanted_task = None;
         if let Some(id) = self.board.task_by_hub(hub) {
             self.show_task_id(id);
+            return;
+        }
+        self.toast = Some(tr(if self.board.online {
+            GONE
+        } else {
+            self.board.wanted_task = Some(hub.to_owned());
+            "The task opens once Ondaero is signed in and connected"
+        }));
+    }
+
+    /// Whether the hub's task `hub` is the one open beside the page.
+    pub fn reads(&self, hub: &str) -> bool {
+        matches!(self.side, Side::Task(id) if self.board.task_by_hub(hub) == Some(id))
+    }
+
+    /// The hub said what there is: the task a link asked for before that is shown.
+    pub fn show_wanted(&mut self) {
+        if let Some(hub) = self.board.wanted_task.take() {
+            // It said the task is waited for.
+            self.toast = None;
+            self.show_hub_task(&hub);
         }
     }
 
@@ -2237,6 +2517,28 @@ impl TasksWindow {
         !self.board.online && !self.board.only_local()
     }
 
+    /// Times that, before a drawing.
+    fn time_cut(&self) {
+        use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+        let since = self
+            .cut_off()
+            .then(|| self.cut_since.get().unwrap_or_else(Instant::now));
+        self.cut_since.set(since);
+        let left = since.map(|since| CUT_FOR.saturating_sub(since.elapsed()));
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), CUT_TIMER);
+            if let Some(left) = left.filter(|left| !left.is_zero()) {
+                let ms = u32::try_from(left.as_millis()).unwrap_or(u32::MAX) + 1;
+                SetTimer(Some(self.hwnd), CUT_TIMER, ms, None);
+            }
+        }
+    }
+
+    /// It has been so for a while: said over the page.
+    fn cut_off_long(&self) -> bool {
+        self.cut_off() && (self.cut_since.get()).is_some_and(|since| since.elapsed() >= CUT_FOR)
+    }
+
     /// What is said of that: how much waits to be sent, once anything does.
     fn cut_off_words(&self) -> String {
         let waiting = self.board.unsent_count + self.board.uploads.waiting();
@@ -2264,6 +2566,7 @@ impl TasksWindow {
             Hit::Nav(View::MyDay) => "My day",
             Hit::Nav(View::Next7) => "Next 7 days",
             Hit::Nav(View::All) => "All tasks",
+            Hit::Nav(View::Hot) => "Hot tasks",
             Hit::Nav(View::Calendar) => "Calendar",
             Hit::CalStep(false) => "Earlier",
             Hit::CalStep(true) => "Later",
@@ -2295,7 +2598,7 @@ impl TasksWindow {
             Hit::CalAdd => "Add",
             Hit::ExpandTask if self.full_task() => "Smaller",
             Hit::ExpandTask => "Whole window",
-            Hit::Close | Hit::TeamClose => "Close",
+            Hit::Close | Hit::TeamClose | Hit::ToastClose => "Close",
             Hit::TeamBack => "Back",
             Hit::CardDay(_) => "My day",
             Hit::CardDue(_) => "Due",
@@ -2320,6 +2623,9 @@ impl TasksWindow {
     /// What a button does, where its own words name it and no more.
     fn explain(&self, hit: Hit) -> Option<String> {
         let words = match hit {
+            Hit::OwnOrder if self.board.may_sort_by_priority(self.view) => {
+                "How the tasks follow one another"
+            }
             Hit::OwnOrder if self.board.by_hand(self.view) => {
                 "On: drag tasks into any order. Press to sort by date again"
             }
@@ -2334,6 +2640,7 @@ impl TasksWindow {
             Hit::Device(true) => "Shows this task when you unlock a PC",
             Hit::Device(false) => "Shows this task when you unlock a phone",
             Hit::MyDayButton => "Your plan for today. The due date stays as it is",
+            Hit::HotButton => "Everyone who sees the task will find it among the hot ones",
             Hit::PinButton => "Keeps the task at the top of its list and in My day",
             Hit::Edge(_) => "Drag to change the width. A double click brings the usual one back",
             _ => return None,
@@ -2418,6 +2725,7 @@ impl TasksWindow {
             View::Next7 => tr("Next 7 days"),
             View::All if self.mine() => tr("Assigned to me"),
             View::All => tr("All tasks"),
+            View::Hot => tr("Hot tasks"),
             View::Calendar => tr("Calendar"),
             View::List(id) => self
                 .board
@@ -2434,6 +2742,7 @@ impl TasksWindow {
     // Drawing.
 
     pub fn draw(&self, graphics: &Graphics, twelve: bool) -> Result<()> {
+        self.time_cut();
         let s = self.scale();
         let dark = self.theme_dark.unwrap_or_else(|| self.dark());
         let ui = nav::window_colors(dark);
@@ -2518,10 +2827,19 @@ impl TasksWindow {
                 self.draw_rail(&p, true);
             }
             self.time_toast();
+            self.toast_at.set([0.0; 4]);
             if let Some(undo) = self.undos.last(Instant::now()) {
-                self.draw_toast(&p, &undo.words, true);
+                self.draw_toast(&p, &undo.words, Some(("Undo", Hit::ToastUndo)));
             } else if let Some(words) = &self.toast {
-                self.draw_toast(&p, words, false);
+                self.draw_toast(&p, words, None);
+            } else if let Some(lost) = &self.lost {
+                let copy = ("Copy what I typed", Hit::ToastCopy);
+                self.draw_toast(&p, &lost.words, Some(copy));
+            }
+            // Without how much waits: that changes with every task.
+            if self.cut_off_long() {
+                let words = "Not connected to the hub. Changes made now are sent once it is back.";
+                super::spoken::heed(&tr(words));
             }
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
@@ -2538,6 +2856,8 @@ impl TasksWindow {
                     Over::Files => self.draw_files(&p),
                     Over::Approvals => self.draw_approvals(&p),
                     Over::Time => self.draw_my_time(&p),
+                    Over::Past => self.draw_past(&p),
+                    Over::Auto => self.draw_auto(&p),
                     Over::Repeat => self.draw_repeat(&p),
                     Over::Routine => self.draw_routine(&p),
                     Over::Viewer => self.draw_viewer(&p),
@@ -2573,7 +2893,10 @@ impl TasksWindow {
     }
 
     fn own_views(&self) -> impl Iterator<Item = &planner::SavedView> {
-        self.saved.iter().filter(|view| view.who == self.board.me.0)
+        let me = &self.board.me.0;
+        self.saved
+            .iter()
+            .filter(move |view| view.who == *me && !view.gone)
     }
 
     fn saved_view(&self, id: u32) -> Option<&planner::SavedView> {
@@ -2585,14 +2908,60 @@ impl TasksWindow {
         self.view == View::All && !self.mine() && (self.filtered() || self.scope.is_some())
     }
 
-    /// What a page is narrowed to, in words: "Overdue · #home · Bakery".
-    fn choice_words(&self, filter: &Filter, tag: Option<&str>, scope: Option<&str>) -> String {
-        let mut words = Vec::new();
-        if *filter != Filter::Everything {
-            words.push(filter_name(filter));
+    /// The hub's views as they are now. The one in sight is shown as it is there.
+    pub(super) fn views_came(&mut self, saved: Vec<planner::SavedView>) {
+        self.saved = saved;
+        let View::Custom(id) = self.view else {
+            return;
+        };
+        let now = self.saved_view(id).map(Sift::of);
+        match now {
+            Some(sift) => self.sift(sift),
+            None => {
+                self.go(View::All);
+                self.toast = Some(tr("This view was deleted on another device"));
+            }
         }
-        words.extend(tag.map(tag_label));
-        words.extend(scope.map(|id| {
+    }
+
+    /// What the page in sight is narrowed to, as a view would keep it.
+    fn choice(&self) -> planner::SavedView {
+        planner::SavedView {
+            who: self.board.me.0.clone(),
+            filter: self.filter,
+            tag: self.tag.clone(),
+            scope: self.scope.clone(),
+            person: self.assignee.clone(),
+            more: self.more.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// What a page is narrowed to, in words: "Overdue · #home · Bakery".
+    fn choice_words(&self, of: &planner::SavedView) -> String {
+        let mut words = Vec::new();
+        if of.filter != Filter::Everything {
+            words.push(filter_name(&of.filter));
+        }
+        words.extend(of.more.period.map(period_words));
+        words.extend(
+            of.more
+                .device
+                .as_ref()
+                .map(|one| tag_label(&format!("{}{one}", crate::views::DEVICE))),
+        );
+        words.extend(of.tag.as_deref().map(tag_label));
+        words.extend(of.more.priority.map(priority_filter));
+        words.extend(of.more.hot.then(|| tr("Hot")));
+        words.extend(of.person.as_deref().map(|id| match id {
+            "" => tr("Unassigned"),
+            _ if id == self.board.me.0 => tr("Assigned to me"),
+            _ => match self.board.person_name(id) {
+                name if name.is_empty() => tr("Former member"),
+                name => super::ru::own(&name),
+            },
+        }));
+        words.extend(of.scope.as_deref().map(|id| {
             let name = self.board.space_name(id);
             match id {
                 "" => tr("My lists"),
@@ -2661,7 +3030,7 @@ impl TasksWindow {
     }
 
     fn filtered(&self) -> bool {
-        self.filter != Filter::Everything || self.tag.is_some()
+        self.filter != Filter::Everything || self.tag.is_some() || self.more != Default::default()
     }
 
     fn matches_scope(&self, t: &planner::Task) -> bool {
@@ -2675,11 +3044,36 @@ impl TasksWindow {
         {
             return false;
         }
-        if self.scoped() && self.scope.is_some() {
-            return self
+        if self.scoped()
+            && self.scope.is_some()
+            && !self
                 .board
                 .list(t.list)
-                .is_some_and(|list| self.includes(list));
+                .is_some_and(|list| self.includes(list))
+        {
+            return false;
+        }
+        let crate::views::More {
+            priority,
+            period,
+            device,
+            hot,
+        } = &self.more;
+        if (*hot && !self.board.is_hot(t))
+            || priority.is_some_and(|one| self.board.marks(t).0 != one)
+            || device
+                .as_ref()
+                .is_some_and(|one| !t.tags.contains(&format!("{}{one}", crate::views::DEVICE)))
+        {
+            return false;
+        }
+        // Of what is done: what is not is shown or left out by its state.
+        if t.done
+            && let Some(period) = period
+            && !(t.done_at_ms.and_then(super::tasks_hub::day_of))
+                .is_some_and(|day| period.has(day, now().day))
+        {
+            return false;
         }
         match self.assignee.as_deref() {
             None => true,
@@ -2787,15 +3181,20 @@ impl TasksWindow {
         }
     }
 
-    fn draw_toast(&self, p: &Painter, words: &str, undo: bool) {
+    fn draw_toast(&self, p: &Painter, words: &str, button: Option<(&'static str, Hit)>) {
         let s = p.s;
+        let p = &p.on_island();
         let ui = p.ui;
         let (left, right) = self.middle();
+        let wrong = button.is_none() && self.failed.as_deref() == Some(words);
+        let ink = if wrong { ui.danger } else { ui.text };
         let words = tr(words);
         let tw = p.measure(&words, &p.f.body);
-        let u = p.measure(&tr("Undo"), &p.f.head) + 28.0 * s;
+        let u = button.map_or(0.0, |(name, _)| p.measure(&tr(name), &p.f.head) + 28.0 * s);
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
-        let around = if undo { u + 34.0 * s } else { 36.0 * s };
+        // The words' own margin, the button and the cross.
+        let gap = if button.is_some() { 12.0 * s } else { 0.0 };
+        let around = 18.0 * s + gap + u + 46.0 * s;
         let (x, width) = toast_place(left, right, w, tw + around, s);
         let foot = self.pick_room(p, left, (right - left).max(80.0 * s));
         let most = width - around + 2.0 * s;
@@ -2806,7 +3205,11 @@ impl TasksWindow {
             44.0 * s
         };
         let r = [x, h - 28.0 * s - high - foot, width, high];
-        p.fill(r, blocks::BLOCK_RADIUS * s, ui.solid);
+        self.toast_at.set(r);
+        p.ink().black(r);
+        p.stroke(r, blocks::ISLAND_RADIUS * s, ui.line);
+        // A press on the words is not one on what they lie over.
+        p.hit(r, Hit::Scrim.not_scrim());
         if tw > most {
             p.wrapped(
                 &words,
@@ -2814,52 +3217,62 @@ impl TasksWindow {
                 r[0] + 18.0 * s,
                 r[1] + 12.0 * s,
                 most,
-                ui.on_solid,
+                ink,
             );
         } else {
-            p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.on_solid, most);
+            p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ink, most);
         }
-        if undo {
-            let u = [
-                r[0] + r[2] - u - 6.0 * s,
-                r[1] + (high - 32.0 * s) / 2.0,
-                u,
-                32.0 * s,
-            ];
-            // On the solid ground the words' colour is the other one.
-            let quiet = |a| D2D1_COLOR_F { a, ..ui.on_solid };
-            if p.lit(Hit::ToastUndo) {
-                p.fill(u, u[3] / 2.0, quiet(0.16));
-            }
-            p.stroke(u, u[3] / 2.0, quiet(0.5));
-            p.text_center("Undo", &p.f.head, u, ui.on_solid);
-            p.hit(u, Hit::ToastUndo);
-            p.ring_if(Hit::ToastUndo, u, u[3] / 2.0);
+        let middle = r[1] + (high - 32.0 * s) / 2.0;
+        let cross = [r[0] + r[2] - 38.0 * s, middle, 32.0 * s, 32.0 * s];
+        if let Some((name, hit)) = button {
+            let u = [cross[0] - 4.0 * s - u, middle, u, 32.0 * s];
+            p.pill_button(u, "", name, hit, false);
         }
+        p.button_small(cross, "isle-close-symbolic", Hit::ToastClose);
     }
 
-    /// What the page can be narrowed to: everything, one state of a task, or one of the tags it has here.
-    fn filter_options(&self) -> Vec<(Filter, Option<String>)> {
+    /// What the page can be narrowed to: everything, one state of a task, a priority, or one of the tags it has here.
+    fn filter_options(&self) -> Vec<Narrow> {
         // All tasks has buttons for these two.
         let own = |tag: &String| {
             self.view != View::All || !matches!(tag.as_str(), "ondaero-pc" | "ondaero-phone")
         };
         let tags = self.board.tags_in(self.view, now().day);
+        let hot = self.view != View::Hot && (self.more.hot || self.board.any_hot());
+        let ranked = self.more.priority.is_some()
+            || (self.board.tasks.iter()).any(|t| self.board.marks(t).0.is_some());
         [
             Filter::Everything,
             Filter::Open,
             Filter::Completed,
+            Filter::Today,
             Filter::Overdue,
             Filter::NoDate,
         ]
         .into_iter()
-        .map(|filter| (filter, None))
+        .filter(|one| *one != Filter::Today || matches!(self.view, View::List(_)))
+        .map(Narrow::State)
+        .chain(hot.then_some(Narrow::Hot))
         .chain(
-            tags.into_iter()
-                .filter(own)
-                .map(|tag| (Filter::Everything, Some(tag))),
+            PRIORITIES
+                .map(|(one, _)| Narrow::Priority(one))
+                .into_iter()
+                .filter(|_| ranked),
         )
+        .chain(tags.into_iter().filter(own).map(Narrow::Tag))
         .collect()
+    }
+
+    /// The reminders before its due time that are still to come.
+    fn befores(&self, task: &planner::Task) -> Vec<(u32, At)> {
+        let Some(due) = task.due.filter(|_| self.board.may_remind_before(task)) else {
+            return Vec::new();
+        };
+        planner::BEFORE
+            .iter()
+            .map(|before| (*before, planner::before_due(due, *before)))
+            .filter(|(_, at)| *at > now())
+            .collect()
     }
 
     fn pop_items(&self, kind: &PopKind, lang: Lang, twelve: bool) -> Vec<(String, String, bool)> {
@@ -2872,6 +3285,12 @@ impl TasksWindow {
         match kind {
             PopKind::Remind => {
                 let mut items = Vec::new();
+                if let Some(task) = task {
+                    for (before, at) in self.befores(task) {
+                        let on = task.remind.and_then(|r| r.before) == Some(before);
+                        items.push((before_words(before), planner::exact(at, lang, twelve), on));
+                    }
+                }
                 if let Some(at) = planner::this_evening(now) {
                     items.push((tr("This evening"), planner::exact(at, lang, twelve), false));
                 }
@@ -2951,7 +3370,7 @@ impl TasksWindow {
                             .board
                             .task(*id)
                             .and_then(|t| self.board.marks(t).0)
-                            .map_or(String::new(), |p| format!("P{p}")),
+                            .map_or(String::new(), |p| priority_name(Some(p))),
                         _ => String::new(),
                     };
                     (tr(words), detail, on)
@@ -2975,6 +3394,12 @@ impl TasksWindow {
                 PRIORITIES
                     .iter()
                     .map(|(p, words)| (tr(words), String::new(), now == Some(*p)))
+                    .collect()
+            }
+            PopKind::PickPriority => {
+                let words = PRIORITIES.iter();
+                words
+                    .map(|(_, words)| (tr(words), String::new(), false))
                     .collect()
             }
             PopKind::ColumnMenu(column) => self
@@ -3059,8 +3484,13 @@ impl TasksWindow {
                     .collect(),
                 None => Vec::new(),
             },
+            PopKind::Sort => {
+                let now = self.board.sort_of(self.view);
+                let of = |sort| (tr(sort_name(sort)), String::new(), sort == now);
+                planner::Sort::ALL.into_iter().map(of).collect()
+            }
             PopKind::Groups => {
-                let hand = self.board.by_hand(self.view);
+                let hand = self.board.sort_of(self.view) != planner::Sort::Due;
                 let of = |by| {
                     (
                         grouping_name(by, hand),
@@ -3077,13 +3507,15 @@ impl TasksWindow {
             PopKind::Filter => self
                 .filter_options()
                 .into_iter()
-                .map(|(filter, tag)| {
-                    let (label, on) = match tag {
-                        Some(tag) => (tag_label(&tag), self.tag.as_ref() == Some(&tag)),
-                        None if filter == Filter::Everything => {
-                            (tr("Everything"), !self.filtered())
+                .map(|one| {
+                    let (label, on) = match one {
+                        Narrow::Tag(tag) => (tag_label(&tag), self.tag.as_ref() == Some(&tag)),
+                        Narrow::Hot => (tr("Hot"), self.more.hot),
+                        Narrow::Priority(one) => {
+                            (priority_filter(one), self.more.priority == Some(one))
                         }
-                        None => (filter_name(&filter), filter == self.filter),
+                        Narrow::State(Filter::Everything) => (tr("Everything"), !self.filtered()),
+                        Narrow::State(filter) => (filter_name(&filter), filter == self.filter),
                     };
                     (label, String::new(), on)
                 })
@@ -3108,12 +3540,13 @@ impl TasksWindow {
             PopKind::Tag => Some("Tags"),
             PopKind::Filter => Some("Filter of this page"),
             PopKind::Groups => Some("Groups"),
+            PopKind::Sort => Some("Order"),
             PopKind::Period => Some("Days shown"),
             PopKind::Page => Some("This page"),
             PopKind::Hidden => Some("Press to bring back"),
             PopKind::InAll => Some("Show in All tasks"),
             PopKind::Stage => Some("Column"),
-            PopKind::Priority(_) => Some("Task priority"),
+            PopKind::Priority(_) | PopKind::PickPriority => Some("Task priority"),
             PopKind::Assign => Some("Assigned to"),
             PopKind::Spaces
             | PopKind::Workspace(_)
@@ -3161,7 +3594,7 @@ impl TasksWindow {
         if (pop.under[2] == 0.0
             || matches!(
                 pop.kind,
-                PopKind::Filter | PopKind::Groups | PopKind::Period | PopKind::List
+                PopKind::Filter | PopKind::Groups | PopKind::Sort | PopKind::Period | PopKind::List
             ))
             && pop.under[0] + width < w - 8.0 * s
         {
@@ -3935,8 +4368,12 @@ impl TasksWindow {
                 format!(
                     "{} {}. {}",
                     tr("It will show:"),
-                    self.choice_words(&self.filter, self.tag.as_deref(), self.scope.as_deref()),
-                    tr("You will find it in the menu, under Views, on this computer.")
+                    self.choice_words(&self.choice()),
+                    tr(if self.board.keeps_views() {
+                        "You will find it in the menu, under Views, on all of your devices."
+                    } else {
+                        "You will find it in the menu, under Views, on this computer."
+                    })
                 ),
                 "Save",
             ),
@@ -4141,20 +4578,8 @@ impl TasksWindow {
         if p.lit(Hit::DialogSure) {
             p.fill(r, RADIUS * s, ui.card_hover);
         }
-        let b = [x + 8. * s, y + 9. * s, 18. * s, 18. * s];
-        if self.dialog_sure {
-            p.fill(b, 5. * s, ui.accent);
-            p.icon(
-                "isle-check-symbolic",
-                b[0] + 2. * s,
-                b[1] + 2. * s,
-                14. * s,
-                ui.on_accent,
-            );
-        } else {
-            p.stroke_width(b, 5. * s, ui.accent, 1.5 * s);
-        }
-        let left = x + 36. * s;
+        self.small_check(p, [x + 8. * s, y + 10. * s], self.dialog_sure);
+        let left = x + 34. * s;
         p.text_mid(
             &tr(words),
             &p.f.body,
@@ -4200,7 +4625,7 @@ impl TasksWindow {
                 "Hub chat is unavailable on this hub"
             });
         let text_top =
-            r[1] + 50.0 * s + p.wrapped(status, &p.f.small, x, r[1] + 43.0 * s, inner, ui.muted);
+            r[1] + 50.0 * s + p.heeded(status, &p.f.small, x, r[1] + 43.0 * s, inner, ui.muted);
         let area = [x, text_top, inner, (foot - 50.0 * s - text_top).max(0.0)];
         // Oldest first, the last ones in sight until the wheel goes back: the person's own at the right.
         let most = inner * 0.8;
@@ -4309,131 +4734,6 @@ impl TasksWindow {
         }
     }
 
-    fn draw_search(&self, p: &Painter) {
-        let s = p.s;
-        let ui = p.ui;
-        let today = p.now.day;
-        let found = self.board.search(&self.text);
-        // Lists and boards first, a few of them: the tasks keep room.
-        let lists = self.board.search_lists(&self.text);
-        let lists = &lists[..lists.len().min(if found.is_empty() { 8 } else { 3 })];
-        let rows = (lists.len() + found.len()).clamp(1, 8) as f64;
-        let more = found.len().saturating_sub(8 - lists.len());
-        let foot = if more > 0 { 28.0 * s } else { 0.0 };
-        let r = self.modal(p, 560.0 * s, 120.0 * s + rows * 48.0 * s + foot, true);
-        let x = r[0] + 16.0 * s;
-        let inner = r[2] - 32.0 * s;
-        let f = [x, r[1] + 16.0 * s, inner, 38.0 * s];
-        p.field(
-            f,
-            &self.text,
-            "Search lists, tasks, notes and tags",
-            self.edit == Some(Edit::Search),
-        );
-        p.icon(
-            "isle-search",
-            f[0] + f[2] - 28.0 * s,
-            f[1] + 10.0 * s,
-            18.0 * s,
-            ui.muted,
-        );
-        p.hit(f, Hit::SearchField);
-        let mut y = f[1] + 50.0 * s;
-        if self.text.trim().is_empty() {
-            p.wrapped(
-                "Type to search. Enter opens the first result, Esc closes.",
-                &p.f.body,
-                x,
-                y + 8.0 * s,
-                inner,
-                ui.muted,
-            );
-            return;
-        }
-        if found.is_empty() && lists.is_empty() {
-            p.text("No results", &p.f.head, x, y + 8.0 * s, ui.text, inner);
-            p.text(
-                "Try another word or a part of one.",
-                &p.f.small,
-                x,
-                y + 28.0 * s,
-                ui.muted,
-                inner,
-            );
-            return;
-        }
-        for list in lists {
-            let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
-            let hit = Hit::FoundList(list.id);
-            p.ink().tint(row, RADIUS * s, p.state(hit));
-            let board = list.kind == Kind::Board;
-            let icon = if board { "isle-board" } else { list.icon };
-            p.icon(icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
-            let words = inner - 28.0 * s;
-            let name = super::ru::list_name(&list.name);
-            p.text(&name, &p.f.body, x + 28.0 * s, y + 4.0 * s, ui.text, words);
-            let sub = if board {
-                self.board.space_name(&list.space)
-            } else {
-                tr("My lists")
-            };
-            let under = y + 24.0 * s;
-            p.text(&sub, &p.f.small, x + 28.0 * s, under, ui.muted, words);
-            p.hit(row, hit);
-            p.ring_if(hit, row, RADIUS * s);
-            y += 48.0 * s;
-        }
-        for task in found.into_iter().take(8 - lists.len()) {
-            let row = [x - 6.0 * s, y, inner + 12.0 * s, 44.0 * s];
-            let hit = Hit::Found(task.id);
-            p.ink().tint(row, RADIUS * s, p.state(hit));
-            let list = self.board.list(task.list);
-            if let Some(l) = list {
-                p.icon(l.icon, x, y + 13.0 * s, 18.0 * s, ui.muted);
-            }
-            let ink = if task.done { ui.muted } else { ui.text };
-            p.text(
-                &super::ru::own(&task.title),
-                &p.f.body,
-                x + 28.0 * s,
-                y + 4.0 * s,
-                ink,
-                inner - 180.0 * s,
-            );
-            let mut sub = list
-                .map(|l| super::ru::list_name(&l.name))
-                .unwrap_or_default();
-            if task.done {
-                sub = format!("{sub} \u{2022} {}", tr("Completed"));
-            }
-            p.text(
-                &sub,
-                &p.f.small,
-                x + 28.0 * s,
-                y + 24.0 * s,
-                ui.muted,
-                inner - 180.0 * s,
-            );
-            if let Some(due) = task.due {
-                p.text_right(
-                    &planner::due_words(due, today, p.lang, p.twelve),
-                    &p.f.small,
-                    x + inner,
-                    row,
-                    ui.muted,
-                );
-            }
-            p.hit(row, hit);
-            p.ring_if(hit, row, RADIUS * s);
-            y += 48.0 * s;
-        }
-        if more > 0 {
-            let words = tr("Also found: {n}. Add a word to narrow it down.");
-            let words = words.replace("{n}", &more.to_string());
-            p.text(&words, &p.f.small, x, y + 6.0 * s, ui.muted, inner);
-        }
-    }
-
     /// What waits for the person and what happened, under the bell.
     pub(super) fn show_feed(&mut self) {
         self.over = Some(Over::Feed);
@@ -4472,7 +4772,11 @@ impl TasksWindow {
                 tr("The hub did not take the answer. Try again.")
             }
         };
-        self.toast = Some(words);
+        if *said == Said::Failed {
+            self.fail(words);
+        } else {
+            self.toast = Some(words);
+        }
         // The one answered is gone, and the focus was on it.
         if self.over == Some(Over::Feed) {
             self.show_feed();
@@ -4777,6 +5081,7 @@ impl TasksWindow {
 
     pub fn leave(&mut self) -> bool {
         self.rested = false;
+        self.pointer = (-1.0, -1.0);
         self.hover.take().is_some()
     }
 
@@ -5089,6 +5394,15 @@ impl TasksWindow {
         if self.over == Some(Over::Time) {
             return self.time_wheel(step);
         }
+        if self.over == Some(Over::Search) {
+            return self.search_wheel(step);
+        }
+        if self.over == Some(Over::Past) {
+            return self.past_wheel(step);
+        }
+        if self.over == Some(Over::Auto) {
+            return self.auto_wheel(step);
+        }
         if self.over == Some(Over::Repeat) {
             return self.repeat_wheel(step);
         }
@@ -5159,6 +5473,9 @@ impl TasksWindow {
         if self.waiting() {
             self.toast = Some(tr("Your tasks show here once this computer reaches it."));
             return;
+        }
+        if !self.may_add_here() {
+            self.go(View::All);
         }
         let hit = match self.view {
             View::Next7 => Hit::QuickDay(now().day.number()),
@@ -5277,10 +5594,16 @@ impl TasksWindow {
                 tag: self.tag.take(),
                 assignee: self.assignee.take(),
                 scope: self.scope.take(),
+                more: std::mem::take(&mut self.more),
             };
             self.sifts.insert(View::All, left);
         }
         self.assignee = Some(self.board.me.0.clone());
+    }
+
+    fn sift(&mut self, sift: Sift) {
+        (self.filter, self.tag, self.more) = (sift.filter, sift.tag, sift.more);
+        (self.assignee, self.scope) = (sift.assignee, sift.scope);
     }
 
     fn show(&mut self, view: View) {
@@ -5307,21 +5630,16 @@ impl TasksWindow {
                 tag: self.tag.take(),
                 assignee: self.assignee.take(),
                 scope: self.scope.take(),
+                more: std::mem::take(&mut self.more),
             };
             self.sifts.insert(self.view, sift);
         }
         let sift = self.sifts.remove(&view).unwrap_or_default();
         let sift = match view {
-            View::Custom(id) => self.saved_view(id).map_or(sift, |view| Sift {
-                filter: view.filter,
-                tag: view.tag.clone(),
-                assignee: None,
-                scope: view.scope.clone(),
-            }),
+            View::Custom(id) => self.saved_view(id).map_or(sift, Sift::of),
             _ => sift,
         };
-        (self.filter, self.tag) = (sift.filter, sift.tag);
-        (self.assignee, self.scope) = (sift.assignee, sift.scope);
+        self.sift(sift);
         self.destination = None;
         self.view = view;
         self.note_place();
@@ -5345,6 +5663,7 @@ impl TasksWindow {
             View::MyDay => "my_day".into(),
             View::Next7 => "next7".into(),
             View::All => "all".into(),
+            View::Hot => "hot".into(),
             View::Calendar => "calendar".into(),
             View::Custom(id) => format!("view-{id}"),
             View::List(id) => match self.board.list(id).map(|l| l.hub.as_str()) {
@@ -5376,19 +5695,33 @@ impl TasksWindow {
         }
     }
 
+    /// How pages were left and come back to, with `all` the one in sight too.
+    fn forget_pages(&mut self, all: bool) {
+        self.sifts.clear();
+        self.behind.clear();
+        self.ahead.clear();
+        if all {
+            self.sift(Sift::default());
+        }
+    }
+
+    /// Signed out: nothing of that person is left for whoever is here next.
+    pub(super) fn signed_out(&mut self) {
+        self.forget_pages(true);
+        (self.toast, self.lost) = (None, None);
+    }
+
     /// What this person chose for their pages; the filters of whoever was here before go.
     fn pages_came(&mut self) {
         let whose = Some(self.board.me.0.clone());
         if self.pages_of == whose {
             return;
         }
-        self.pages_of = whose;
+        let another = std::mem::replace(&mut self.pages_of, whose).is_some();
         if matches!(self.view, View::Custom(id) if self.saved_view(id).is_none()) {
             self.go(View::MyDay);
         }
-        self.sifts.clear();
-        self.behind.clear();
-        self.ahead.clear();
+        self.forget_pages(another);
         if let Some(dir) = super::sync::dir() {
             self.pages_done = crate::own_menu::load(&dir, crate::own_menu::PAGES, &self.board.me.0)
                 .iter()
@@ -5427,6 +5760,7 @@ impl TasksWindow {
         self.assignee = None;
         self.filter = Filter::Everything;
         self.tag = None;
+        self.more = Default::default();
         self.pages = [0; 2];
     }
 
@@ -5438,7 +5772,7 @@ impl TasksWindow {
                 .saved_view(id)
                 .map(|view| view.name.clone())
                 .unwrap_or_default(),
-            None => self.choice_words(&self.filter, self.tag.as_deref(), self.scope.as_deref()),
+            None => self.choice_words(&self.choice()),
         };
         let name = super::ru::bare(&name);
         self.dialog = Some(old.map_or(Dialog::CreateView, Dialog::RenameView));
@@ -5549,6 +5883,7 @@ impl TasksWindow {
                 | PopKind::Repeat
                 | PopKind::Filter
                 | PopKind::Groups
+                | PopKind::Sort
                 | PopKind::Period
                 | PopKind::Priority(_)
         );
@@ -5694,6 +6029,16 @@ impl TasksWindow {
             Some(Over::Files) => Some(Hit::Person),
             Some(Over::Feed | Over::Approvals) => Some(Hit::Bell),
             Some(Over::Time) => Some(Hit::Time(time_view::Press::Open)),
+            Some(Over::Auto) => Some(self.auto_closed()),
+            Some(Over::Past) => {
+                let bin = self.board.past.of == Some(crate::past::Of::Bin);
+                self.board.past.close();
+                Some(Hit::Past(if bin {
+                    past_view::Press::Bin
+                } else {
+                    past_view::Press::Task
+                }))
+            }
             Some(Over::Dialog | Over::Viewer) => self.over_from.take(),
             None => self.focus,
         };
@@ -5846,6 +6191,7 @@ impl TasksWindow {
         if matches!(
             edit,
             Edit::Title
+                | Edit::RowTitle(_)
                 | Edit::HeadName(_)
                 | Edit::RenameList(_)
                 | Edit::RenameColumn(_)
@@ -5874,6 +6220,14 @@ impl TasksWindow {
             }
             Edit::Title => {
                 if let (Some(id), false) = (task, text.trim().is_empty())
+                    && let Some(t) = self.board.task_mut(id)
+                {
+                    t.title = text.trim().to_owned();
+                }
+            }
+            Edit::RowTitle(id) => {
+                if self.board.task_writable(id)
+                    && !text.trim().is_empty()
                     && let Some(t) = self.board.task_mut(id)
                 {
                     t.title = text.trim().to_owned();
@@ -6009,7 +6363,7 @@ impl TasksWindow {
                 }
                 _ => "No reply from the hub. Try again later.",
             };
-            self.toast = Some(tr(note));
+            self.fail(tr(note));
             changed = true;
         }
         if self
@@ -6018,7 +6372,7 @@ impl TasksWindow {
             .is_some_and(|(_, since)| since.elapsed() >= TEAM_WAIT)
         {
             self.creating_workspace = None;
-            self.toast = Some(tr(
+            self.fail(tr(
                 "No reply from the hub. Check your workspaces before trying again.",
             ));
             changed = true;
@@ -6150,7 +6504,12 @@ impl TasksWindow {
                 }
             };
             if let Some(note) = note {
-                self.toast = Some(tr(note));
+                // A yes without what was asked for is no better than a no.
+                if message["ok"] != true || note.starts_with("The hub did not") {
+                    self.fail(tr(note));
+                } else {
+                    self.toast = Some(tr(note));
+                }
             }
         }
         let offline = message["t"] == "offline";
@@ -6167,7 +6526,7 @@ impl TasksWindow {
                 } else {
                     "The hub did not create the workspace."
                 };
-                self.toast = Some(tr(note));
+                self.fail(tr(note));
             } else {
                 self.toast = Some(tr("Workspace created"));
             }
@@ -6224,6 +6583,10 @@ impl TasksWindow {
                     Some(id) => {
                         self.text.clear();
                         self.error = None;
+                        if self.view == View::Hot || self.more.hot {
+                            self.board.name_task(id, super::tasks_hub::new_id());
+                            self.board.heat(id, true);
+                        }
                         // A view by a tag takes what is added in it.
                         if matches!(self.view, View::Custom(_))
                             && let Some(tag) = self.tag.clone()
@@ -6246,7 +6609,8 @@ impl TasksWindow {
                             said = format!("{said}. {}", tr("This view does not show it"));
                         }
                         self.toast = Some(said);
-                        if matches!(self.view, View::List(_) | View::All) && !self.panel_over() {
+                        // Its card beside the page: everything else about it can be said at once.
+                        if self.side != Side::Suggestions && !self.panel_over() {
                             self.open_task(id, Some(Hit::Row(id)));
                             self.start_edit(Edit::Quick, String::new());
                             self.focus = Some(Hit::Quick);
@@ -6414,6 +6778,11 @@ impl TasksWindow {
                     self.focus = Some(Hit::Title);
                 }
             }
+            Edit::RowTitle(id) => {
+                // Nothing typed: the title it has stays.
+                self.finish_edit(true);
+                self.focus = Some(Hit::Row(id));
+            }
             Edit::Note => self.finish_edit(true),
             Edit::RenameStep(i) => {
                 self.finish_edit(true);
@@ -6457,13 +6826,7 @@ impl TasksWindow {
                 self.focus = Some(Hit::TagAdd);
             }
             Edit::HubChat => self.submit_hub_chat(),
-            Edit::Search => {
-                if let Some(first) = self.board.search_lists(&self.text).first().map(|l| l.id) {
-                    self.activate(Hit::FoundList(first), true);
-                } else if let Some(first) = self.board.search(&self.text).first().map(|t| t.id) {
-                    self.found(first);
-                }
-            }
+            Edit::Search => self.search_open_first(),
             Edit::Dialog => self.dialog_yes(),
             Edit::PickTime => self.activate(Hit::PickSave, true),
             Edit::Comment => {
@@ -6475,16 +6838,6 @@ impl TasksWindow {
             }
         }
         let _ = today;
-    }
-
-    /// A search result picked: its list shown, the task open in it.
-    fn found(&mut self, id: u32) {
-        let list = self.board.task(id).map(|t| t.list);
-        self.close_over(false);
-        if let Some(list) = list {
-            self.go(View::List(list));
-        }
-        self.open_task(id, Some(Hit::Search));
     }
 
     fn dialog_yes(&mut self) {
@@ -6593,6 +6946,7 @@ impl TasksWindow {
                     Some(_) => format!("{} \u{201C}{name}\u{201D}", tr("List deleted:")),
                     None => tr("This list can't be deleted"),
                 });
+                self.failed = self.toast.clone().filter(|_| deleted.is_none());
             }
             Dialog::CreateView | Dialog::RenameView(_) => {
                 let name: String = self.text.trim().chars().take(60).collect();
@@ -6605,17 +6959,16 @@ impl TasksWindow {
                     let mut all = self.saved.iter_mut();
                     if let Some(view) = all.find(|view| view.id == id && view.who == *who) {
                         view.name = name;
+                        view.unsent = true;
                     }
                     id
                 } else {
                     let id = self.saved.iter().map(|view| view.id).max().unwrap_or(0) + 1;
                     self.saved.push(planner::SavedView {
                         id,
-                        who: self.board.me.0.clone(),
                         name,
-                        filter: self.filter,
-                        tag: self.tag.clone(),
-                        scope: self.scope.clone(),
+                        unsent: true,
+                        ..self.choice()
                     });
                     self.toast = Some(tr("Saved. It is in the menu, under Views."));
                     id
@@ -6683,6 +7036,7 @@ impl TasksWindow {
             Some(_) => format!("{} \u{201C}{name}\u{201D}", tr("Column deleted:")),
             None => tr("This column can't be deleted"),
         });
+        self.failed = self.toast.clone().filter(|_| deleted.is_none());
     }
 
     fn set_remind(&mut self, at: At) {
@@ -6690,15 +7044,41 @@ impl TasksWindow {
             && let Some(task) = self.board.task_mut(id)
         {
             let repeat = task.remind.map(|r| r.repeat).unwrap_or_default();
-            task.remind = Some(Remind { at, repeat });
-            let title = task.title.clone();
+            task.remind = Some(Remind {
+                at,
+                repeat,
+                before: None,
+            });
+            self.say_reminder(id, at);
+        }
+    }
+
+    /// So long before the due time, and from then on with it.
+    fn set_remind_before(&mut self, minutes: u32) {
+        if let Side::Task(id) = self.side
+            && let Some(task) = self.board.task_mut(id)
+        {
+            task.remind_before(minutes);
+            if let Some(at) = task.remind.map(|r| r.at) {
+                self.say_reminder(id, at);
+            }
+        }
+    }
+
+    fn say_reminder(&mut self, id: u32, at: At) {
+        if let Some((title, list)) = self.board.task(id).map(|t| (t.title.clone(), t.list)) {
             let when = planner::exact(at, lang(), self.twelve.get());
+            let who = if self.board.local_lists().contains(&list) {
+                "This computer reminds you, while Ondaero is running."
+            } else {
+                "The hub reminds you on your devices."
+            };
             self.board.note(
                 format!(
                     "{} \u{201C}{}\u{201D}: {when}. {}",
                     tr("Reminder set for"),
                     title,
-                    tr("The hub reminds you on your devices.")
+                    tr(who)
                 ),
                 Some(id),
             );
@@ -6740,6 +7120,7 @@ impl TasksWindow {
                     self.board.place_list(id, to);
                 }
             }
+            ListAction::Automations => self.auto_of_list(id),
             ListAction::Hide
             | ListAction::BringBack
             | ListAction::LeaveOut
@@ -6794,8 +7175,13 @@ impl TasksWindow {
         self.focus = pop.from;
         match pop.kind {
             PopKind::Remind => {
+                let befores = task.as_ref().map(|t| self.befores(t)).unwrap_or_default();
+                if let Some((before, _)) = befores.get(index) {
+                    self.set_remind_before(*before);
+                    return;
+                }
                 let evening = planner::this_evening(now);
-                let mut i = index;
+                let mut i = index - befores.len();
                 if evening.is_none() {
                     i += 1;
                 }
@@ -6858,6 +7244,8 @@ impl TasksWindow {
                 if let Side::Task(id) = self.side
                     && let Some(r) = self.board.task_mut(id).and_then(|t| t.remind.as_mut())
                 {
+                    // One that repeats is at a moment of its own.
+                    r.before = None;
                     r.repeat = REPEATS[index.min(REPEATS.len() - 1)];
                 }
             }
@@ -6877,16 +7265,21 @@ impl TasksWindow {
                 }
             }
             PopKind::Filter => {
-                // One state and one tag at once; pressed again, either is off.
+                // One state, one priority and one tag at once; pressed again, either is off.
                 match self.filter_options().into_iter().nth(index) {
-                    Some((_, Some(tag))) => {
+                    Some(Narrow::Priority(one)) => {
+                        self.more.priority = (self.more.priority != Some(one)).then_some(one);
+                    }
+                    Some(Narrow::Hot) => self.more.hot = !self.more.hot,
+                    Some(Narrow::Tag(tag)) => {
                         self.tag = (self.tag.as_ref() != Some(&tag)).then_some(tag);
                     }
-                    Some((Filter::Everything, None)) | None => {
+                    Some(Narrow::State(Filter::Everything)) | None => {
                         self.filter = Filter::Everything;
                         self.tag = None;
+                        self.more = Default::default();
                     }
-                    Some((filter, None)) => {
+                    Some(Narrow::State(filter)) => {
                         self.filter = if self.filter == filter {
                             Filter::Everything
                         } else {
@@ -6895,6 +7288,11 @@ impl TasksWindow {
                     }
                 }
                 self.scroll = 0.0;
+            }
+            PopKind::Sort => {
+                if let Some(sort) = planner::Sort::ALL.get(index) {
+                    self.sort_by(*sort);
+                }
             }
             PopKind::Groups => {
                 if let View::List(id) = self.view
@@ -6916,6 +7314,7 @@ impl TasksWindow {
             }
             PopKind::PickDue => self.pick_due(index),
             PopKind::PickMove => self.pick_move(index),
+            PopKind::PickPriority => self.pick_priority(index),
             PopKind::Priority(id) => {
                 if let Some((priority, _)) = PRIORITIES.get(index) {
                     self.board.prioritize(id, *priority);
@@ -6992,8 +7391,13 @@ impl TasksWindow {
                 Some(PageAction::Period(n)) => self.activate(Hit::CalPeriod(n), keyboard),
                 Some(PageAction::RenameView(id)) => self.ask_view(Some(id)),
                 Some(PageAction::DeleteView(id)) => {
-                    self.saved
-                        .retain(|view| view.id != id || view.who != self.board.me.0);
+                    let me = &self.board.me.0;
+                    // One the hub knows is told to it first.
+                    self.saved.retain_mut(|view| {
+                        let it = view.id == id && view.who == *me;
+                        view.gone |= it;
+                        !it || !view.hub.is_empty()
+                    });
                     self.go(View::All);
                     self.focus = Some(Hit::Nav(View::All));
                     self.toast = Some(tr("View deleted. Its tasks are where they were."));
@@ -7093,6 +7497,9 @@ impl TasksWindow {
             } else {
                 "Mark as done"
             };
+            if self.pickable() {
+                actions.push(("Rename", RowAction::Rename, false));
+            }
             actions.push((words, RowAction::Done, false));
         }
         let words = if task.my_day {
@@ -7148,19 +7555,58 @@ impl TasksWindow {
         if self.board.may_prioritize(task) {
             actions.push(("Task priority", RowAction::Priority, false));
         }
+        if self.board.may_heat(task) {
+            let words = if self.board.is_hot(task) {
+                "Not hot any more"
+            } else {
+                "Mark as hot"
+            };
+            actions.push((words, RowAction::Hot, false));
+        }
         actions.extend(several);
         actions.extend(link);
         actions.push(("Delete", RowAction::Delete, false));
         actions
     }
 
+    /// The page's tasks in another order.
+    fn sort_by(&mut self, sort: planner::Sort) {
+        if sort == self.board.sort_of(self.view) {
+            return;
+        }
+        self.board
+            .set_sort(self.view, sort, super::tasks_hub::new_id());
+        self.scroll = 0.0;
+        self.toast = Some(tr(match sort {
+            planner::Sort::Hand => "Your own order: drag the tasks to where you want them",
+            planner::Sort::Priority => "Sorted by priority",
+            planner::Sort::Due => "Sorted by date again",
+        }));
+    }
+
+    /// Its title, written over where it stands.
+    fn rename_row(&mut self, id: u32) {
+        if self.picking() || !self.pickable() || !self.board.task_writable(id) {
+            return;
+        }
+        if let Some(title) = self.board.task(id).map(|task| task.title.clone()) {
+            self.start_edit(Edit::RowTitle(id), title);
+            self.focus = None;
+        }
+    }
+
     fn row_action(&mut self, id: u32, action: RowAction) {
         match action {
             RowAction::Open => return self.open_task(id, Some(Hit::Row(id))),
+            RowAction::Rename => return self.rename_row(id),
             RowAction::MyDay => return self.change_my_day(id, None),
             RowAction::Shift(right) => return self.shift_card(id, right),
             RowAction::Several => return self.start_picking(id),
             RowAction::Delete => return self.delete_tasks(&[id], "Task deleted"),
+            RowAction::Hot => {
+                let hot = self.board.task(id).is_some_and(|t| self.board.is_hot(t));
+                return self.board.heat(id, !hot);
+            }
             RowAction::Priority => {
                 let under = self.rect_of(Hit::RowMenu(id));
                 return self.open_pop(PopKind::Priority(id), under, Some(Hit::Row(id)));
@@ -7168,11 +7614,11 @@ impl TasksWindow {
             RowAction::Link => {
                 let link = self.board.task(id).and_then(|t| self.board.link_of(t));
                 let put = link.is_some_and(|l| super::field::set_clipboard(self.hwnd, &l));
-                self.toast = Some(tr(if put {
-                    "Link copied"
+                if put {
+                    self.toast = Some(tr("Link copied"));
                 } else {
-                    "The link could not be copied. Try again."
-                }));
+                    self.fail(tr("The link could not be copied. Try again."));
+                }
                 return;
             }
             _ => {}
@@ -7197,7 +7643,11 @@ impl TasksWindow {
                 let at = planner::this_evening(now())
                     .unwrap_or(planner::tomorrow_morning(now(), 9 * 60));
                 let repeat = task.remind.map(|r| r.repeat).unwrap_or_default();
-                task.remind = Some(Remind { at, repeat });
+                task.remind = Some(Remind {
+                    at,
+                    repeat,
+                    before: None,
+                });
                 let words = planner::exact(at, lang(), self.twelve.get());
                 self.toast = Some(format!("{} {words}", tr("Reminder saved:")));
             }
@@ -7288,6 +7738,8 @@ impl TasksWindow {
                     | Hit::RepeatButton
                     | Hit::Repeat(_)
                     | Hit::PinButton
+                    | Hit::PriorityButton
+                    | Hit::HotButton
             )
         {
             self.toast = Some(tr(
@@ -7295,7 +7747,7 @@ impl TasksWindow {
             ));
             return;
         }
-        if !matches!(hit, Hit::ToastUndo) {
+        if !matches!(hit, Hit::ToastUndo | Hit::ToastCopy | Hit::ToastClose) {
             self.toast = None;
         }
         match hit {
@@ -7666,12 +8118,15 @@ impl TasksWindow {
                 self.over = Some(Over::Search);
                 self.edit = Some(Edit::Search);
                 self.text.clear();
+                self.search_opened();
                 self.focus = Some(Hit::SearchField);
             }
             Hit::Files => self.open_files(),
             Hit::FilesPress(press) => self.files_press(press, keyboard),
             Hit::Approval(press) => self.approval_press(press, keyboard),
             Hit::Time(press) => self.time_press(press, keyboard),
+            Hit::Past(press) => self.past_press(press, keyboard),
+            Hit::Auto(press) => self.auto_press(press, keyboard),
             Hit::Repeat(press) => self.repeat_press(press, keyboard),
             Hit::Routine(press) => self.routine_press(press, keyboard),
             Hit::Bell => self.show_feed(),
@@ -7754,6 +8209,8 @@ impl TasksWindow {
                     }
                 }
             }
+            // Pressed while it is typed in: it goes on.
+            Hit::RowTitle(_) => {}
             Hit::Row(id) => {
                 if self.side == Side::Task(id) && !self.expanded {
                     self.close_side(keyboard);
@@ -8011,6 +8468,17 @@ impl TasksWindow {
                     self.change_my_day(id, None);
                 }
             }
+            Hit::PriorityButton => {
+                if let Side::Task(id) = self.side {
+                    let under = self.rect_of(hit);
+                    self.open_pop(PopKind::Priority(id), under, Some(hit));
+                }
+            }
+            Hit::HotButton => {
+                if let Side::Task(id) = self.side {
+                    self.row_action(id, RowAction::Hot);
+                }
+            }
             Hit::PinButton => {
                 if let Side::Task(id) = self.side
                     && let Some(task) = self.board.task_mut(id)
@@ -8019,14 +8487,16 @@ impl TasksWindow {
                 }
             }
             Hit::OwnOrder => {
-                let on = !self.board.by_hand(self.view);
-                self.board
-                    .set_by_hand(self.view, on, super::tasks_hub::new_id());
-                self.toast = Some(tr(if on {
-                    "Your own order: drag the tasks to where you want them"
+                if self.board.may_sort_by_priority(self.view) {
+                    let under = self.rect_of(hit);
+                    self.open_pop(PopKind::Sort, under, Some(hit));
                 } else {
-                    "Sorted by date again"
-                }));
+                    self.sort_by(if self.board.by_hand(self.view) {
+                        planner::Sort::Due
+                    } else {
+                        planner::Sort::Hand
+                    });
+                }
             }
             Hit::StageButton => {
                 self.open_pop(PopKind::Stage, self.rect_of(hit), Some(hit));
@@ -8259,6 +8729,8 @@ impl TasksWindow {
             Hit::Given(press) => self.given(press),
             Hit::SearchField => self.edit = Some(Edit::Search),
             Hit::Found(id) => self.found(id),
+            Hit::FoundSaid(at) => self.found_said(at),
+            Hit::SearchHere(here) => self.search_here(here),
             Hit::FoundList(id) => {
                 self.close_over(false);
                 self.go(View::List(id));
@@ -8278,6 +8750,26 @@ impl TasksWindow {
             }
             Hit::ToastUndo => {
                 self.undo();
+            }
+            Hit::ToastClose => {
+                // Also one whose time has just passed: it was still in sight.
+                if self.undos.count() > 0 {
+                    let ids = self.undos.drain();
+                    self.board.release(&ids);
+                } else if self.toast.take().is_none() {
+                    self.lost = None;
+                }
+                self.arm_undo_timer();
+            }
+            Hit::ToastCopy => {
+                if let Some(lost) = &self.lost {
+                    if crate::win::shelf::clipboard::put_text(self.hwnd, &lost.text).is_some() {
+                        self.lost = None;
+                        self.toast = Some(tr("Copied"));
+                    } else {
+                        self.toast = Some(tr("The clipboard is busy. Try again."));
+                    }
+                }
             }
         }
     }
@@ -8369,6 +8861,7 @@ impl TasksWindow {
         self.error = None;
         if self.edit == Some(Edit::Search) {
             self.focus = Some(Hit::SearchField);
+            self.search_typed();
         } else if let Some(Edit::InviteEmail(id)) = self.edit {
             self.focus = Some(Hit::InviteEmail(id));
         } else if self.edit == Some(Edit::PickTime)
@@ -8393,6 +8886,7 @@ impl TasksWindow {
                 Edit::RenameStep(_)
                 | Edit::Subtask
                 | Edit::Title
+                | Edit::RowTitle(_)
                 | Edit::Quick
                 | Edit::QuickDay(_)
                 | Edit::QuickColumn(_),
@@ -8467,6 +8961,7 @@ impl TasksWindow {
                 self.finish_edit(matches!(edit, Edit::Note));
                 self.focus = Some(match edit {
                     Edit::Title => Hit::Title,
+                    Edit::RowTitle(id) => Hit::Row(id),
                     Edit::Note => Hit::Note,
                     Edit::NewList => Hit::NewList,
                     Edit::RenameList(id) => Hit::Nav(View::List(id)),
@@ -8510,6 +9005,14 @@ impl TasksWindow {
         if self.over == Some(Over::Time) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
             return self.time_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Past) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.past_wheel(if key == VK_UP.0 { step } else { -step });
+        }
+        if self.over == Some(Over::Auto) && (key == VK_DOWN.0 || key == VK_UP.0) {
+            let step = 96.0 * self.scale();
+            return self.auto_wheel(if key == VK_UP.0 { step } else { -step });
         }
         if self.over == Some(Over::Repeat) && (key == VK_DOWN.0 || key == VK_UP.0) {
             let step = 96.0 * self.scale();
@@ -8586,8 +9089,7 @@ impl TasksWindow {
                     self.finish_edit(true);
                 }
             } else if key == VK_DOWN.0 && self.edit == Some(Edit::Search) {
-                self.edit = None;
-                self.focus_step(true);
+                self.search_step(true);
                 return true;
             } else {
                 return key == VK_BACK.0
@@ -8630,8 +9132,25 @@ impl TasksWindow {
             .iter()
             .find_map(|(k, step)| (*k == key).then_some(*step))
         {
-            pick.go(pick.day.add(step));
+            let day = pick.day.add(step);
+            pick.go(day);
+            self.focus = Some(Hit::PickDate(day.number()));
             return true;
+        }
+        // Page Up and Page Down: the same day a month away. Enter on the chosen day keeps it.
+        if self.over == Some(Over::Picker)
+            && let Some(pick) = &mut self.picker
+        {
+            if key == VK_PRIOR.0 || key == VK_NEXT.0 {
+                let day = pick.day.a_month_on(key == VK_NEXT.0);
+                pick.go(day);
+                self.focus = Some(Hit::PickDate(day.number()));
+                return true;
+            }
+            if key == VK_RETURN.0 && self.focus == Some(Hit::PickDate(pick.day.number())) {
+                self.activate(Hit::PickSave, true);
+                return true;
+            }
         }
         match key {
             k if k == VK_TAB.0 => {
@@ -8676,7 +9195,11 @@ impl TasksWindow {
                 true
             }
             k if k == VK_DOWN.0 || k == VK_UP.0 => {
-                self.row_step(k == VK_DOWN.0);
+                if self.over == Some(Over::Search) {
+                    self.search_step(k == VK_DOWN.0);
+                } else {
+                    self.row_step(k == VK_DOWN.0);
+                }
                 true
             }
             k if (k == VK_LEFT.0 || k == VK_RIGHT.0)
@@ -8695,6 +9218,12 @@ impl TasksWindow {
                 } else {
                     right
                 }));
+                true
+            }
+            k if k == VK_F2.0 => {
+                if let Some(Hit::Row(id) | Hit::Check(id) | Hit::RowMenu(id)) = self.focus {
+                    self.rename_row(id);
+                }
                 true
             }
             k if (k == VK_LEFT.0 || k == VK_RIGHT.0) && control => {
@@ -8790,12 +9319,27 @@ impl TasksWindow {
     fn focusable(&self) -> Vec<Hit> {
         let from = self.modal_from.get();
         let mut seen = Vec::new();
+        // The picker's days are one stop, the arrows go over them: Tab does not pass all six weeks.
+        let day = self
+            .picker
+            .map(|pick| match pick.day.month == pick.month.month {
+                true if pick.day.year == pick.month.year => pick.day,
+                _ => Day {
+                    day: 1,
+                    ..pick.month
+                },
+            });
         for (_, hit) in
             self.targets
                 .borrow()
                 .iter()
                 .skip(if self.over.is_some() { from } else { 0 })
         {
+            if let Hit::PickDate(n) = hit
+                && day.is_some_and(|day| day.number() != *n)
+            {
+                continue;
+            }
             if hit.stops() && *hit != Hit::Scrim.not_scrim() && !seen.contains(hit) {
                 seen.push(*hit);
             }
@@ -8897,7 +9441,14 @@ impl TasksWindow {
     pub fn wants_text_cursor(&self) -> bool {
         matches!(
             self.hover,
-            Some(Hit::Quick | Hit::Title | Hit::Note | Hit::SearchField | Hit::DialogField)
+            Some(
+                Hit::Quick
+                    | Hit::Title
+                    | Hit::RowTitle(_)
+                    | Hit::Note
+                    | Hit::SearchField
+                    | Hit::DialogField
+            )
         )
     }
 }
@@ -8910,7 +9461,15 @@ fn tag_label(tag: &str) -> String {
     }
 }
 
-/// `hand`: in an order made by hand, where dates part nothing.
+pub(super) fn sort_name(sort: planner::Sort) -> &'static str {
+    match sort {
+        planner::Sort::Due => "By due date",
+        planner::Sort::Priority => "By priority",
+        planner::Sort::Hand => "Own order",
+    }
+}
+
+/// `hand`: in an order made by hand or by priority, where dates part nothing.
 fn grouping_name(by: GroupBy, hand: bool) -> String {
     tr(match by {
         GroupBy::Due if hand => "No groups",
@@ -8936,6 +9495,63 @@ struct Sift {
     tag: Option<String>,
     assignee: Option<String>,
     scope: Option<String>,
+    more: crate::views::More,
+}
+
+impl Sift {
+    fn of(view: &planner::SavedView) -> Self {
+        Self {
+            filter: view.filter,
+            tag: view.tag.clone(),
+            assignee: view.person.clone(),
+            scope: view.scope.clone(),
+            more: view.more.clone(),
+        }
+    }
+}
+
+/// One of the choices under Filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Narrow {
+    State(Filter),
+    Hot,
+    Priority(Option<u8>),
+    Tag(String),
+}
+
+/// Among other filters it says what it is of.
+fn priority_filter(priority: Option<u8>) -> String {
+    match priority {
+        Some(_) => tr("Priority: {name}").replace("{name}", &priority_name(priority)),
+        None => priority_name(None),
+    }
+}
+
+fn priority_name(priority: Option<u8>) -> String {
+    tr((PRIORITIES.iter().find(|one| one.0 == priority)).map_or("", |one| one.1))
+}
+
+/// When what is done was done: "done in the last 7 days".
+fn period_words(period: crate::views::Period) -> String {
+    use crate::views::Period;
+    let (from, to) = match period {
+        Period::Today => return tr("done today"),
+        Period::Week => return tr("done in the last 7 days"),
+        Period::Month => return tr("done in the last 30 days"),
+        Period::Range(from, to) => (from, to),
+    };
+    let end = |words: &str, day: Option<i64>| {
+        let day = Day::from_number(day?);
+        Some(format!(
+            "{} {}",
+            tr(words),
+            planner::plain_date(day, lang())
+        ))
+    };
+    let ends = [end("from", from), end("to", to)];
+    let mut words = vec![tr("done")];
+    words.extend(ends.into_iter().flatten());
+    words.join(" ")
 }
 
 fn filter_name(filter: &Filter) -> String {
@@ -8945,6 +9561,7 @@ fn filter_name(filter: &Filter) -> String {
         Filter::Completed => tr("Completed only"),
         Filter::Overdue => tr("Overdue"),
         Filter::NoDate => tr("No date"),
+        Filter::Today => tr("My day"),
     }
 }
 
@@ -9172,6 +9789,29 @@ impl Painter<'_> {
     }
 
     /// Words wrapped at `width`; the height used.
+    /// Under the words of what could not be read: the button that reads it again, `hit`. How tall it is, with its room.
+    fn again(&self, [x, y, width]: [f64; 3], hit: Hit) -> f64 {
+        let s = self.s;
+        let wide = self.ink().capsule_width(false, &tr("Try again"));
+        let button = [x, y, wide.min(width), 32.0 * s];
+        self.pill_button(button, "", "Try again", hit, false);
+        48.0 * s
+    }
+
+    /// As `wrapped`, and said at once by a screen reader: a trouble, or what is waited for.
+    fn heeded(
+        &self,
+        words: &str,
+        font: &Format,
+        x: f64,
+        y: f64,
+        width: f64,
+        ink: D2D1_COLOR_F,
+    ) -> f64 {
+        super::spoken::heed(&tr(words));
+        self.wrapped(words, font, x, y, width, ink)
+    }
+
     fn wrapped(
         &self,
         words: &str,
@@ -9630,14 +10270,7 @@ mod layout_tests {
         assert_eq!(w.focus, Some(Hit::Pop(4)), "no priority yet");
         w.activate(Hit::Pop(1), false);
         assert_eq!(w.board.marks(w.board.task(menu).unwrap()).0, Some(1));
-        assert!(matches!(
-            w.board.asks.last(),
-            Some(crate::planner::Ask::Priority {
-                priority: Some(1),
-                was: None,
-                ..
-            })
-        ));
+        assert!(!has(&w, RowAction::Hot), "an older hub keeps no hot ones");
         w.board.spaces[1].role = "viewer".into();
         w.open_task(menu, None);
         w.activate(Hit::PinButton, false);
@@ -9765,6 +10398,96 @@ mod layout_tests {
         }
         pictures::display(None, false);
         crate::win::APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    // The whole app: a link handed over by a second start before the hub is there and after, a task given and a
+    // comment, each a press away from its task; gone or another's, it is said.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn a_link_and_an_alert_open_their_task() {
+        use crate::win::pages::Action;
+        use crate::win::{App, Mode, hand_task, with_app};
+        let home = std::path::PathBuf::from(std::env::var_os("ONDAERO_TEST_HOME").unwrap());
+        let dir = crate::win::paths::roaming();
+        assert!(dir.starts_with(&home));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"language": "russian", "check_updates": false, "voice_assistant": false, "clipboard_history": false}"#,
+        )
+        .unwrap();
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            crate::win::APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let island = with_app(|app| app.island.hwnd).unwrap();
+        let open = |app: &App| {
+            let window = app.tasks_window.as_ref().unwrap();
+            let Side::Task(id) = window.side else {
+                return None;
+            };
+            window.board.task(id).map(|t| t.hub.clone())
+        };
+        let hello = json!({"t": "welcome", "me": {"person_id": "p1", "name": "Den"},
+            "spaces": [{"id": "s1", "name": "Office", "role": "owner"}],
+            "members": [{"space_id": "s1", "person_id": "p1", "name": "Den", "role": "owner"}],
+            "lists": [{"id": "l1", "space_id": "s1", "name": "Tasks", "default": true}],
+            "tasks": [{"id": "t1", "title": "Report", "done": false, "list_id": "l1", "assignee_ids": ["p1"], "updated_ms": 5},
+                      {"id": "t2", "title": "Milk", "done": false, "list_id": "l1", "updated_ms": 5}]});
+        // Nothing but the tasks window is open, and the hub is not there yet.
+        hand_task(island, "t1");
+        with_app(|app| {
+            assert!(app.shell.as_ref().is_some_and(|s| s.mode == Mode::Tasks));
+            assert_eq!(app.planner_mut().wanted_task.as_deref(), Some("t1"));
+            assert!(open(app).is_none());
+            app.tasks_heard(&hello);
+            assert_eq!(open(app).as_deref(), Some("t1"));
+            assert!(app.planner_mut().wanted_task.is_none());
+        });
+        // What is no id, and a task that is not there.
+        hand_task(island, "../x");
+        with_app(|app| assert_eq!(open(app).as_deref(), Some("t1")));
+        hand_task(island, "gone");
+        with_app(|app| {
+            let window = app.tasks_window.as_mut().unwrap();
+            assert!(window.toast.as_deref().unwrap().contains("удалена"));
+            assert!(window.board.wanted_task.is_none());
+            window.toast = None;
+            window.close_side(false);
+            // A task given and a comment: told on the island (the window may be in front: its task is not open).
+            let given = json!({"t": "event", "kind": "note", "from": "hub", "data": {"code": "assigned",
+                "args": {"task_id": "t2", "title": "Milk", "by": "Anna"}}});
+            let said = json!({"t": "comment", "op": "put", "comment": {"id": "c1", "task_id": "t1", "text": "Готово?",
+                "by": "p2", "by_name": "Anna", "created_ms": 9, "updated_ms": 9}});
+            for (message, key, task) in [
+                (&given, "task-assigned", "t2"),
+                (&said, "task-comment", "t1"),
+            ] {
+                app.tasks_heard(message);
+                // A full-screen program or Windows' quiet hours on this computer hold it back: put there by hand.
+                let held = app.quiet() || app.island.hidden;
+                if held {
+                    let words = ("Milk".to_owned(), "Anna".to_owned());
+                    app.island.alerts.shown =
+                        Some(crate::win::tasks_hub::task_alert(key, task.into(), words));
+                }
+                let alert = app.island.alerts.shown.as_ref().unwrap();
+                assert_eq!((alert.key, alert.id.as_str()), (key, task));
+                app.act(Action::OpenAlert);
+                app.island.alerts.shown = None;
+                assert_eq!(open(app).as_deref(), Some(task), "{key}");
+                app.tasks_window.as_mut().unwrap().close_side(false);
+            }
+            assert_eq!(app.planner_mut().feed.len(), 2);
+            // The same comment again is no news.
+            app.tasks_heard(&said);
+            assert_eq!(app.planner_mut().feed.len(), 2);
+            app.finish();
+        });
+        // What Windows still has to say to its windows.
+        crate::win::shelf::tests::run_for(600);
     }
 
     // The whole app, by Windows' own messages: Back and Forward by the keys and the mouse, also from Settings; the
@@ -10078,6 +10801,12 @@ mod layout_tests {
         w.activate(Hit::Search, true);
         "меню".chars().for_each(|c| w.typed(c));
         w.draw(&g, false).unwrap();
+        // Over a list, where to look comes first; Down goes past it.
+        for here in [false, true] {
+            tab(&mut w, false);
+            assert_eq!(w.focus, Some(Hit::SearchHere(here)));
+            w.draw(&g, false).unwrap();
+        }
         tab(&mut w, false);
         assert!(matches!(w.focus, Some(Hit::Found(_) | Hit::FoundList(_))) && w.text == "меню");
         w.key(VK_ESCAPE.0, false, false);
@@ -10195,6 +10924,50 @@ mod layout_tests {
         w.activate(Hit::Gear, true);
         w.activate(Hit::Pop(at.unwrap()), true);
         assert!(w.saved.is_empty() && w.view == View::All && w.board.task(a).is_some());
+        // One kept by the site: by priority and person, and what was done in a week.
+        let today = now().day;
+        let week = Some(crate::views::Period::Week);
+        w.views_came(vec![planner::SavedView {
+            id: 7,
+            who: w.board.me.0.clone(),
+            name: "Срочное".into(),
+            person: Some(w.board.me.0.clone()),
+            more: crate::views::More {
+                priority: Some(Some(0)),
+                period: week,
+                device: None,
+                hot: false,
+            },
+            hub: "h".into(),
+            ..Default::default()
+        }]);
+        w.go(View::Custom(7));
+        assert!(!seen(&w, a));
+        let hub = w.board.task(a).unwrap().hub.clone();
+        w.board.mark_priority(&hub, Some(0));
+        assert!(!seen(&w, a));
+        w.board.task_mut(a).unwrap().assignees = vec![w.board.me.0.clone()];
+        assert!(seen(&w, a) && !seen(&w, b));
+        let words = w.choice_words(&w.choice());
+        for part in ["Приоритет: Срочный", "Назначено мне", "выполнено за 7 дней"]
+        {
+            assert!(words.contains(part), "{words}");
+        }
+        // Done long ago it is not of this week.
+        w.more.priority = None;
+        w.board.task_mut(a).unwrap().done = true;
+        w.board.task_mut(a).unwrap().done_at_ms = Some(0);
+        assert!(!w.visible_task(w.board.task(a).unwrap(), today));
+        // Narrowed elsewhere while it is in sight; then deleted there.
+        w.views_came(vec![planner::SavedView {
+            person: None,
+            more: Default::default(),
+            tag: Some("склад".into()),
+            ..w.saved[0].clone()
+        }]);
+        assert!(seen(&w, b) && w.more == Default::default());
+        w.views_came(Vec::new());
+        assert!(w.view == View::All && !w.filtered() && w.toast.is_some());
         crate::win::APP.with(|slot| slot.borrow_mut().take());
     }
 
@@ -10660,6 +11433,22 @@ mod layout_tests {
             }
         }
 
+        #[implement(IUIAutomationNotificationEventHandler)]
+        struct Told(std::sync::mpsc::Sender<String>);
+        impl IUIAutomationNotificationEventHandler_Impl for Told_Impl {
+            fn HandleNotificationEvent(
+                &self,
+                _: windows::core::Ref<IUIAutomationElement>,
+                _: NotificationKind,
+                _: NotificationProcessing,
+                words: &windows::core::BSTR,
+                _: &windows::core::BSTR,
+            ) -> Result<()> {
+                let _ = self.0.send(String::from_utf16_lossy(words));
+                Ok(())
+            }
+        }
+
         let (g, hwnd, root, _queue) = hidden();
         super::super::ru::choose(crate::settings::Language::English);
         let today = now().day;
@@ -10674,14 +11463,18 @@ mod layout_tests {
         // Asked for the first time, the window is told of when it is drawn next.
         let at = hwnd.0 as isize;
         let (said, came) = std::sync::mpsc::channel::<String>();
+        let (told, heard) = std::sync::mpsc::channel::<String>();
         let (ended, end) = std::sync::mpsc::channel();
         let wanted = tick.clone();
         let client = std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let all: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let all: IUIAutomation5 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
             let hwnd = HWND(at as *mut _);
             let window = all.ElementFromHandle(hwnd).unwrap();
+            let told: IUIAutomationNotificationEventHandler = Told(told).into();
+            all.AddNotificationEventHandler(&window, TreeScope_Element, None, &told)
+                .unwrap();
             let everything = all.CreateTrueCondition().unwrap();
             let find = |name: &str| {
                 for _ in 0..100 {
@@ -10721,7 +11514,7 @@ mod layout_tests {
             for _ in 0..100 {
                 if value.CurrentValue().unwrap() == "Order flour" {
                     ended.send(()).unwrap();
-                    std::thread::sleep(Duration::from_millis(300));
+                    std::thread::sleep(Duration::from_millis(1500));
                     all.RemoveAllEventHandlers().unwrap();
                     return;
                 }
@@ -10744,7 +11537,16 @@ mod layout_tests {
                     unsafe { DispatchMessageW(&message) };
                 }
             }
-            done |= end.try_recv().is_ok();
+            if end.try_recv().is_ok() {
+                done = true;
+                // A question opens: it is said, once.
+                let list = w.board.task(task).unwrap().list;
+                w.finish_edit(true);
+                w.dialog = Some(Dialog::DeleteList(list));
+                w.show_dialog();
+                w.draw(&g, false).unwrap();
+                w.draw(&g, false).unwrap();
+            }
             focus.extend(came.try_iter());
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -10752,9 +11554,78 @@ mod layout_tests {
         focus.extend(came.try_iter());
         assert!(done);
         assert!(w.board.task(task).unwrap().done);
-        assert_eq!(w.text, "Order flour");
         assert!(focus.contains(&tick), "{focus:?}");
+        let heard: Vec<_> = heard.try_iter().collect();
+        // Asked from the same process, Windows hands each over twice: the question came as often as the notice did.
+        let notices = heard.iter().filter(|s| s.starts_with("Completed")).count();
+        let asked = heard.iter().filter(|s| s.starts_with("Delete")).count();
+        assert!(asked > 0 && asked == notices, "{heard:?}");
         spoken::forget(hwnd);
+    }
+
+    /// A trouble, and what is waited for, are said as they come, each once: no one has to look for them.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn what_goes_wrong_is_said_once() {
+        let (g, hwnd, root, _queue) = hidden();
+        super::super::ru::choose(crate::settings::Language::English);
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (1280, 900);
+        w.board.online = true;
+        let said = |w: &mut TasksWindow| {
+            // Drawn again and again, it is said once.
+            w.draw(&g, false).unwrap();
+            w.draw(&g, false).unwrap();
+            w.said_news.take()
+        };
+        let task = w.board.task_by_hub("p1").unwrap();
+        w.open_task(task, None);
+        assert_eq!(said(&mut w), Vec::<String>::new());
+        // The connection goes, and what waits is counted without a word.
+        w.board.online = false;
+        let off = "Not connected to the hub. Changes made now are sent once it is back.";
+        assert!(said(&mut w).is_empty(), "it may be back at once");
+        w.cut_since.set(Instant::now().checked_sub(CUT_FOR));
+        assert_eq!(said(&mut w), [off]);
+        w.board.unsent_count = 3;
+        assert!(said(&mut w).is_empty());
+        (w.board.online, w.board.unsent_count) = (true, 0);
+        assert!(said(&mut w).is_empty());
+        // A file that did not get there.
+        let hub = w.board.task(task).unwrap().hub.clone();
+        let file = std::path::PathBuf::from("C:/Смета.pdf");
+        w.board.uploads.add(hub.clone(), file, false, 10);
+        let number = w.board.uploads.of(&hub).next().unwrap().number;
+        assert!(said(&mut w).is_empty());
+        w.board.uploads.failed(number, 0);
+        let news = said(&mut w);
+        assert!(
+            news.len() == 1 && news[0].starts_with("Смета.pdf: "),
+            "{news:?}"
+        );
+        // A page over the window says it opened; then what came, or why it did not.
+        w.board.past.of = Some(crate::past::Of::Bin);
+        w.over = Some(Over::Past);
+        assert!(said(&mut w).is_empty());
+        w.board.past.failed = true;
+        assert_eq!(said(&mut w), ["The hub could not be reached."]);
+        // It is asked for again from there, which is said too.
+        let again = Hit::Past(past_view::Press::Again);
+        assert!(w.rect_of(again)[2] > 0.0);
+        w.board.asks.clear();
+        w.activate(again, true);
+        assert!(matches!(w.board.asks[..], [planner::Ask::Past(_)]));
+        assert_eq!(w.focus, Some(Hit::Past(past_view::Press::Close)));
+        assert_eq!(said(&mut w), ["Loading\u{2026}"]);
+        assert!(w.rect_of(again)[2] == 0.0);
+        // Closed, what stands under it is not news again.
+        w.close_over(false);
+        assert!(said(&mut w).is_empty());
+        w.start_edit(Edit::Search, "дрож".into());
+        w.over = Some(Over::Search);
+        w.board.said.failed = true;
+        let note = "Comments were not searched: no connection to the hub.";
+        assert!(said(&mut w).contains(&note.to_owned()));
     }
 
     #[test]
@@ -10798,6 +11669,13 @@ mod layout_tests {
                 let percent = (scale * 100.0) as u32;
                 pictures::next(dir.join(format!("{name}-{shade}-{percent}.bmp")), w.size);
                 w.draw(&g, false).unwrap();
+                // A question and a page over the window say what they are; a menu is known by what is in it.
+                let opened = w.opened_words(&w.spoken.borrow());
+                if std::env::var_os("ONDAERO_SAY").is_some() {
+                    println!("SAY {name}: {opened:?}");
+                }
+                let known = matches!(w.over, None | Some(Over::Pop | Over::Search | Over::Viewer));
+                assert!(known || opened.is_some(), "{name} {shade}: {:?}", w.over);
                 // Everything to press has a name for who doesn't see it.
                 for n in w.spoken.borrow().iter() {
                     assert!(!n.name.trim().is_empty(), "{name} {shade}: {n:?}");
@@ -10876,6 +11754,45 @@ mod layout_tests {
             w.row_action(t2, RowAction::Priority);
             shot(&mut w, "27-priority");
             w.close_over(false);
+            w.board.keeps_hot(true);
+            w.board.heat(t2, true);
+            shot(&mut w, "27-hot-list");
+            w.activate(Hit::RowMenu(t2), false);
+            shot(&mut w, "27-hot-menu");
+            w.close_over(false);
+            w.activate(Hit::Nav(View::Hot), false);
+            shot(&mut w, "27-hot-page");
+            w.open_task(t2, None);
+            w.draw(&g, false).unwrap();
+            w.panel_scroll = w.most_panel.get().min(220.0 * scale);
+            shot(&mut w, "27-hot-task");
+            let day = now().day.add(3);
+            let dated = w.board.task_mut(t2).unwrap();
+            dated.set_due(Some(Due {
+                day,
+                minute: Some(600),
+            }));
+            dated.remind_before(60);
+            w.panel_scroll = 0.0;
+            w.draw(&g, false).unwrap();
+            shot(&mut w, "27-remind-set");
+            w.activate(Hit::RemindButton, false);
+            shot(&mut w, "27-remind-menu");
+            w.close_over(false);
+            w.close_side(false);
+            w.rename_row(t2);
+            shot(&mut w, "27-rename-row");
+            w.finish_edit(false);
+            w.go(View::List(w.board.task(t2).unwrap().list));
+            w.rename_row(t2);
+            shot(&mut w, "27-rename-card");
+            w.finish_edit(false);
+            w.go(View::Hot);
+            w.start_picking(t2);
+            shot(&mut w, "27-hot-pick");
+            w.stop_picking();
+            w.board.heat(t2, false);
+            shot(&mut w, "27-hot-none");
             w.activate(Hit::ColumnMenu(1), false);
             shot(&mut w, "27-column-menu");
             w.close_over(false);
@@ -11094,12 +12011,25 @@ mod layout_tests {
             w.board.take_all_as_told();
             w.board.task_mut(id).unwrap().title = "Записаться к стоматологу на пятницу".into();
             tell(&mut w);
-            w.toast =
-                Some(tr("The hub could not be reached. Try again when it is back.").repeat(2));
+            w.fail(tr("The hub could not be reached. Try again when it is back.").repeat(2));
             shot(&mut w, "58-not-taken");
+            // What went wrong does not go by itself; the same words said of something else would.
+            w.time_toast();
+            assert!(w.toast_seen.borrow().is_none() && !w.undo_expired() && w.toast.is_some());
+            w.activate(Hit::ToastClose, false);
+            assert!(w.toast.is_none());
+            w.fail(tr("The link could not be copied. Try again."));
+            shot(&mut w, "58-failed");
             (w.toast, w.board.online, w.board.unsent_count) = (None, false, 3);
+            // A short break is not said: the page would move and back.
+            w.time_cut();
+            assert!(w.cut_since.get().is_some() && !w.cut_off_long());
+            w.cut_since.set(Instant::now().checked_sub(CUT_FOR));
+            assert!(w.cut_off_long());
             shot(&mut w, "59-waiting");
             (w.board.online, w.board.unsent_count) = (true, 0);
+            w.time_cut();
+            assert!(w.cut_since.get().is_none());
             w.activate(Hit::AsAtHub, false);
             assert_eq!(w.board.task(id).unwrap().title, was);
             assert!(!w.board.unheard(id, long_ago + 60_000));
@@ -11109,6 +12039,26 @@ mod layout_tests {
             assert!(!w.undo_expired() && w.toast.is_some());
             w.toast_seen.borrow_mut().as_mut().unwrap().1 = Instant::now();
             assert!(w.undo_expired() && w.toast.is_none());
+            // Not from under the pointer, nor a deleted task's Undo; the cross closes it at once.
+            w.toast = Some("x".into());
+            shot(&mut w, "60-message");
+            let at = w.toast_at.get();
+            w.pointer = (at[0] + 20.0, at[1] + 20.0);
+            w.toast_seen.borrow_mut().as_mut().unwrap().1 = Instant::now();
+            assert!(!w.undo_expired() && w.toast.is_some());
+            w.leave();
+            w.toast_seen.borrow_mut().as_mut().unwrap().1 = Instant::now();
+            assert!(w.undo_expired() && w.toast.is_none());
+            w.toast = Some("x".into());
+            w.activate(Hit::ToastClose, false);
+            assert!(w.toast.is_none());
+            let spare = w.board.clone();
+            let gone = vec![w.board.task(id).unwrap().clone()];
+            (w.undos).push("Task deleted".into(), gone, Instant::now());
+            shot(&mut w, "60-deleted");
+            w.activate(Hit::ToastClose, false);
+            assert_eq!(w.undos.count(), 0);
+            w.board = spare;
             // Files on their way: one goes, one waits, one did not get there, one is too big.
             let hub = w.board.task(task(&w, "p1")).unwrap().hub.clone();
             let big = crate::people_files::MOST + 1;
@@ -11233,7 +12183,7 @@ mod layout_tests {
             shot(&mut w, "23-filter");
             w.close_over(false);
             let options = w.filter_options();
-            let tagged = options.iter().position(|(_, tag)| tag.is_some());
+            let tagged = options.iter().position(|one| matches!(one, Narrow::Tag(_)));
             for index in [Some(1), tagged].into_iter().flatten() {
                 w.activate(Hit::FilterButton, false);
                 w.activate(Hit::Pop(index), false);
@@ -11244,6 +12194,10 @@ mod layout_tests {
                 let id = list(&w, "b");
                 let was = w.view;
                 w.go(View::List(id));
+                w.draw(&g, false).unwrap();
+                w.activate(Hit::FilterButton, false);
+                shot(&mut w, "23-filter-list");
+                w.close_over(false);
                 let look = w.look(id);
                 w.activate(Hit::Look(BoardLook::Rows), false);
                 let ids: Vec<String> = (w.board.tasks.iter().filter(|t| t.list == id && !t.done))
@@ -11255,6 +12209,16 @@ mod layout_tests {
                 w.draw(&g, false).unwrap();
                 w.activate(Hit::GroupButton, false);
                 shot(&mut w, "48-groups");
+                w.close_over(false);
+                w.activate(Hit::OwnOrder, false);
+                shot(&mut w, "48-sort-menu");
+                w.activate(Hit::Pop(1), false);
+                shot(&mut w, "48-sorted");
+                w.activate(Hit::Look(BoardLook::Columns), false);
+                shot(&mut w, "48-sorted-board");
+                w.activate(Hit::Look(BoardLook::Rows), false);
+                w.activate(Hit::OwnOrder, false);
+                w.activate(Hit::Pop(0), false);
                 for (index, name) in [
                     (1, "48-by-column"),
                     (2, "48-by-person"),
@@ -11453,6 +12417,148 @@ mod layout_tests {
             w.go(was);
             w.board.hub_holder(&json!({"task_id": hub}));
             w.board.online = online;
+            // What the task said before, and the bin.
+            {
+                use crate::past::Of;
+                use past_view::Press as Was;
+                let team = w.board.team;
+                w.board.online = true;
+                w.board.team.get_or_insert_default().task_past = true;
+                let page = w.view;
+                let id = w.board.task_by_hub(&hub).unwrap();
+                w.open_task(id, None);
+                shot(&mut w, "25-past-card");
+                w.panel_scroll = w.most_panel.get();
+                shot(&mut w, "25-past-line");
+                w.activate(Hit::Past(Was::Task), false);
+                shot(&mut w, "25-past-loading");
+                w.board.past.failed = true;
+                shot(&mut w, "25-past-failed");
+                w.board.past.failed = false;
+                let number = |w: &TasksWindow| match w.board.asks.last() {
+                    Some(planner::Ask::Past(request)) => request.number,
+                    _ => panic!("not asked"),
+                };
+                let long =
+                    "Сначала позвонить на склад и узнать, сколько мешков осталось. ".repeat(6);
+                let was = json!({"title": "Ответить поставщику", "note": long, "due_date": "2027-02-01", "due_time": "10:00",
+                                 "subtasks": [{"id": "s", "title": "Цена за мешок", "done": true}], "assignee_ids": ["left"],
+                                 "tags": [], "done": true});
+                let task = json!({"version": 1, "title": "Ответить поставщику муки", "tags": []});
+                let said = json!({"kept_days": 30, "task": task, "changes": [
+                    {"id": "a", "at": "2027-01-01T10:00:00Z", "by_name": "Анна", "agent": "Claude", "was": was},
+                    {"id": "b", "at": "2026-12-30T10:00:00Z", "by_name": null, "agent": null, "was": {"title": "Ответить поставщику муки"}}]});
+                let n = number(&w);
+                assert!(w.board.past.heard(n, Some(&said)));
+                shot(&mut w, "25-past-changes");
+                assert!(w.past_wheel(-10_000.0));
+                shot(&mut w, "25-past-changes-end");
+                w.activate(Hit::Past(Was::Close), false);
+                assert_eq!(w.focus, Some(Hit::Past(Was::Task)));
+                w.activate(Hit::Past(Was::Bin), false);
+                assert_eq!(w.board.past.of, Some(Of::Bin));
+                let n = number(&w);
+                let bin = json!({"kept_days": 30, "tasks": [
+                    {"id": "x", "title": "Купить дрожжи, соль и новую лопату для печи, а ещё мешки для мусора", "list_id": "none",
+                     "deleted_at": "2027-01-01T10:00:00Z", "by_name": "Анна"}]});
+                assert!(w.board.past.heard(n, Some(&bin)));
+                shot(&mut w, "25-past-bin");
+                w.activate(Hit::Past(Was::Back(crate::people_files::key("x"))), false);
+                assert!(w.board.past.busy);
+                w.close_over(false);
+                // Its automations, those of the board around it, and what one asks for.
+                {
+                    use auto_view::Press as Auto;
+                    w.board.team.get_or_insert_default().automations = true;
+                    w.board.team.get_or_insert_default().account = true;
+                    let id = w.board.task_by_hub(&hub).unwrap();
+                    w.open_task(id, None);
+                    w.panel_scroll = w.most_panel.get();
+                    shot(&mut w, "25-auto-line");
+                    w.activate(Hit::Auto(Auto::Task), false);
+                    // For all there is: also an hour and an event of a calendar.
+                    w.close_over(false);
+                    w.activate(Hit::Auto(Auto::All), false);
+                    let n = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.number,
+                        _ => panic!("not asked"),
+                    };
+                    let event = json!({"rules": [{"id": "e", "version": 1, "name": "Итоги", "on": true, "scope": {"kind": "all"},
+                        "when": {"kind": "calendar.event", "minutes": 10},
+                        "do": [{"kind": "task", "title": "Записать итоги: {event}", "list_id": ""}]}]});
+                    shot(&mut w, "25-auto-all-loading");
+                    assert!(w.board.automations.heard(n, Some(&json!({"rules": []}))));
+                    shot(&mut w, "25-auto-all-empty");
+                    w.close_over(false);
+                    w.activate(Hit::Auto(Auto::All), false);
+                    let n = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.number,
+                        _ => panic!("not asked"),
+                    };
+                    assert!(w.board.automations.heard(n, Some(&event)));
+                    shot(&mut w, "25-auto-all-event");
+                    w.close_over(false);
+                    w.open_task(id, None);
+                    w.activate(Hit::Auto(Auto::Task), false);
+                    shot(&mut w, "25-auto-loading");
+                    let n = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.number,
+                        _ => panic!("not asked"),
+                    };
+                    assert!(w.board.automations.heard(n, Some(&json!({"rules": []}))));
+                    shot(&mut w, "25-auto-empty");
+                    w.activate(
+                        Hit::Auto(Auto::Ready(crate::automations::Ready::Late)),
+                        false,
+                    );
+                    let request = match w.board.asks.last() {
+                        Some(planner::Ask::Rules(request)) => request.clone(),
+                        _ => panic!("not made"),
+                    };
+                    assert_eq!(request.steps[0].method, "PUT");
+                    let list = w.board.task(id).unwrap().list;
+                    let list = w.board.list(list).unwrap().hub.clone();
+                    let rule = |id: &str,
+                                name: &str,
+                                kind: &str,
+                                place: &str,
+                                more: serde_json::Value| {
+                        let mut one = json!({"id": id, "version": 1, "name": name, "on": true, "paused": null,
+                            "scope": {"kind": kind, "id": place}, "when": {"kind": "task.overdue"}, "if": [],
+                            "do": [{"kind": "notify", "to": ["me"], "text": ""}], "except": [], "asks": [],
+                            "allowed": false, "gone": false, "last": null});
+                        for (key, value) in more.as_object().unwrap() {
+                            one[key] = value.clone();
+                        }
+                        one
+                    };
+                    let said = json!({"limits": {"rules": 50}, "rules": [
+                        rule("own", "Сообщать мне, когда задача просрочена", "task", &hub,
+                            json!({"last": {"state": "done", "reason": null, "at": "2027-01-01T10:00:00Z"}})),
+                        rule("asks", "Проверка готового", "list", &list, json!({"on": false, "asks": [0, 1],
+                            "when": {"kind": "task.status", "others": true},
+                            "if": [{"field": "status", "is": ["review", "testing"]}, {"field": "hot", "is": [true]}],
+                            "do": [{"kind": "notify", "to": ["me", "assignees", "left"], "text": ""},
+                                   {"kind": "priority", "value": "P0"}]})),
+                        rule("stopped", "Когда задачу переместили", "all", "", json!({"on": false, "paused": "too_often",
+                            "last": {"state": "failed", "reason": "no_column", "at": "2027-01-01T10:00:00Z"}})),
+                    ]});
+                    assert!(w.board.automations.heard(request.number, Some(&said)));
+                    shot(&mut w, "25-auto-some");
+                    let at = crate::people_files::key("asks");
+                    w.activate(Hit::Auto(Auto::Turn(at)), false);
+                    shot(&mut w, "25-auto-asks");
+                    w.activate(Hit::Auto(Auto::Yes(at)), false);
+                    assert!(matches!(w.board.asks.last(), Some(planner::Ask::Rules(one))
+                        if one.steps[0].body.as_ref().is_some_and(|body| body["allow"] == true)));
+                    w.activate(Hit::Auto(Auto::Close), false);
+                    assert_eq!(w.focus, Some(Hit::Auto(Auto::Task)));
+                }
+                w.close_side(false);
+                w.go(page);
+                w.board.team = team;
+                w.board.online = online;
+            }
             // A task that comes again: the usual ones, every part of the rule, its last day, and what "done" says then.
             use repeat_view::Press as Again;
             {
@@ -11589,7 +12695,82 @@ mod layout_tests {
             w.text = "по".into();
             w.hover = Some(Hit::Found(task(&w, "p4")));
             shot(&mut w, "25-search");
+            // What was written under tasks comes after them, and the arrows go through all of it.
+            let (online, tasks) = (w.board.online, w.board.tasks.clone());
+            w.board.online = true;
+            let to = list(&w, "b");
+            for n in 1..8 {
+                w.board
+                    .add(&format!("Поставка {n}"), to, 0, None, false)
+                    .unwrap();
+            }
+            let ask = w.board.said.look("по", true).unwrap();
+            let one = |id: &str, kind: &str, words: &str| json!({"id": id, "kind": kind, "task_id": "p4", "excerpt": words, "by": "Мария", "at": "2026-12-30T10:00:00Z"});
+            let found = json!({"all_words": true, "more": true, "sources": [
+                one("a", "comment", "Позвонили поставщику, привезут по вторникам и пятницам до восьми утра"),
+                one("b", "report", "Проверено по списку: всё сходится"),
+                json!({"id": "c", "kind": "comment", "task_id": "not here", "excerpt": "по", "at": ""}),
+            ]});
+            assert!(w.board.said.heard(ask.number, 200, &found));
+            w.hover = None;
+            w.focus = Some(Hit::SearchField);
+            w.edit = Some(Edit::Search);
+            shot(&mut w, "25-search-said");
+            let mut seen = Vec::new();
+            for _ in 0..200 {
+                w.key(VK_DOWN.0, false, false);
+                w.draw(&g, false).unwrap();
+                let now = w.focus.unwrap();
+                if seen.last() == Some(&now) {
+                    break;
+                }
+                assert!(w.rect_of(now)[3] > 40.0, "{now:?} out of sight");
+                seen.push(now);
+            }
+            assert!(
+                seen.len() > 8 && seen.ends_with(&[Hit::FoundSaid(0), Hit::FoundSaid(1)]),
+                "{seen:?}"
+            );
+            shot(&mut w, "25-search-said-end");
+            // Only the list it was opened over: its tasks and what was written under them.
+            assert!(seen.iter().any(|hit| matches!(hit, Hit::FoundList(_))));
+            w.activate(Hit::SearchHere(true), false);
+            assert_eq!((w.text.as_str(), w.edit), ("по", Some(Edit::Search)));
+            shot(&mut w, "25-search-here");
+            let here: Vec<Hit> = w.targets.borrow().iter().map(|(_, hit)| *hit).collect();
+            assert!(
+                !here
+                    .iter()
+                    .any(|hit| matches!(hit, Hit::FoundList(_) | Hit::FoundSaid(_)))
+            );
+            let View::List(open) = w.view else {
+                panic!("{:?}", w.view)
+            };
+            let mine = here.iter().filter_map(|hit| match hit {
+                Hit::Found(id) => Some(w.board.task(*id).unwrap().list),
+                _ => None,
+            });
+            let mine: Vec<u32> = mine.collect();
+            assert!(!mine.is_empty() && mine.iter().all(|list| *list == open));
+            w.activate(Hit::SearchHere(false), false);
+            (w.focus, w.edit) = (seen.last().copied(), None);
+            w.draw(&g, false).unwrap();
+            for _ in 0..seen.len() {
+                w.key(VK_UP.0, false, false);
+                w.draw(&g, false).unwrap();
+            }
+            assert_eq!(
+                (w.focus, w.edit),
+                (Some(Hit::SearchField), Some(Edit::Search))
+            );
+            w.activate(Hit::FoundSaid(1), false);
+            assert_eq!((w.over, w.side), (None, Side::Task(task(&w, "p4"))));
+            w.close_side(false);
+            w.activate(Hit::Search, false);
+            "молоко".chars().for_each(|c| w.typed(c));
+            shot(&mut w, "25-search-none");
             w.close_over(false);
+            (w.board.online, w.board.tasks) = (online, tasks);
             // A list left out of All tasks and another hidden, and what each menu says of them.
             use crate::visibility::{Kind as What, Switch, Visibility};
             w.board.seen = Some(Visibility::default());
@@ -12048,7 +13229,32 @@ mod layout_tests {
             w.over = Some(Over::Picker);
             w.key(VK_DOWN.0, false, false);
             w.key(VK_LEFT.0, false, false);
-            assert_eq!(w.picker.unwrap().day, today.add(6));
+            let day = today.add(6);
+            assert_eq!(w.picker.unwrap().day, day);
+            assert_eq!(w.focus, Some(Hit::PickDate(day.number())));
+            w.key(VK_NEXT.0, false, false);
+            w.key(VK_PRIOR.0, false, false);
+            assert_eq!(
+                w.picker.unwrap().month,
+                day.a_month_on(true).a_month_on(false)
+            );
+            w.picker.as_mut().unwrap().go(day);
+            w.focus = Some(Hit::PickDate(day.number()));
+        });
+        run_for(100);
+        window(&mut |w| {
+            // The days are one stop of Tab, and Enter on the chosen one keeps it.
+            let stops = w.focusable();
+            let days = stops.iter().filter(|h| matches!(h, Hit::PickDate(_)));
+            assert_eq!(days.count(), 1, "{stops:?}");
+            w.key(VK_TAB.0, false, false);
+            assert_eq!(w.focus, Some(Hit::PickMinute(-15)));
+            w.key(VK_TAB.0, true, false);
+            w.key(VK_RETURN.0, false, false);
+            assert!(w.over.is_none());
+            let Side::Task(id) = w.side else { panic!() };
+            let due = w.board.task(id).unwrap().due.unwrap();
+            assert_eq!((due.day, due.minute), (today.add(6), Some(570)));
             w.close_over(false);
             w.close_side(false);
             // Clearing asks first, and only then clears.
@@ -12624,16 +13830,13 @@ mod layout_tests {
         w.board.task_mut(first).unwrap().tags = vec!["here".into()];
         w.board.task_mut(private).unwrap().tags = vec!["elsewhere".into()];
         let offered = w.filter_options();
-        assert!(
-            offered
-                .iter()
-                .any(|(_, tag)| tag.as_deref() == Some("here"))
-        );
-        assert!(
-            !offered
-                .iter()
-                .any(|(_, tag)| tag.as_deref() == Some("elsewhere"))
-        );
+        assert!(offered.contains(&Narrow::Tag("here".into())));
+        assert!(!offered.contains(&Narrow::Tag("elsewhere".into())));
+        // My day of this list, as on the site; All tasks has a page for it.
+        assert!(offered.contains(&Narrow::State(Filter::Today)));
+        w.view = View::All;
+        assert!(!w.filter_options().contains(&Narrow::State(Filter::Today)));
+        w.view = View::List(id);
         w.tag = Some("here".into());
         w.filter = Filter::Completed;
         assert!(!w.visible_task(w.board.task(first).unwrap(), today));
@@ -13334,6 +14537,40 @@ mod layout_tests {
         w.activate(Hit::Search, false);
         assert_eq!(w.board.list(list).unwrap().columns[0].name, "Later");
         w.over = None;
+        // A task's title where it stands: F2 or its menu, Enter keeps it, Esc and an empty one do not.
+        w.close_side(false);
+        for look in [BoardLook::Columns, BoardLook::Rows] {
+            w.board.layouts.insert(list, look);
+            w.go(View::List(list));
+            w.board.task_mut(task).unwrap().title = "Plain".into();
+            w.focus = Some(Hit::Row(task));
+            w.key(VK_F2.0, false, false);
+            assert_eq!(
+                (w.edit, w.text.as_str()),
+                (Some(Edit::RowTitle(task)), "Plain")
+            );
+            w.draw(&g, false)?;
+            assert!(w.caret_area().is_some());
+            w.typed('!');
+            w.key(VK_ESCAPE.0, false, false);
+            assert_eq!(w.board.task(task).unwrap().title, "Plain");
+            assert_eq!(w.focus, Some(Hit::Row(task)));
+            w.row_action(task, RowAction::Rename);
+            w.typed('!');
+            // Pressed in the field it goes on; the task does not open.
+            w.activate(Hit::RowTitle(task), false);
+            w.commit();
+            assert_eq!(w.board.task(task).unwrap().title, "Plain!");
+            assert!(w.edit.is_none() && w.side != Side::Task(task));
+            w.rename_row(task);
+            w.text.clear();
+            w.commit();
+            assert_eq!(w.board.task(task).unwrap().title, "Plain!");
+        }
+        w.board.layouts.insert(list, BoardLook::Calendar);
+        w.rename_row(task);
+        assert_eq!(w.edit, None);
+        w.board.layouts.insert(list, BoardLook::Columns);
         // Words over the limit: the start stays, and it is said until they get shorter.
         w.open_task(task, None);
         w.start_edit(Edit::Title, "a".repeat(planner::TITLE));

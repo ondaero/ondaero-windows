@@ -5,6 +5,7 @@ mod account;
 mod adb;
 pub mod agents;
 mod alert;
+mod alert_spoken;
 mod apps;
 mod assistant;
 mod audio;
@@ -98,6 +99,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SSHORTTIME};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::{GetLocalTime, OSVERSIONINFOW};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE};
@@ -121,15 +123,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, LoadIconW, LoadImageW, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MINMAXINFO, MSG,
     MWMO_INPUTAVAILABLE, MessageBoxW, MsgWaitForMultipleObjectsEx, PBT_APMRESUMEAUTOMATIC,
     PBT_APMRESUMESUSPEND, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
-    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SW_HIDE, SW_SHOWNOACTIVATE,
-    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION,
-    WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST,
-    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED,
-    WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    RegisterClassExW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SMTO_ABORTIFHUNG, SW_HIDE,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageTimeoutW,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENDSESSION, WM_GETMINMAXINFO, WM_GETOBJECT, WM_HOTKEY,
+    WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_THEMECHANGED, WM_TIMECHANGE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -194,6 +197,10 @@ const TAB_TIMER: usize = 97;
 const TAB_REST_MS: u32 = 100;
 /// Isle started again while it runs (the Start menu, a shortcut): the one running opens Settings.
 const AGAIN_MESSAGE: u32 = WM_APP + 70;
+/// A task's link pressed in this program (`ask_for_task`): opened here if the task is here, in the browser if not.
+const LINK_MESSAGE: u32 = WM_APP + 74;
+/// What a second start hands over in WM_COPYDATA: a task's id.
+const HANDED_TASK: usize = 0x4f4e_5441;
 /// Windows' energy saver turned on or off (its blur behind glass goes with it).
 const EFFECTS_MESSAGE: u32 = WM_APP + 71;
 /// The compositor's rendering device was replaced: everything drawn again.
@@ -204,7 +211,7 @@ const WINDOWS_11: u32 = 22000;
 const WINDOWS_10: u32 = 19041;
 
 /// The slider held and dragged: the song's place, or the volume.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Slide {
     Seek,
     Level,
@@ -215,6 +222,8 @@ enum Slide {
 }
 
 struct App {
+    /// The alert a screen reader was told of last.
+    alert_said: Option<alert_spoken::Said>,
     /// The players' icons as found (by app id), and the apps asked about (`player_logos`).
     logos_found: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>>,
@@ -224,6 +233,8 @@ struct App {
     pressed: Option<(pages::Rect, pages::Action)>,
     /// A slider held and dragged (the song's place, the volume): it follows the pointer until let go.
     slide: Option<Slide>,
+    /// The output the sound slider held was pressed on.
+    slide_on: Option<String>,
     /// The island pressed where it can be dragged by, and dragged since.
     grab: Option<Grab>,
     /// What a click on the notification area's last message does (with the island off).
@@ -234,8 +245,8 @@ struct App {
     pointed: bool,
     /// The island opened from the keyboard (a page's shortcut) holds the keys: Esc closes it (`island_key`).
     keys_open: bool,
-    /// Where the pointer was (on the screen) as a tab was clicked: the island narrowing away from it does not close
-    /// it until the pointer moves.
+    /// Where the pointer was (on the screen) on the island last, or as a tab was clicked: the island getting smaller
+    /// away from it (the list cleared, a group folded) does not close it until the pointer moves.
     still_at: Option<(i32, i32)>,
     /// Esc is Isle's hot key while the island is open (`follow_escape`).
     escape_held: bool,
@@ -283,6 +294,10 @@ struct App {
     song_waiting: Option<std::time::Instant>,
     /// The tab the pointer rests on (`hover-tabs`), and when the island last opened.
     hover_tab: Option<pages::Kind>,
+    /// Where the pointer was over the open island, and the page on then; and where it was as the page turned, until it
+    /// goes from there.
+    hover_at: Option<(pages::Kind, i32, i32)>,
+    hover_rest: Option<(i32, i32)>,
     opened_at: Option<std::time::Instant>,
     /// Out over a full-screen app for its alerts (`alerts-over-fullscreen`): it hides again once they are done.
     surfaced: bool,
@@ -403,7 +418,12 @@ pub fn run() {
                 GetWindowThreadProcessId(first, Some(&raw mut process));
                 // This start was the user's: the first may come to the front.
                 let _ = AllowSetForegroundWindow(process);
-                let _ = PostMessageW(Some(first), AGAIN_MESSAGE, WPARAM(0), LPARAM(0));
+                match task_asked() {
+                    Some(task) => hand_task(first, &task),
+                    None => {
+                        let _ = PostMessageW(Some(first), AGAIN_MESSAGE, WPARAM(0), LPARAM(0));
+                    }
+                }
             }
             return;
         }
@@ -436,7 +456,9 @@ pub fn run() {
         APP.with(|slot| *slot.borrow_mut() = Some(app));
         with_app(|app| app.tick_clock());
         with_app(App::welcome_first_run);
-        if tasks_asked() {
+        if let Some(task) = task_asked() {
+            with_app(|app| app.open_linked(&task));
+        } else if tasks_asked() {
             with_app(App::started_by_hand);
         }
         run_loop();
@@ -643,6 +665,8 @@ unsafe fn start() -> windows::core::Result<App> {
         told_song: None,
         song_waiting: None,
         hover_tab: None,
+        hover_at: None,
+        hover_rest: None,
         opened_at: None,
         surfaced: false,
         lurking: false,
@@ -673,7 +697,9 @@ unsafe fn start() -> windows::core::Result<App> {
         grab: None,
         tray_does: None,
         slide: None,
+        slide_on: None,
         logos_found: std::sync::Arc::default(),
+        alert_said: None,
         logos_asked: Vec::new(),
         space: space::Space::new(),
         taskbar_created,
@@ -996,6 +1022,20 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // A screen reader asks at any time; its answer is ready without the app.
+    if message == WM_GETOBJECT
+        && let Some(answer) = spoken::answer(hwnd, wparam, lparam)
+    {
+        return answer;
+    }
+    if message == WM_DESTROY {
+        spoken::forget(hwnd);
+    }
+    // A test's pointer is somewhere: this computer's own, lying over the island, says nothing.
+    #[cfg(test)]
+    if not_pretended(hwnd, message, lparam) {
+        return LRESULT(0);
+    }
     let handled = with_app(|app| {
         let handled = app.handle(message, wparam, lparam);
         app.settle();
@@ -1003,6 +1043,7 @@ unsafe extern "system" fn window_proc(
         app.sync_copies();
         // The island closed, or came back from behind a full-screen app: the alerts that waited, in turn.
         app.agents_resume();
+        app.alert_tell();
         app.recover_graphics();
         handled
     });
@@ -1076,6 +1117,22 @@ const GRAB_AFTER: f64 = 8.0;
 thread_local! {
     /// Where a test says the pointer is: the person's own is never moved.
     static PRETEND: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a move is of this computer's own pointer while a test has one of its own.
+#[cfg(test)]
+fn not_pretended(hwnd: HWND, message: u32, lparam: LPARAM) -> bool {
+    let Some((x, y)) = PRETEND.get().filter(|_| message == WM_MOUSEMOVE) else {
+        return false;
+    };
+    let mut at = POINT {
+        x: i32::from(lparam.0 as i16),
+        y: i32::from((lparam.0 >> 16) as i16),
+    };
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut at);
+    }
+    (at.x - x).abs() > 2 || (at.y - y).abs() > 2
 }
 
 /// The island held by the pointer: where on the screen it was pressed, and whether it is being dragged.
@@ -1165,6 +1222,10 @@ impl App {
             return (Some(result), Then::Nothing);
         }
         match message {
+            spoken::MESSAGE => {
+                self.alert_asked();
+                done
+            }
             WM_MOUSEMOVE if self.grab.is_some() => {
                 self.grab_moved();
                 done
@@ -1178,6 +1239,15 @@ impl App {
                 self.grab_end(true);
                 done
             }
+            // Closed meanwhile (Esc, a shortcut): what was held is let go of.
+            WM_MOUSEMOVE if self.slide.is_some() && self.island.state != State::Open => {
+                self.slide = None;
+                self.island.music.scrub = None;
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                done
+            }
             WM_MOUSEMOVE if self.slide.is_some() => {
                 self.slide_to(point(lparam).0, false);
                 done
@@ -1189,9 +1259,7 @@ impl App {
             }
             WM_CAPTURECHANGED if self.slide.is_some() => {
                 // Taken away mid-drag (the screen locked): the song stays where it was.
-                self.slide = None;
-                self.island.music.scrub = None;
-                self.redraw();
+                self.slide_lost();
                 done
             }
             // Picking the assistant's words: the end of what is picked follows the pointer.
@@ -1214,8 +1282,15 @@ impl App {
                     hwndTrack: self.island.hwnd,
                     dwHoverTime: 0,
                 };
-                unsafe {
-                    let _ = TrackMouseEvent(&mut track);
+                // (A test's pointer is not this computer's: it leaves when the test says.)
+                #[cfg(test)]
+                let pretended = PRETEND.get().is_some();
+                #[cfg(not(test))]
+                let pretended = false;
+                if !pretended {
+                    unsafe {
+                        let _ = TrackMouseEvent(&mut track);
+                    }
                 }
                 if !self.tracking {
                     self.tracking = true;
@@ -1244,8 +1319,11 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.island.hwnd), LEAVE_TIMER);
                 }
-                // Windows sends a move as the shape changes round a pointer at rest: only a real move counts.
-                if self.still_at != Self::cursor() {
+                // Where it was on the island last. Windows sends a move as the shape changes round a pointer at rest:
+                // beside the island then, only a real move counts.
+                if over {
+                    self.still_at = Self::cursor();
+                } else if self.still_at != Self::cursor() {
                     self.still_at = None;
                 }
                 if self.island.point(Some(point(lparam))) && !self.island.moving() {
@@ -1375,6 +1453,7 @@ impl App {
                 {
                     // Held: it follows the pointer from here, off the slider and off the island too.
                     self.slide = Some(held);
+                    self.slide_on = audio::output_id();
                     unsafe {
                         SetCapture(self.island.hwnd);
                     }
@@ -1424,6 +1503,16 @@ impl App {
                     self.open_closed();
                     return done;
                 }
+                // The tabs move aside as a name opens: let go where a tab was pressed, it is that one, not its
+                // neighbour come there since.
+                if let Some((rect, Action::Tab(kind))) = pressed
+                    && rect.contains(f64::from(x), f64::from(y))
+                    && self.island.state == State::Open
+                    && self.island.over_header(f64::from(x), f64::from(y))
+                {
+                    self.act(Action::Tab(kind));
+                    return done;
+                }
                 if let (Some((rect, was)), Some((_, action))) =
                     (pressed, self.island.target_at(x, y))
                     && rect.contains(f64::from(x), f64::from(y))
@@ -1440,6 +1529,8 @@ impl App {
                 }
                 done
             }
+            // A slider held: the wheel turns no tab and no other slider under it.
+            WM_MOUSEWHEEL if self.slide.is_some() => done,
             WM_MOUSEWHEEL => {
                 let delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
                 // The wheel's point is on the screen.
@@ -1632,6 +1723,13 @@ impl App {
                 }
                 (None, Then::Nothing)
             }
+            WM_TIMER if wparam.0 == tasks_hub::MARKS_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(self.island.hwnd), tasks_hub::MARKS_TIMER);
+                }
+                self.tasks_tell();
+                done
+            }
             WM_TIMER if wparam.0 == tasks_hub::TIME_TIMER => {
                 self.time_minute();
                 done
@@ -1819,6 +1917,24 @@ impl App {
                 }
                 done
             }
+            WM_COPYDATA => {
+                if let Some(task) = handed_task(lparam) {
+                    self.open_linked(&task);
+                }
+                (Some(LRESULT(1)), Then::Nothing)
+            }
+            LINK_MESSAGE => {
+                let link = PRESSED_LINK.lock().ok().and_then(|mut link| link.take());
+                if let Some(link) = link {
+                    let here = crate::task_link::task_of(&link)
+                        .filter(|task| self.planner_mut().task_by_hub(task).is_some());
+                    match here {
+                        Some(task) => self.open_task_window(Some(&task)),
+                        None => remote::browse(&link),
+                    }
+                }
+                done
+            }
             AGAIN_MESSAGE => {
                 self.started_by_hand();
                 done
@@ -1857,10 +1973,12 @@ impl App {
                 if !self.pointer_on_island()
                     && self.island.state == State::Open
                     && !self.typing.held()
+                    && !self.keys_open
+                    && self.slide.is_none()
                     && !self.island.held()
                     && !self.shelf_holds_open()
                 {
-                    // Left only as the island narrowed round a pointer at rest: looked at again until it moves.
+                    // Left only as the island got smaller round a pointer at rest: looked at again until it moves.
                     if self.still_at.is_some() && self.still_at == Self::cursor() {
                         unsafe {
                             SetTimer(Some(self.island.hwnd), LEAVE_TIMER, LEAVE_MS, None);
@@ -2201,6 +2319,15 @@ impl App {
                     self.assistant_open();
                     return;
                 }
+                // About a task: that task, as its button does.
+                let task = self.island.alerts.shown.as_ref().and_then(|a| {
+                    let action = a.action.as_ref().map(|(_, action)| action);
+                    action.filter(|what| matches!(what, Action::DeviceTask(..)))
+                });
+                if let Some(task) = task.cloned() {
+                    self.act(task);
+                    return;
+                }
                 let page = self.island.alerts.shown.as_ref().and_then(|a| a.page);
                 match page {
                     Some(kind) => self.open_on(kind),
@@ -2218,6 +2345,8 @@ impl App {
             }
             Action::Notifications(ask) => self.notifications_ask(ask),
             Action::Reminders(ask) => self.reminders_ask(ask),
+            Action::TaskDone(hub, id, done) => self.reminder_done(&hub, id, done),
+            Action::TaskLater(hub, id) => self.reminder_later(hub, id),
             Action::DeviceTask(hub, id) => {
                 if hub.is_empty() {
                     self.open_tasks();
@@ -2227,6 +2356,9 @@ impl App {
                     self.draw_tasks();
                 } else {
                     self.open_task_window(Some(&hub));
+                }
+                if self.island.state == State::Alert {
+                    self.alert_done();
                 }
             }
             Action::Shelf(ask) => self.shelf_ask(ask),
@@ -2689,9 +2821,38 @@ impl App {
         unsafe { GetCursorPos(&mut at) }.ok().map(|()| (at.x, at.y))
     }
 
+    /// The held slider is let go of where it is.
+    fn slide_lost(&mut self) {
+        self.slide = None;
+        self.pressed = None;
+        self.island.music.scrub = None;
+        self.redraw();
+        // No leave is told of for a pointer that went while it was held: the island closes as it would then.
+        if !self.pointer_on_island() {
+            self.tracking = false;
+            self.over = false;
+            unsafe {
+                SetTimer(Some(self.island.hwnd), LEAVE_TIMER, LEAVE_MS, None);
+            }
+        }
+    }
+
     /// The held slider follows the pointer to `x` (the window's pixels): the volume changes as it goes, the song's
     /// place shows under the pointer and is asked for once, when let go (`released`), as GNOME's sliders do.
     fn slide_to(&mut self, x: i32, released: bool) {
+        // Another output meanwhile (headphones plugged in): what was set for the one before is not put on it.
+        if self
+            .slide
+            .as_ref()
+            .is_some_and(|slide| *slide != Slide::Seek)
+            && self.slide_on != audio::output_id()
+        {
+            self.slide_lost();
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            return;
+        }
         match self.slide.clone() {
             Some(Slide::Mixer(who)) => {
                 let level = self.island.mixer.level_at(&who, f64::from(x));
@@ -2738,14 +2899,10 @@ impl App {
     }
 
     fn pointer_on_island(&self) -> bool {
-        unsafe {
-            let mut at = POINT::default();
-            if GetCursorPos(&mut at).is_err() {
-                return false;
-            }
-            let at = self.island.screen_to_inner(at);
+        Self::cursor().is_some_and(|(x, y)| {
+            let at = self.island.screen_to_inner(POINT { x, y });
             self.island.contains(at.x, at.y)
-        }
+        })
     }
 
     fn choose(&mut self, choice: Choice) {
@@ -3070,8 +3227,12 @@ impl App {
                 board.day_of_ms = tasks_window::day_of_ms;
                 let spare = board.clone();
                 match TasksWindow::new(hwnd, &self.graphics, board, &root) {
-                    Ok(window) => {
+                    Ok(mut window) => {
                         window.arm_holder_timer();
+                        // A link pressed before the sign-in, which Welcome had in its window since.
+                        if window.board().online {
+                            window.show_wanted();
+                        }
                         self.tasks_window = Some(window);
                     }
                     Err(_) => {
@@ -3293,6 +3454,11 @@ impl App {
                 }
                 return (done, None);
             }
+            WM_TIMER if wparam.0 == tasks_window::CUT_TIMER => {
+                // Drawn, it is timed anew: what is due is said, and nothing more is waited for.
+                self.draw_tasks();
+                return (done, None);
+            }
             WM_TIMER if wparam.0 == tasks_window::HOLDER_TIMER => {
                 if let Some(window) = &self.tasks_window {
                     window.arm_holder_timer();
@@ -3440,8 +3606,8 @@ impl App {
         if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
             && window.saved != self.settings.window_views
         {
-            self.settings.window_views.clone_from(&window.saved);
-            self.save_soon();
+            let saved = window.saved.clone();
+            self.views_changed(saved);
         }
         if let (Mode::Tasks, Some(window)) = (mode, &self.tasks_window)
             && window.period() != self.settings.window_days
@@ -3452,7 +3618,7 @@ impl App {
     }
 
     /// The settings written a moment from now: many changes close together (a slider dragged) write once.
-    fn save_soon(&mut self) {
+    pub(super) fn save_soon(&mut self) {
         self.unsaved = true;
         unsafe {
             SetTimer(Some(self.island.hwnd), SAVE_TIMER, SAVE_MS, None);
@@ -3888,6 +4054,62 @@ fn settings_path() -> PathBuf {
 /// What the shortcuts start Ondaero with: signing in to Windows starts it without, and opens no window.
 const TASKS_ARGUMENT: &str = "--tasks";
 
+/// The link last pressed in this program, for `LINK_MESSAGE`.
+static PRESSED_LINK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// A link pressed somewhere in this program: whether it is to a task, and the island was asked to open it.
+pub(crate) fn ask_for_task(link: &str) -> bool {
+    if crate::task_link::task_of(link).is_none() {
+        return false;
+    }
+    let Some(island) = (unsafe { FindWindowW(w!("OndaeroIsland"), PCWSTR::null()) }).ok() else {
+        return false;
+    };
+    if let Ok(mut pressed) = PRESSED_LINK.lock() {
+        *pressed = Some(link.to_owned());
+    }
+    unsafe { PostMessageW(Some(island), LINK_MESSAGE, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// The task this start was asked for (`ondaero.exe ondaero://task/<id>`, as Windows opens such a link).
+fn task_asked() -> Option<String> {
+    std::env::args()
+        .skip(1)
+        .find_map(|arg| crate::task_link::task_of(&arg))
+}
+
+/// Gives a task to open to the Ondaero that runs already.
+fn hand_task(first: HWND, task: &str) {
+    let data = COPYDATASTRUCT {
+        dwData: HANDED_TASK,
+        cbData: task.len() as u32,
+        lpData: task.as_ptr().cast_mut().cast(),
+    };
+    unsafe {
+        let _ = SendMessageTimeoutW(
+            first,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&raw const data as isize),
+            SMTO_ABORTIFHUNG,
+            5000,
+            None,
+        );
+    }
+}
+
+/// What was handed over; any program may send such a message, so only a task's id is taken from it.
+fn handed_task(lparam: LPARAM) -> Option<String> {
+    let data = unsafe { (lparam.0 as *const COPYDATASTRUCT).as_ref() }?;
+    if data.dwData != HANDED_TASK || data.lpData.is_null() || data.cbData > 64 {
+        return None;
+    }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize) };
+    let id = std::str::from_utf8(bytes).ok()?;
+    crate::task_link::task_of(&format!("ondaero://task/{id}"))
+}
+
 /// Whether this start asked for the Tasks window (`ondaero.exe --tasks`).
 fn tasks_asked() -> bool {
     std::env::args().skip(1).any(|arg| arg == TASKS_ARGUMENT)
@@ -3959,6 +4181,16 @@ impl App {
         } else {
             Mode::Tasks
         });
+    }
+
+    /// A task asked for from outside the program: Welcome comes first while it is still to be answered.
+    fn open_linked(&mut self, task: &str) {
+        if self.welcome_shown() {
+            self.planner_mut().wanted_task = Some(task.to_owned());
+            self.open_main(Mode::Welcome);
+        } else {
+            self.open_task_window(Some(task));
+        }
     }
 
     fn open_tasks(&mut self) {

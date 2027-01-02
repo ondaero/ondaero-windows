@@ -14,6 +14,7 @@ use super::decision::{Answered, Button, Decision, Glow, Glyph};
 use super::graphics::{Graphics, pictures};
 use super::island::{Island, now_ms};
 use super::osd::Trail;
+use super::pages::reminders::Listed;
 use super::pages::{Action, Kind, calendar, shelf, timer};
 use super::side_tests::{fill_island, from, song};
 use crate::clock::{Hours, Moment};
@@ -271,7 +272,8 @@ fn pages(e: &Easel) {
     });
     e.page("page-reminders", Kind::Reminders, |_| {});
     let work = |i: &mut Island| {
-        use crate::planner::{AgentWork, Holder};
+        use crate::calendar::Day;
+        use crate::planner::{AgentWork, Due, Holder, HotWork};
         let one = |title: &str, name: &str, waits, until_ms| AgentWork {
             task: title.into(),
             title: title.into(),
@@ -291,15 +293,45 @@ fn pages(e: &Easel) {
             ),
             one("Обновить описание", "Помощник", false, None),
         ]);
+        let hot = |title: &str, place: &str, due| HotWork {
+            task: title.into(),
+            title: title.into(),
+            place: place.into(),
+            due,
+        };
+        i.reminders.set_hot(
+            vec![
+                hot(
+                    "Ответить поставщику муки",
+                    "Поставки",
+                    Day::new(2026, 12, 30).map(|day| Due { day, minute: None }),
+                ),
+                hot(
+                    "Проверить форму заказа на сайте до открытия новой витрины на Садовой улице",
+                    "Сайт",
+                    Day::new(2040, 1, 4).map(|day| Due {
+                        day,
+                        minute: Some(600),
+                    }),
+                ),
+                hot("Позвонить электрику", "Personal", None),
+            ],
+            false,
+        );
     };
     e.page("page-reminders-work", Kind::Reminders, work);
+    e.page("page-reminders-hot", Kind::Reminders, |i| {
+        work(i);
+        i.reminders.show(Listed::Hot);
+    });
     e.page("page-reminders-agents", Kind::Reminders, |i| {
         work(i);
-        i.reminders.show_agents(true);
+        i.reminders.show(Listed::Agents);
     });
     e.page("page-reminders-empty", Kind::Reminders, |i| {
         i.reminders.set_work(Vec::new());
-        i.reminders.show_agents(false);
+        i.reminders.set_hot(Vec::new(), false);
+        i.reminders.show(Listed::Mine);
         i.reminders
             .set_list(&ondaero_core::todo::TodoList::default());
     });
@@ -595,6 +627,24 @@ fn alerts(e: &Easel) {
                     button("Answer", true, None),
                     button("Silence", false, None),
                     button("Decline", false, None),
+                ],
+                ..Decision::default()
+            })),
+            ..Alert::default()
+        },
+    );
+    e.alert(
+        "alert-task",
+        Alert {
+            lead: Lead::Icon("isle-bell"),
+            title: "Отправить договор поставщику и дождаться ответа по срокам".into(),
+            title_lines: 2,
+            subtitle: "Reminder".into(),
+            decision: Some(Box::new(Decision {
+                buttons: vec![
+                    button("Open", true, None),
+                    button("Done", false, None),
+                    button("In 10 minutes", false, None),
                 ],
                 ..Decision::default()
             })),

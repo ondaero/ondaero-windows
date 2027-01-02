@@ -16,7 +16,7 @@ pub const HOTKEY_BASE: usize = 0x1600;
 pub const ESCAPE_HOTKEY: usize = 0x1620;
 
 /// Each page that can have one, by its name in Settings, and its letter.
-pub const PAGES: [(&str, Kind); 9] = [
+pub const PAGES: [(&str, Kind); 10] = [
     ("music", Kind::Music),
     ("notifications", Kind::Notifications),
     ("focus", Kind::Timer),
@@ -26,6 +26,7 @@ pub const PAGES: [(&str, Kind); 9] = [
     ("apps", Kind::Apps),
     ("devices", Kind::Devices),
     ("usage", Kind::Usage),
+    ("mixer", Kind::Mixer),
 ];
 
 impl App {
@@ -97,10 +98,15 @@ impl App {
             GetKeyState(i32::from(k.0)) < 0
         };
         if !held(VK_CONTROL) && !held(VK_MENU) {
-            return self.devices_key(key, held(VK_SHIFT), held_down);
+            return self.devices_key(key, held(VK_SHIFT), held_down)
+                || self.mixer_key(key, held(VK_SHIFT), held_down);
         }
         if !held(VK_CONTROL) || held(VK_MENU) {
             return false;
+        }
+        // A slider held: its page stays, as it does under the wheel.
+        if self.slide.is_some() {
+            return true;
         }
         let pages = self.island.available();
         let at = pages
@@ -121,6 +127,7 @@ impl App {
         };
         if pages[next] != self.island.page() {
             self.island.devices.unchoose();
+            self.island.mixer.unchoose();
             self.island.show_page(pages[next]);
             // Wider or narrower for the page now on (the lyrics, Home), as a tab's click does.
             self.island
@@ -163,6 +170,42 @@ impl App {
         true
     }
 
+    /// A key of the mixer's: Up and Down (Tab) choose whose volume, Left and Right change it by 5%, Home and End to its
+    /// ends, Space or M silences it.
+    fn mixer_key(&mut self, key: u16, shift: bool, held_down: bool) -> bool {
+        use crate::win::pages::mixer::Ask;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            VK_DOWN, VK_END, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+        };
+        if self.island.page() != Kind::Mixer {
+            return false;
+        }
+        let back = key == VK_UP.0 || (key == VK_TAB.0 && shift);
+        if back || key == VK_DOWN.0 || key == VK_TAB.0 {
+            self.island.mixer.choose_next(!back);
+            let _ = self.island.draw(&self.graphics);
+            return true;
+        }
+        let quiet = [VK_SPACE.0, VK_RETURN.0, 0x4D].contains(&key);
+        let now = |app: &Self, who| app.island.mixer.level_of(who);
+        let who = self.island.mixer.chosen_or_first();
+        let to = match key {
+            k if k == VK_LEFT.0 => now(self, &who) - 0.05,
+            k if k == VK_RIGHT.0 => now(self, &who) + 0.05,
+            k if k == VK_HOME.0 => 0.0,
+            k if k == VK_END.0 => 1.0,
+            _ if quiet => {
+                if !held_down {
+                    self.mixer_ask(Ask::Mute(who));
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.mixer_ask(Ask::Level(who, to.clamp(0.0, 1.0)));
+        true
+    }
+
     /// The island opened from the keyboard closes, the keys going back to the window that had them.
     fn close_from_keys(&mut self) {
         self.island
@@ -178,8 +221,10 @@ impl App {
         }
         self.keys_open = false;
         self.island.devices.unchoose();
+        self.island.mixer.unchoose();
         self.give_keys(false);
-        if self.island.state == State::Open && !self.pointer_on_island() {
+        // A slider held goes on; the island closes once it is let go off it.
+        if self.island.state == State::Open && !self.pointer_on_island() && self.slide.is_none() {
             self.island
                 .go(&self.graphics, State::Closed, &self.settings);
             self.follow_ticks();
@@ -224,6 +269,7 @@ impl App {
         if self.keys_open && matches!(self.island.state, State::Closed | State::Alert) {
             self.keys_open = false;
             self.island.devices.unchoose();
+            self.island.mixer.unchoose();
             self.give_keys(true);
         }
     }

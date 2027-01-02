@@ -1,5 +1,105 @@
 # Changelog
 
+## 0.14.0
+
+- A reminder that came due while the computer was off comes once it is back, and says when it was. One that comes while the
+  computer is locked or nobody is at it waits on the island.
+- Choosing a date with the keyboard: Tab passes the month in one step, Page Up and Page Down change the month, Enter on the
+  chosen day keeps it.
+- Without an account, a task's reminder is kept over a start and rings on this computer.
+- "Not connected to the server" stands in a bar over the page, as on the site, and no longer pushes the menu down. A short break is not shown.
+- A message that something did not work is red and stays until it is closed or something else is pressed.
+- The tick in the questions about deleting a workspace and giving it away looks like every other tick.
+- Tags, steps and people added to one task here and elsewhere at the same moment are all there; of two names given at once yours stays and the other is told.
+- A change made right after somebody else's is no longer dropped by the server as an older one.
+- A change made without a connection is no longer lost in silence when its task was meanwhile deleted or closed to you: the program says so, and what you wrote can be copied. The same when the server refuses a change.
+- Hot tasks: what is to be done before the rest can be marked so, in a task's menu or in the open task. They come first in
+  My day and have a page of their own at the top while there are any. Filter, views and a change of several at once know
+  them. A task's date and place stay as they are. It needs a server that keeps them.
+- A task's priority is set in the open task too, for several at once, and without a connection: it is sent once the
+  connection is back.
+- A reminder may be set before the due time: at it, 30 minutes, an hour or a day before. It moves when the due date
+  moves. One at a time of its own stays where it is. It needs a server that keeps them.
+- A task is renamed right in its row or card: "Rename" in its menu, or F2. Enter keeps the name, Esc leaves it as it was.
+- The island's tasks have "Hot" above them when something is to be done first: its tasks with their due dates, each
+  opened by a press.
+- A task added in My Day, Hot tasks and a view opens beside the page too, as in a list: its date, people and reminder
+  are set at once. The field stays ready for the next one.
+- A list or board is sorted by priority too: "By due date", "By priority" and "Own order" above it. Your own order stays as
+  you left it. It is the same on your other devices; it needs a server that keeps it.
+- The island tells when someone gives you a task or comments on yours; a press opens that task, as it now does for every
+  reminder too. Turned off in Settings → Alerts → Tasks.
+- A link to a task, in a note, from the assistant or `ondaero://task/…`, opens it in Ondaero, also when Ondaero was closed.
+  A task that is gone or not open to you is said so. Pressed before you signed in, it opens once you have.
+- An open task deleted on another device, or closed to you, leaves no empty place beside the page: it closes, and that
+  is said. What you were typing in it can be copied.
+- Automations, "Change history" and "Bin", open when the connection was lost, show what they are for by themselves once
+  it is back.
+- After signing out, nothing of that account stays on the island or in the filters, so that someone else who signs in sees
+  all of their own tasks.
+- "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it
+  back as it was. "Bin" in the menu keeps deleted tasks for 30 days: "Put back" returns one to its list. Both need a
+  server that keeps them.
+- A view you save of All tasks is on all of your devices: kept, renamed or deleted here, it is so on the site too, also
+  after a time without a connection. It needs a server that keeps views; with an older one they stay on this computer.
+- "Automations" in an open task, a board's menu and the menu on the left: what is set to happen by itself there, turned
+  on and off, also for that place alone; what others would see asks for your yes first. A few ready ones are made with
+  one press; the rest is written on the site. What an automation has to say comes to the island, and a press opens its
+  task. It needs a server that keeps them.
+- The Shelf keeps a file whose drive is unplugged or whose network folder is away for now, and says it cannot be reached;
+  "Copied" shows once it is really copied.
+- A large file saved from the Shelf into Downloads shows how far it is, and can be stopped; nothing of it stays there then.
+  A tick on it says it is saved. Ondaero closed meanwhile leaves no part of it there either.
+- At the left and right edge the Shelf's hints are whole.
+- With the island on every display, files dragged onto it on any of them land on the Shelf; before, only where the
+  island itself was.
+- A slider of the island held while its display is locked, or let go of elsewhere, leaves the island open no more. The
+  wheel turns no tab under a held slider, and the island opened by a shortcut stays until Esc or a press elsewhere.
+- The Mixer has a shortcut of its own (Settings → Shortcuts), and the keys: Up and Down choose, Left and Right change by 5%,
+  Space silences.
+- A task's reminder on the island can be answered there: "Done" ticks the task (and "Undo" takes it back), "In 10 minutes"
+  tells of it again.
+- What an assistant asks of you, an invitation and an offered file leave the island once answered, here or on another
+  device. They went on showing, and news waited behind them.
+- "Filter" can narrow by priority, and views made on the site by person, priority or when it was done show here the same.
+- With "Switch tabs on hover" on, the island keeps its page under a resting pointer: resting on a card of Home no longer
+  leaves Home (a click opens it), and a page just opened no longer turns on to the next one as its tab opens out.
+- A file from a phone is saved to Downloads under its own name only once it is whole: Ondaero closed halfway leaves a file
+  that ends in ".part", not one that looks complete. The Shelf's hint is no longer cut short in Russian.
+- The mixer follows the volume and the output at once. Headphones connected while a sound slider is held no longer get the
+  level meant for the speakers: the slider is let go of. An app is no longer shown under the name of one closed before it.
+- The island's notifications stay where they are while you read further down: one that comes meanwhile no longer pushes them
+  away, and counts as unread until you are back at the top. The page opens from the newest again, and keeps its height
+  while you read, so that nothing moves at the screen's bottom either.
+- The island's tabs can be pressed one right after another: a quick press is no longer lost while the names move, and the
+  pages slide on from where they are instead of jumping.
+- A priority or a hot mark the server could not take just then is sent again by itself; if that takes long, the task says
+  that the server has not confirmed it, as it does for its other changes.
+- Search also looks in comments and test reports, as the site does, and shows everything it found in one list that
+  scrolls and is gone through with the arrows, not only the first eight. Opened over a list, it can look
+  through that list only.
+- The filter of a list can show what is in My day, and "No date" leaves out what is done, both as on the site.
+- A priority is called Urgent, High, Normal or Low, as on the site, without a code before it, and has a flag on the card.
+- On the island, three or more notifications of one app lie in one row with the newest shown; "+5 more" opens the rest.
+- The open island no longer closes by itself when a press makes it smaller (the notifications cleared, a group folded)
+  and the pointer, not moved, is left beside it. Moved away, it closes as before.
+- On the island, a new task's field stays in sight while it is typed in, however many tasks come meanwhile.
+- A screen reader says what opened in Tasks: a question whole, such as "Delete the list?" with what goes with it, and the
+  heading of the bin, automations, members and the rest. Before, only the buttons were read.
+- A screen reader says what goes wrong by itself: no connection, a file that did not get there, a change the server did not
+  confirm, an answer not taken, and in Settings how what you pressed went.
+- What the island shows by itself (a reminder, a notification, an assistant's question) is said by a screen reader too, and
+  its buttons can be pressed from there. Before, the island was silent for it.
+- The bin, the change history and automations have "Try again" when they could not be read. Before, the window had to be
+  closed and opened again.
+- On the island, a task being renamed stays in sight while the list around it changes, and a name opened and left as it
+  was no longer undoes one given elsewhere meanwhile.
+- The message at the foot of the tasks window looks as on the site and has a cross that closes it. It stays while the
+  pointer is on it, so Undo no longer goes from under the hand.
+- An automation may wait for an event of a calendar you connected: a ready one tells you 10 minutes before it starts.
+- A ready automation for the end of the workday: how many tasks are left for today.
+- A change made at the same moment as someone else's change of the same task is no longer lost, and no longer brings back the task's old name.
+
 ## 0.13.0
 
 - "My routine" is here too: the next step of the routine your phone keeps stands over My day, with "Done", and its window

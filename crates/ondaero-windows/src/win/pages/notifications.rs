@@ -2,7 +2,7 @@
 // Copyright (C) 2026 zickrian
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_GRADIENT_STOP};
@@ -17,7 +17,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{Action, Cx, Rect, mix};
 use crate::layout::PAGE_HEIGHT;
-use crate::notifications::{self, Item, List};
+use crate::notifications::{self, Item, List, Row};
 use crate::win::graphics::Graphics;
 use crate::win::paint::{self, Text, color};
 use crate::win::text::{Style, Texts};
@@ -85,6 +85,8 @@ pub enum Ask {
     TurnOn,
     /// A card's ×.
     Dismiss(u32),
+    /// The others of its app, shown under it or put back.
+    More(u32),
     /// Clear: every notification, as GNOME's Clear does (Windows' Clear all, too).
     Clear,
     /// The bell: Isle's own Do Not Disturb on or off (no app may switch Windows' own).
@@ -129,6 +131,13 @@ pub struct NotificationsPage {
     /// How far the list is scrolled (CSS px), and its height and the room it has (pixels), as last drawn.
     scroll: Cell<f64>,
     extent: Cell<(f64, f64)>,
+    /// The first card in view as last drawn, and where it is in the list (CSS px): scrolled, it stays under the
+    /// eyes as others come or go above it.
+    first: Cell<Option<(u32, f64)>>,
+    /// The apps whose notifications are all shown.
+    open: RefCell<HashSet<String>>,
+    /// The height last fitted, and for what width, scale and bounds: kept while the list is scrolled.
+    fitted: Cell<Option<([f64; 4], f64)>>,
 }
 
 impl NotificationsPage {
@@ -190,6 +199,31 @@ impl NotificationsPage {
         bitmap
     }
 
+    /// The list from its newest again: the page is come to.
+    pub fn to_top(&self) {
+        self.scroll.set(0.0);
+        self.first.set(None);
+        self.open.borrow_mut().clear();
+    }
+
+    /// The others of `id`'s app shown, or back in their row.
+    pub fn turn(&self, id: u32) {
+        let list = self.list.borrow();
+        let Some(item) = list.get(id) else {
+            return;
+        };
+        self.fitted.set(None);
+        let mut open = self.open.borrow_mut();
+        if !open.remove(&item.app) {
+            open.insert(item.app.clone());
+        }
+    }
+
+    /// Whether the newest are in view.
+    pub fn at_top(&self) -> bool {
+        self.scroll.get() <= 0.5
+    }
+
     /// The wheel over the page: the list scrolls (St's step: the room's height to the power ⅔, a notch); whether it
     /// moved.
     pub fn wheel(&self, delta: i32, scale: f64) -> bool {
@@ -206,8 +240,9 @@ impl NotificationsPage {
     }
 
     pub fn draw(&self, cx: &Cx, area: Rect) {
-        // On screen: seen, as GNOME's opening the page acknowledges them all.
-        if cx.live {
+        // On screen: seen, as GNOME's opening the page acknowledges them all. Those that come while it is scrolled
+        // down are above it: seen once it is back at the top.
+        if cx.live && self.at_top() {
             self.list.borrow_mut().see_all();
         }
         // To the page area's edges, as the other pages run (GNOME's page keeps a fixed 560 px; the island's
@@ -346,6 +381,14 @@ impl NotificationsPage {
         if self.reach != Reach::Reading || !list.read() || list.items().is_empty() {
             return normal;
         }
+        // Scrolled, it stays as tall as it was: at the screen's bottom another height would move what is read.
+        let of = [width, scale, normal, most];
+        if !self.at_top()
+            && let Some((was, height)) = self.fitted.get()
+            && was == of
+        {
+            return height;
+        }
         let m = Measure {
             graphics,
             texts,
@@ -359,18 +402,20 @@ impl NotificationsPage {
             above += (words.height / scale).max(NOTE_ICON) + NOTE_BELOW;
         }
         let now = crate::win::island::now_ms();
-        let cards = list
-            .items()
-            .iter()
-            .map(|item| card(m, item, width, now).height / scale);
-        notifications::fitted_page(
+        let items = list.items();
+        let cards = notifications::rows(items, &self.open.borrow())
+            .into_iter()
+            .map(|row| card(m, &items[row.at], row, width, now).height / scale);
+        let height = notifications::fitted_page(
             cards,
             above + SCROLL_PADDING,
             LIST_SPACING,
             LIST_BELOW + SCROLL_PADDING,
             normal,
             most,
-        )
+        );
+        self.fitted.set(Some((of, height)));
+        height
     }
 
     /// Do Not Disturb's line under the heading; where the list starts after it.
@@ -406,17 +451,41 @@ impl NotificationsPage {
     /// The cards in `view`, scrolled, faded at an end with more past it.
     fn draw_list(&self, cx: &Cx, view: Rect, items: &[Item]) {
         let now = crate::win::island::now_ms();
-        let cards: Vec<Card> = items
+        let rows = notifications::rows(items, &self.open.borrow());
+        let items: Vec<&Item> = rows.iter().map(|row| &items[row.at]).collect();
+        let cards: Vec<Card> = rows
             .iter()
-            .map(|item| card(Measure::of(cx), item, view.w, now))
+            .zip(&items)
+            .map(|(row, item)| card(Measure::of(cx), item, *row, view.w, now))
             .collect();
         let content = cx.px(SCROLL_PADDING + LIST_BELOW + SCROLL_PADDING)
             + cards.iter().map(|c| c.height).sum::<f64>()
             + cx.px(LIST_SPACING) * cards.len().saturating_sub(1) as f64;
         self.extent.set((content, view.h));
         let most = (content - view.h).max(0.0);
-        let offset = (self.scroll.get() * cx.scale).clamp(0.0, most);
+        // Where each card is in the list.
+        let mut y = cx.px(SCROLL_PADDING);
+        let places: Vec<(u32, f64, f64)> = items
+            .iter()
+            .zip(&cards)
+            .map(|(item, card)| {
+                let top = y;
+                y += card.height + cx.px(LIST_SPACING);
+                (item.id, top, top + card.height)
+            })
+            .collect();
+        let mut scrolled = self.scroll.get();
+        if scrolled > 0.5
+            && let Some((first, was)) = self.first.get()
+            && let Some((_, top, _)) = places.iter().find(|(id, ..)| *id == first)
+        {
+            scrolled += top / cx.scale - was;
+        }
+        let offset = (scrolled * cx.scale).clamp(0.0, most);
         self.scroll.set(offset / cx.scale);
+        let first = places.iter().find(|(.., bottom)| *bottom > offset);
+        self.first
+            .set(first.map(|(id, top, _)| (*id, top / cx.scale)));
         // More below: the list stops after the last card it shows whole, its fade over the room under it.
         let more = offset < most - 0.5;
         let whole = more
@@ -537,7 +606,13 @@ impl NotificationsPage {
             }
             cx.pill(rect, rect.h / 2.0, cx.field(cx.hover(rect, super::HOVER)));
             cx.at(word, rect.x + (rect.w - word.width) / 2.0, rect, cx.text());
-            cx.target(rect, Action::Notifications(Ask::Button(item.id, index)));
+            // After its own, the one that shows the others of its app.
+            let ask = if index < card.own {
+                Ask::Button(item.id, card.places[index])
+            } else {
+                Ask::More(item.id)
+            };
+            cx.target(rect, Action::Notifications(ask));
         }
         // The corner: the time, or under the pointer its ×, the two cross-fading over 120 ms (`notify::hover`).
         let dismiss = cx.px(DISMISS_ICON + 2.0 * DISMISS_PADDING);
@@ -609,6 +684,9 @@ struct Card {
     time: Option<Text>,
     /// Its buttons: each one's word, and where it is from the row's left and top, with its size.
     buttons: Vec<(Text, Rect)>,
+    /// How many of them are the notification's own, and which ones.
+    own: usize,
+    places: Vec<usize>,
     /// The buttons' rows' height, with the room over them (0 without any).
     actions: f64,
 }
@@ -654,7 +732,7 @@ impl Measure<'_> {
     }
 }
 
-fn card(m: Measure, item: &Item, width: f64, now: i64) -> Card {
+fn card(m: Measure, item: &Item, row: Row, width: f64, now: i64) -> Card {
     let time_words = notifications::ago(now - item.at_ms, item.weekday, item.day, item.month);
     let time = m.line(&time_words, Style::NotificationTime);
     let dismiss = m.px(DISMISS_ICON + 2.0 * DISMISS_PADDING);
@@ -678,10 +756,19 @@ fn card(m: Measure, item: &Item, width: f64, now: i64) -> Card {
         .flatten();
     // Its buttons whole, never cut: those that don't fit go on to a line below.
     let mut buttons = Vec::new();
-    let (mut x, mut y, mut row) = (0.0, 0.0, 0.0f64);
-    for button in &item.buttons {
+    let more = row.more.map(|(count, open)| {
+        if open {
+            "Show less".to_owned()
+        } else {
+            format!("+{count} more")
+        }
+    });
+    let mut places = Vec::new();
+    let (mut x, mut y, mut line) = (0.0, 0.0, 0.0f64);
+    let labels = item.buttons.iter().map(|button| &button.label);
+    for (place, label) in labels.chain(&more).enumerate() {
         let Some(word) = m.fitted(
-            &button.label,
+            label,
             Style::PillSmall,
             texts - m.px(2.0 * ACTION_PADDING.1),
         ) else {
@@ -691,17 +778,20 @@ fn card(m: Measure, item: &Item, width: f64, now: i64) -> Card {
         let h = word.height + m.px(2.0 * ACTION_PADDING.0);
         if x > 0.0 && x + w > texts + 0.5 {
             x = 0.0;
-            y += row + m.px(ACTIONS_SPACING);
-            row = 0.0;
+            y += line + m.px(ACTIONS_SPACING);
+            line = 0.0;
         }
         buttons.push((word, Rect::new(x, y, w, h)));
+        if place < item.buttons.len() {
+            places.push(place);
+        }
         x += w + m.px(ACTIONS_SPACING);
-        row = row.max(h);
+        line = line.max(h);
     }
     let actions = if buttons.is_empty() {
         0.0
     } else {
-        m.px(ACTIONS_TOP) + y + row
+        m.px(ACTIONS_TOP) + y + line
     };
     let mut card = Card {
         height: 0.0,
@@ -711,6 +801,8 @@ fn card(m: Measure, item: &Item, width: f64, now: i64) -> Card {
         body,
         time,
         buttons,
+        own: places.len(),
+        places,
         actions,
     };
     let texts_h = card.title_height()

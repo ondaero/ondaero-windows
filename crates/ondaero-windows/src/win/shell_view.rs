@@ -59,6 +59,7 @@ pub fn tell_island(board: &Board) {
     let me = &board.me.1;
     blocks::set_person((!me.trim().is_empty()).then(|| (initials(me), person_color(me))));
     blocks::set_unread(board.unseen() > 0);
+    blocks::set_hot(board.any_hot());
 }
 
 impl TasksWindow {
@@ -77,6 +78,7 @@ impl TasksWindow {
             View::Next7 => Go::Next7,
             View::All if self.mine() => Go::Assigned,
             View::All => Go::All,
+            View::Hot => Go::Hot,
             View::Calendar => Go::Calendar,
             _ => return None,
         })
@@ -89,6 +91,7 @@ impl TasksWindow {
             Go::MyDay => Hit::Nav(View::MyDay),
             Go::Next7 => Hit::Nav(View::Next7),
             Go::All => Hit::Nav(View::All),
+            Go::Hot => Hit::Nav(View::Hot),
             Go::Assigned => Hit::Mine,
             Go::Calendar => Hit::Nav(View::Calendar),
             Go::Search => Hit::Search,
@@ -122,12 +125,16 @@ impl TasksWindow {
 
     pub(super) fn draw_island(&self, p: &Painter) {
         tell_island(&self.board);
+        // The page in sight keeps its place, its last task done too.
+        if self.view == View::Hot {
+            blocks::set_hot(true);
+        }
         let ink = p.ink();
         let mut items: Vec<Go> = Vec::new();
         if self.narrow() {
             items.push(Go::Drawer);
         }
-        items.extend(Go::PLACES);
+        items.extend(Go::places());
         let chosen = self.place();
         let count = chosen.map_or(0, |_| self.place_count(p));
         let bar = blocks::bar(
@@ -199,7 +206,6 @@ impl TasksWindow {
             s,
             wide,
         };
-        self.rail_state(p, &mut column);
         self.rail_pinned(p, &mut column);
         self.rail_spaces(p, &mut column);
         self.rail_lists(p, &mut column);
@@ -224,15 +230,6 @@ impl TasksWindow {
                 thumb,
             ];
             p.fill(bar, 1.5 * s, ui.line);
-        }
-    }
-
-    /// The hub out of reach, said above the lists; and signing in, where this computer has its tasks to itself.
-    fn rail_state(&self, p: &Painter, column: &mut Column) {
-        // While nothing has come from it yet, the page says so.
-        if self.cut_off() && !self.waiting() {
-            column.y += 6.0 * p.s;
-            self.rail_note(p, column, &self.cut_off_words());
         }
     }
 
@@ -601,6 +598,14 @@ impl TasksWindow {
         if self.board.files.ready {
             let waiting = self.board.files.waiting();
             lines.push(("Files", "isle-file", Hit::Files, waiting));
+        }
+        if self.auto_known() {
+            let hit = Hit::Auto(super::auto_view::Press::All);
+            lines.push(("Automations", "isle-bolt", hit, 0));
+        }
+        if self.past_known() {
+            let hit = Hit::Past(super::past_view::Press::Bin);
+            lines.push(("Bin", "isle-trash", hit, 0));
         }
         if self.board.teams() {
             lines.push(("Spaces", "isle-people", Hit::SpacesMenu, 0));

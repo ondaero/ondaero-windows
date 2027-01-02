@@ -76,6 +76,8 @@ pub enum Go {
     MyDay,
     Next7,
     All,
+    /// The hot tasks: a place only while there are some.
+    Hot,
     Assigned,
     Calendar,
     Search,
@@ -100,11 +102,21 @@ impl Go {
         Go::Person,
     ];
 
+    /// Those of them there are now, for every half of the window.
+    pub fn places() -> Vec<Go> {
+        let mut places = Self::PLACES.to_vec();
+        if HOT.get() {
+            places.insert(3, Go::Hot);
+        }
+        places
+    }
+
     pub fn icon(self) -> &'static str {
         match self {
             Go::MyDay => "isle-sun-symbolic",
             Go::Next7 => "isle-week",
             Go::All => "isle-all",
+            Go::Hot => "isle-flame",
             Go::Assigned => "isle-assigned",
             Go::Calendar => "isle-calendar",
             Go::Search => "isle-search",
@@ -120,6 +132,7 @@ impl Go {
             Go::MyDay => "My day",
             Go::Next7 => "7 days",
             Go::All => "All tasks",
+            Go::Hot => "Hot",
             Go::Assigned => "Assigned to me",
             Go::Calendar => "Calendar",
             Go::Search => "Search",
@@ -134,7 +147,7 @@ impl Go {
     pub fn is_place(self) -> bool {
         matches!(
             self,
-            Go::MyDay | Go::Next7 | Go::All | Go::Assigned | Go::Calendar
+            Go::MyDay | Go::Next7 | Go::All | Go::Hot | Go::Assigned | Go::Calendar
         )
     }
 }
@@ -150,6 +163,12 @@ pub fn set_person(who: Option<(String, [f64; 3])>) {
 
 thread_local! {
     static UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether there is a page of hot tasks.
+pub fn set_hot(any: bool) {
+    HOT.set(any);
 }
 
 /// Whether some notifications are unread, for the island's bell in every half of the window.

@@ -218,10 +218,10 @@ impl TasksWindow {
             y += 14. * s;
             if routine.waits() {
                 let words = "Sent to the phone. It changes here once the phone has taken it in.";
-                y += p.wrapped(words, &p.f.body, x, y, w, ui.muted);
+                y += p.heeded(words, &p.f.body, x, y, w, ui.muted);
             } else if !self.board.online {
                 let words = "No connection to the hub: mark it on the phone for now.";
-                y += p.wrapped(words, &p.f.body, x, y, w, ui.muted);
+                y += p.heeded(words, &p.f.body, x, y, w, ui.muted);
             }
             let mut at = x;
             let mut row = 0.0;
@@ -327,6 +327,124 @@ impl TasksWindow {
     /// On the test hub, with a phone that joins and shares its routine (`ONDAERO_TEST_PHONE`: the file its token goes
     /// to; what it was told is in the same name with ".log"): the step is seen and marked, and the computer's own word
     /// reaches the phone.
+    /// On the test hub: a view kept by another device comes here, one kept here goes there, and a deleted one is gone.
+    pub fn views_are_shared() {
+        use super::super::shelf::tests::{picture, run_for};
+        use super::super::tasks_hub::ask_hub;
+        use super::super::{App, with_app};
+        use serde_json::json;
+        let window = |use_it: &mut dyn FnMut(&mut TasksWindow)| {
+            with_app(|app| use_it(app.tasks_window.as_mut().unwrap())).unwrap();
+            // As after any message to the window.
+            with_app(|app| app.keep_panels(super::super::Mode::Tasks));
+            with_app(App::tasks_tell);
+            with_app(App::draw_tasks);
+        };
+        let wait = |what: &str, came: &dyn Fn(&TasksWindow) -> bool| {
+            let came = (0..100).any(|_| {
+                run_for(100);
+                let mut there = false;
+                window(&mut |w| there = came(w));
+                there
+            });
+            assert!(came, "{what}");
+        };
+        let names = || -> Vec<String> {
+            let all = ask_hub("GET", "/api/v1/lists", None, &json!({}))["views"].clone();
+            let all = all.as_array().unwrap().iter();
+            all.map(|one| one["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+        let hwnd = hwnd.unwrap().unwrap();
+        window(&mut |w| {
+            if w.over.is_some() {
+                w.close_over(false);
+            }
+            w.close_side(false);
+            assert!(w.board.keeps_views());
+        });
+        let site = |id: &str, view: serde_json::Value| {
+            ask_hub("PUT", &format!("/api/v1/views/{id}"), None, &view);
+        };
+        let late =
+            json!({"name": "Срочное моё", "status": "open", "priority": "P1", "person": "me"});
+        site("from-site", late.clone());
+        let named =
+            |w: &TasksWindow, name: &str| w.own_views().find(|v| v.name == name).map(|v| v.id);
+        wait("the site's view is not here", &|w| {
+            named(w, "Срочное моё").is_some()
+        });
+        window(&mut |w| {
+            let id = named(w, "Срочное моё").unwrap();
+            w.go(planner::View::Custom(id));
+            assert!(w.more.priority == Some(Some(1)) && w.assignee.as_ref() == Some(&w.board.me.0));
+        });
+        run_for(600);
+        picture("15-view-of-site", hwnd);
+        // Kept here: the hub has it, then its other name.
+        window(&mut |w| {
+            w.go(planner::View::All);
+            w.filter = planner::Filter::Overdue;
+            w.more.priority = Some(None);
+            w.activate(Hit::CreateView, false);
+        });
+        run_for(600);
+        picture("15-view-save", hwnd);
+        window(&mut |w| {
+            w.text = "С компьютера".into();
+            w.dialog_yes();
+        });
+        let has = |name: &str| {
+            (0..50).any(|_| {
+                run_for(100);
+                names().iter().any(|one| one == name)
+            })
+        };
+        assert!(has("С компьютера"));
+        wait("never told as taken", &|w| {
+            w.own_views().all(|view| !view.unsent)
+        });
+        window(&mut |w| {
+            let id = named(w, "С компьютера").unwrap();
+            w.ask_view(Some(id));
+            w.text = "Просрочка".into();
+            w.dialog_yes();
+        });
+        assert!(has("Просрочка") && names().len() == 2);
+        // Another name given elsewhere to the one in sight.
+        let mut other = late;
+        other["name"] = json!("Важное моё");
+        site("from-site", other);
+        wait("the other name did not come", &|w| {
+            named(w, "Важное моё").is_some()
+        });
+        // Deleted here, and there.
+        window(&mut |w| {
+            let id = named(w, "Просрочка").unwrap();
+            w.go(planner::View::Custom(id));
+            let actions = w.page_actions();
+            let at = actions.iter().position(|one| one.0 == "Delete view");
+            w.activate(Hit::Gear, true);
+            w.activate(Hit::Pop(at.unwrap()), true);
+            assert!(named(w, "Просрочка").is_none());
+        });
+        assert!((0..50).any(|_| {
+            run_for(100);
+            names() == ["Важное моё"]
+        }));
+        window(&mut |w| {
+            let id = named(w, "Важное моё").unwrap();
+            w.go(planner::View::Custom(id));
+        });
+        ask_hub("DELETE", "/api/v1/views/from-site", None, &json!({}));
+        wait("still here", &|w| {
+            w.saved.is_empty() && w.view == planner::View::All
+        });
+        run_for(600);
+        picture("15-view-gone", hwnd);
+    }
+
     pub fn a_routine_is_shared(file: &std::path::Path) {
         use super::super::shelf::tests::{picture, run_for};
         use super::super::tasks_hub::ask_hub;

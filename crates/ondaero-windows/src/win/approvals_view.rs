@@ -152,6 +152,9 @@ impl TasksWindow {
                 return;
             }
         }
+        if matches!(said, Said::NotDone(_) | Said::Gone | Said::Failed) {
+            return self.fail(words);
+        }
         self.toast = Some(words);
     }
 
@@ -206,31 +209,29 @@ impl TasksWindow {
             ui.muted,
         ) + 12. * s;
         if let Some(trouble) = &self.asked.trouble {
-            y += p.wrapped(trouble, &p.f.small, x, y, w, ui.danger) + 12. * s;
+            y += p.heeded(trouble, &p.f.small, x, y, w, ui.danger) + 12. * s;
         }
         let body = [x - 4. * s, y, w + 8. * s, r[1] + r[3] - 14. * s - y];
         p.clip(body);
         let top = y - self.asked.scroll;
         let mut y = top;
         if all.heard == Some(false) || !self.board.on_hub() {
-            y += p.wrapped(
+            y += p.heeded(
                 "The hub could not be reached. Requests are shown again once it can be.",
                 &p.f.body,
                 x,
                 y,
                 w,
-                ui.text,
+                ui.danger,
             ) + 12. * s;
-            let again = p.ink().capsule_width(false, &tr("Try again"));
-            let button = [x, y, again, 32. * s];
-            p.pill_button(button, "", "Try again", Hit::Approval(Press::Again), false);
-            y += 48. * s;
+            y += p.again([x, y, w], Hit::Approval(Press::Again));
         } else if all.waiting.is_empty() {
             let words = if all.heard.is_none() {
-                "Waiting for the hub\u{2026}"
+                "Loading\u{2026}"
             } else {
                 "Nothing is waiting for you."
             };
+            super::super::spoken::heed(&tr(words));
             p.text(words, &p.f.body, x, y + 6. * s, ui.muted, w);
             y += 44. * s;
         }
@@ -468,7 +469,14 @@ impl TasksWindow {
                 .map(|one| one.title.clone())
         });
         let alert = alert.flatten().unwrap_or_default();
-        assert!(alert.contains("Claude Code"), "the island: {alert}");
+        let why = with_app(|app| {
+            let by = crate::win::island::CLOSED_BY.with(|by| by.get());
+            format!(
+                "{:?}, hidden {}, {by:?}",
+                app.island.state, app.island.hidden
+            )
+        });
+        assert!(alert.contains("Claude Code"), "the island: {alert} {why:?}");
         with_app(App::open_approvals);
         run_for(300);
         wait("not heard", &|w| w.board.approvals.heard == Some(true));
@@ -520,6 +528,9 @@ impl TasksWindow {
         wait("not kept", &|w| w.board.approvals.decided.len() == 4);
         run_for(600);
         picture("12-decided", hwnd);
+        // All answered: the island does not go on asking, nor keep anything else waiting behind it.
+        let left = with_app(|app| app.island.alerts.keys()).unwrap();
+        assert!(!left.contains(&"approval"), "{left:?}");
         window(&mut |w| w.close_over(false));
     }
 }

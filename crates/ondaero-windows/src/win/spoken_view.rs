@@ -17,6 +17,7 @@ impl TasksWindow {
             Edit::Column => Hit::AddColumn,
             Edit::RenameColumn(i) => Hit::ColumnHead(i),
             Edit::Title => Hit::Title,
+            Edit::RowTitle(id) => Hit::RowTitle(id),
             Edit::Note if self.note_link => Hit::NoteAddress,
             Edit::Note => Hit::Note,
             Edit::NewList => Hit::NewList,
@@ -53,6 +54,8 @@ impl TasksWindow {
             Hit::Repeat(super::repeat_view::Press::Open) => "Repeat",
             Hit::MyDayButton => "My day",
             Hit::PinButton => "Pin",
+            Hit::HotButton => "Hot task",
+            Hit::PriorityButton => "Task priority",
             Hit::AssignButton => "Assigned to",
             Hit::StageButton => "Column",
             Hit::SubTitle(_) => "Subtask",
@@ -77,6 +80,8 @@ impl TasksWindow {
                 _ => "Send",
             }),
             Hit::Time(press) => return self.time_named(press),
+            Hit::Past(press) => return self.past_named(press),
+            Hit::Auto(press) => return self.auto_named(press),
             Hit::Repeat(press) => return self.repeat_named(press),
             Hit::Routine(press) => return self.routine_named(press),
             Hit::Approval(press) => tr(match press {
@@ -132,6 +137,8 @@ impl TasksWindow {
             }
             Hit::Approval(press) => self.approval_named(press),
             Hit::Time(press) => self.time_whose(press),
+            Hit::Past(press) => self.past_whose(press),
+            Hit::Auto(press) => self.auto_whose(press),
             Hit::Routine(press) => self.routine_whose(press),
             Hit::UploadStop(number) | Hit::UploadAgain(number) => {
                 self.board.uploads.get(number).map(|one| one.name())
@@ -157,7 +164,7 @@ impl TasksWindow {
             });
         }
         Some(match hit {
-            Hit::Title => tr("Title"),
+            Hit::Title | Hit::RowTitle(_) => tr("Title"),
             Hit::Note => tr("Note"),
             Hit::Quick | Hit::QuickDay(_) => tr("New task"),
             Hit::SubAdd => tr("Add subtask"),
@@ -169,8 +176,8 @@ impl TasksWindow {
             Hit::HubChatField => tr("Message"),
             Hit::DueClear => tr("Clear the due date"),
             Hit::RemindOff => tr("Turn the reminder off"),
-            Hit::PickMonth(false) => tr("Earlier"),
-            Hit::PickMonth(true) => tr("Later"),
+            Hit::PickMonth(false) => tr("Previous month"),
+            Hit::PickMonth(true) => tr("Next month"),
             Hit::PickMinute(step) => tr(if step < 0 { "Earlier" } else { "Later" }),
             Hit::Edge(Wide::Menu) => tr("Width of the lists"),
             Hit::Edge(Wide::Task) => tr("Width of the task"),
@@ -215,12 +222,15 @@ impl TasksWindow {
                 Spoken::Check(task.is_some_and(|t| t.tags.iter().any(|t| t == tag)))
             }
             Hit::DialogSure => Spoken::Check(self.dialog_sure),
-            Hit::OwnOrder => Spoken::Check(self.board.by_hand(self.view)),
+            Hit::OwnOrder if !self.board.may_sort_by_priority(self.view) => {
+                Spoken::Check(self.board.by_hand(self.view))
+            }
             Hit::Pop(i) if pops.iter().any(|(_, _, on)| *on) => {
                 Spoken::Pick(pops.get(i).is_some_and(|(_, _, on)| *on))
             }
             Hit::Nav(view) => Spoken::Pick(self.view == view && !self.mine()),
             Hit::Mine => Spoken::Pick(self.mine()),
+            Hit::SearchHere(here) => Spoken::Pick(self.searches_here() == here),
             Hit::Look(look) => Spoken::Pick(self.board_look() == look),
             Hit::CalPeriod(n) => Spoken::Pick(self.period == n),
             Hit::TeamTab(add) => Spoken::Pick(self.team_adding == add),
@@ -256,6 +266,36 @@ impl TasksWindow {
     }
 
     /// What a drawing put down, for who listens: none when nobody does.
+    /// What opened over the page says of itself: a question whole, of the rest the heading and the line under it. A
+    /// menu and the search have none. With it, what tells it from what opened before.
+    pub(super) fn opened_words(&self, nodes: &[Node]) -> Option<(String, String)> {
+        let over = self.over?;
+        let words: Vec<_> = nodes
+            .iter()
+            // Close and Back stand before the heading.
+            .skip_while(|n| n.kind == Spoken::Button && !matches!(over, Over::Pop | Over::Search))
+            .take_while(|n| n.kind == Spoken::Words)
+            .take(if over == Over::Dialog { usize::MAX } else { 2 })
+            .map(|n| n.name.trim())
+            .collect();
+        let title = words.first()?.to_string();
+        let mut all = String::new();
+        for one in words {
+            if !all.is_empty() {
+                let ended = all.ends_with(['.', '?', '!', ':', '\u{2026}']);
+                all.push_str(if ended { " " } else { ". " });
+            }
+            all.push_str(one);
+        }
+        let which = match (over, self.dialog) {
+            // Its heading counts the time.
+            (Over::Dialog, Some(Dialog::WorkedTime(stop))) => format!("worked {stop}"),
+            (Over::Dialog | Over::Team(_), _) => all.clone(),
+            _ => title,
+        };
+        Some((all, which))
+    }
+
     pub(super) fn say(&self, log: Option<Vec<spoken::Said>>) {
         let Some(log) = log else {
             return;
@@ -306,13 +346,28 @@ impl TasksWindow {
             .error
             .map(|(_, words)| tr(words))
             .or_else(|| self.undos.last(Instant::now()).map(|u| tr(&u.words)))
-            .or_else(|| self.toast.as_deref().map(tr));
+            .or_else(|| self.toast.as_deref().map(tr))
+            .or_else(|| self.lost.as_ref().map(|lost| tr(&lost.words)));
         spoken::tell(
             self.hwnd,
             nodes.clone(),
             typed.or(self.focus).map(spoken::id),
             notice.as_deref(),
         );
+        let (words, which) = self.opened_words(&nodes).unzip();
+        let opened = words.filter(|_| *self.said_over.borrow() != which);
+        self.said_over.replace(which);
+        for heed in spoken::news(&log, &mut self.said_heeds.borrow_mut()) {
+            // What opened says it itself.
+            if !opened.as_ref().is_some_and(|all| all.contains(&heed)) {
+                #[cfg(test)]
+                self.said_news.borrow_mut().push(heed.clone());
+                spoken::announce(self.hwnd, heed);
+            }
+        }
+        if let Some(words) = opened {
+            spoken::announce(self.hwnd, words);
+        }
         #[cfg(test)]
         self.spoken.replace(nodes);
     }
