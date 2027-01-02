@@ -1131,3 +1131,177 @@ fn the_tabs_can_be_pressed_one_after_another() {
         run_for(600);
     }
 }
+
+/// One frame of the island: when, how long it took to draw, its box on the screen, whether its springs still go.
+struct Seen {
+    at: Instant,
+    cost: Duration,
+    shape: [i32; 4],
+}
+
+/// The program's own loop (`run_loop`) for a while: a frame each time the screen is composed, while there is motion.
+fn watch(length: Duration) -> Vec<Seen> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Dwm::DwmFlush;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    };
+    let (until, mut seen) = (Instant::now() + length, Vec::new());
+    while Instant::now() < until {
+        unsafe {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        let frame = with_app(|app| {
+            if !(app.island.moving() || app.island.animating()) {
+                return None;
+            }
+            let at = Instant::now();
+            app.frame_all();
+            let cost = at.elapsed();
+            let all = app.island.shape_box()?;
+            let corner = |x, y| {
+                let mut at = app.island.outer(POINT { x, y });
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(app.island.hwnd, &mut at);
+                }
+                at
+            };
+            let (a, b) = (corner(all.left, all.top), corner(all.right, all.bottom));
+            Some(Seen {
+                at,
+                cost,
+                shape: [a.x, a.y, b.x, b.y],
+            })
+        })
+        .flatten();
+        seen.extend(frame);
+        unsafe {
+            let _ = DwmFlush();
+        }
+    }
+    seen
+}
+
+/// Opening, closing, turning its pages and back half way, at every edge: the island moves at once, keeps to its edge
+/// and its middle, never leaps, comes to rest, and then draws nothing. Its frames are printed (`--nocapture`).
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_island_moves_evenly() {
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    for edge in ["top", "left", "right", "bottom"] {
+        started(edge);
+        with_app(|app| {
+            app.island.animations = true;
+            fill(app);
+        });
+        run_for(1500);
+        let open = |kind| {
+            with_app(|app| app.open_on(kind));
+        };
+        let close = || {
+            with_app(|app| {
+                let settings = app.settings.clone();
+                app.island.go(&app.graphics, State::Closed, &settings);
+            });
+        };
+        let moved = |what: &str, asked: Instant, seen: &[Seen]| {
+            let name = format!("{edge}, {what}");
+            let sorted = |mut of: Vec<f64>| {
+                of.sort_by(f64::total_cmp);
+                of
+            };
+            let gaps = sorted(seen.windows(2).map(|w| ms(w[1].at - w[0].at)).collect());
+            let costs = sorted(seen.iter().map(|s| ms(s.cost)).collect());
+            let part = |of: &[f64], p: f64| of[((of.len() - 1) as f64 * p) as usize];
+            let first = ms(seen[0].at - asked);
+            let last = ms(seen[seen.len() - 1].at - asked);
+            let upright = matches!(edge, "left" | "right");
+            let (from, other) = if upright { (1, 3) } else { (0, 2) };
+            let held = match edge {
+                "top" => 1,
+                "bottom" => 3,
+                "left" => 0,
+                _ => 2,
+            };
+            let spread = |of: Vec<i32>| of.iter().max().unwrap() - of.iter().min().unwrap();
+            let off_edge = spread(seen.iter().map(|s| s.shape[held]).collect());
+            let middles = seen
+                .iter()
+                .map(|s| i32::midpoint(s.shape[from], s.shape[other]));
+            let off_middle = spread(middles.collect());
+            // How far a side goes in a hundredth of a second, whatever the display's own pace.
+            let leap = seen
+                .windows(2)
+                .map(|w| {
+                    let most = (0..4).map(|i| (w[1].shape[i] - w[0].shape[i]).abs()).max();
+                    f64::from(most.unwrap()) * 10.0 / ms(w[1].at - w[0].at).max(10.0)
+                })
+                .fold(0.0, f64::max);
+            println!(
+                "{name:32} frames {:3} first {first:5.1} last {last:5.0} | gap {:4.1} {:4.1} {:4.1} | cost {:4.1} {:4.1} {:4.1} | edge {off_edge} middle {off_middle} leap {leap:.0}",
+                seen.len(),
+                part(&gaps, 0.5),
+                part(&gaps, 0.95),
+                part(&gaps, 1.0),
+                part(&costs, 0.5),
+                part(&costs, 0.95),
+                part(&costs, 1.0),
+            );
+            assert!(first < 100.0, "{name}: began after {first}");
+            assert_eq!(off_edge, 0, "{name}: left its edge");
+            // At the side a tall page grows down alone once the tabs are where they stay.
+            assert!(
+                upright || off_middle <= 1,
+                "{name}: {off_middle} off its middle"
+            );
+            assert!(leap <= 40.0, "{name}: leapt {leap}");
+        };
+        let rests = |what: &str| {
+            let drawn = watch(Duration::from_millis(500)).len();
+            assert_eq!(drawn, 0, "{edge}, {what}: still drawn at rest");
+        };
+        let while_it_moves = Duration::from_millis(1300);
+        let pages = [Kind::Home, Kind::Shelf, Kind::Mixer, Kind::Notifications];
+        for kind in pages {
+            let asked = Instant::now();
+            open(kind);
+            moved(&format!("open {kind:?}"), asked, &watch(while_it_moves));
+            rests("open");
+            let asked = Instant::now();
+            close();
+            moved(&format!("close {kind:?}"), asked, &watch(while_it_moves));
+            rests("closed");
+        }
+        open(Kind::Home);
+        watch(while_it_moves);
+        for kind in [Kind::Shelf, Kind::Notifications, Kind::Mixer, Kind::Home] {
+            let asked = Instant::now();
+            open(kind);
+            moved(&format!("turn to {kind:?}"), asked, &watch(while_it_moves));
+            rests("turned");
+        }
+        close();
+        watch(while_it_moves);
+        // There and back before it has come to rest.
+        let asked = Instant::now();
+        let mut seen = Vec::new();
+        for turn in 0..8 {
+            if turn % 2 == 0 {
+                open(Kind::Home);
+            } else {
+                close();
+            }
+            seen.extend(watch(Duration::from_millis(130)));
+        }
+        seen.extend(watch(while_it_moves));
+        moved("there and back", asked, &seen);
+        rests("there and back");
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+}
