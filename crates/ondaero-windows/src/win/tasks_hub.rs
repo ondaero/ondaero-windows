@@ -202,6 +202,7 @@ impl App {
                 board.query_invites(new_id());
                 board.query_approvals();
                 board.query_time();
+                board.ask_again();
             }
             "offline" => board.hub_gone(),
             // Left (or taken off) the hub: only this computer's own tasks stay.

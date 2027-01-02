@@ -179,6 +179,9 @@ impl TasksWindow {
             past.changes.is_empty()
         };
         let words = match (past.read, bin, empty) {
+            (false, ..) if past.failed && !self.board.online => {
+                "No connection to the hub. They show here once it is back."
+            }
             (false, ..) if past.failed => "The hub could not be reached. Close this and try again.",
             (false, ..) => "Loading",
             (_, true, _) => {

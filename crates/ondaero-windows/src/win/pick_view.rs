@@ -751,6 +751,35 @@ mod live {
             .collect()
     }
 
+    /// What the person's automations are for here: an event each, by their names.
+    const KINDS: [&str; 4] = ["task.priority", "task.hot", "task.done", "task.created"];
+
+    /// How often each of them worked, for the made-up tasks.
+    fn worked() -> [Vec<String>; 4] {
+        let rules = ask_hub("GET", "/api/v1/rules", None, &json!({}));
+        KINDS.map(|kind| {
+            let mut rules = rules["rules"].as_array().unwrap().iter();
+            let id = rules.find(|rule| rule["name"] == kind).unwrap()["id"].clone();
+            let path = format!("/api/v1/rules/{}/runs", id.as_str().unwrap());
+            let runs = ask_hub("GET", &path, None, &json!({}));
+            let mut titles: Vec<String> = runs["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|run| {
+                    let (title, state) = (run["title"].as_str(), run["state"].as_str());
+                    format!(
+                        "{} {}",
+                        title.unwrap_or_default(),
+                        state.unwrap_or_default()
+                    )
+                })
+                .collect();
+            titles.sort();
+            titles
+        })
+    }
+
     fn there(hub: &str) -> Value {
         ask_hub("GET", &format!("/api/v1/tasks/{hub}"), None, &json!({}))
     }
@@ -829,6 +858,16 @@ mod live {
             w.go(View::Hot);
         });
 
+        // Automations for what is now changed with the hub away.
+        for kind in KINDS {
+            let rule = json!({"name": kind, "on": true, "scope": {"kind": "all", "id": null},
+                "when": {"kind": kind, "others": false},
+                "do": [{"kind": "notify", "to": ["me"], "text": "{title}"}]});
+            let path = format!("/api/v1/rules/{}", crate::win::tasks_hub::new_id());
+            ask_hub("PUT", &path, None, &rule);
+        }
+        assert!(worked().iter().all(Vec::is_empty));
+
         // The hub away: two at once, by the bar of the picked ones.
         hub(false);
         wait("still there", 200, &|w| !w.board.online);
@@ -848,6 +887,10 @@ mod live {
             let two = shown(w);
             assert_eq!(two.len(), 2, "{two:?}");
             assert!(two.iter().all(|one| one.1 == Some(3) && one.2), "{two:?}");
+            assert!(!w.picking());
+            w.activate(Hit::Check(id), false);
+            let list = w.board.first_list().unwrap();
+            w.board.add("Живая Г", list, 0, None, false).unwrap();
         });
         run_for(300);
         picture("21-marks-away", hwnd);
@@ -1168,6 +1211,25 @@ mod live {
         let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
         picture("22-marks-back", hwnd.unwrap().unwrap());
 
+        // Each change made with the hub away set off its automation once.
+        let once = |what: &[&str]| -> Vec<String> {
+            what.iter().map(|title| format!("{title} done")).collect()
+        };
+        let all_once = [
+            once(&ALL[..2]),
+            once(&ALL[2..]),
+            once(&ALL[2..]),
+            once(&["Живая Г"]),
+        ];
+        assert!(
+            (0..100).any(|_| {
+                run_for(100);
+                worked() == all_once
+            }),
+            "{:?}",
+            worked()
+        );
+
         // One the hub will not have: said, and the task is as it was.
         window(&mut |w| {
             let id = named(w, ALL[0]).unwrap().id;
@@ -1184,6 +1246,41 @@ mod live {
                 w.board.feed[0]
             );
         });
+        run_for(1500);
+        assert_eq!(worked(), all_once);
+
+        // The automations open while the hub goes away and comes back: they are read again by themselves.
+        let hwnd = with_app(|app| app.shell.as_ref().map(|s| s.hwnd));
+        let hwnd = hwnd.unwrap().unwrap();
+        window(&mut |w| {
+            let list = w.board.first_list().unwrap();
+            w.auto_of_list(list);
+        });
+        wait("not read", 60, &|w| w.board.automations.rules.len() == 4);
+        hub(false);
+        wait("still there", 200, &|w| !w.board.online);
+        window(&mut |w| {
+            let id = w.board.automations.rules[0].id.clone();
+            let request = w.board.automations.turn(&id).unwrap();
+            w.board.asks.push(crate::planner::Ask::Rules(request));
+        });
+        wait("not failed", 100, &|w| w.board.automations.failed);
+        run_for(300);
+        window(&mut |w| w.ghost.visual.SetIsVisible(false).unwrap());
+        run_for(200);
+        picture("24-auto-away", hwnd);
+        hub(true);
+        wait("not read again", 300, &|w| {
+            w.board.online && !w.board.automations.failed && !w.board.automations.busy
+        });
+        window(&mut |w| {
+            let rules = &w.board.automations.rules;
+            assert!(rules.len() == 4 && rules.iter().all(|rule| rule.on));
+        });
+        run_for(300);
+        window(&mut |w| w.ghost.visual.SetIsVisible(false).unwrap());
+        run_for(200);
+        picture("25-auto-back", hwnd);
         with_app(App::finish);
         APP.with(|slot| slot.borrow_mut().take());
     }

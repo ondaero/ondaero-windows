@@ -22,6 +22,8 @@
   A task that is gone or not open to you is said so. Pressed before you signed in, it opens once you have.
 - An open task deleted on another device, or closed to you, leaves no empty place beside the page: it closes, and that
   is said. What you were typing in it can be copied.
+- Automations, "Change history" and "Bin", open when the connection was lost, show what they are for by themselves once
+  it is back.
 - After signing out, nothing of that account stays on the island or in the filters, so that someone else who signs in sees
   all of their own tasks.
 - "Change history" in an open task shows what it said before each change of the last 30 days, who changed it, and puts it

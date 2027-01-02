@@ -309,7 +309,9 @@ impl TasksWindow {
             p.text_mid(&self.auto_place(place), &p.f.task, x, line, ui.text, w);
             y += 26. * s;
         }
-        let words = if all.failed {
+        let words = if all.failed && !self.board.online {
+            "No connection to the hub. They show here once it is back."
+        } else if all.failed {
             "The hub could not be reached. Close this and try again."
         } else if !all.read {
             "Loading"

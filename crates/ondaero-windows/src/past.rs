@@ -100,6 +100,12 @@ impl Past {
         (of == Of::Bin || of == Of::Task(hub.into())).then(|| self.request(of, Vec::new()))
     }
 
+    /// The hub is there again: what is on show is read again, whatever it is about.
+    pub fn again(&mut self) -> Option<Request> {
+        let of = self.of.clone().filter(|_| !self.busy)?;
+        Some(self.request(of, Vec::new()))
+    }
+
     /// A deleted task put back where it was.
     pub fn restore(&mut self, id: &str) -> Option<Request> {
         let there = !self.busy && self.bin.iter().any(|gone| gone.id == id);
@@ -285,6 +291,9 @@ mod tests {
         assert_eq!(asked.steps[0].path, "/api/v1/bin/t/restore");
         assert!(past.heard(asked.number, None));
         assert!(past.failed && past.bin.len() == 1);
+        // The hub is there again.
+        let again = past.again().unwrap();
+        assert!(again.steps.is_empty() && past.heard(again.number, Some(&bin)) && !past.failed);
         past.close();
         assert!(past.stir("t").is_none());
         assert!(!past.heard(asked.number + 1, Some(&bin)));

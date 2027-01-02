@@ -960,6 +960,10 @@ const LINES: &[(&str, &str)] = &[
     ("not here any more", "нет в списке"),
     ("deleted account", "удалённый аккаунт"),
     (
+        "No connection to the hub. They show here once it is back.",
+        "Нет связи с сервером. Всё появится здесь само, как только она вернётся.",
+    ),
+    (
         "The hub could not be reached. Close this and try again.",
         "Нет связи с сервером. Закройте окно и попробуйте ещё раз.",
     ),

@@ -4536,6 +4536,14 @@ impl Board {
         }
     }
 
+    /// The hub is there again: what is open and was asked in vain is asked again.
+    pub fn ask_again(&mut self) {
+        self.stir_rules();
+        if let Some(request) = self.past.again() {
+            self.asks.push(Ask::Past(request));
+        }
+    }
+
     pub fn stir_past(&mut self, hub: &str) {
         if let Some(request) = self.past.stir(hub) {
             self.asks.push(Ask::Past(request));
