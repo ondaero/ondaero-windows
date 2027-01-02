@@ -1095,6 +1095,16 @@ fn what_comes_does_not_stop_the_typing() {
                             app.todo_add(&format!("Пришла {n}")).unwrap();
                         }
                     }
+                    10 => app.agents_post(
+                        super::alert::Alert {
+                            key: "agent-ask",
+                            id: "спросил".into(),
+                            title: "Claude Code".into(),
+                            millis: 60_000,
+                            ..Default::default()
+                        },
+                        true,
+                    ),
                     12 => {
                         kettle = app.remind("Чайник", 0);
                     }
@@ -1117,6 +1127,9 @@ fn what_comes_does_not_stop_the_typing() {
             with_app(|app| (app.island.state, app.island.page(), app.typed(field))).unwrap();
         assert_eq!((state, page), (State::Open, Kind::Reminders), "{edge}");
         assert_eq!(typed.as_deref(), Some(text), "{edge}");
+        // The assistant's question is not lost: it waits for the island to close.
+        let asks = with_app(|app| app.island.alerts.of("agent-ask").count());
+        assert_eq!(asks, Some(1), "{edge}");
         super::shelf::tests::picture(
             &format!("typing-{edge}"),
             with_app(|app| app.island.hwnd).unwrap(),
@@ -1127,6 +1140,105 @@ fn what_comes_does_not_stop_the_typing() {
             assert!(app.reminder_cancel(kettle.unwrap()), "{edge}");
         });
         run_for(200);
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+}
+
+/// A task is renamed on the island while the list changes: those above it go, others come, its own name changes
+/// elsewhere. The field stays in sight and keeps every letter; a name not touched does not undo the other one.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn a_task_is_renamed_while_the_list_changes() {
+    use super::PRETEND;
+    use super::pages::{Action, Kind, reminders};
+    use super::shelf::tests::{find, run_for};
+    use crate::layout::State;
+
+    let field = (Kind::Reminders, reminders::RENAME);
+    let in_sight =
+        || find(|a| *a == Action::Reminders(reminders::Ask::Field(reminders::RENAME))).is_some();
+    // Typed in, the island stays open with the pointer away; the one renamed may be past the list's edge.
+    let start = |app: &mut super::App, id: u64| {
+        assert!(app.island.reminders.start_rename(id));
+        app.type_by_messages(field);
+        app.redraw();
+    };
+    for edge in ["top", "left", "right", "bottom"] {
+        PRETEND.with(|cursor| cursor.set(Some((5, 700))));
+        started(edge);
+        let (above, one) = with_app(|app| {
+            app.island.alerts.clear();
+            let above: Vec<u64> = (0..14)
+                .map(|n| app.todo_add(&format!("Выше {n}")).unwrap())
+                .collect();
+            let one = app.todo_add("Старое имя").unwrap();
+            app.open_on(Kind::Reminders);
+            start(app, one);
+            (above, one)
+        })
+        .unwrap();
+        run_for(900);
+        let why = with_app(|app| {
+            let by = super::island::CLOSED_BY.with(|by| by.get());
+            let page = &app.island.reminders;
+            (
+                app.island.state,
+                app.island.page(),
+                page.open_items().len(),
+                app.typed(field),
+                by,
+            )
+        });
+        assert!(in_sight(), "{edge}: not there to begin with: {why:?}");
+        with_app(|app| {
+            let typing = app.island.reminders.field_mut(reminders::RENAME).unwrap();
+            typing.edit.set_text("Новое имя");
+            for id in &above[..12] {
+                app.todo_remove(*id);
+            }
+            for n in 0..20 {
+                app.todo_add(&format!("Ниже {n}")).unwrap();
+            }
+        });
+        run_for(600);
+        assert!(in_sight(), "{edge}: the field went out of sight");
+        let (state, typed) = with_app(|app| (app.island.state, app.typed(field))).unwrap();
+        assert_eq!(
+            (state, typed.as_deref()),
+            (State::Open, Some("Новое имя")),
+            "{edge}"
+        );
+        let name = || {
+            with_app(|app| {
+                let all = app.island.reminders.open_items();
+                all.iter().find(|i| i.id == one).unwrap().title.clone()
+            })
+            .unwrap()
+        };
+        // Left, then opened again and left as it is; meanwhile it got another name elsewhere.
+        with_app(|app| {
+            app.stop_typing(true);
+            start(app, one);
+        });
+        assert_eq!(name(), "Новое имя", "{edge}");
+        with_app(|app| {
+            app.todo_rename(one, "Имя из окна задач");
+            app.stop_typing(true);
+        });
+        assert_eq!(name(), "Имя из окна задач", "{edge}");
+        with_app(|app| {
+            let all: Vec<u64> = app
+                .island
+                .reminders
+                .open_items()
+                .iter()
+                .map(|i| i.id)
+                .collect();
+            all.into_iter().for_each(|id| _ = app.todo_remove(id));
+        });
         PRETEND.with(|cursor| cursor.set(None));
         with_app(super::App::finish);
         super::APP.with(|slot| slot.borrow_mut().take());

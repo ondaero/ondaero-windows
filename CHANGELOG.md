@@ -75,6 +75,8 @@
 - On the island, a new task's field stays in sight while it is typed in, however many tasks come meanwhile.
 - A screen reader says what opened in Tasks: a question whole, such as "Delete the list?" with what goes with it, and the
   heading of the bin, automations, members and the rest. Before, only the buttons were read.
+- On the island, a task being renamed stays in sight while the list around it changes, and a name opened and left as it
+  was no longer undoes one given elsewhere meanwhile.
 
 ## 0.13.0
 

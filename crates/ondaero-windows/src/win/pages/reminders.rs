@@ -208,6 +208,10 @@ pub struct RemindersPage {
     /// Why Enter added nothing from `new` (the list full), said under it until there is room or it is cleared.
     pub refused: Option<&'static str>,
     pub rename: Option<(u64, Field)>,
+    /// The name it had as that began.
+    pub renamed_from: String,
+    /// The list changed, or its name was pressed into: the one renamed is brought back into sight.
+    find_renamed: Cell<bool>,
     /// Whether the page is on screen (one added then opens in; on first showing, all are there).
     showing: bool,
     hover: Hover,
@@ -243,6 +247,8 @@ impl Default for RemindersPage {
             new: Field::new("New reminder", MAX_LENGTH),
             refused: None,
             rename: None,
+            renamed_from: String::new(),
+            find_renamed: Cell::new(false),
             showing: false,
             hover: Hover::default(),
             scroll: Cell::new(0.0),
@@ -314,6 +320,7 @@ impl RemindersPage {
             .of
             .retain(|id, _| open.iter().any(|item| item.id == *id));
         self.items = open;
+        self.reveal_renamed();
         self.empty = crate::reminders::empty_words(list);
         self.refused = self.refused.and(crate::reminders::add_refused(list));
     }
@@ -460,8 +467,14 @@ impl RemindersPage {
         let mut field = Field::new("", MAX_LENGTH);
         field.edit.set_text(&item.title);
         field.edit.select_all();
+        self.renamed_from = item.title.clone();
         self.rename = Some((id, field));
+        self.reveal_renamed();
         true
+    }
+
+    pub fn reveal_renamed(&self) {
+        self.find_renamed.set(self.rename.is_some());
     }
 
     /// Eases the list down to the new reminder's row.
@@ -568,6 +581,15 @@ impl RemindersPage {
             }
             None if stays => max,
             None => self.scroll.get(),
+        };
+        let scroll = match &self.rename {
+            Some((id, _)) if cx.live && self.find_renamed.take() => {
+                let here = |row: &&Row| row.item.is_some_and(|item| item.id == *id);
+                let above: f64 = rows.iter().take_while(|r| !here(r)).map(|r| r.height).sum();
+                let high = rows.iter().find(here).map_or(0.0, |row| row.natural);
+                scroll.max(above + high - list.h).min(above)
+            }
+            _ => scroll,
         }
         .clamp(0.0, max);
         self.scroll.set(scroll);

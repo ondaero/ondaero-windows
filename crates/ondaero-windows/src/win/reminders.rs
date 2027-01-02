@@ -176,7 +176,7 @@ impl App {
         match ask {
             // The press already put the caret where it landed (`win::field`).
             Ask::Field(NEW) => self.island.reminders.reveal_new(),
-            Ask::Field(_) => {}
+            Ask::Field(_) => self.island.reminders.reveal_renamed(),
             Ask::New => {
                 self.island.reminders.show(Listed::Mine);
                 self.focus_field((Kind::Reminders, NEW));
@@ -273,10 +273,12 @@ impl App {
                 let Some((id, field)) = self.island.reminders.rename.take() else {
                     return false;
                 };
-                // Enter or a press elsewhere keeps the new name (as in Files); Esc, the old.
+                // Enter or a press elsewhere keeps the new name (as in Files); Esc, the old. Left as it was, it does
+                // not undo a name given elsewhere meanwhile.
                 let title = field.edit.text().trim().to_owned();
                 let renamed = said != Said::Escape
                     && !title.is_empty()
+                    && title != self.island.reminders.renamed_from.trim()
                     && self
                         .reminders
                         .todo
@@ -359,6 +361,17 @@ impl App {
             self.reminders_saved();
         }
         done
+    }
+
+    /// A to-do named otherwise than on the island, for a test.
+    #[cfg(test)]
+    pub(super) fn todo_rename(&mut self, id: u64, title: &str) {
+        assert!(crate::reminders::rename_todo(
+            &mut self.reminders.todo.value,
+            id,
+            title
+        ));
+        self.reminders_saved();
     }
 
     /// The assistant deletes a to-do; whether it was there.
