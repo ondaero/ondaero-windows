@@ -1125,6 +1125,15 @@ mod tests {
         super::super::tasks_window::TasksWindow::marks_go_after_a_start();
     }
 
+    /// The reminders the hub keeps, as they come due and after the program was off (`ONDAERO_TEST_RINGS`: `here`, then
+    /// `late`); after the test below, on its home.
+    #[test]
+    #[ignore = "needs a test hub and an account there: ONDAERO_TEST_RINGS"]
+    fn reminders_come_from_the_hub() {
+        let late = std::env::var("ONDAERO_TEST_RINGS").unwrap() == "late";
+        super::super::tasks_window::TasksWindow::reminders_come_from_the_hub(late);
+    }
+
     /// A link to a task starts the program (`ONDAERO_TEST_LINK`: which); after the test below, on its home.
     #[test]
     #[ignore = "needs a test hub and its tasks: ONDAERO_TEST_LINKS, ONDAERO_TEST_LINK, ONDAERO_TEST_SWITCH"]

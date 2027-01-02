@@ -675,6 +675,10 @@ impl TasksWindow {
         live::marks_go_after_a_start();
     }
 
+    pub fn reminders_come_from_the_hub(late: bool) {
+        live::reminders_come_from_the_hub(late);
+    }
+
     pub fn a_link_waited_for_the_sign_in() {
         live::a_link_waited_for_the_sign_in();
     }
@@ -1354,6 +1358,82 @@ mod live {
                 assert!(w.lost.is_none());
                 w.board.drafts_of = whose;
             });
+        }
+        with_app(App::finish);
+        APP.with(|slot| slot.borrow_mut().take());
+    }
+
+    /// A task's reminder rings as it comes due, without a due date and before one, and opens its task; those that came
+    /// due while the program was off ring once it is on.
+    pub(super) fn reminders_come_from_the_hub(late: bool) {
+        unsafe {
+            crate::win::RoInitialize(crate::win::RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+            let app = crate::win::start().unwrap();
+            APP.with(|slot| *slot.borrow_mut() = Some(app));
+        }
+        let rings = |title: &str, tenths: u32| {
+            for _ in 0..tenths {
+                run_for(100);
+                let alert = with_app(|app| {
+                    let shown = app.island.alerts.shown.as_ref()?;
+                    Some((shown.key, shown.title.clone(), shown.subtitle.clone()))
+                });
+                if let Some((key, _, words)) = alert.flatten().filter(|one| one.1 == title) {
+                    assert_eq!(key, "reminder");
+                    return words;
+                }
+            }
+            panic!("{title} did not ring");
+        };
+        let close = || {
+            with_app(App::alert_done);
+            run_for(900);
+        };
+        let moment = |ms: i64| {
+            let seconds = (crate::win::island::now_ms() + ms).div_euclid(1000);
+            let (day, hour, minute, second, _) = crate::calendar::civil(seconds * 1000);
+            format!("{}T{hour:02}:{minute:02}:{second:02}Z", day.key())
+        };
+        let make = |task: Value| {
+            let made = ask_hub("POST", "/api/v1/tasks", None, &task);
+            made["task"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{made}"))
+                .to_owned()
+        };
+        if late {
+            let words = rings("Пока выключено", 200);
+            assert!(words.starts_with("Напоминание \u{b7} "), "{words}");
+            run_for(900);
+            picture("41-reminder-late", with_app(|app| app.island.hwnd).unwrap());
+            close();
+            assert!(rings("Тоже пропущено", 50).starts_with("Напоминание \u{b7} "));
+            close();
+            run_for(3000);
+            let left = with_app(|app| app.island.alerts.shown.as_ref().map(|a| a.title.clone()));
+            assert_eq!(left.flatten(), None, "once");
+        } else {
+            with_app(|app| app.open_task_window(None));
+            wait("not connected", 300, &|w| w.board.online);
+            // At its own moment, with no due date.
+            let bare = make(json!({"title": "Без срока", "reminder_at": moment(4000)}));
+            assert_eq!(rings("Без срока", 120), "Reminder");
+            run_for(900);
+            picture("40-reminder", with_app(|app| app.island.hwnd).unwrap());
+            with_app(|app| app.decide(0));
+            wait("not opened", 30, &|w| w.reads(&bare));
+            close();
+            // So long before the due time: half an hour before one that is half an hour from the next minute.
+            let here = crate::win::tasks_hub::at_of(crate::win::island::now_ms() + 31 * 60_000);
+            let here = here.unwrap();
+            let due = json!({"title": "Со сроком", "due_date": here.day.key(), "reminder_before_min": 30,
+                "due_time": format!("{:02}:{:02}", here.minute / 60, here.minute % 60)});
+            make(due);
+            assert_eq!(rings("Со сроком", 700), "Reminder");
+            close();
+            make(json!({"title": "Пока выключено", "reminder_at": moment(5000)}));
+            make(json!({"title": "Тоже пропущено", "reminder_at": moment(6000)}));
         }
         with_app(App::finish);
         APP.with(|slot| slot.borrow_mut().take());

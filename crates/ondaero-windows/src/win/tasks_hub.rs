@@ -80,6 +80,15 @@ fn ms_of(at: At) -> Option<i64> {
     super::calendar::ms_at_wall(calendar::wall(at.day, at.minute / 60, at.minute % 60, 0, 0))
 }
 
+/// The clock here, for the planner.
+pub(super) fn clock() -> Clock<'static> {
+    Clock {
+        at_of: &at_of,
+        ms_of: &ms_of,
+        today: today(),
+    }
+}
+
 pub(super) fn today() -> calendar::Day {
     calendar::civil(super::calendar::now_wall()).0
 }
@@ -913,6 +922,7 @@ impl App {
         self.time_shown();
         self.local_save();
         self.drafts_save();
+        self.local_awaited();
     }
 
     fn marks_later(&mut self, now: i64) {

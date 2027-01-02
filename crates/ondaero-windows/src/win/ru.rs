@@ -3511,6 +3511,11 @@ const LINES: &[(&str, &str)] = &[
     ("No reminders", "Нет задач"),
     ("New reminder", "Новая задача"),
     ("Reminder", "Напоминание"),
+    ("more missed: {n}", "ещё пропущено: {n}"),
+    (
+        "This computer reminds you, while Ondaero is running.",
+        "Напомнит этот компьютер, пока Ondaero запущен.",
+    ),
     ("Add to Reminders", "Добавить в напоминания"),
     ("Added to Reminders", "Добавлено в напоминания"),
     ("A list of things to do", "Список дел"),

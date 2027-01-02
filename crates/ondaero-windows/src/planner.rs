@@ -78,6 +78,33 @@ pub struct Remind {
     pub before: Option<u32>,
 }
 
+impl Remind {
+    /// A repeating one's next time after `now`, on the wall clock: 9:00 stays 9:00 as the clocks change, and the 31st
+    /// is the last day of a shorter month.
+    fn next(&self, clock: &Clock, now: i64) -> Option<At> {
+        let day = self.at.day;
+        let on = |step: i32| match self.repeat {
+            Repeat::Never => None,
+            Repeat::Daily => Some(day.add(i64::from(step))),
+            Repeat::Weekly => Some(day.add(i64::from(step) * 7)),
+            Repeat::Monthly | Repeat::Yearly => {
+                let months = if self.repeat == Repeat::Monthly {
+                    step
+                } else {
+                    step * 12
+                };
+                let (year, month) = crate::calendar::add_months(day.year, day.month, months);
+                let last = crate::calendar::days_in_month(year, month);
+                Day::new(year, month, day.day.min(last))
+            }
+        };
+        (1..=20_000)
+            .map_while(on)
+            .map(|day| At { day, ..self.at })
+            .find(|at| (clock.ms_of)(*at).is_some_and(|ms| ms > now))
+    }
+}
+
 /// What is offered to be reminded before the due time, in minutes.
 pub const BEFORE: [u32; 4] = [0, 30, 60, 24 * 60];
 
@@ -5326,6 +5353,15 @@ impl Board {
                         }),
                     plan_day,
                     my_day: plan_day == Some(today),
+                    remind: kept.remind_at.as_deref().and_then(|at| {
+                        let (day, time) = at.split_once('T')?;
+                        let (day, minute) = (Day::parse(day)?, minute_of(time)?);
+                        Some(Remind {
+                            at: At { day, minute },
+                            repeat: repeat_of(kept.remind_repeat.as_deref().unwrap_or_default()),
+                            before: None,
+                        })
+                    }),
                     pinned: kept.pinned,
                     tags: kept.tags,
                     subtasks: kept
@@ -5380,6 +5416,17 @@ impl Board {
                         } else {
                             t.plan_day.filter(|day| *day != today).map(Day::key)
                         },
+                        remind_at: t.remind.map(|Remind { at, .. }| {
+                            format!(
+                                "{}T{:02}:{:02}",
+                                at.day.key(),
+                                at.minute / 60,
+                                at.minute % 60
+                            )
+                        }),
+                        remind_repeat: t
+                            .remind
+                            .and_then(|r| repeat_word(r.repeat).as_str().map(str::to_owned)),
                         pinned: t.pinned,
                         tags: t.tags.clone(),
                         subtasks: t
@@ -5395,6 +5442,33 @@ impl Board {
             })
             .collect();
         (!lists.is_empty()).then_some(LocalFile { version: 1, lists })
+    }
+
+    /// When each open task of this computer alone is to be reminded of: its reminder, else its due time, as the hub
+    /// does for its own.
+    pub fn local_moments(&self, clock: &Clock) -> Vec<(u32, i64)> {
+        let local = self.local_lists();
+        self.tasks
+            .iter()
+            .filter(|task| !task.done && local.contains(&task.list))
+            .filter_map(|task| {
+                let due = || {
+                    let Due { day, minute } = task.due?;
+                    minute.map(|minute| At { day, minute })
+                };
+                let at = task.remind.map(|remind| remind.at).or_else(due)?;
+                Some((task.id, (clock.ms_of)(at)?))
+            })
+            .collect()
+    }
+
+    /// The task's reminder rang: a repeating one is set to its next time after `now`.
+    pub fn local_rang(&mut self, id: u32, clock: &Clock, now: i64) {
+        if let Some(remind) = self.task_mut(id).and_then(|task| task.remind.as_mut())
+            && let Some(at) = remind.next(clock, now)
+        {
+            remind.at = at;
+        }
     }
 
     /// The hub's list this computer's tasks move to: the person's default list, else the first of their own.
@@ -8987,6 +9061,64 @@ mod tests {
     }
 
     // This computer's own tasks (onboarding-spec.md, C9)
+
+    #[test]
+    fn a_reminder_of_this_computer_is_kept_and_moves_on() {
+        let mut board = local_board();
+        let list = board.local_lists()[0];
+        let clock = clock();
+        let ms = |at| (clock.ms_of)(at).unwrap();
+        let at = |month, day, hour| At::new(Day::new(2027, month, day).unwrap(), hour, 30);
+        let mut made = |title: &str, remind: Option<(At, Repeat)>| {
+            let id = board.add(title, list, 0, None, false).unwrap();
+            board.task_mut(id).unwrap().remind = remind.map(|(at, repeat)| Remind {
+                at,
+                repeat,
+                before: None,
+            });
+            id
+        };
+        let daily = made("Таблетки", Some((at(1, 2, 9), Repeat::Daily)));
+        let monthly = made("Счёт", Some((at(1, 31, 9), Repeat::Monthly)));
+        let once = made("Банк", Some((at(1, 2, 9), Repeat::Never)));
+        let hour = made("В срок", None);
+        let day = made("В день", None);
+        let due = |minute| {
+            Some(Due {
+                day: at(1, 2, 0).day,
+                minute,
+            })
+        };
+        board.task_mut(hour).unwrap().due = due(Some(600));
+        board.task_mut(day).unwrap().due = due(None);
+        let moments = board.local_moments(&clock);
+        let of = |id: u32| moments.iter().find(|one| one.0 == id).map(|one| one.1);
+        assert_eq!(of(daily), Some(ms(at(1, 2, 9))));
+        assert_eq!(of(hour), Some(ms(At::new(at(1, 2, 0).day, 10, 0))));
+        assert_eq!(of(day), None);
+        // Rung three days late: the next one is still to come.
+        for id in [daily, once] {
+            board.local_rang(id, &clock, ms(at(1, 5, 12)));
+        }
+        board.local_rang(monthly, &clock, ms(at(1, 31, 9)));
+        let when = |board: &Board, id: u32| board.task(id).unwrap().remind.unwrap().at;
+        assert_eq!(when(&board, daily), at(1, 6, 9));
+        assert_eq!(when(&board, monthly), at(2, 28, 9));
+        assert_eq!(when(&board, once), at(1, 2, 9));
+        // Kept in the file, and there after a start.
+        let file = board.local_file(today()).unwrap();
+        let mut back = Board::empty();
+        back.take_local(Some(&file), true, today());
+        let kept = |title: &str| {
+            let task = back.tasks.iter().find(|task| task.title == title);
+            task.unwrap()
+                .remind
+                .map(|remind| (remind.at, remind.repeat))
+        };
+        assert_eq!(kept("Таблетки"), Some((at(1, 6, 9), Repeat::Daily)));
+        assert_eq!(kept("Банк"), Some((at(1, 2, 9), Repeat::Never)));
+        assert_eq!(kept("В день"), None);
+    }
 
     fn local_board() -> Board {
         let mut board = Board::empty();

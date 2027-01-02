@@ -7066,14 +7066,19 @@ impl TasksWindow {
     }
 
     fn say_reminder(&mut self, id: u32, at: At) {
-        if let Some(title) = self.board.task(id).map(|task| task.title.clone()) {
+        if let Some((title, list)) = self.board.task(id).map(|t| (t.title.clone(), t.list)) {
             let when = planner::exact(at, lang(), self.twelve.get());
+            let who = if self.board.local_lists().contains(&list) {
+                "This computer reminds you, while Ondaero is running."
+            } else {
+                "The hub reminds you on your devices."
+            };
             self.board.note(
                 format!(
                     "{} \u{201C}{}\u{201D}: {when}. {}",
                     tr("Reminder set for"),
                     title,
-                    tr("The hub reminds you on your devices.")
+                    tr(who)
                 ),
                 Some(id),
             );

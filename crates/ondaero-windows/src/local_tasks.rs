@@ -28,7 +28,7 @@ pub struct LocalList {
     pub tasks: Vec<LocalTask>,
 }
 
-/// A task as the hub would hold it, without what only a hub gives (an id, people, files, reminders).
+/// A task as the hub would hold it, without what only a hub gives (an id, people, files).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalTask {
@@ -44,6 +44,11 @@ pub struct LocalTask {
     pub due_time: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_day: Option<String>,
+    /// `YYYY-MM-DDTHH:MM` on the clock here, and `daily`, `weekly`, `monthly` or `yearly`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remind_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remind_repeat: Option<String>,
     pub pinned: bool,
     pub tags: Vec<String>,
     pub subtasks: Vec<LocalSubtask>,

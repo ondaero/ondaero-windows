@@ -786,6 +786,84 @@ fn a_reminder_is_answered_on_the_island() {
     run_for(600);
 }
 
+/// A reminder of this computer's own task rings with no hub; one told late says when it was, and how many others were
+/// missed.
+#[test]
+#[ignore = "needs a desktop: ONDAERO_TEST_HOME"]
+fn a_reminder_rings_without_a_hub_and_late() {
+    use crate::planner::{Remind, Repeat};
+    started("top");
+    let shown = || {
+        with_app(|app| {
+            let shown = app.island.alerts.shown.as_ref()?;
+            Some((shown.key, shown.title.clone(), shown.subtitle.clone()))
+        })
+        .flatten()
+    };
+    let wait = |title: &str| {
+        for _ in 0..100 {
+            if let Some(one) = shown().filter(|one| one.1 == title) {
+                return one;
+            }
+            run_for(100);
+        }
+        panic!("{title}: {:?}", shown());
+    };
+    // A minute has just begun or is about to: the task is set to the next one, and the look is told it is that time.
+    let mut id = 0;
+    let at = super::tasks_hub::at_of(super::now_ms() + 60_000).unwrap();
+    with_app(|app| {
+        let board = app.planner_mut();
+        let list = board.local_lists()[0];
+        id = board.add("Таблетки", list, 0, None, false).unwrap();
+        board.task_mut(id).unwrap().remind = Some(Remind {
+            at,
+            repeat: Repeat::Daily,
+            before: None,
+        });
+        app.tasks_tell();
+    });
+    run_for(300);
+    assert!(shown().is_none(), "{:?}", shown());
+    let started = Instant::now();
+    while shown().is_none() && started.elapsed() < Duration::from_secs(64) {
+        run_for(200);
+    }
+    let (key, title, words) = shown().unwrap();
+    assert_eq!(
+        (key, title.as_str(), words.as_str()),
+        ("reminder", "Таблетки", "Reminder")
+    );
+    let next = with_app(|app| app.planner_mut().task(id).unwrap().remind.unwrap().at).unwrap();
+    assert_eq!(next.day, at.day.add(1));
+    with_app(|app| app.decide(1));
+    run_for(700);
+    with_app(super::App::alert_done);
+    run_for(700);
+
+    // From the hub, two days late.
+    with_app(|app| {
+        let board = app.planner_mut();
+        let list = board.local_lists()[0];
+        let id = board.add("Банк", list, 0, None, false).unwrap();
+        board.task_mut(id).unwrap().hub = "t1".into();
+        let was = super::now_ms() - 2 * 86_400_000;
+        app.task_reminder("Банк", "t1", Some(was), Some(2));
+    });
+    let (key, _, words) = wait("Банк");
+    assert_eq!(key, "reminder");
+    assert!(
+        words.starts_with("Напоминание \u{b7} ") && words.ends_with("\u{b7} ещё пропущено: 2"),
+        "{words}"
+    );
+    run_for(900);
+    picture("reminder-late", with_app(|app| app.island.hwnd).unwrap());
+
+    with_app(super::App::finish);
+    super::APP.with(|slot| slot.borrow_mut().take());
+    run_for(600);
+}
+
 /// A screen reader, that asked nothing of the island, hears the reminder on it, finds its buttons where they are drawn
 /// and presses one. As Windows hands it over: from the whole desktop, not from the island's own window.
 #[test]
@@ -1215,7 +1293,7 @@ fn what_comes_does_not_stop_the_typing() {
             with_app(|app| {
                 match at {
                     3 => app.notices_for_test("Почта"),
-                    6 => app.task_reminder("Позвонить", "нет-такой"),
+                    6 => app.task_reminder("Позвонить", "нет-такой", None, None),
                     9 => {
                         for n in 0..20 {
                             app.todo_add(&format!("Пришла {n}")).unwrap();

@@ -46,6 +46,8 @@ const DUE_TIMER: usize = TIMERS[0];
 const PAGE_TIMER: usize = TIMERS[1];
 /// A reminder's alert shows this long (alerts.js's REMINDER_DURATION).
 const REMINDER_MS: u32 = 8000;
+/// A reminder told later than this says when it was.
+const LATE_MS: i64 = 2 * 60_000;
 /// A task's reminder put off comes back after this long.
 const SNOOZE_MS: i64 = 10 * 60_000;
 /// How late Windows may ring the clock timer, to ring it with others it has then.
@@ -85,6 +87,10 @@ pub struct Service {
     posted: Vec<u64>,
     /// The timed reminders that are a task's, put off: the task by its id on the hub, else here.
     later: Kept<Later>,
+    /// Of those the hub told late: how many others were missed.
+    more: std::collections::HashMap<u64, u64>,
+    /// The reminders of this computer's own tasks, which no hub rings.
+    watch: Kept<crate::reminders::Watch>,
     /// The day it is: its first millisecond.
     today: i64,
     /// A reminder's alert waited on screen while no one was there.
@@ -163,6 +169,8 @@ impl Service {
             timed,
             posted: Vec::new(),
             later,
+            more: std::collections::HashMap::new(),
+            watch: Kept::load(dir.join("reminders-local.json")),
             today,
             waited: false,
             clock: ClockTimer::new(hwnd),
@@ -471,6 +479,7 @@ impl App {
             self.tasks_tell();
             self.draw_tasks();
         }
+        self.local_alerts(now);
         self.reminders_alerts(now);
         self.reminders_wake(now);
     }
@@ -499,16 +508,17 @@ impl App {
         if self.island.state == State::Open || self.unseen() {
             return;
         }
-        let due: Vec<(u64, String)> = crate::reminders::due(&self.reminders.timed.value, now)
+        let due: Vec<(u64, String, i64)> = crate::reminders::due(&self.reminders.timed.value, now)
             .filter(|r| !self.reminders.posted.contains(&r.id))
             .map(|r| {
                 (
                     r.id,
                     r.text.chars().take(crate::reminders::MAX_TEXT).collect(),
+                    r.due_ms,
                 )
             })
             .collect();
-        for (id, text) in due {
+        for (id, text, at) in due {
             let target = self.reminders.later.value.get(&id).cloned();
             // Ticked off or deleted since: nothing to tell of.
             if let (Some((hub, task)), Some(_)) = (&target, self.planner_now())
@@ -526,7 +536,7 @@ impl App {
                 title: text,
                 // Its words are the point: two lines, as a meeting's title.
                 title_lines: 2,
-                subtitle: "Reminder".to_owned(),
+                subtitle: self.reminder_words(at, now, self.reminders.more.get(&id).copied()),
                 tone: None,
                 decision: self.reminder_buttons(target.as_ref()),
                 action: target.map(opens),
@@ -573,9 +583,95 @@ impl App {
         }
     }
 
-    pub(super) fn task_reminder(&mut self, title: &str, task_id: &str) {
-        let target = (!task_id.is_empty()).then(|| (task_id.to_owned(), 0));
-        self.task_notice(title, task_id, target);
+    /// A task's reminder from the hub, due at `at`, or now; `more` others were missed. Told as a timed one is: it waits
+    /// for someone to see it, also over a start.
+    pub(super) fn task_reminder(
+        &mut self,
+        title: &str,
+        task_id: &str,
+        at: Option<i64>,
+        more: Option<u64>,
+    ) {
+        let now = now_ms();
+        let here = (self.planner_now()).is_some_and(|board| board.task_by_hub(task_id).is_some());
+        let target = (task_id.to_owned(), 0);
+        if here && self.ring(title, target.clone(), at.unwrap_or(now).min(now), more) {
+            self.reminders_tick();
+            return;
+        }
+        // Not among the tasks here (a space kept out of sight), or too many wait: told at once, and gone by itself.
+        self.task_notice(title, task_id, (!task_id.is_empty()).then_some(target));
+    }
+
+    /// A task's reminder among the timed ones, due; whether there was room.
+    fn ring(&mut self, title: &str, target: (String, u32), at: i64, more: Option<u64>) -> bool {
+        let text: String = title
+            .trim()
+            .chars()
+            .take(crate::reminders::MAX_TEXT)
+            .collect();
+        let Some(id) = self.reminders.timed.value.add(&text, at) else {
+            return false;
+        };
+        let _ = self.reminders.timed.save();
+        self.reminders.later.value.insert(id, target);
+        let _ = self.reminders.later.save();
+        self.reminders.more.extend(more.map(|more| (id, more)));
+        true
+    }
+
+    /// The reminders of this computer's own tasks that came due, also while the app was off.
+    fn local_alerts(&mut self, now: i64) {
+        let Some(board) = self.planner_now() else {
+            return;
+        };
+        let moments = board.local_moments(&super::tasks_hub::clock());
+        let (rang, changed) = self.reminders.watch.value.look(moments, now);
+        for (id, at) in &rang {
+            let board = self.planner_mut();
+            let Some(title) = board.task(*id).map(|task| task.title.clone()) else {
+                continue;
+            };
+            board.local_rang(*id, &super::tasks_hub::clock(), now);
+            self.ring(&title, (String::new(), *id), *at, None);
+        }
+        if changed {
+            let _ = self.reminders.watch.save();
+        }
+        if !rang.is_empty() {
+            self.tasks_tell();
+            self.draw_tasks();
+        }
+    }
+
+    /// This computer's own tasks may have changed: the next of them awaited.
+    pub(super) fn local_awaited(&mut self) {
+        let now = now_ms();
+        self.local_alerts(now);
+        self.reminders_wake(now);
+    }
+
+    /// What stands under a reminder: when it was, if it is late, and how many others were missed.
+    fn reminder_words(&self, at: i64, now: i64, more: Option<u64>) -> String {
+        let when = (now - at > LATE_MS)
+            .then(|| super::tasks_hub::at_of(at))
+            .flatten();
+        let Some(when) = when else {
+            return "Reminder".to_owned();
+        };
+        let twelve = super::twelve_hour(&self.settings);
+        let when = crate::planner::at_words(
+            when,
+            super::tasks_hub::today(),
+            super::tasks_window::lang(),
+            twelve,
+        );
+        let mut words = format!("{} \u{b7} {when}", super::ru::tr("Reminder"));
+        if let Some(more) = more {
+            let more = super::ru::tr("more missed: {n}").replace("{n}", &more.to_string());
+            words = format!("{words} \u{b7} {more}");
+        }
+        words
     }
 
     /// A task's reminder now, and those put off due at once, for a test.
@@ -741,7 +837,12 @@ impl App {
     fn reminders_wake(&mut self, now: i64) {
         let timed = &self.reminders.timed.value;
         let next_day = next_day(self.reminders.today);
-        let at = crate::reminders::next_due(timed, now).map_or(next_day, |due| due.min(next_day));
+        let next = [
+            crate::reminders::next_due(timed, now),
+            self.reminders.watch.value.next(now),
+        ];
+        let next = next.into_iter().flatten().min();
+        let at = next.map_or(next_day, |due| due.min(next_day));
         let waiting =
             !self.reminders.posted.is_empty() || crate::reminders::due(timed, now).next().is_some();
         let retry = waiting.then(|| {
@@ -756,7 +857,7 @@ impl App {
                 clock.set(at);
                 None
             }
-            None => Some(match crate::reminders::next_due(timed, now) {
+            None => Some(match next {
                 Some(_) => (at - now + 50).min(NAP_MS),
                 None => (at - now).min(DAY_NAP_MS),
             }),
@@ -817,6 +918,7 @@ impl Service {
         if self.timed.value.dismiss(id) {
             let _ = self.timed.save();
         }
+        self.more.remove(&id);
         if self.later.value.remove(&id).is_some() {
             let _ = self.later.save();
         }
