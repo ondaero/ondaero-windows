@@ -667,7 +667,7 @@ pub struct Board {
     /// What the last run kept and whose list or task is not here (yet).
     kept_words: Vec<Words>,
     /// Whose the drafts are.
-    drafts_of: String,
+    pub drafts_of: String,
     /// Changed here and elsewhere meanwhile: the task, and the other's title if that is what both changed.
     pub met: Vec<(u32, Option<String>)>,
     /// How many changes wait for the hub.

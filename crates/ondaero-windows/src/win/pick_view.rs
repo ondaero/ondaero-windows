@@ -943,7 +943,7 @@ mod live {
             wait("still open", 60, &|w| w.side == Side::Nothing);
             window(&mut |w| {
                 assert!(w.edit.is_none() && w.toast.is_none(), "{:?}", w.toast);
-                assert!(w.lost.as_ref().unwrap().0.ends_with("и ещё"));
+                assert!(w.lost.as_ref().unwrap().text.ends_with("и ещё"));
             });
             run_for(900);
             shot("32-link-gone");
@@ -973,12 +973,57 @@ mod live {
                 ask_hub("DELETE", &format!("/api/v1/tasks/{one}"), None, &json!({}));
                 wait("still open", 60, &|w| w.side == Side::Nothing);
                 window(&mut |w| {
-                    assert_eq!(w.lost.as_ref().map(|(text, _)| text.as_str()), lost);
+                    assert_eq!(w.lost.as_ref().map(|lost| lost.text.as_str()), lost);
                     assert_eq!(said(w, "удалена"), lost.is_none());
                     assert_eq!(w.edit.is_some(), lost.is_none());
                     assert_eq!(w.text, if lost.is_none() { "Набрано" } else { "" });
                 });
             }
+            // Its whole list deleted: that is said, and what was typed is still there to copy.
+            let space = with_app(|app| {
+                let board = &app.tasks_window.as_ref().unwrap().board;
+                board
+                    .list(board.first_list().unwrap())
+                    .unwrap()
+                    .space
+                    .clone()
+            });
+            let list = json!({"name": "Уйдёт", "space_id": space});
+            let list = ask_hub("POST", "/api/v1/lists", None, &list)["id"].clone();
+            let one = json!({"title": "Ссылка Д", "list_id": list});
+            let one = ask_hub("POST", "/api/v1/tasks", None, &one)["task"]["id"].clone();
+            let one = one.as_str().unwrap().to_owned();
+            wait("not told", 60, &|w| w.board.task_by_hub(&one).is_some());
+            with_app(|app| app.open_linked(&one));
+            window(&mut |w| {
+                w.finish_edit(false);
+                (w.toast, w.lost) = (None, None);
+                w.activate(Hit::Note, true);
+                "Набрано".chars().for_each(|c| w.typed(c));
+            });
+            let list = format!("/api/v1/lists/{}", list.as_str().unwrap());
+            ask_hub("DELETE", &list, None, &json!({}));
+            wait("still there", 60, &|w| w.view == View::MyDay);
+            window(&mut |w| {
+                let lost = w.lost.as_ref().unwrap();
+                assert!(
+                    lost.words.contains("Уйдёт") && lost.text == "Набрано",
+                    "{}",
+                    lost.words
+                );
+                assert!(w.toast.is_none() && w.side == Side::Nothing);
+            });
+            run_for(900);
+            shot("33-list-gone");
+            // Another person signed in: not theirs to copy.
+            window(&mut |w| {
+                w.lists_heard(None);
+                assert!(w.lost.is_some());
+                let whose = std::mem::replace(&mut w.board.drafts_of, "another".into());
+                w.lists_heard(None);
+                assert!(w.lost.is_none());
+                w.board.drafts_of = whose;
+            });
         }
         with_app(App::finish);
         APP.with(|slot| slot.borrow_mut().take());

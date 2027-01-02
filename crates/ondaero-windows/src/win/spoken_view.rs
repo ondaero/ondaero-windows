@@ -317,7 +317,7 @@ impl TasksWindow {
             .map(|(_, words)| tr(words))
             .or_else(|| self.undos.last(Instant::now()).map(|u| tr(&u.words)))
             .or_else(|| self.toast.as_deref().map(tr))
-            .or_else(|| self.lost.as_ref().map(|_| tr(super::GONE)));
+            .or_else(|| self.lost.as_ref().map(|lost| tr(&lost.words)));
         spoken::tell(
             self.hwnd,
             nodes.clone(),

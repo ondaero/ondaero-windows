@@ -874,8 +874,8 @@ pub struct TasksWindow {
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
     toast: Option<String>,
-    /// What was being typed in a task that went away meanwhile, to copy, and until when it is offered.
-    lost: Option<(String, Instant)>,
+    /// What was being typed in a task that went away meanwhile, to copy.
+    lost: Option<Lost>,
     /// The toast last drawn, and until when it stays.
     toast_seen: std::cell::RefCell<Option<(String, Instant)>>,
     /// The file asked about before it is deleted: its id and name.
@@ -1186,7 +1186,15 @@ fn tr(words: &str) -> String {
 
 const GONE: &str = "This task was deleted or is not open to your account";
 
-/// How long what was typed in a task that is gone is offered.
+/// What was typed in a task that is gone, and what is said of that.
+struct Lost {
+    text: String,
+    whose: String,
+    words: String,
+    until: Instant,
+}
+
+/// How long it is offered.
 const LOST_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What a toast says of a task done, or open again.
@@ -1802,7 +1810,7 @@ impl TasksWindow {
                 Instant::now() + std::time::Duration::from_millis(wait)
             });
             let toast = self.toast_seen.borrow().as_ref().map(|(_, until)| *until);
-            let lost = self.lost.as_ref().map(|(_, until)| *until);
+            let lost = self.lost.as_ref().map(|lost| lost.until);
             if let Some(until) = [self.undos.next(), unheard, toast, lost]
                 .into_iter()
                 .flatten()
@@ -1877,7 +1885,7 @@ impl TasksWindow {
         if read {
             self.toast = None;
         }
-        let lost = self.lost.take_if(|(_, until)| *until <= Instant::now());
+        let lost = self.lost.take_if(|lost| lost.until <= Instant::now());
         let before = self.undos.count();
         let ids = self.undos.expire(Instant::now());
         self.board.release(&ids);
@@ -2196,15 +2204,18 @@ impl TasksWindow {
 
     /// The hub said about lists: a view on a list that is gone goes to My day, and that is said; a refused delete too.
     pub(super) fn lists_heard(&mut self, refused: Option<&str>) {
-        let mut said = false;
+        // Before its page goes, which would take what is typed in it along.
+        let before = self.toast.clone();
+        self.meet_open();
         if let View::List(id) = self.view
             && self.board.list(id).is_none()
         {
             let words = self.lost_words(id);
             self.go(View::MyDay);
-            if words.is_some() {
-                self.toast = words;
-                said = true;
+            // Its list went too: that is said instead.
+            match (&mut self.lost, words) {
+                (Some(lost), Some(words)) => lost.words = words,
+                (_, words) => self.toast = words.or(before),
             }
         }
         self.note_place();
@@ -2213,8 +2224,10 @@ impl TasksWindow {
         {
             self.focus = Some(Hit::Nav(View::MyDay));
         }
+        // What one person typed is not offered to the next.
+        let whose = &self.board.drafts_of;
+        self.lost.take_if(|lost| lost.whose != *whose);
         self.follow_column();
-        self.meet_open(said);
         self.meet_note();
         if let Some(error) = refused {
             let words = match error {
@@ -2228,7 +2241,7 @@ impl TasksWindow {
     }
 
     /// The open task deleted elsewhere, or no more open to this person: its place closes, and that is said.
-    fn meet_open(&mut self, said: bool) {
+    fn meet_open(&mut self) {
         let Side::Task(id) = self.side else {
             return;
         };
@@ -2275,18 +2288,23 @@ impl TasksWindow {
         if self.edit.is_none() && self.over.is_none() {
             self.focus = Some(Hit::Quick);
         }
-        // Signed out of the hub, nothing of it is here; `said`: its list went too, which is enough.
+        // Signed out of the hub, nothing of it is here.
         if self.board.spaces.is_empty() {
             return;
         }
         self.board.comment_drafts.remove(&id);
-        if !typed.is_empty() {
-            self.lost = Some((typed, Instant::now() + LOST_FOR));
-            self.arm_undo_timer();
+        self.toast = None;
+        if typed.is_empty() {
+            self.toast = Some(tr(GONE));
+            return;
         }
-        if !said {
-            self.toast = self.lost.is_none().then(|| tr(GONE));
-        }
+        self.lost = Some(Lost {
+            text: typed,
+            whose: self.board.drafts_of.clone(),
+            words: tr(GONE),
+            until: Instant::now() + LOST_FOR,
+        });
+        self.arm_undo_timer();
     }
 
     /// Whether what is typed now is the open task's.
@@ -2701,9 +2719,9 @@ impl TasksWindow {
                 self.draw_toast(&p, &undo.words, Some(("Undo", Hit::ToastUndo)));
             } else if let Some(words) = &self.toast {
                 self.draw_toast(&p, words, None);
-            } else if self.lost.is_some() {
+            } else if let Some(lost) = &self.lost {
                 let copy = ("Copy what I typed", Hit::ToastCopy);
-                self.draw_toast(&p, GONE, Some(copy));
+                self.draw_toast(&p, &lost.words, Some(copy));
             }
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
@@ -8602,8 +8620,8 @@ impl TasksWindow {
                 self.undo();
             }
             Hit::ToastCopy => {
-                if let Some((words, _)) = &self.lost {
-                    if crate::win::shelf::clipboard::put_text(self.hwnd, words).is_some() {
+                if let Some(lost) = &self.lost {
+                    if crate::win::shelf::clipboard::put_text(self.hwnd, &lost.text).is_some() {
                         self.lost = None;
                         self.toast = Some(tr("Copied"));
                     } else {
