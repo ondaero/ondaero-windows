@@ -875,6 +875,8 @@ pub struct TasksWindow {
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
     toast: Option<String>,
+    /// The toast that says something went wrong: red, and there until it is closed or the next click.
+    failed: Option<String>,
     /// What was being typed in a task that went away meanwhile, to copy.
     lost: Option<Lost>,
     /// The toast last drawn, and until when it stays.
@@ -1495,6 +1497,7 @@ impl TasksWindow {
             caret: crate::typing::Caret::default(),
             error: None,
             toast: None,
+            failed: None,
             lost: None,
             toast_seen: std::cell::RefCell::default(),
             toast_at: std::cell::Cell::default(),
@@ -1759,7 +1762,7 @@ impl TasksWindow {
         self.finish_edit(true);
         let gone = self.board.delete_held(ids);
         if gone.is_empty() {
-            self.toast = Some(tr("Only those who may change these tasks delete them"));
+            self.fail(tr("Only those who may change these tasks delete them"));
             return;
         }
         if let Side::Task(id) = self.side
@@ -1802,6 +1805,7 @@ impl TasksWindow {
                 _ if several => format!("{} {back}", tr("Tasks put back as they were:")),
                 _ => tr("Put back where it was"),
             });
+            self.failed = self.toast.clone().filter(|_| back == 0);
             self.arm_undo_timer();
             return true;
         }
@@ -1811,6 +1815,7 @@ impl TasksWindow {
         } else {
             tr("Restored")
         });
+        self.failed = self.toast.clone().filter(|_| back == 0);
         self.arm_undo_timer();
         true
     }
@@ -1870,13 +1875,19 @@ impl TasksWindow {
         std::time::Duration::from_millis((2000 + words.chars().count() as u64 * 80).max(6000))
     }
 
-    /// The message in sight, timed from when it is first drawn; that of a field too full stays with the field.
+    /// Says what went wrong.
+    pub(super) fn fail(&mut self, words: String) {
+        self.failed = Some(words.clone());
+        self.toast = Some(words);
+    }
+
+    /// The message in sight, timed from when it is first drawn; that of a field too full stays with the field, and
+    /// what went wrong stays until it is closed.
     fn time_toast(&self) {
         let mut seen = self.toast_seen.borrow_mut();
-        let shown = self
-            .toast
-            .as_ref()
-            .filter(|words| self.cut.as_ref() != Some(words));
+        let shown = self.toast.as_ref().filter(|words| {
+            self.cut.as_ref() != Some(words) && self.failed.as_ref() != Some(words)
+        });
         if seen.as_ref().map(|(words, _)| words) != shown {
             *seen = shown.map(|words| (words.clone(), Instant::now() + Self::toast_for(words)));
         }
@@ -2269,7 +2280,7 @@ impl TasksWindow {
                 "default_list" => "The hub did not delete the list: it is your default list",
                 _ => "The hub could not delete the list. It is back as it was.",
             };
-            self.toast = Some(tr(words));
+            self.fail(tr(words));
             self.board.note(tr(words), None);
         }
     }
@@ -2293,8 +2304,7 @@ impl TasksWindow {
             return;
         };
         if all.is_empty() {
-            self.toast = Some(words);
-            return;
+            return self.fail(words);
         }
         // What is offered already stays with it.
         let before = self
@@ -3146,6 +3156,8 @@ impl TasksWindow {
         let p = &p.on_island();
         let ui = p.ui;
         let (left, right) = self.middle();
+        let wrong = button.is_none() && self.failed.as_deref() == Some(words);
+        let ink = if wrong { ui.danger } else { ui.text };
         let words = tr(words);
         let tw = p.measure(&words, &p.f.body);
         let u = button.map_or(0.0, |(name, _)| p.measure(&tr(name), &p.f.head) + 28.0 * s);
@@ -3175,10 +3187,10 @@ impl TasksWindow {
                 r[0] + 18.0 * s,
                 r[1] + 12.0 * s,
                 most,
-                ui.text,
+                ink,
             );
         } else {
-            p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.text, most);
+            p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ink, most);
         }
         let middle = r[1] + (high - 32.0 * s) / 2.0;
         let cross = [r[0] + r[2] - 38.0 * s, middle, 32.0 * s, 32.0 * s];
@@ -4730,7 +4742,11 @@ impl TasksWindow {
                 tr("The hub did not take the answer. Try again.")
             }
         };
-        self.toast = Some(words);
+        if *said == Said::Failed {
+            self.fail(words);
+        } else {
+            self.toast = Some(words);
+        }
         // The one answered is gone, and the focus was on it.
         if self.over == Some(Over::Feed) {
             self.show_feed();
@@ -6317,7 +6333,7 @@ impl TasksWindow {
                 }
                 _ => "No reply from the hub. Try again later.",
             };
-            self.toast = Some(tr(note));
+            self.fail(tr(note));
             changed = true;
         }
         if self
@@ -6326,7 +6342,7 @@ impl TasksWindow {
             .is_some_and(|(_, since)| since.elapsed() >= TEAM_WAIT)
         {
             self.creating_workspace = None;
-            self.toast = Some(tr(
+            self.fail(tr(
                 "No reply from the hub. Check your workspaces before trying again.",
             ));
             changed = true;
@@ -6458,7 +6474,12 @@ impl TasksWindow {
                 }
             };
             if let Some(note) = note {
-                self.toast = Some(tr(note));
+                // A yes without what was asked for is no better than a no.
+                if message["ok"] != true || note.starts_with("The hub did not") {
+                    self.fail(tr(note));
+                } else {
+                    self.toast = Some(tr(note));
+                }
             }
         }
         let offline = message["t"] == "offline";
@@ -6475,7 +6496,7 @@ impl TasksWindow {
                 } else {
                     "The hub did not create the workspace."
                 };
-                self.toast = Some(tr(note));
+                self.fail(tr(note));
             } else {
                 self.toast = Some(tr("Workspace created"));
             }
@@ -6895,6 +6916,7 @@ impl TasksWindow {
                     Some(_) => format!("{} \u{201C}{name}\u{201D}", tr("List deleted:")),
                     None => tr("This list can't be deleted"),
                 });
+                self.failed = self.toast.clone().filter(|_| deleted.is_none());
             }
             Dialog::CreateView | Dialog::RenameView(_) => {
                 let name: String = self.text.trim().chars().take(60).collect();
@@ -6984,6 +7006,7 @@ impl TasksWindow {
             Some(_) => format!("{} \u{201C}{name}\u{201D}", tr("Column deleted:")),
             None => tr("This column can't be deleted"),
         });
+        self.failed = self.toast.clone().filter(|_| deleted.is_none());
     }
 
     fn set_remind(&mut self, at: At) {
@@ -7556,11 +7579,11 @@ impl TasksWindow {
             RowAction::Link => {
                 let link = self.board.task(id).and_then(|t| self.board.link_of(t));
                 let put = link.is_some_and(|l| super::field::set_clipboard(self.hwnd, &l));
-                self.toast = Some(tr(if put {
-                    "Link copied"
+                if put {
+                    self.toast = Some(tr("Link copied"));
                 } else {
-                    "The link could not be copied. Try again."
-                }));
+                    self.fail(tr("The link could not be copied. Try again."));
+                }
                 return;
             }
             _ => {}
@@ -11919,9 +11942,15 @@ mod layout_tests {
             w.board.take_all_as_told();
             w.board.task_mut(id).unwrap().title = "Записаться к стоматологу на пятницу".into();
             tell(&mut w);
-            w.toast =
-                Some(tr("The hub could not be reached. Try again when it is back.").repeat(2));
+            w.fail(tr("The hub could not be reached. Try again when it is back.").repeat(2));
             shot(&mut w, "58-not-taken");
+            // What went wrong does not go by itself; the same words said of something else would.
+            w.time_toast();
+            assert!(w.toast_seen.borrow().is_none() && !w.undo_expired() && w.toast.is_some());
+            w.activate(Hit::ToastClose, false);
+            assert!(w.toast.is_none());
+            w.fail(tr("The link could not be copied. Try again."));
+            shot(&mut w, "58-failed");
             (w.toast, w.board.online, w.board.unsent_count) = (None, false, 3);
             shot(&mut w, "59-waiting");
             (w.board.online, w.board.unsent_count) = (true, 0);

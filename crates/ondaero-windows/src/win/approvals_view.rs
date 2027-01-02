@@ -152,6 +152,9 @@ impl TasksWindow {
                 return;
             }
         }
+        if matches!(said, Said::NotDone(_) | Said::Gone | Said::Failed) {
+            return self.fail(words);
+        }
         self.toast = Some(words);
     }
 

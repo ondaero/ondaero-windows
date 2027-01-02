@@ -1298,7 +1298,7 @@ impl TasksWindow {
             self.note_typed();
         } else {
             self.text = to;
-            self.toast = Some(tr("This address can\u{2019}t be opened. Check it"));
+            self.fail(tr("This address can\u{2019}t be opened. Check it"));
         }
     }
 

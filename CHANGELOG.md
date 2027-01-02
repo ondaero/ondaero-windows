@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A message that something did not work is red and stays until it is closed or something else is pressed.
 - The tick in the questions about deleting a workspace and giving it away looks like every other tick.
 - Tags, steps and people added to one task here and elsewhere at the same moment are all there; of two names given at once yours stays and the other is told.
 - A change made right after somebody else's is no longer dropped by the server as an older one.

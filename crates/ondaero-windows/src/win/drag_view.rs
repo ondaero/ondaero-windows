@@ -520,7 +520,7 @@ impl TasksWindow {
             _ => None,
         };
         if task.is_some_and(|id| !self.board.task_writable(id)) {
-            self.toast = Some(tr("You can no longer change this task"));
+            self.fail(tr("You can no longer change this task"));
             return;
         }
         let was = task.and_then(|id| Some((id, self.board.placed(id)?)));
