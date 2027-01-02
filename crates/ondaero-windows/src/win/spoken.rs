@@ -374,18 +374,30 @@ pub fn wanted(hwnd: HWND) -> bool {
     window(hwnd).is_some()
 }
 
+fn known(hwnd: HWND) -> Arc<Window> {
+    let new = Arc::new(Window {
+        hwnd: hwnd.0 as isize,
+        shown: Mutex::default(),
+        asks: Mutex::default(),
+    });
+    lock(&WINDOWS).push(new.clone());
+    new
+}
+
+/// The window has something to say though no one asked what is in it, if a screen reader is there.
+pub fn speaks(hwnd: HWND) {
+    if !wanted(hwnd) && unsafe { UiaClientsAreListening() }.as_bool() {
+        known(hwnd);
+    }
+}
+
 /// The answer to WM_GETOBJECT, when it is this that is asked.
 pub fn answer(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     if lparam.0 as i32 != UiaRootObjectId {
         return None;
     }
     let window = window(hwnd).unwrap_or_else(|| {
-        let new = Arc::new(Window {
-            hwnd: hwnd.0 as isize,
-            shown: Mutex::default(),
-            asks: Mutex::default(),
-        });
-        lock(&WINDOWS).push(new.clone());
+        let new = known(hwnd);
         // Nothing was noted yet: drawn again, once the app is free.
         unsafe {
             let _ = PostMessageW(Some(hwnd), MESSAGE, WPARAM(0), LPARAM(0));

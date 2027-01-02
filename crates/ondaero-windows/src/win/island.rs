@@ -2134,6 +2134,16 @@ impl Island {
         (changed || row) && self.state != State::Closed
     }
 
+    /// How far its window's points are from its own.
+    pub fn moved(&self) -> (i32, i32) {
+        self.shift
+    }
+
+    /// What can be clicked, as last drawn.
+    pub fn targets(&self) -> Vec<(Rect, Action)> {
+        self.targets.borrow().clone()
+    }
+
     /// What a click at the window's point (`x`, `y`, pixels) lands on.
     /// The target under (`x`, `y`): where it is and what it does (a press notes it; its release must be on it).
     pub fn target_at(&self, x: i32, y: i32) -> Option<(Rect, Action)> {

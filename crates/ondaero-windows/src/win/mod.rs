@@ -5,6 +5,7 @@ mod account;
 mod adb;
 pub mod agents;
 mod alert;
+mod alert_spoken;
 mod apps;
 mod assistant;
 mod audio;
@@ -221,6 +222,8 @@ enum Slide {
 }
 
 struct App {
+    /// The alert a screen reader was told of last.
+    alert_said: Option<alert_spoken::Said>,
     /// The players' icons as found (by app id), and the apps asked about (`player_logos`).
     logos_found: std::sync::Arc<
         std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>>,
@@ -696,6 +699,7 @@ unsafe fn start() -> windows::core::Result<App> {
         slide: None,
         slide_on: None,
         logos_found: std::sync::Arc::default(),
+        alert_said: None,
         logos_asked: Vec::new(),
         space: space::Space::new(),
         taskbar_created,
@@ -1018,6 +1022,15 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // A screen reader asks at any time; its answer is ready without the app.
+    if message == WM_GETOBJECT
+        && let Some(answer) = spoken::answer(hwnd, wparam, lparam)
+    {
+        return answer;
+    }
+    if message == WM_DESTROY {
+        spoken::forget(hwnd);
+    }
     // A test's pointer is somewhere: this computer's own, lying over the island, says nothing.
     #[cfg(test)]
     if not_pretended(hwnd, message, lparam) {
@@ -1030,6 +1043,7 @@ unsafe extern "system" fn window_proc(
         app.sync_copies();
         // The island closed, or came back from behind a full-screen app: the alerts that waited, in turn.
         app.agents_resume();
+        app.alert_tell();
         app.recover_graphics();
         handled
     });
@@ -1208,6 +1222,10 @@ impl App {
             return (Some(result), Then::Nothing);
         }
         match message {
+            spoken::MESSAGE => {
+                self.alert_asked();
+                done
+            }
             WM_MOUSEMOVE if self.grab.is_some() => {
                 self.grab_moved();
                 done

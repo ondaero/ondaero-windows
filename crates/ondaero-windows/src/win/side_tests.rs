@@ -786,6 +786,132 @@ fn a_reminder_is_answered_on_the_island() {
     run_for(600);
 }
 
+/// A screen reader, that asked nothing of the island, hears the reminder on it, finds its buttons where they are drawn
+/// and presses one. As Windows hands it over: from the whole desktop, not from the island's own window.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn a_reminder_is_heard_and_answered() {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows::Win32::UI::Accessibility::*;
+    use windows::core::{BSTR, Ref, Result, implement};
+
+    #[implement(IUIAutomationNotificationEventHandler)]
+    struct Told(std::sync::mpsc::Sender<String>);
+    impl IUIAutomationNotificationEventHandler_Impl for Told_Impl {
+        fn HandleNotificationEvent(
+            &self,
+            _: Ref<IUIAutomationElement>,
+            _: NotificationKind,
+            _: NotificationProcessing,
+            words: &BSTR,
+            _: &BSTR,
+        ) -> Result<()> {
+            let _ = self.0.send(String::from_utf16_lossy(words));
+            Ok(())
+        }
+    }
+
+    for edge in ["top", "right", "bottom", "left"] {
+        started(edge);
+        let at = with_app(|app| app.island.hwnd.0 as isize).unwrap();
+        let (told, heard) = std::sync::mpsc::channel::<String>();
+        let (ready, listens) = std::sync::mpsc::channel();
+        let (go, shown) = std::sync::mpsc::channel::<()>();
+        let (seen, saw) = std::sync::mpsc::channel();
+        let (press, pressed) = std::sync::mpsc::channel::<()>();
+        let client = std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let all: IUIAutomation5 =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
+            let told: IUIAutomationNotificationEventHandler = Told(told).into();
+            let desktop = all.GetRootElement().unwrap();
+            all.AddNotificationEventHandler(&desktop, TreeScope_Subtree, None, &told)
+                .unwrap();
+            ready.send(()).unwrap();
+            shown.recv().unwrap();
+            let island = all.ElementFromHandle(super::HWND(at as *mut _)).unwrap();
+            let everything = all.CreateTrueCondition().unwrap();
+            let there = island.FindAll(TreeScope_Children, &everything).unwrap();
+            let mut names = Vec::new();
+            let mut places = Vec::new();
+            let mut done = None;
+            for i in 0..there.Length().unwrap() {
+                let one = there.GetElement(i).unwrap();
+                let name = String::from_utf16_lossy(&one.CurrentName().unwrap());
+                if one.CurrentControlType().unwrap() == UIA_ButtonControlTypeId {
+                    let r = one.CurrentBoundingRectangle().unwrap();
+                    places.push(((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+                }
+                if name == "Готово" {
+                    done = Some(one.clone());
+                }
+                names.push(name);
+            }
+            seen.send((names, places)).unwrap();
+            pressed.recv().unwrap();
+            let press: IUIAutomationInvokePattern = done
+                .unwrap()
+                .GetCurrentPatternAs(UIA_InvokePatternId)
+                .unwrap();
+            press.Invoke().unwrap();
+            std::thread::sleep(Duration::from_millis(1500));
+            all.RemoveAllEventHandlers().unwrap();
+        });
+        while listens.try_recv().is_err() {
+            run_for(50);
+        }
+        run_for(500);
+        let id = with_app(|app| {
+            let board = app.planner_mut();
+            let list = board.lists[0].id;
+            let id = board.add("Позвонить в банк", list, 0, None, false).unwrap();
+            app.device_notice(id);
+            id
+        })
+        .unwrap();
+        run_for(900);
+        go.send(()).unwrap();
+        let (names, places) = loop {
+            run_for(50);
+            if let Ok(all) = saw.try_recv() {
+                break all;
+            }
+            assert!(!client.is_finished(), "{edge}");
+        };
+        for (i, (x, y)) in places.into_iter().enumerate() {
+            let hit = with_app(|app| {
+                let at = app.island.screen_to_inner(super::POINT { x, y });
+                app.island.hit(at.x, at.y)
+            });
+            let hit = hit.flatten();
+            assert!(
+                matches!(hit, Some(super::pages::Action::Decide(n)) if n == i),
+                "{edge} {i} {hit:?}"
+            );
+        }
+        press.send(()).unwrap();
+        while !client.is_finished() {
+            run_for(50);
+        }
+        client.join().unwrap();
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert!(names[0].starts_with("Позвонить в банк"), "{names:?}");
+        assert_eq!(names[1..], ["Открыть", "Готово", "Через 10 минут"]);
+        assert!(with_app(|app| app.planner_mut().task(id).unwrap().done).unwrap());
+        let heard: Vec<String> = heard.try_iter().collect();
+        let first = heard.iter().filter(|s| **s == names[0]).count();
+        // (From the same process Windows may hand each over more than once: all of them as often.)
+        let done = heard.len() - first;
+        assert!(first > 0 && done == first, "{heard:?}");
+
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+}
+
 /// Files on the Shelf as Explorer brings and takes them: several at once, once each, and none when they do not all
 /// fit; a drag given up leaves nothing; they are there after a restart; taken into a folder they are copies, whatever
 /// key is held, and the files themselves stay where they were. Real files and a real folder, in the test's own home.

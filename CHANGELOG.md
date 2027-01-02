@@ -77,6 +77,8 @@
   heading of the bin, automations, members and the rest. Before, only the buttons were read.
 - A screen reader says what goes wrong by itself: no connection, a file that did not get there, a change the server did not
   confirm, an answer not taken, and in Settings how what you pressed went.
+- What the island shows by itself (a reminder, a notification, an assistant's question) is said by a screen reader too, and
+  its buttons can be pressed from there. Before, the island was silent for it.
 - On the island, a task being renamed stays in sight while the list around it changes, and a name opened and left as it
   was no longer undoes one given elsewhere meanwhile.
 
