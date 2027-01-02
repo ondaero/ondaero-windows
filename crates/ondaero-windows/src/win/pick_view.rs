@@ -675,6 +675,10 @@ impl TasksWindow {
         live::marks_go_after_a_start();
     }
 
+    pub fn a_link_waited_for_the_sign_in() {
+        live::a_link_waited_for_the_sign_in();
+    }
+
     pub fn links_are_made_ready() {
         live::links_are_made_ready();
     }
@@ -838,6 +842,15 @@ mod live {
         // Closed like that.
     }
 
+    /// Signed in, and Tasks opened from Welcome: the link pressed before is answered.
+    pub(super) fn a_link_waited_for_the_sign_in() {
+        window(&mut |w| {
+            assert!(w.board.wanted_task.is_none());
+            let said = w.toast.as_deref().unwrap_or_default();
+            assert!(said.contains("удалена"), "{said}");
+        });
+    }
+
     /// The tasks the links of the test below are to: what became of each while the program was closed.
     pub(super) fn links_are_made_ready() {
         let (home, space) = with_app(|app| {
@@ -924,17 +937,48 @@ mod live {
             window(&mut |w| {
                 w.toast = None;
                 w.activate(Hit::Title, true);
-                assert!(w.edit.is_some());
+                " и ещё".chars().for_each(|c| w.typed(c));
             });
             ask_hub("DELETE", &format!("/api/v1/tasks/{task}"), None, &json!({}));
             wait("still open", 60, &|w| w.side == Side::Nothing);
             window(&mut |w| {
-                assert!(said(w, "удалена") && w.edit.is_none(), "{:?}", w.toast);
+                assert!(w.edit.is_none() && w.toast.is_none(), "{:?}", w.toast);
+                assert!(w.lost.as_ref().unwrap().0.ends_with("и ещё"));
             });
             run_for(900);
             shot("32-link-gone");
             with_app(|app| app.open_linked(&task));
             window(&mut |w| assert!(w.side == Side::Nothing && said(w, "удалена")));
+            // The same with a note, a comment, and with words for a new task, which go on being typed.
+            let list = with_app(|app| {
+                let board = &app.tasks_window.as_ref().unwrap().board;
+                board.list(board.first_list().unwrap()).unwrap().hub.clone()
+            });
+            for (field, lost) in [
+                (Hit::Note, Some("Набрано")),
+                (Hit::CommentAdd, Some("Набрано")),
+                (Hit::Quick, None),
+            ] {
+                let one = json!({"title": "Ссылка Г", "list_id": list});
+                let one = ask_hub("POST", "/api/v1/tasks", None, &one)["task"]["id"].clone();
+                let one = one.as_str().unwrap().to_owned();
+                wait("not told", 60, &|w| w.board.task_by_hub(&one).is_some());
+                with_app(|app| app.open_linked(&one));
+                window(&mut |w| {
+                    (w.toast, w.lost) = (None, None);
+                    assert!(w.reads(&one));
+                    w.activate(field, true);
+                    "Набрано".chars().for_each(|c| w.typed(c));
+                });
+                ask_hub("DELETE", &format!("/api/v1/tasks/{one}"), None, &json!({}));
+                wait("still open", 60, &|w| w.side == Side::Nothing);
+                window(&mut |w| {
+                    assert_eq!(w.lost.as_ref().map(|(text, _)| text.as_str()), lost);
+                    assert_eq!(said(w, "удалена"), lost.is_none());
+                    assert_eq!(w.edit.is_some(), lost.is_none());
+                    assert_eq!(w.text, if lost.is_none() { "Набрано" } else { "" });
+                });
+            }
         }
         with_app(App::finish);
         APP.with(|slot| slot.borrow_mut().take());

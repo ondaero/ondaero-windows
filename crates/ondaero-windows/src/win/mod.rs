@@ -3206,8 +3206,12 @@ impl App {
                 board.day_of_ms = tasks_window::day_of_ms;
                 let spare = board.clone();
                 match TasksWindow::new(hwnd, &self.graphics, board, &root) {
-                    Ok(window) => {
+                    Ok(mut window) => {
                         window.arm_holder_timer();
+                        // A link pressed before the sign-in, which Welcome had in its window since.
+                        if window.board().online {
+                            window.show_wanted();
+                        }
                         self.tasks_window = Some(window);
                     }
                     Err(_) => {

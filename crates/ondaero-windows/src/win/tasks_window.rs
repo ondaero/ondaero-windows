@@ -357,6 +357,8 @@ enum Hit {
     FeedItem(usize),
     FeedClear,
     ToastUndo,
+    /// What was typed in a task that is gone, copied.
+    ToastCopy,
     /// The bar of several picked tasks.
     Pick(pick_view::Act),
 }
@@ -872,6 +874,8 @@ pub struct TasksWindow {
     error: Option<(Edit, &'static str)>,
     /// A word at the foot of the middle, gone with the next click.
     toast: Option<String>,
+    /// What was being typed in a task that went away meanwhile, to copy, and until when it is offered.
+    lost: Option<(String, Instant)>,
     /// The toast last drawn, and until when it stays.
     toast_seen: std::cell::RefCell<Option<(String, Instant)>>,
     /// The file asked about before it is deleted: its id and name.
@@ -1180,6 +1184,11 @@ fn tr(words: &str) -> String {
     super::ru::tr(words).into_owned()
 }
 
+const GONE: &str = "This task was deleted or is not open to your account";
+
+/// How long what was typed in a task that is gone is offered.
+const LOST_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// What a toast says of a task done, or open again.
 /// A reminder before the due time, in words.
 fn before_words(minutes: u32) -> String {
@@ -1468,6 +1477,7 @@ impl TasksWindow {
             caret: crate::typing::Caret::default(),
             error: None,
             toast: None,
+            lost: None,
             toast_seen: std::cell::RefCell::default(),
             deleting: None,
             undos: planner::Undos::default(),
@@ -1792,7 +1802,8 @@ impl TasksWindow {
                 Instant::now() + std::time::Duration::from_millis(wait)
             });
             let toast = self.toast_seen.borrow().as_ref().map(|(_, until)| *until);
-            if let Some(until) = [self.undos.next(), unheard, toast]
+            let lost = self.lost.as_ref().map(|(_, until)| *until);
+            if let Some(until) = [self.undos.next(), unheard, toast, lost]
                 .into_iter()
                 .flatten()
                 .min()
@@ -1866,11 +1877,12 @@ impl TasksWindow {
         if read {
             self.toast = None;
         }
+        let lost = self.lost.take_if(|(_, until)| *until <= Instant::now());
         let before = self.undos.count();
         let ids = self.undos.expire(Instant::now());
         self.board.release(&ids);
         self.arm_undo_timer();
-        read || unheard || self.undos.count() != before
+        read || unheard || lost.is_some() || self.undos.count() != before
     }
 
     fn spaces_actions(&self) -> Vec<(&'static str, Hit)> {
@@ -2223,16 +2235,89 @@ impl TasksWindow {
         if self.board.task(id).is_some() {
             return;
         }
-        self.close_over(false);
-        // What was being typed has no task to go to.
-        self.finish_edit(false);
-        self.close_side(false);
-        // Its row went too.
-        self.focus = Some(Hit::Quick);
-        // Signed out of the hub, nothing of it is here; `said`: its list went too, which is enough.
-        if !self.board.spaces.is_empty() && !said {
-            self.toast = Some(tr("This task was deleted or is not open to your account"));
+        // What was being typed has no task to go to: offered to copy.
+        let typed = self.typed_in_task(id);
+        // Open over it, and its own.
+        for _ in 0..2 {
+            let its_own = match self.over {
+                Some(Over::Past | Over::Repeat | Over::Picker | Over::Viewer) => true,
+                Some(Over::Pop) => self.pop.as_ref().is_some_and(|pop| {
+                    matches!(
+                        pop.kind,
+                        PopKind::Remind
+                            | PopKind::Due
+                            | PopKind::List
+                            | PopKind::Repeat
+                            | PopKind::Tag
+                            | PopKind::Priority(_)
+                            | PopKind::Row(_)
+                            | PopKind::Stage
+                            | PopKind::Assign
+                    )
+                }),
+                Some(Over::Dialog) => matches!(
+                    self.dialog,
+                    Some(Dialog::DeleteFile(..) | Dialog::DeleteComment(_))
+                ),
+                _ => false,
+            };
+            if its_own {
+                self.close_over(false);
+            }
         }
+        if self.edits_task() {
+            self.finish_edit(false);
+        }
+        self.expanded = false;
+        self.side = Side::Nothing;
+        self.opened_from = None;
+        // What is typed elsewhere goes on.
+        if self.edit.is_none() && self.over.is_none() {
+            self.focus = Some(Hit::Quick);
+        }
+        // Signed out of the hub, nothing of it is here; `said`: its list went too, which is enough.
+        if self.board.spaces.is_empty() {
+            return;
+        }
+        self.board.comment_drafts.remove(&id);
+        if !typed.is_empty() {
+            self.lost = Some((typed, Instant::now() + LOST_FOR));
+            self.arm_undo_timer();
+        }
+        if !said {
+            self.toast = self.lost.is_none().then(|| tr(GONE));
+        }
+    }
+
+    /// Whether what is typed now is the open task's.
+    fn edits_task(&self) -> bool {
+        matches!(
+            self.edit,
+            Some(
+                Edit::Title
+                    | Edit::Note
+                    | Edit::Subtask
+                    | Edit::RenameStep(_)
+                    | Edit::Tag
+                    | Edit::Comment
+            )
+        )
+    }
+
+    /// What was typed in the open task and is nowhere else: its note as it is now, a name, a step, a comment.
+    fn typed_in_task(&self, id: u32) -> String {
+        let here = match (self.edit, &self.pad) {
+            (Some(Edit::Note), Some(pad)) => {
+                let typed = pad.changed || pad.can_undo();
+                typed.then(|| pad.write())
+            }
+            _ if self.edits_task() => (self.text != self.edit_from).then(|| self.text.clone()),
+            _ => None,
+        };
+        let comment = self.board.comment_drafts.get(&id).cloned();
+        let all = here.into_iter().chain(comment);
+        let all: Vec<_> = all.filter(|text| !text.trim().is_empty()).collect();
+        all.join("\n\n")
     }
 
     /// The hub's task `hub` shown: the list it is in now, the task open on the right. Not known yet, it is once the hub
@@ -2244,7 +2329,7 @@ impl TasksWindow {
             return;
         }
         self.toast = Some(tr(if self.board.online {
-            "This task was deleted or is not open to your account"
+            GONE
         } else {
             self.board.wanted_task = Some(hub.to_owned());
             "The task opens once Ondaero is signed in and connected"
@@ -2613,9 +2698,12 @@ impl TasksWindow {
             }
             self.time_toast();
             if let Some(undo) = self.undos.last(Instant::now()) {
-                self.draw_toast(&p, &undo.words, true);
+                self.draw_toast(&p, &undo.words, Some(("Undo", Hit::ToastUndo)));
             } else if let Some(words) = &self.toast {
-                self.draw_toast(&p, words, false);
+                self.draw_toast(&p, words, None);
+            } else if self.lost.is_some() {
+                let copy = ("Copy what I typed", Hit::ToastCopy);
+                self.draw_toast(&p, GONE, Some(copy));
             }
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
@@ -2957,15 +3045,19 @@ impl TasksWindow {
         }
     }
 
-    fn draw_toast(&self, p: &Painter, words: &str, undo: bool) {
+    fn draw_toast(&self, p: &Painter, words: &str, button: Option<(&'static str, Hit)>) {
         let s = p.s;
         let ui = p.ui;
         let (left, right) = self.middle();
         let words = tr(words);
         let tw = p.measure(&words, &p.f.body);
-        let u = p.measure(&tr("Undo"), &p.f.head) + 28.0 * s;
+        let u = button.map_or(0.0, |(name, _)| p.measure(&tr(name), &p.f.head) + 28.0 * s);
         let (w, h) = (f64::from(self.size.0), f64::from(self.size.1));
-        let around = if undo { u + 34.0 * s } else { 36.0 * s };
+        let around = if button.is_some() {
+            u + 34.0 * s
+        } else {
+            36.0 * s
+        };
         let (x, width) = toast_place(left, right, w, tw + around, s);
         let foot = self.pick_room(p, left, (right - left).max(80.0 * s));
         let most = width - around + 2.0 * s;
@@ -2989,7 +3081,7 @@ impl TasksWindow {
         } else {
             p.text_mid(&words, &p.f.body, r[0] + 18.0 * s, r, ui.on_solid, most);
         }
-        if undo {
+        if let Some((name, hit)) = button {
             let u = [
                 r[0] + r[2] - u - 6.0 * s,
                 r[1] + (high - 32.0 * s) / 2.0,
@@ -2998,13 +3090,13 @@ impl TasksWindow {
             ];
             // On the solid ground the words' colour is the other one.
             let quiet = |a| D2D1_COLOR_F { a, ..ui.on_solid };
-            if p.lit(Hit::ToastUndo) {
+            if p.lit(hit) {
                 p.fill(u, u[3] / 2.0, quiet(0.16));
             }
             p.stroke(u, u[3] / 2.0, quiet(0.5));
-            p.text_center("Undo", &p.f.head, u, ui.on_solid);
-            p.hit(u, Hit::ToastUndo);
-            p.ring_if(Hit::ToastUndo, u, u[3] / 2.0);
+            p.text_center(name, &p.f.head, u, ui.on_solid);
+            p.hit(u, hit);
+            p.ring_if(hit, u, u[3] / 2.0);
         }
     }
 
@@ -7505,7 +7597,7 @@ impl TasksWindow {
             ));
             return;
         }
-        if !matches!(hit, Hit::ToastUndo) {
+        if !matches!(hit, Hit::ToastUndo | Hit::ToastCopy) {
             self.toast = None;
         }
         match hit {
@@ -8508,6 +8600,16 @@ impl TasksWindow {
             }
             Hit::ToastUndo => {
                 self.undo();
+            }
+            Hit::ToastCopy => {
+                if let Some((words, _)) = &self.lost {
+                    if crate::win::shelf::clipboard::put_text(self.hwnd, words).is_some() {
+                        self.lost = None;
+                        self.toast = Some(tr("Copied"));
+                    } else {
+                        self.toast = Some(tr("The clipboard is busy. Try again."));
+                    }
+                }
             }
         }
     }

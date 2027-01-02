@@ -1176,6 +1176,11 @@ mod tests {
             }
         });
         let email = format!("new{}@example.test", now_ms());
+        // A link pressed before there is an account: what it leads to is told once signed in.
+        let links = std::env::var_os("ONDAERO_TEST_LINKS").is_some();
+        if links {
+            with_app(|app| app.open_linked("someone-elses"));
+        }
         shot("1-welcome");
         press(Act::Cloud);
         shot("2-sign-in");
@@ -1222,6 +1227,11 @@ mod tests {
             crate::cloud::ask_code(&crate::cloud::endpoint(), &email, true),
             Err(crate::cloud::Problem::AccountExists)
         );
+        if links {
+            press(Act::Finish);
+            run_for(900);
+            super::super::tasks_window::TasksWindow::a_link_waited_for_the_sign_in();
+        }
         if std::env::var_os("ONDAERO_TEST_SECOND").is_some() {
             press(Act::Finish);
             super::super::tasks_window::TasksWindow::a_second_device_comes(&home, &email);

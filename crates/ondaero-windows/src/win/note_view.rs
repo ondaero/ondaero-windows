@@ -1799,7 +1799,7 @@ impl TasksWindow {
             }
         }
         if let Some(words) = &self.toast {
-            self.draw_toast(p, words, false);
+            self.draw_toast(p, words, None);
         }
     }
 
