@@ -4536,20 +4536,8 @@ impl TasksWindow {
         if p.lit(Hit::DialogSure) {
             p.fill(r, RADIUS * s, ui.card_hover);
         }
-        let b = [x + 8. * s, y + 9. * s, 18. * s, 18. * s];
-        if self.dialog_sure {
-            p.fill(b, 5. * s, ui.accent);
-            p.icon(
-                "isle-check-symbolic",
-                b[0] + 2. * s,
-                b[1] + 2. * s,
-                14. * s,
-                ui.on_accent,
-            );
-        } else {
-            p.stroke_width(b, 5. * s, ui.accent, 1.5 * s);
-        }
-        let left = x + 36. * s;
+        self.small_check(p, [x + 8. * s, y + 10. * s], self.dialog_sure);
+        let left = x + 34. * s;
         p.text_mid(
             &tr(words),
             &p.f.body,
