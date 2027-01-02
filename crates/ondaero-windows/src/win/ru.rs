@@ -770,6 +770,14 @@ const LINES: &[(&str, &str)] = &[
     ("Leave it off", "Оставить выключенной"),
     ("Tasks for today: {count}", "Задач на сегодня: {count}"),
     (
+        "Left for today or late: {count}",
+        "Осталось на сегодня и просрочено: {count}",
+    ),
+    (
+        "Tell me every workday at 18:00 how many tasks are left for today",
+        "По будням в 18:00 сообщать мне, сколько задач осталось",
+    ),
+    (
         "Tell me when a task is late",
         "Сообщать мне, когда задача просрочена",
     ),

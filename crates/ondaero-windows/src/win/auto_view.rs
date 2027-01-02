@@ -134,7 +134,11 @@ impl TasksWindow {
             }
             Press::Ready(ready) => {
                 let id = super::super::tasks_hub::new_id();
-                let words = tr("Tasks for today: {count}");
+                let words = match ready {
+                    Ready::Morning => tr("Tasks for today: {count}"),
+                    Ready::Evening => tr("Left for today or late: {count}"),
+                    _ => String::new(),
+                };
                 let name = tr(ready.words());
                 self.board.automations.make(ready, &id, &name, &words)
             }
@@ -297,7 +301,12 @@ impl TasksWindow {
     pub(super) fn draw_auto(&self, p: &Painter) {
         let (s, ui) = (p.s, p.ui);
         let all = &self.board.automations;
-        let tall = if all.rules.is_empty() { 400. } else { 620. };
+        let tall = if all.rules.is_empty() {
+            // Every ready one in sight.
+            (210. + 40. * all.ready().len() as f64).max(400.)
+        } else {
+            620.
+        };
         let r = self.modal(p, 560. * s, tall * s, false);
         let (x, w) = (r[0] + 20. * s, r[2] - 40. * s);
         let mut y = r[1] + 16. * s;

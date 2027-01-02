@@ -111,6 +111,7 @@ pub enum Ready {
     Late,
     Done,
     Morning,
+    Evening,
     Event,
 }
 
@@ -120,6 +121,7 @@ impl Ready {
             Self::Late => "Tell me when a task is late",
             Self::Done => "Tell me when somebody finishes a task",
             Self::Morning => "Tell me every workday at 9:00 how many tasks are for today",
+            Self::Evening => "Tell me every workday at 18:00 how many tasks are left for today",
             Self::Event => "Tell me 10 minutes before an event in my calendar",
         }
     }
@@ -230,12 +232,13 @@ impl Automations {
         let task = self.around.first().is_some_and(|one| one.kind == "task");
         let mut all = vec![Ready::Late, Ready::Done];
         if !task {
-            all.extend([Ready::Morning, Ready::Event]);
+            all.extend([Ready::Morning, Ready::Evening, Ready::Event]);
         }
         all
     }
 
-    /// A ready one made here. `id` is its own; `name` and `words` are in the person's language.
+    /// A ready one made here. `id` is its own; `name` and `words` are in the person's language; with no
+    /// words the hub writes its own.
     pub fn make(&mut self, ready: Ready, id: &str, name: &str, words: &str) -> Option<Request> {
         let here = self.around.first()?.wire();
         if self.rules.len() >= self.most {
@@ -245,10 +248,10 @@ impl Automations {
             Ready::Late => json!({"kind": "task.overdue"}),
             Ready::Done => json!({"kind": "task.done", "others": true}),
             Ready::Morning => json!({"kind": "time", "at": "09:00", "days": [1, 2, 3, 4, 5]}),
+            Ready::Evening => json!({"kind": "time", "at": "18:00", "days": [1, 2, 3, 4, 5]}),
             Ready::Event => json!({"kind": "calendar.event", "minutes": 10}),
         };
-        let text = if ready == Ready::Morning { words } else { "" };
-        let act = json!({"kind": "notify", "to": ["me"], "text": text});
+        let act = json!({"kind": "notify", "to": ["me"], "text": words});
         self.put(
             id,
             json!({"name": name, "on": true, "scope": here, "when": when, "do": [act]}),
