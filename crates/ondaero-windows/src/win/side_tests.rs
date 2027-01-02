@@ -1050,6 +1050,16 @@ fn the_notifications_page_keeps_its_place() {
     }
 }
 
+/// What is pressed on the notifications page may make the island smaller, the pointer then beside it: it stays open
+/// while the pointer rests, and closes once it goes away.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn the_notifications_page_stays_as_it_gets_smaller() {
+    for edge in ["top", "left", "right", "bottom"] {
+        super::notifications::tests::smaller(edge, started);
+    }
+}
+
 /// From tab to tab and back as fast as a hand does it, at every edge: each press lands on the tab it was made on,
 /// though they move meanwhile; the island stays open, and the Shelf's files and the volume are left as they were.
 #[test]

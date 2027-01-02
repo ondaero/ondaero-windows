@@ -1149,6 +1149,119 @@ pub(super) mod tests {
         PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     };
 
+    pub(in crate::win) fn smaller(edge: &str, started: fn(&str) -> PathBuf) {
+        started(edge);
+        with_app(|app| {
+            app.notifications.listener = None;
+            app.notifications.work = None;
+            app.notifications.reach = Reach::Reading;
+            app.island.notifications.reach = Reach::Reading;
+        });
+        let read = |ids: std::ops::RangeInclusive<u32>| {
+            with_app(|app| {
+                let items = ids
+                    .map(|id| Item {
+                        id,
+                        app: "Почта".into(),
+                        app_name: "Почта".into(),
+                        title: format!("Письмо {id}"),
+                        body: "Коротко".into(),
+                        at_ms: crate::win::island::now_ms() - 3_600_000 + i64::from(id) * 1000,
+                        ..Item::default()
+                    })
+                    .collect();
+                *app.notifications.read.lock().unwrap() = Some(Read {
+                    items,
+                    logos: HashMap::new(),
+                });
+                app.notifications_read();
+            });
+        };
+        let send = |message: u32, at: (i32, i32)| {
+            PRETEND.with(|cursor| cursor.set(Some(at)));
+            with_app(|app| unsafe {
+                let mut to = POINT { x: at.0, y: at.1 };
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.island.hwnd, &mut to);
+                let place = LPARAM((((to.y & 0xFFFF) << 16) | (to.x & 0xFFFF)) as isize);
+                PostMessageW(Some(app.island.hwnd), message, WPARAM(0), place).unwrap();
+            });
+        };
+        let state = || with_app(|app| app.island.state).unwrap();
+        let on = || with_app(|app| app.pointer_on_island()).unwrap();
+        // The island's far side from its edge: where it draws back from first.
+        let far = || {
+            with_app(|app| {
+                let all = app.island.shape_box().unwrap();
+                let x = i32::midpoint(all.left, all.right);
+                let y = match edge {
+                    "bottom" => all.top + 12,
+                    _ => all.bottom - 12,
+                };
+                let mut at = app.island.outer(POINT { x, y });
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ClientToScreen(app.island.hwnd, &mut at);
+                }
+                (at.x, at.y)
+            })
+            .unwrap()
+        };
+        let mut beside = 0;
+        for what in ["group", "one", "clear", "gone"] {
+            PRETEND.with(|cursor| cursor.set(None));
+            read(if what == "one" { 1..=2 } else { 1..=8 });
+            with_app(|app| app.open_on(Kind::Notifications));
+            if what != "one" {
+                with_app(|app| app.notifications_ask(Ask::More(8)));
+            }
+            let middle = far();
+            PRETEND.with(|cursor| cursor.set(Some(middle)));
+            run_for(1000);
+            let at = far();
+            send(WM_MOUSEMOVE, at);
+            run_for(200);
+            assert!(on() && state() == State::Open, "{edge}, {what}");
+            match what {
+                "group" => with_app(|app| app.notifications_ask(Ask::More(8))),
+                "one" => with_app(|app| app.notifications_ask(Ask::Dismiss(2))),
+                "clear" => with_app(|app| app.notifications_ask(Ask::Clear)),
+                // Read on another device, or taken back by its app.
+                _ => {
+                    read(8..=8);
+                    Some(())
+                }
+            };
+            // Windows tells of a pointer at rest whose window's shape changed.
+            for _ in 0..8 {
+                run_for(150);
+                send(WM_MOUSEMOVE, at);
+            }
+            let left = !on();
+            beside += usize::from(left);
+            if left {
+                send(windows::Win32::UI::Controls::WM_MOUSELEAVE, at);
+            }
+            run_for(900);
+            println!("{edge} {what}: beside {left}, {:?}", state());
+            assert_eq!(state(), State::Open, "{edge}, {what}: closed by itself");
+            // Gone away: it closes.
+            PRETEND.with(|cursor| cursor.set(Some((at.0 + 900, at.1 + 500))));
+            if !left {
+                send(
+                    windows::Win32::UI::Controls::WM_MOUSELEAVE,
+                    (at.0 + 900, at.1 + 500),
+                );
+            }
+            run_for(900);
+            assert_eq!(state(), State::Closed, "{edge}, {what}: stayed");
+            run_for(500);
+        }
+        assert!(beside > 0, "{edge}: never beside it");
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(App::finish);
+        APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+
     /// The body of `side_tests::the_notifications_page_keeps_its_place`.
     pub(in crate::win) fn the_page(edge: &str, started: fn(&str) -> PathBuf) {
         started(edge);

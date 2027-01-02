@@ -242,8 +242,8 @@ struct App {
     pointed: bool,
     /// The island opened from the keyboard (a page's shortcut) holds the keys: Esc closes it (`island_key`).
     keys_open: bool,
-    /// Where the pointer was (on the screen) as a tab was clicked: the island narrowing away from it does not close
-    /// it until the pointer moves.
+    /// Where the pointer was (on the screen) on the island last, or as a tab was clicked: the island getting smaller
+    /// away from it (the list cleared, a group folded) does not close it until the pointer moves.
     still_at: Option<(i32, i32)>,
     /// Esc is Isle's hot key while the island is open (`follow_escape`).
     escape_held: bool,
@@ -1301,8 +1301,11 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.island.hwnd), LEAVE_TIMER);
                 }
-                // Windows sends a move as the shape changes round a pointer at rest: only a real move counts.
-                if self.still_at != Self::cursor() {
+                // Where it was on the island last. Windows sends a move as the shape changes round a pointer at rest:
+                // beside the island then, only a real move counts.
+                if over {
+                    self.still_at = Self::cursor();
+                } else if self.still_at != Self::cursor() {
                     self.still_at = None;
                 }
                 if self.island.point(Some(point(lparam))) && !self.island.moving() {
@@ -1957,7 +1960,7 @@ impl App {
                     && !self.island.held()
                     && !self.shelf_holds_open()
                 {
-                    // Left only as the island narrowed round a pointer at rest: looked at again until it moves.
+                    // Left only as the island got smaller round a pointer at rest: looked at again until it moves.
                     if self.still_at.is_some() && self.still_at == Self::cursor() {
                         unsafe {
                             SetTimer(Some(self.island.hwnd), LEAVE_TIMER, LEAVE_MS, None);
