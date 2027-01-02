@@ -280,6 +280,8 @@ impl App {
                     board.hub_task_gone(&id);
                 } else if message["refused"] == true {
                     board.hub_refused(&message["task"], &clock);
+                } else if message["stale"] == true {
+                    board.hub_stale(&message["task"], &clock);
                 } else {
                     board.hub_task(&message["task"], &clock);
                 }

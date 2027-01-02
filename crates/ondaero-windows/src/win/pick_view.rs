@@ -938,8 +938,11 @@ mod live {
                     .then(|| std::thread::sleep(std::time::Duration::from_millis(turn)));
                 // As the site does: what was changed between reading and writing is read again.
                 let gave = (0..5).any(|_| {
-                    let was = ask_hub("GET", &path, None, &json!({}))["version"].clone();
-                    let name = json!({"title": new, "version": was});
+                    let was = ask_hub("GET", &path, None, &json!({}));
+                    let mut tags = was["tags"].as_array().unwrap().clone();
+                    tags.retain(|tag| !tag.as_str().unwrap().starts_with("site"));
+                    tags.push(json!(format!("site{turn}")));
+                    let name = json!({"title": new, "tags": tags, "version": was["version"]});
                     std::panic::catch_unwind(|| ask_hub("PATCH", &path, None, &name)).is_ok()
                 });
                 assert!(gave);
@@ -949,7 +952,10 @@ mod live {
             }
             window(&mut |w| {
                 let id = w.board.task_by_hub(&hub_id).unwrap();
-                w.board.task_mut(id).unwrap().note = note.clone();
+                let task = w.board.task_mut(id).unwrap();
+                task.note = note.clone();
+                task.tags.retain(|tag| !tag.starts_with("here"));
+                task.tags.push(format!("here{turn}"));
             });
             site.join().unwrap();
             run_for(700);
@@ -959,9 +965,14 @@ mod live {
                 (&json!(title), &json!(note)),
                 "turn {turn}"
             );
+            let mut tags = told["tags"].as_array().unwrap().clone();
+            tags.sort_by_key(|tag| tag.to_string());
+            let both = [format!("here{turn}"), format!("site{turn}")];
+            assert_eq!(tags, both, "turn {turn}");
             window(&mut |w| {
                 let id = w.board.task_by_hub(&hub_id).unwrap();
                 let task = w.board.task(id).unwrap();
+                assert_eq!(task.tags.len(), 2, "turn {turn}");
                 assert_eq!((&task.title, &task.note), (&title, &note), "turn {turn}");
             });
         }

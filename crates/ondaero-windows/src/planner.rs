@@ -3844,6 +3844,24 @@ impl Board {
         )
     }
 
+    /// The task had changed there when this change of it came: the two are joined, and told with the next `changes`.
+    pub fn hub_stale(&mut self, value: &Value, clock: &Clock) {
+        let id = self.task_by_hub(&text(value, "id"));
+        let sent = id.and_then(|id| Some((id, self.sent_tasks.remove(&id)?)));
+        let base = id.and_then(|id| self.told_tasks.get(&id).cloned());
+        self.hub_task(value, clock);
+        if let Some((id, sent)) = sent {
+            self.passed_over.remove(&id);
+            let kept = UnsentTask {
+                task: sent.wire,
+                new: base.is_none(),
+                base,
+                sent_ms: None,
+            };
+            self.keep_task(&kept, Some(value), clock);
+        }
+    }
+
     /// The hub did not take a change of this task, and says how it is.
     pub fn hub_refused(&mut self, value: &Value, clock: &Clock) {
         if let Some(id) = self.task_by_hub(&text(value, "id"))
@@ -5043,6 +5061,15 @@ impl Board {
             }
             let at = self.stamp(id, now_ms);
             put["updated_ms"] = json!(at);
+            // What it changes, and what was last sent of it: at another version the hub asks for the two to be joined.
+            let seen = [
+                self.told_at.get(&id),
+                self.sent_tasks.get(&id).map(|sent| &sent.at),
+            ];
+            let seen: Vec<_> = seen.into_iter().flatten().collect();
+            if !seen.is_empty() {
+                put["seen_ms"] = json!(seen);
+            }
             let column = put["column_id"].is_string();
             out.push(json!({"t": "task", "op": "put", "task": put}));
             if column {
@@ -7195,6 +7222,7 @@ mod tests {
             "done",
             "done_at_ms",
             "id",
+            "seen_ms",
             "subtasks",
             "title",
             "updated_ms",
@@ -8114,6 +8142,44 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_what_just_changed_elsewhere_is_joined_with_it() {
+        let mut board = Board::empty();
+        board.hub_welcome(&welcome(), &clock());
+        board.changes(5, &clock(), &mut fresh_ids());
+        let id = board.task_by_hub("t1").unwrap();
+        let task = board.task_mut(id).unwrap();
+        task.tags.push("mine".into());
+        task.title = "My report".into();
+        let sent = board.changes(60, &clock(), &mut fresh_ids());
+        assert_eq!(sent[0]["task"]["seen_ms"], json!([5]));
+        // One more before the answer: it knows of its own.
+        board.task_mut(id).unwrap().assignees.push("p1".into());
+        let sent = board.changes(61, &clock(), &mut fresh_ids());
+        assert_eq!(sent[0]["task"]["seen_ms"], json!([5, 60]));
+        let mut theirs = welcome()["tasks"][0].clone();
+        theirs["tags"] = json!(["work", "theirs"]);
+        theirs["subtasks"][0]["done"] = json!(true);
+        theirs["title"] = json!("Their report");
+        theirs["updated_ms"] = json!(58);
+        // Both puts are answered.
+        for at in [62, 63] {
+            board.hub_stale(&theirs, &clock());
+            let task = board.task(id).unwrap();
+            assert_eq!(task.title, "My report");
+            assert_eq!(task.assignees, ["p2", "p1"]);
+            assert!(task.subtasks.iter().all(|step| step.done));
+            let sent = board.changes(at, &clock(), &mut fresh_ids());
+            assert_eq!(sent.len(), 1);
+            let put = &sent[0]["task"];
+            assert_eq!(put["seen_ms"], json!([58]));
+            assert_eq!(put["tags"], json!(["work", "mine", "theirs"]));
+            assert!(put.get("subtasks").is_none());
+        }
+        // The other name is told of once.
+        assert_eq!(board.met, [(id, Some("Their report".to_owned()))]);
+    }
+
+    #[test]
     fn a_change_that_has_nowhere_to_go_is_said() {
         let away = |new: bool| {
             let mut board = Board::empty();
@@ -8234,7 +8300,7 @@ mod tests {
             assert_eq!(
                 out[0]["task"],
                 json!({"id": "t1", "title": "Report, for Friday", "title_kept": true, "note": "Written offline",
-                    "done": true, "done_at_ms": 60, "updated_ms": 60})
+                    "done": true, "done_at_ms": 60, "updated_ms": 60, "seen_ms": [50]})
             );
         }
     }

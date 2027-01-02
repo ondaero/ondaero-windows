@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tags, steps and people added to one task here and elsewhere at the same moment are all there; of two names given at once yours stays and the other is told.
 - A change made right after somebody else's is no longer dropped by the server as an older one.
 - A change made without a connection is no longer lost in silence when its task was meanwhile deleted or closed to you: the program says so, and what you wrote can be copied. The same when the server refuses a change.
 - Hot tasks: what is to be done before the rest can be marked so, in a task's menu or in the open task. They come first in
