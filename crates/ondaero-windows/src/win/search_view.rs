@@ -139,6 +139,9 @@ impl TasksWindow {
         } else {
             None
         };
+        if let Some(note) = note.filter(|_| typed) {
+            super::super::spoken::heed(&tr(note));
+        }
         let scope = if self.found.list.is_some() {
             42.0 * s
         } else {
@@ -183,6 +186,7 @@ impl TasksWindow {
             } else {
                 ("No results", "Try another word or a part of one.")
             };
+            super::super::spoken::heed(&tr(head));
             p.text(head, &p.f.head, x, top + 4.0 * s, ui.text, inner);
             p.text(under, &p.f.small, x, top + 26.0 * s, ui.muted, inner);
         } else {

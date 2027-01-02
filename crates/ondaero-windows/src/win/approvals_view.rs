@@ -206,14 +206,14 @@ impl TasksWindow {
             ui.muted,
         ) + 12. * s;
         if let Some(trouble) = &self.asked.trouble {
-            y += p.wrapped(trouble, &p.f.small, x, y, w, ui.danger) + 12. * s;
+            y += p.heeded(trouble, &p.f.small, x, y, w, ui.danger) + 12. * s;
         }
         let body = [x - 4. * s, y, w + 8. * s, r[1] + r[3] - 14. * s - y];
         p.clip(body);
         let top = y - self.asked.scroll;
         let mut y = top;
         if all.heard == Some(false) || !self.board.on_hub() {
-            y += p.wrapped(
+            y += p.heeded(
                 "The hub could not be reached. Requests are shown again once it can be.",
                 &p.f.body,
                 x,
@@ -231,6 +231,7 @@ impl TasksWindow {
             } else {
                 "Nothing is waiting for you."
             };
+            super::super::spoken::heed(&tr(words));
             p.text(words, &p.f.body, x, y + 6. * s, ui.muted, w);
             y += 44. * s;
         }

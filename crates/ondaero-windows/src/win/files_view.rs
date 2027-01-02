@@ -273,7 +273,7 @@ impl TasksWindow {
             ) + 10. * s;
         }
         if let Some(trouble) = book.trouble {
-            y += p.wrapped(trouble, &p.f.small, x, y, w, ui.danger) + 10. * s;
+            y += p.heeded(trouble, &p.f.small, x, y, w, ui.danger) + 10. * s;
         }
         if self.files.page == Page::Text {
             let words = crate::people_files::glimpse(&self.files.text, 200);

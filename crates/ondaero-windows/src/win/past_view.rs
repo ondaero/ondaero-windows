@@ -192,7 +192,7 @@ impl TasksWindow {
             _ => "What the task said before each change. Kept for {days} days.",
         };
         let words = tr(words).replace("{days}", &past.days.to_string());
-        y += p.wrapped(&words, &p.f.body, x, y, w, ui.muted) + 12. * s;
+        y += p.heeded(&words, &p.f.body, x, y, w, ui.muted) + 12. * s;
         let body = [x - 12. * s, y, w + 24. * s, r[1] + r[3] - 14. * s - y];
         p.clip(body);
         let top = y - self.past.scroll;

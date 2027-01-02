@@ -355,9 +355,17 @@ impl TasksWindow {
             notice.as_deref(),
         );
         let (words, which) = self.opened_words(&nodes).unzip();
-        if self.said_over.replace(which.clone()) != which
-            && let Some(words) = words
-        {
+        let opened = words.filter(|_| *self.said_over.borrow() != which);
+        self.said_over.replace(which);
+        for heed in spoken::news(&log, &mut self.said_heeds.borrow_mut()) {
+            // What opened says it itself.
+            if !opened.as_ref().is_some_and(|all| all.contains(&heed)) {
+                #[cfg(test)]
+                self.said_news.borrow_mut().push(heed.clone());
+                spoken::announce(self.hwnd, heed);
+            }
+        }
+        if let Some(words) = opened {
             spoken::announce(self.hwnd, words);
         }
         #[cfg(test)]

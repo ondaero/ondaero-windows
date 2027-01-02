@@ -318,7 +318,7 @@ impl TasksWindow {
         } else {
             "Ondaero does this for you when something happens. They are only yours: others do not see them."
         };
-        y += p.wrapped(words, &p.f.body, x, y, w, ui.muted) + 14. * s;
+        y += p.heeded(words, &p.f.body, x, y, w, ui.muted) + 14. * s;
         // Where they are written, always in sight.
         let mut bottom = r[1] + r[3] - 14. * s;
         if all.read && self.auto_link().is_some() {

@@ -105,6 +105,8 @@ pub enum Said {
     Words([f64; 4], String),
     /// What can be pressed, by its place among the drawing's own.
     Mark(usize),
+    /// Words among the others that are also said at once, as they come: a trouble, what is waited for.
+    Heed(String),
 }
 
 thread_local! {
@@ -168,11 +170,39 @@ pub fn mark(place: usize) {
     });
 }
 
+/// `words`, drawn somewhere, are said at once when they are new.
+pub fn heed(words: &str) {
+    LOG.with_borrow_mut(|log| {
+        if let Some(log) = log
+            && !words.trim().is_empty()
+        {
+            log.push(Said::Heed(words.replace('\u{2060}', "")));
+        }
+    });
+}
+
+/// Those of `log` not in `before`, which then holds these.
+pub fn news(log: &[Said], before: &mut Vec<String>) -> Vec<String> {
+    let mut now: Vec<String> = Vec::new();
+    for said in log {
+        // (A drawing may put the same down twice.)
+        if let Said::Heed(words) = said
+            && !now.contains(words)
+        {
+            now.push(words.clone());
+        }
+    }
+    let new = now.iter().filter(|words| !before.contains(words));
+    let new = new.cloned().collect();
+    *before = now;
+    new
+}
+
 /// What is drawn next covers all there was.
 pub fn cover() {
     LOG.with_borrow_mut(|log| {
         if let Some(log) = log {
-            log.clear();
+            log.retain(|s| matches!(s, Said::Heed(_)));
         }
     });
 }
@@ -219,7 +249,7 @@ pub fn compose(log: &[Said], target: impl Fn(usize) -> Option<Target>) -> Vec<No
         .iter()
         .filter_map(|s| match s {
             Said::Words(r, words) => Some((r, words.as_str())),
-            Said::Mark(_) => None,
+            Said::Mark(_) | Said::Heed(_) => None,
         })
         .collect();
     let mut targets: Vec<(usize, Target)> = Vec::new();

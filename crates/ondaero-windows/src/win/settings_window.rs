@@ -370,10 +370,17 @@ pub struct SettingsWindow {
     hovers: RefCell<crate::motion::Hovers>,
     /// The island as last drawn.
     bar: RefCell<blocks::Bar>,
+    /// The section a screen reader was last told of, and what its rows said of how things stand.
+    said_rows: RefCell<(Option<usize>, RowWords)>,
     /// What a screen reader was told last.
     #[cfg(test)]
     spoken: RefCell<Vec<super::spoken::Node>>,
+    #[cfg(test)]
+    said_news: RefCell<Vec<String>>,
 }
+
+/// What rows say, by their keys.
+type RowWords = Vec<(Key, String)>;
 
 /// Each section's icon, for a rail too narrow for words.
 fn section_icon(section: Section) -> &'static str {
@@ -570,8 +577,11 @@ impl SettingsWindow {
             icons: Icons::window(),
             texts: Texts::new(1.0),
             targets: RefCell::default(),
+            said_rows: RefCell::default(),
             #[cfg(test)]
             spoken: RefCell::default(),
+            #[cfg(test)]
+            said_news: RefCell::default(),
             hovers: RefCell::default(),
             bar: RefCell::default(),
         };
@@ -1433,8 +1443,60 @@ impl SettingsWindow {
             _ => spot,
         });
         spoken::tell(self.hwnd, nodes.clone(), focus.map(spoken::id), None);
+        for words in self.rows_news(&layout) {
+            #[cfg(test)]
+            self.said_news.borrow_mut().push(words.clone());
+            spoken::announce(self.hwnd, words);
+        }
         #[cfg(test)]
         self.spoken.replace(nodes);
+    }
+
+    /// What the rows say anew while their section is open: a question a row asks, how what was pressed goes or why it
+    /// did not.
+    fn rows_news(&self, layout: &Layout) -> Vec<String> {
+        let tr = |words: &str| super::ru::tr(words).into_owned();
+        let rows = layout.groups.iter().flat_map(|(_, _, rows)| rows);
+        let now: RowWords = rows
+            .filter_map(|(row, _)| {
+                let asks = matches!(row.control, Control::Asking(_));
+                let hint = self.record_hint.filter(|_| self.recording == Some(row.key));
+                let both = || {
+                    let both = [row.title, row.subtitle].map(tr);
+                    let both = both.iter().filter(|words| !words.is_empty());
+                    both.cloned().collect::<Vec<_>>().join(". ")
+                };
+                let words = match (hint, row.key) {
+                    (Some(hint), _) => tr(hint),
+                    _ if asks => format!("{} {}", tr(row.title), tr(row.subtitle)),
+                    // (Not the devices, whose times change by themselves.)
+                    (_, Key::Do(_) | Key::Say(_) | Key::Entry(_)) => both(),
+                    (_, Key::HubState | Key::DeleteAccount) => both(),
+                    _ => String::new(),
+                };
+                (!words.is_empty()).then_some((row.key, words))
+            })
+            .collect();
+        let before = (self.said_rows).replace((Some(self.section), now.clone()));
+        if before.0 != Some(self.section) {
+            return Vec::new();
+        }
+        let new = now.into_iter().filter(|(key, words)| {
+            let was = before.1.iter().find(|(other, _)| other == key);
+            match was {
+                // Its question taken back, the row is only what it was.
+                Some((_, was)) => {
+                    let asked = crate::questions::question(*key);
+                    was != words && !asked.is_some_and(|q| was.starts_with(&tr(q.title)))
+                }
+                // A button or a field come with what was pressed are for Tab; a word said is for now.
+                None => !matches!(
+                    key,
+                    Key::Do(_) | Key::Entry(_) | Key::HubState | Key::DeleteAccount
+                ),
+            }
+        });
+        new.map(|(_, words)| words).collect()
     }
 
     /// What a screen reader asked of something on the page.
@@ -3556,6 +3618,55 @@ pub(super) mod tests {
             let root = g.compositor.CreateContainerVisual().unwrap();
             (g, hwnd, root, queue)
         }
+    }
+
+    // How what was pressed goes is said while its section is open; a section opened says nothing by itself.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn what_the_rows_say_anew_is_said() {
+        let (g, hwnd, root, _queue) = hidden();
+        super::super::ru::choose(crate::settings::Language::English);
+        let mut window = SettingsWindow::new(hwnd, &g, &root).unwrap();
+        window.size = (1180, 2400);
+        let settings = Settings::default();
+        let said = |window: &mut SettingsWindow| {
+            window.draw(&g, &settings, false).unwrap();
+            window.draw(&g, &settings, false).unwrap();
+            window.said_news.take()
+        };
+        panel::note_hub(|n| {
+            n.hub = Some("Ondaero".into());
+            (n.cloud, n.online) = (true, true);
+            (n.role, n.account) = ("owner".into(), "anna@example.test".into());
+        });
+        assert!(said(&mut window).is_empty());
+        window.show_section(Section::Devices);
+        assert!(said(&mut window).is_empty());
+        panel::note_hub(|n| n.notice = Some("The name was not saved. Try again.".into()));
+        assert_eq!(said(&mut window), ["The name was not saved. Try again."]);
+        panel::note_hub(|n| n.online = false);
+        let news = said(&mut window);
+        assert_eq!(news.len(), 1, "{news:?}");
+        panel::note_hub(|n| n.online = true);
+        assert_eq!(said(&mut window).len(), 1);
+        window.asking = Some(Key::DeleteAccount);
+        let news = said(&mut window);
+        let asked = crate::questions::question(Key::DeleteAccount).unwrap();
+        assert!(
+            news.len() == 1 && news[0].starts_with(asked.title),
+            "{news:?}"
+        );
+        window.asking = None;
+        assert!(said(&mut window).is_empty());
+        panel::note_hub(|n| n.delete_status = Some("Try again later".into()));
+        let news = said(&mut window);
+        assert!(
+            news.len() == 1 && news[0].ends_with("Try again later"),
+            "{news:?}"
+        );
+        window.show_section(SECTIONS[0]);
+        assert!(said(&mut window).is_empty());
+        panel::note_hub(|n| *n = Default::default());
     }
 
     // Every page of Settings from its top to its foot, light, dark and in high contrast, at 100 and 150 %, and the

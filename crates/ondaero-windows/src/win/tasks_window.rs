@@ -983,6 +983,11 @@ pub struct TasksWindow {
     modal_from: Cell<usize>,
     /// What stood over the page as a screen reader was last told of it: what opens since is said.
     said_over: RefCell<Option<String>>,
+    /// The troubles and states it was told of then.
+    said_heeds: RefCell<Vec<String>>,
+    /// All it was told of so far, for a test.
+    #[cfg(test)]
+    said_news: RefCell<Vec<String>>,
     theme_dark: Option<bool>,
     /// A letter that comes after a key Tasks took (N), not typed.
     swallow_char: bool,
@@ -1555,6 +1560,9 @@ impl TasksWindow {
             targets: RefCell::default(),
             modal_from: Cell::new(0),
             said_over: RefCell::default(),
+            said_heeds: RefCell::default(),
+            #[cfg(test)]
+            said_news: RefCell::default(),
             focus_at: Cell::new(0),
             #[cfg(test)]
             spoken: RefCell::default(),
@@ -2725,6 +2733,11 @@ impl TasksWindow {
             } else if let Some(lost) = &self.lost {
                 let copy = ("Copy what I typed", Hit::ToastCopy);
                 self.draw_toast(&p, &lost.words, Some(copy));
+            }
+            // Without how much waits: that changes with every task.
+            if self.cut_off() {
+                let words = "Not connected to the hub. Changes made now are sent once it is back.";
+                super::spoken::heed(&tr(words));
             }
             if let Some(over) = self.over {
                 self.modal_from.set(self.targets.borrow().len());
@@ -4527,7 +4540,7 @@ impl TasksWindow {
                 "Hub chat is unavailable on this hub"
             });
         let text_top =
-            r[1] + 50.0 * s + p.wrapped(status, &p.f.small, x, r[1] + 43.0 * s, inner, ui.muted);
+            r[1] + 50.0 * s + p.heeded(status, &p.f.small, x, r[1] + 43.0 * s, inner, ui.muted);
         let area = [x, text_top, inner, (foot - 50.0 * s - text_top).max(0.0)];
         // Oldest first, the last ones in sight until the wheel goes back: the person's own at the right.
         let most = inner * 0.8;
@@ -9632,6 +9645,20 @@ impl Painter<'_> {
     }
 
     /// Words wrapped at `width`; the height used.
+    /// As `wrapped`, and said at once by a screen reader: a trouble, or what is waited for.
+    fn heeded(
+        &self,
+        words: &str,
+        font: &Format,
+        x: f64,
+        y: f64,
+        width: f64,
+        ink: D2D1_COLOR_F,
+    ) -> f64 {
+        super::spoken::heed(&tr(words));
+        self.wrapped(words, font, x, y, width, ink)
+    }
+
     fn wrapped(
         &self,
         words: &str,
@@ -11381,6 +11408,61 @@ mod layout_tests {
         let asked = heard.iter().filter(|s| s.starts_with("Delete")).count();
         assert!(asked > 0 && asked == notices, "{heard:?}");
         spoken::forget(hwnd);
+    }
+
+    /// A trouble, and what is waited for, are said as they come, each once: no one has to look for them.
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn what_goes_wrong_is_said_once() {
+        let (g, hwnd, root, _queue) = hidden();
+        super::super::ru::choose(crate::settings::Language::English);
+        let mut w = TasksWindow::new(hwnd, &g, bakery(now().day), &root).unwrap();
+        w.size = (1280, 900);
+        w.board.online = true;
+        let said = |w: &mut TasksWindow| {
+            // Drawn again and again, it is said once.
+            w.draw(&g, false).unwrap();
+            w.draw(&g, false).unwrap();
+            w.said_news.take()
+        };
+        let task = w.board.task_by_hub("p1").unwrap();
+        w.open_task(task, None);
+        assert_eq!(said(&mut w), Vec::<String>::new());
+        // The connection goes, and what waits is counted without a word.
+        w.board.online = false;
+        let off = "Not connected to the hub. Changes made now are sent once it is back.";
+        assert_eq!(said(&mut w), [off]);
+        w.board.unsent_count = 3;
+        assert!(said(&mut w).is_empty());
+        (w.board.online, w.board.unsent_count) = (true, 0);
+        assert!(said(&mut w).is_empty());
+        // A file that did not get there.
+        let hub = w.board.task(task).unwrap().hub.clone();
+        let file = std::path::PathBuf::from("C:/Смета.pdf");
+        w.board.uploads.add(hub.clone(), file, false, 10);
+        let number = w.board.uploads.of(&hub).next().unwrap().number;
+        assert!(said(&mut w).is_empty());
+        w.board.uploads.failed(number, 0);
+        let news = said(&mut w);
+        assert!(
+            news.len() == 1 && news[0].starts_with("Смета.pdf: "),
+            "{news:?}"
+        );
+        // A page over the window says it opened; then what came, or why it did not.
+        w.board.past.of = Some(crate::past::Of::Bin);
+        w.over = Some(Over::Past);
+        assert!(said(&mut w).is_empty());
+        w.board.past.failed = true;
+        let why = "The hub could not be reached. Close this and try again.";
+        assert_eq!(said(&mut w), [why]);
+        // Closed, what stands under it is not news again.
+        w.close_over(false);
+        assert!(said(&mut w).is_empty());
+        w.start_edit(Edit::Search, "дрож".into());
+        w.over = Some(Over::Search);
+        w.board.said.failed = true;
+        let note = "Comments were not searched: no connection to the hub.";
+        assert!(said(&mut w).contains(&note.to_owned()));
     }
 
     #[test]

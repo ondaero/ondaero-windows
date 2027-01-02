@@ -218,10 +218,10 @@ impl TasksWindow {
             y += 14. * s;
             if routine.waits() {
                 let words = "Sent to the phone. It changes here once the phone has taken it in.";
-                y += p.wrapped(words, &p.f.body, x, y, w, ui.muted);
+                y += p.heeded(words, &p.f.body, x, y, w, ui.muted);
             } else if !self.board.online {
                 let words = "No connection to the hub: mark it on the phone for now.";
-                y += p.wrapped(words, &p.f.body, x, y, w, ui.muted);
+                y += p.heeded(words, &p.f.body, x, y, w, ui.muted);
             }
             let mut at = x;
             let mut row = 0.0;

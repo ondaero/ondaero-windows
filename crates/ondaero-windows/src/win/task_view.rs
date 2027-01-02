@@ -785,7 +785,7 @@ impl TasksWindow {
         let (s, ui) = (p.s, p.ui);
         let words =
             "The server has not confirmed the last change. So far only this computer has it.";
-        let mut y = y + p.wrapped(words, &p.f.body, x, y, inner, ui.danger) + 8.0 * s;
+        let mut y = y + p.heeded(words, &p.f.body, x, y, inner, ui.danger) + 8.0 * s;
         let mut left = x;
         let back = self.board.at_hub(id);
         for (label, hit) in [
@@ -842,6 +842,7 @@ impl TasksWindow {
         let mut y = y + STEP * s;
         if let Some(status) = failed {
             let why = crate::uploads::refused(status);
+            super::super::spoken::heed(&format!("{}: {}", one.name(), tr(why)));
             y += p.wrapped(why, &p.f.small, words, y, inner - WORDS * s, ui.danger) + 6.0 * s;
             if one.again() {
                 let label = tr("Try again");
