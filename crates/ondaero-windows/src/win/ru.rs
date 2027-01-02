@@ -963,10 +963,7 @@ const LINES: &[(&str, &str)] = &[
         "No connection to the hub. They show here once it is back.",
         "Нет связи с сервером. Всё появится здесь само, как только она вернётся.",
     ),
-    (
-        "The hub could not be reached. Close this and try again.",
-        "Нет связи с сервером. Закройте окно и попробуйте ещё раз.",
-    ),
+    ("The hub could not be reached.", "Нет связи с сервером."),
     (
         "The hub could not be reached: nothing was put back.",
         "Нет связи с сервером: ничего не возвращено.",
@@ -2149,6 +2146,7 @@ const LINES: &[(&str, &str)] = &[
         "Фото не загрузилось. Нажмите, чтобы открыть файл",
     ),
     ("Loading", "Загружается"),
+    ("Loading\u{2026}", "Загрузка\u{2026}"),
     ("Close", "Закрыть"),
     ("Save to Downloads", "Сохранить в «Загрузки»"),
     ("Saving to Downloads:", "Сохраняется в «Загрузки»:"),

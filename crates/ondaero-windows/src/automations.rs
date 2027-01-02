@@ -162,6 +162,13 @@ impl Automations {
         (!self.around.is_empty() && !self.busy).then(|| self.request(Vec::new()))
     }
 
+    /// Asked for again by the person, after they could not be read.
+    pub fn retry(&mut self) -> Option<Request> {
+        let request = self.failed.then(|| self.stir()).flatten()?;
+        self.failed = false;
+        Some(request)
+    }
+
     fn put(&mut self, id: &str, body: Value) -> Option<Request> {
         let step = Step {
             method: "PUT",
@@ -594,5 +601,18 @@ mod tests {
             request.steps[0].body.as_ref().unwrap()["scope"],
             json!({"kind": "task", "id": "t"})
         );
+    }
+
+    #[test]
+    fn what_could_not_be_read_is_asked_for_again() {
+        let mut all = Automations::default();
+        let asked = all.open(vec![Place::new("list", "l1")]);
+        // Nothing went wrong: nothing to ask again.
+        assert!(all.retry().is_none());
+        assert!(all.heard(asked.number, None) && all.failed);
+        let again = all.retry().unwrap();
+        assert!(!all.failed && !all.read && again.number != asked.number);
+        // The late answer to the first is not taken.
+        assert!(!all.heard(asked.number, None) && !all.failed);
     }
 }

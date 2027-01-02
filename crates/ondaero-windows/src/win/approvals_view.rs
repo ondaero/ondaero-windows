@@ -219,15 +219,12 @@ impl TasksWindow {
                 x,
                 y,
                 w,
-                ui.text,
+                ui.danger,
             ) + 12. * s;
-            let again = p.ink().capsule_width(false, &tr("Try again"));
-            let button = [x, y, again, 32. * s];
-            p.pill_button(button, "", "Try again", Hit::Approval(Press::Again), false);
-            y += 48. * s;
+            y += p.again([x, y, w], Hit::Approval(Press::Again));
         } else if all.waiting.is_empty() {
             let words = if all.heard.is_none() {
-                "Waiting for the hub\u{2026}"
+                "Loading\u{2026}"
             } else {
                 "Nothing is waiting for you."
             };

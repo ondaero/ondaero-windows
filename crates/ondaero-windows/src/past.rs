@@ -106,6 +106,13 @@ impl Past {
         Some(self.request(of, Vec::new()))
     }
 
+    /// Asked for again by the person, after it could not be read.
+    pub fn retry(&mut self) -> Option<Request> {
+        let request = self.failed.then(|| self.again()).flatten()?;
+        self.failed = false;
+        Some(request)
+    }
+
     /// A deleted task put back where it was.
     pub fn restore(&mut self, id: &str) -> Option<Request> {
         let there = !self.busy && self.bin.iter().any(|gone| gone.id == id);

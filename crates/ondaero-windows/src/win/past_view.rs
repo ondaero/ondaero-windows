@@ -21,6 +21,8 @@ pub(super) enum Press {
     Task,
     Bin,
     Close,
+    /// What could not be read.
+    Again,
     /// By `people_files::key` of the change, or of the deleted task.
     Back(u64),
 }
@@ -63,6 +65,13 @@ impl TasksWindow {
             }
             Press::Bin => self.open_past(Of::Bin),
             Press::Close => self.close_over(keyboard),
+            Press::Again => {
+                // The button goes as it is read.
+                self.focus = Some(Hit::Past(Press::Close));
+                if let Some(request) = self.board.past.retry() {
+                    self.board.asks.push(Ask::Past(request));
+                }
+            }
             Press::Back(at) => {
                 let here = self.past_people();
                 let here = |id: &str| here.iter().any(|one| one == id);
@@ -109,6 +118,7 @@ impl TasksWindow {
             Press::Task => "Change history",
             Press::Bin => "Bin",
             Press::Close => "Close",
+            Press::Again => "Try again",
             Press::Back(_) => self.back_words(),
         }))
     }
@@ -182,8 +192,8 @@ impl TasksWindow {
             (false, ..) if past.failed && !self.board.online => {
                 "No connection to the hub. They show here once it is back."
             }
-            (false, ..) if past.failed => "The hub could not be reached. Close this and try again.",
-            (false, ..) => "Loading",
+            (false, ..) if past.failed => "The hub could not be reached.",
+            (false, ..) => "Loading\u{2026}",
             (_, true, _) => {
                 "Deleted tasks stay here for {days} days and then are gone for good. Tasks of a deleted list do not \
                  come here."
@@ -192,7 +202,12 @@ impl TasksWindow {
             _ => "What the task said before each change. Kept for {days} days.",
         };
         let words = tr(words).replace("{days}", &past.days.to_string());
-        y += p.heeded(&words, &p.f.body, x, y, w, ui.muted) + 12. * s;
+        let unread = past.failed && !past.read && self.board.online;
+        let ink = if unread { ui.danger } else { ui.muted };
+        y += p.heeded(&words, &p.f.body, x, y, w, ink) + 12. * s;
+        if unread {
+            y += p.again([x, y, w], Hit::Past(Press::Again));
+        }
         let body = [x - 12. * s, y, w + 24. * s, r[1] + r[3] - 14. * s - y];
         p.clip(body);
         let top = y - self.past.scroll;

@@ -9645,6 +9645,15 @@ impl Painter<'_> {
     }
 
     /// Words wrapped at `width`; the height used.
+    /// Under the words of what could not be read: the button that reads it again, `hit`. How tall it is, with its room.
+    fn again(&self, [x, y, width]: [f64; 3], hit: Hit) -> f64 {
+        let s = self.s;
+        let wide = self.ink().capsule_width(false, &tr("Try again"));
+        let button = [x, y, wide.min(width), 32.0 * s];
+        self.pill_button(button, "", "Try again", hit, false);
+        48.0 * s
+    }
+
     /// As `wrapped`, and said at once by a screen reader: a trouble, or what is waited for.
     fn heeded(
         &self,
@@ -11453,8 +11462,16 @@ mod layout_tests {
         w.over = Some(Over::Past);
         assert!(said(&mut w).is_empty());
         w.board.past.failed = true;
-        let why = "The hub could not be reached. Close this and try again.";
-        assert_eq!(said(&mut w), [why]);
+        assert_eq!(said(&mut w), ["The hub could not be reached."]);
+        // It is asked for again from there, which is said too.
+        let again = Hit::Past(past_view::Press::Again);
+        assert!(w.rect_of(again)[2] > 0.0);
+        w.board.asks.clear();
+        w.activate(again, true);
+        assert!(matches!(w.board.asks[..], [planner::Ask::Past(_)]));
+        assert_eq!(w.focus, Some(Hit::Past(past_view::Press::Close)));
+        assert_eq!(said(&mut w), ["Loading\u{2026}"]);
+        assert!(w.rect_of(again)[2] == 0.0);
         // Closed, what stands under it is not news again.
         w.close_over(false);
         assert!(said(&mut w).is_empty());
@@ -12236,6 +12253,9 @@ mod layout_tests {
                 shot(&mut w, "25-past-line");
                 w.activate(Hit::Past(Was::Task), false);
                 shot(&mut w, "25-past-loading");
+                w.board.past.failed = true;
+                shot(&mut w, "25-past-failed");
+                w.board.past.failed = false;
                 let number = |w: &TasksWindow| match w.board.asks.last() {
                     Some(planner::Ask::Past(request)) => request.number,
                     _ => panic!("not asked"),

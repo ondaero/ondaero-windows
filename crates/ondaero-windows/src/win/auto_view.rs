@@ -18,6 +18,8 @@ pub(super) enum Press {
     /// Of everything, from the menu.
     All,
     Close,
+    /// What could not be read.
+    Again,
     Site,
     Ready(Ready),
     /// By `people_files::key` of its id, as the ones below.
@@ -119,6 +121,11 @@ impl TasksWindow {
                 self.close_over(keyboard);
                 None
             }
+            Press::Again => {
+                // The button goes as they are read.
+                self.focus = Some(Hit::Auto(Press::Close));
+                self.board.automations.retry()
+            }
             Press::Site => {
                 if let Some(link) = self.auto_link() {
                     self.board.asks.push(Ask::Web(link));
@@ -184,6 +191,7 @@ impl TasksWindow {
         Some(tr(match press {
             Press::Task | Press::All => "Automations",
             Press::Close => "Close",
+            Press::Again => "Try again",
             Press::Site => "Write or change on the site",
             Press::Ready(ready) => ready.words(),
             Press::Turn(at) => {
@@ -312,13 +320,18 @@ impl TasksWindow {
         let words = if all.failed && !self.board.online {
             "No connection to the hub. They show here once it is back."
         } else if all.failed {
-            "The hub could not be reached. Close this and try again."
+            "The hub could not be reached."
         } else if !all.read {
-            "Loading"
+            "Loading\u{2026}"
         } else {
             "Ondaero does this for you when something happens. They are only yours: others do not see them."
         };
-        y += p.heeded(words, &p.f.body, x, y, w, ui.muted) + 14. * s;
+        let unread = all.failed && !all.read && self.board.online;
+        let ink = if unread { ui.danger } else { ui.muted };
+        y += p.heeded(words, &p.f.body, x, y, w, ink) + 14. * s;
+        if unread {
+            y += p.again([x, y, w], Hit::Auto(Press::Again));
+        }
         // Where they are written, always in sight.
         let mut bottom = r[1] + r[3] - 14. * s;
         if all.read && self.auto_link().is_some() {

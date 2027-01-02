@@ -79,6 +79,8 @@
   confirm, an answer not taken, and in Settings how what you pressed went.
 - What the island shows by itself (a reminder, a notification, an assistant's question) is said by a screen reader too, and
   its buttons can be pressed from there. Before, the island was silent for it.
+- The bin, the change history and automations have "Try again" when they could not be read. Before, the window had to be
+  closed and opened again.
 - On the island, a task being renamed stays in sight while the list around it changes, and a name opened and left as it
   was no longer undoes one given elsewhere meanwhile.
 
