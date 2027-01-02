@@ -322,6 +322,26 @@ fn ask(listener: &UserNotificationListener, window: Window) -> Reach {
 
 impl App {
     /// A click on its page.
+    /// One of `who`'s comes, as a read of Windows' list brings it; this computer's own are not read.
+    #[cfg(test)]
+    pub(super) fn notices_for_test(&mut self, who: &str) {
+        self.notifications.listener = None;
+        self.notifications.work = None;
+        self.notifications.reach = Reach::Reading;
+        self.island.notifications.reach = Reach::Reading;
+        *self.notifications.read.lock().unwrap() = Some(Read {
+            items: vec![Item {
+                id: 1,
+                app_name: who.into(),
+                title: "Новое письмо".into(),
+                at_ms: super::island::now_ms(),
+                ..Item::default()
+            }],
+            logos: HashMap::new(),
+        });
+        self.notifications_read();
+    }
+
     pub(super) fn notifications_ask(&mut self, ask: Ask) {
         match ask {
             Ask::Open(id) => match self.notification_opens(id) {

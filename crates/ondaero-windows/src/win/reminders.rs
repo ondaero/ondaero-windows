@@ -175,6 +175,7 @@ impl App {
     pub(super) fn reminders_ask(&mut self, ask: Ask) {
         match ask {
             // The press already put the caret where it landed (`win::field`).
+            Ask::Field(NEW) => self.island.reminders.reveal_new(),
             Ask::Field(_) => {}
             Ask::New => {
                 self.island.reminders.show(Listed::Mine);

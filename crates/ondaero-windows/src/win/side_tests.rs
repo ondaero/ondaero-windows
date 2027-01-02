@@ -1050,6 +1050,90 @@ fn the_notifications_page_keeps_its_place() {
     }
 }
 
+/// What comes while someone writes on the island, the pointer away: a notification, a task's and a timed
+/// reminder, many new tasks. The page stays, every letter lands in the field, the field stays in sight; the rest waits.
+#[test]
+#[ignore = "opens the island on this computer"]
+fn what_comes_does_not_stop_the_typing() {
+    use super::PRETEND;
+    use super::pages::{Action, Kind, reminders};
+    use super::shelf::tests::{find, run_for};
+    use crate::layout::State;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CHAR};
+
+    for edge in ["top", "left", "right", "bottom"] {
+        PRETEND.with(|cursor| cursor.set(Some((5, 700))));
+        started(edge);
+        let field = (Kind::Reminders, reminders::NEW);
+        with_app(|app| {
+            // (The edges share one home: the kettle of the one before is over.)
+            app.island.alerts.clear();
+            app.todo_add("Первая").unwrap();
+            app.open_on(Kind::Reminders);
+            app.type_by_messages(field);
+            app.island.reminders.reveal_new();
+            app.redraw();
+        });
+        run_for(900);
+        let text = "Купить хлеб и молоко";
+        let mut kettle = None;
+        let in_sight =
+            || find(|a| *a == Action::Reminders(reminders::Ask::Field(reminders::NEW))).is_some();
+        let why = with_app(|app| {
+            let by = super::island::CLOSED_BY.with(|by| by.get());
+            (app.island.state, app.island.page(), app.typed(field), by)
+        });
+        assert!(in_sight(), "{edge}: not there to begin with: {why:?}");
+        for (at, letter) in text.encode_utf16().enumerate() {
+            with_app(|app| {
+                match at {
+                    3 => app.notices_for_test("Почта"),
+                    6 => app.task_reminder("Позвонить", "нет-такой"),
+                    9 => {
+                        for n in 0..20 {
+                            app.todo_add(&format!("Пришла {n}")).unwrap();
+                        }
+                    }
+                    12 => {
+                        kettle = app.remind("Чайник", 0);
+                    }
+                    _ => {}
+                }
+                unsafe {
+                    PostMessageW(
+                        Some(app.island.hwnd),
+                        WM_CHAR,
+                        WPARAM(usize::from(letter)),
+                        LPARAM(0),
+                    )
+                    .unwrap();
+                }
+            });
+            run_for(60);
+        }
+        run_for(900);
+        let (state, page, typed) =
+            with_app(|app| (app.island.state, app.island.page(), app.typed(field))).unwrap();
+        assert_eq!((state, page), (State::Open, Kind::Reminders), "{edge}");
+        assert_eq!(typed.as_deref(), Some(text), "{edge}");
+        super::shelf::tests::picture(
+            &format!("typing-{edge}"),
+            with_app(|app| app.island.hwnd).unwrap(),
+        );
+        assert!(in_sight(), "{edge}: the field went out of sight");
+        with_app(|app| {
+            app.stop_typing(true);
+            assert!(app.reminder_cancel(kettle.unwrap()), "{edge}");
+        });
+        run_for(200);
+        PRETEND.with(|cursor| cursor.set(None));
+        with_app(super::App::finish);
+        super::APP.with(|slot| slot.borrow_mut().take());
+        run_for(600);
+    }
+}
+
 /// What is pressed on the notifications page may make the island smaller, the pointer then beside it: it stays open
 /// while the pointer rests, and closes once it goes away.
 #[test]

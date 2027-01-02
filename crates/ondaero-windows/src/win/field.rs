@@ -1082,6 +1082,20 @@ impl App {
         true
     }
 
+    /// As `focus_field`, this computer's keyboard left where it is: a test types by messages.
+    #[cfg(test)]
+    pub(super) fn type_by_messages(&mut self, place: Place) {
+        self.typing.focus = Some(place);
+        self.field_mut(place).unwrap().set_focused(true);
+        self.field_moved();
+    }
+
+    #[cfg(test)]
+    pub(super) fn typed(&mut self, place: Place) -> Option<String> {
+        self.field_mut(place)
+            .map(|field| field.edit.text().to_owned())
+    }
+
     /// Ends typing: the page is told, the keyboard goes back (`back`: to the window that had it, when another
     /// isn't taking it already).
     pub(super) fn stop_typing(&mut self, back: bool) {

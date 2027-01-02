@@ -553,6 +553,9 @@ impl RemindersPage {
         let rows = self.layout(cx, list.w);
         let total: f64 = rows.iter().map(|row| row.height).sum();
         let max = (total - list.h).max(0.0);
+        // Typed in, the new reminder's row stays in sight at the list's end as others come above it.
+        let at_end = |(_, max): (Rect, f64)| self.scroll.get() >= max - 0.5;
+        let stays = self.new.focused() && self.list.get().is_some_and(at_end);
         let scroll = match self.reveal.get() {
             Some((from, at)) => {
                 let p = since(at, cx.now) / REVEAL_MS;
@@ -563,6 +566,7 @@ impl RemindersPage {
                     from + (max - from) * ease_out_quad(p)
                 }
             }
+            None if stays => max,
             None => self.scroll.get(),
         }
         .clamp(0.0, max);

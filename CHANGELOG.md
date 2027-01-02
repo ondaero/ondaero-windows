@@ -72,6 +72,7 @@
 - On the island, three or more notifications of one app lie in one row with the newest shown; "+5 more" opens the rest.
 - The open island no longer closes by itself when a press makes it smaller (the notifications cleared, a group folded)
   and the pointer, not moved, is left beside it. Moved away, it closes as before.
+- On the island, a new task's field stays in sight while it is typed in, however many tasks come meanwhile.
 
 ## 0.13.0
 
